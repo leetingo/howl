@@ -1,0 +1,68 @@
+//! The Howl phone app for iPhone and Android: NSH views over the shared
+//! client core and the shared design in howl-ui.
+
+mod admin;
+#[cfg(target_os = "android")]
+mod android;
+mod app;
+mod call;
+mod channel;
+mod chat;
+mod corner;
+mod dock;
+mod file;
+mod float;
+mod gesture;
+mod home;
+mod inbox;
+mod invites;
+#[cfg(target_os = "ios")]
+mod ios;
+mod look;
+mod parts;
+mod platform;
+mod preview;
+mod rail;
+mod server_settings;
+mod settings;
+mod sheets;
+mod state;
+mod stats;
+mod viewer;
+mod voice;
+mod volume;
+mod watch;
+mod welcome;
+
+pub use app::App;
+// nsh's generated hosts find the native components at the crate's root.
+#[cfg(target_os = "android")]
+pub use android::__nsh_native_components_android;
+#[cfg(target_os = "ios")]
+pub use ios::__nsh_native_components_ios;
+#[doc(hidden)]
+pub use platform::{MicAnswer, set_camera_hook, set_mic_hook};
+pub use state::{Config, configure};
+
+use nsh_core::prelude::*;
+
+/// The platform's own on / off switch, which only draws: `parts::toggle`
+/// takes its presses.
+const SWITCH_VIEW: &str = "howl/switch";
+
+/// iOS 26's interactive Liquid Glass with a symbol on it: `look` keys
+/// stand on it.
+const GLASS_VIEW: &str = "howl/glass";
+
+/// The system menu of a menu key on iOS (`parts::menu_key`), which opens
+/// when the finger lifts.
+const MENU_VIEW: &str = "howl/menu";
+
+/// While it is mounted, Android hides its navigation bar until a swipe in
+/// from an edge shows it for a while. NSH hides only the status bar.
+const NAV_BAR_HIDDEN: &str = "howl/nav-bar-hidden";
+
+#[native_module("howl/native")]
+fn native(registry: &mut Registry) {
+    registry.register::<App>();
+}

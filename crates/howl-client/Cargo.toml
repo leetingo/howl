@@ -1,0 +1,43 @@
+[package]
+name = "howl-client"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# The command-line client, a tool to try and measure shares: it takes the
+# measurement tools with it. Build it with `--features cli`.
+cli = ["howl-proto/cli", "measure"]
+# Stamped test pictures as a share source, and what reads the stamps
+# back: never in a product build.
+measure = ["howl-video/measure"]
+# What tests build their stand-ins of the devices and their fixtures
+# with: never in a product build.
+testing = []
+
+[[bin]]
+name = "howl-client"
+required-features = ["cli"]
+
+[dependencies]
+howl-audio = { path = "../howl-audio" }
+howl-proto = { path = "../howl-proto", features = ["update-http"] }
+howl-video = { path = "../howl-video" }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+if-addrs = "0.15.0"
+rusqlite = { version = "0.43", features = ["bundled"] }
+socket2 = { version = "0.6", features = ["all"] }
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["rt", "net", "sync", "time", "macros"] }
+unicode-normalization = "0.1.26"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+# The tests run the command-line client and the measurement tools, and
+# build their stand-ins with what `testing` exports.
+howl-client = { path = ".", features = ["cli", "testing"] }
+howl-server = { path = "../howl-server", features = ["test-support"] }
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time", "test-util"] }

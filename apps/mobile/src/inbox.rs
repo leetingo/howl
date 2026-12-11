@@ -1,0 +1,234 @@
+//! 通知, pushed from the dock's bell: who mentioned this user and who
+//! started to share, newest first, under 今天, 昨天 or the date, or 暂无通知
+//! with none; 全部已读 clears the dots. A share that runs offers 观看; a
+//! tap on a mention opens its chat.
+
+use howl_ui::core::{ServerKey, ShareId};
+use howl_ui::inbox::{Entry, What};
+use howl_ui::theme::{PHONE, SPACE_2, SPACE_3, SPACE_12, colors, weight};
+use howl_ui::{images, strings};
+use nsh_core::prelude::*;
+
+use crate::look::{avatar, dot, icon, label, reach};
+use crate::state::State;
+
+pub fn page(state: State) -> impl IntoElement {
+    let l = &PHONE;
+    // Each day's heading, before its first entry.
+    let rows = move || {
+        let now = state.live.now.get();
+        state.live.inbox.with(|i| i.grouped(now))
+    };
+    let unread = move || state.live.inbox.with(|i| i.unread());
+    let page = crate::parts::side_page(
+        state,
+        crate::state::Side::Inbox,
+        strings::NOTIFICATIONS,
+        scroll().flex_1().child(
+            view()
+                .pb(move || px(crate::dock::room(state, crate::state::Page::Inbox)))
+                .child(when(
+                    move || state.live.inbox.with(|i| i.entries().is_empty()),
+                    move || {
+                        label(strings::NO_NOTIFICATIONS, l.row_title)
+                            .self_center()
+                            .pt(px(SPACE_12))
+                            .text_color(move || colors().text_secondary)
+                            .role(AccessibilityRole::Text)
+                    },
+                ))
+                .child(each(
+                    rows,
+                    |(head, e)| (head.clone(), e.id),
+                    move |row, _| {
+                        let (head, e) = row.get_untracked();
+                        view()
+                            .children(head.map(|h| {
+                                label(h.clone(), l.section_header)
+                                    .font_weight(weight(PHONE.semibold))
+                                    .text_color(move || colors().text_tertiary)
+                                    .px(px(l.page))
+                                    .pt(px(l.section_top))
+                                    .pb(px(l.section_bottom))
+                                    .role(AccessibilityRole::Header)
+                            }))
+                            .child(entry(state, e.id))
+                    },
+                )),
+        ),
+    );
+    let read_all = move || state.live.read_inbox(None);
+    crate::parts::word_key(page, || strings::READ_ALL, "read-all", unread, read_all)
+}
+
+/// Opens the place of `e` on its server by `Live::open_note`: its
+/// channel, joined, and for a mention its chat page once this user is
+/// there; for a share the watch starts once it can. While its server is
+/// not online, it opens once it is, as a pressed note does.
+fn open(state: State, e: &Entry) {
+    state.live.read_inbox(Some(e.id));
+    let place = howl_ui::drafts::Place {
+        server: e.server,
+        channel: e.channel_id,
+    };
+    state.show_server(e.server);
+    let target = e.target();
+    if state.live.open_note(place.clone(), target) {
+        state.open_note_page(&place, target);
+    }
+}
+
+fn watch(state: State, server: ServerKey, share: ShareId, e: &Entry) {
+    state.watch_asked.set(Some((server, share)));
+    open(state, e);
+}
+
+fn entry(state: State, id: u64) -> impl IntoElement {
+    let l = &PHONE;
+    let e = move || state.live.inbox.with(|i| i.entry(id));
+    // 观看 only where this device may watch the share, as every app asks.
+    let running = move || {
+        let decodes = state.live.decodes.get();
+        e().is_some_and(|e| state.live.servers.with(|all| e.watchable(all, decodes)))
+    };
+    let place = move || {
+        e().map(|e| state.live.servers.with(|all| e.place(all)))
+            .unwrap_or_default()
+    };
+    let unread = move || e().is_some_and(|e| !e.read);
+    let mention = move || match e().map(|e| e.what) {
+        Some(What::Mention(text)) => Some(text),
+        _ => None,
+    };
+    let face = move || {
+        let Some(e) = e() else {
+            return images::Face::default();
+        };
+        state.live.servers.with(|all| e.face(all))
+    };
+    let name = move || e().map(|e| e.name).unwrap_or_default();
+    let does = move || e().map(|e| e.does()).unwrap_or_default();
+    let time = move || {
+        e().map(|e| howl_ui::scene::clock(e.at_ms))
+            .unwrap_or_default()
+    };
+    view()
+        .py(px(l.note_pad))
+        .px(px(l.item_x))
+        .flex_row()
+        .items_start()
+        .gap(px(l.row_gap))
+        .active(move |s| s.bg(colors().fill_pressed))
+        .role(AccessibilityRole::Button)
+        .label(move || {
+            e().map(|e| state.live.servers.with(|all| e.spoken(all)))
+                .unwrap_or_default()
+        })
+        .test_id("note-row")
+        .on_press(move || {
+            if let Some(e) = untracked(e) {
+                open(state, &e);
+            }
+        })
+        .child(
+            view()
+                .relative()
+                .accessibility_elements_hidden(true)
+                .child(avatar(face, l.note_avatar, || false))
+                .child(
+                    view()
+                        .absolute()
+                        .right(px(-SPACE_2))
+                        .bottom(px(-SPACE_2))
+                        .w(px(l.note_badge))
+                        .h(px(l.note_badge))
+                        .rounded_full()
+                        .items_center()
+                        .justify_center()
+                        .bg(move || colors().surface_window)
+                        .text_color(move || colors().text_control)
+                        .child(when(
+                            move || mention().is_some(),
+                            move || icon("at", l.icon_tiny),
+                        ))
+                        .child(when(
+                            move || mention().is_none(),
+                            move || icon("screen", l.icon_tiny),
+                        )),
+                ),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap(px(SPACE_2))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_baseline()
+                        .accessibility_elements_hidden(true)
+                        .gap(px(SPACE_3))
+                        .child(
+                            label(name, l.name)
+                                .font_weight(weight(PHONE.semibold))
+                                .truncate()
+                                .flex_shrink(1.0),
+                        )
+                        .child(label(move || does().get(), l.name).flex_1())
+                        .child(
+                            label(time, l.caption)
+                                .tabular_nums()
+                                .text_color(move || colors().text_tertiary),
+                        ),
+                )
+                .child(
+                    label(place, l.caption)
+                        .text_color(move || colors().text_secondary)
+                        .truncate()
+                        .accessibility_elements_hidden(true),
+                )
+                .child(when(
+                    move || mention().is_some(),
+                    move || {
+                        text(move || mention().unwrap_or_default())
+                            .text_size(px(l.body))
+                            .text_color(move || colors().text_body)
+                            .accessibility_elements_hidden(true)
+                    },
+                ))
+                .child(when(running, move || {
+                    view()
+                        .self_start()
+                        .mt(px(SPACE_3))
+                        .h(px(l.note_button))
+                        .px(px(l.note_button_pad))
+                        .rounded_full()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(SPACE_3))
+                        .bg(move || colors().fill_control)
+                        .text_color(move || colors().text_control)
+                        .hit_slop(reach(l.note_button))
+                        .role(AccessibilityRole::Button)
+                        .label(move || {
+                            strings::spoken(&[strings::WATCH.get(), &strings::live_of(&name())])
+                        })
+                        .test_id("note-watch")
+                        .on_press(move || {
+                            if let Some(e) = untracked(e)
+                                && let What::Share(share, _) = e.what
+                            {
+                                watch(state, e.server, share, &e);
+                            }
+                        })
+                        .child(icon("screen", l.icon_tiny))
+                        .child(label(strings::WATCH, l.body).font_weight(weight(PHONE.semibold)))
+                })),
+        )
+        .child(
+            view()
+                .w(px(l.unread_dot))
+                .pt(px(SPACE_3))
+                .child(when(unread, move || dot(l.unread_dot))),
+        )
+}

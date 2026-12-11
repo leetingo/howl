@@ -1,0 +1,131 @@
+//! While a binding of the talk key waits, the settings window keeps every
+//! key, so the press that binds does nothing else there. The binding waits
+//! only while its row shows, and under secure input the window ends it.
+
+use crate::support::drive::{WAIT, named, picked, until};
+use crate::support::keys::{Fake, in_room};
+use howl_client::trigger::{Access, Key, Report, Trigger};
+use howl_ui::strings;
+use nsh_core::platform::Os;
+use nsh_testing::Headless;
+
+/// Starts a binding from the row and waits for the listener to hear it.
+fn capture(app: &mut Headless, fake: &Fake) -> u64 {
+    app.press("role:button[说话按键]").unwrap();
+    until(app, "the capture", |_| fake.capturing().is_some());
+    fake.capturing().unwrap()
+}
+
+fn open_voice_settings(app: &mut Headless) {
+    app.press("id:settings").unwrap();
+    app.wait_for_within("role:tab[语音]", WAIT).unwrap();
+    app.press("role:tab[语音]").unwrap();
+}
+
+/// Headless delivers keys to the window's views as a platform does on
+/// Linux only, so the capture rule is seen there.
+#[test]
+fn howl_keeps_its_own_keys_while_a_binding_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let mut app = in_room(Os::Linux, dir.path(), &fake);
+    app.press("id:settings").unwrap();
+    app.wait_id("role:tab[语音]");
+    app.press("role:radio[按键说话]").unwrap();
+    until(&mut app, "a listener", |_| fake.told(|t| t.sink.is_some()));
+    fake.report(Report::Access(Access::Ready));
+    // The row binds once the listener's access is in.
+    until(&mut app, "access", |a| {
+        named(a, "说话按键").is_some_and(|n| !n.disabled)
+    });
+    let request = capture(&mut app, &fake);
+    // Space would press the focused row and Escape close the window: the
+    // listener reports the press instead.
+    app.press_key("space").unwrap();
+    app.press_key("escape").unwrap();
+    assert_eq!(fake.capturing(), Some(request));
+    assert!(named(&app, "说话按键").is_some(), "settings stay open");
+    fake.report(Report::Captured {
+        request,
+        trigger: Trigger::Key(Key::from_usage(0x2C).unwrap()),
+    });
+    until(&mut app, "Space bound", |a| {
+        picked(a, "说话按键").as_deref() == Some("Space")
+    });
+    // 清除 unbinds it, and goes with the key.
+    app.press("id:clear-talk-key").unwrap();
+    until(&mut app, "no key", |a| {
+        picked(a, "说话按键").as_deref() == Some("未设置")
+            && a.screen().count("id:clear-talk-key").unwrap() == 0
+    });
+    let request = capture(&mut app, &fake);
+    fake.report(Report::Captured {
+        request,
+        trigger: Trigger::Key(Key::from_usage(0x2C).unwrap()),
+    });
+    until(&mut app, "Space bound again", |a| {
+        picked(a, "说话按键").as_deref() == Some("Space")
+    });
+    app.press_key("escape").unwrap();
+    until(&mut app, "Escape closes settings again", |a| {
+        named(a, "说话按键").is_none()
+    });
+
+    leaving_the_voice_tab_or_the_window_ends_a_binding(&mut app, &fake);
+    under_secure_input_esc_or_the_row_ends_a_binding(&mut app, &fake);
+}
+
+/// A binding waits only while its row shows: leaving 语音 or closing the
+/// window ends it, and a press the listener reports later binds nothing.
+fn leaving_the_voice_tab_or_the_window_ends_a_binding(app: &mut Headless, fake: &Fake) {
+    open_voice_settings(app);
+    let request = capture(app, fake);
+    app.press("role:tab[身份]").unwrap();
+    until(app, "the capture ended", |_| fake.capturing().is_none());
+    fake.report(Report::Captured {
+        request,
+        trigger: Trigger::Key(Key::from_usage(0x04).unwrap()),
+    });
+    // Reports come in order: once this one shows, the late press is in.
+    fake.report(Report::Access(Access::Denied));
+    app.press("role:tab[语音]").unwrap();
+    until(app, "the later report", |a| {
+        a.screen().texts().contains(&strings::KEYS_DENIED.get())
+    });
+    assert_eq!(picked(app, "说话按键").as_deref(), Some("Space"));
+
+    fake.report(Report::Access(Access::Ready));
+    until(app, "the row binds again", |a| {
+        named(a, "说话按键").is_some_and(|n| !n.disabled)
+    });
+    capture(app, fake);
+    app.press_window_close("settings").unwrap();
+    until(app, "the capture ended", |_| fake.capturing().is_none());
+}
+
+/// While secure input hides keys from the listener, the row asks for a
+/// modifier or a mouse button and says why, and the window ends the
+/// binding on Esc, staying open, or on a second press of the row.
+fn under_secure_input_esc_or_the_row_ends_a_binding(app: &mut Headless, fake: &Fake) {
+    open_voice_settings(app);
+    fake.report(Report::Access(Access::KeysHidden));
+    until(app, "keys hidden", |a| {
+        a.screen().texts().contains(&strings::KEYS_HIDDEN.get())
+    });
+    capture(app, fake);
+    until(app, "the row says why", |a| {
+        picked(a, "说话按键").as_deref() == Some(strings::PRESS_A_MODIFIER.get())
+            && a.screen()
+                .texts()
+                .contains(&strings::KEYS_HIDDEN_CAPTURE.get())
+    });
+    app.press_key("escape").unwrap();
+    until(app, "Esc ended it", |_| fake.capturing().is_none());
+    assert!(named(app, "说话按键").is_some(), "settings stay open");
+
+    capture(app, fake);
+    app.press("role:button[说话按键]").unwrap();
+    until(app, "the row ended it", |a| {
+        fake.capturing().is_none() && picked(a, "说话按键").as_deref() == Some("Space")
+    });
+}

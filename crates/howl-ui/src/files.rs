@@ -1,0 +1,279 @@
+//! Chat files: what the user picked, pasted or dropped to send, which
+//! the core sends as a picture if it can make one of it, else as a file,
+//! as Discord sends any file and shows an image as a picture; the
+//! line a file shows in the chat; and a fetched file handed on: to the
+//! path a desktop's save dialog gave, or under its own name to another
+//! app on a phone.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use howl_client::{FileState, MAX_FILE, MAX_IMAGE_BYTES, MessageFile, Source};
+use nsh_core::element::FileDropEvent;
+use nsh_core::picker::{FilePickRequest, PickRequest, PickedFile, PickedStatus};
+use nsh_core::{PasteEvent, PastedFile};
+
+use crate::language::Word;
+use crate::strings;
+
+/// Why a file the user chose, or asked for, went nowhere, where the app
+/// and not the core found it; the core says why with `NotSent`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileProblem {
+    /// Over `READ_MAX`, so the app did not read it.
+    TooLarge,
+    /// A dropped name that is no local file's path.
+    Unreadable,
+    /// The server let go of it.
+    Expired,
+    /// It could not be written on this device, or where the user chose.
+    NotSaved,
+    /// No app on the phone took it.
+    NotOpened,
+}
+
+/// A file's name and its bytes or path, or why the app could not take it.
+pub type Chosen = Result<(String, Source), FileProblem>;
+
+/// One paste, drop or pick sends at most this many pictures or files, as
+/// Discord takes at most ten files at once.
+const AT_ONCE: usize = 10;
+
+/// The largest bytes the app has a system read for it, where the system
+/// gives bytes and not a path: a picture may come of an image file larger
+/// than any file the core sends as it is.
+pub const READ_MAX: u64 = if MAX_IMAGE_BYTES > MAX_FILE as u64 {
+    MAX_IMAGE_BYTES
+} else {
+    MAX_FILE as u64
+};
+
+/// What the system's picker asks for: up to `AT_ONCE` files of any type.
+pub fn request() -> FilePickRequest {
+    FilePickRequest::new(true, AT_ONCE as u32).max_size(READ_MAX)
+}
+
+/// What the system's photo picker asks for: up to `AT_ONCE` pictures.
+pub fn photos() -> PickRequest {
+    PickRequest::new(true, AT_ONCE as u32)
+}
+
+/// The files the system's picker gave.
+pub fn picked(files: Vec<PickedFile>) -> Vec<Chosen> {
+    let chosen = files.into_iter().map(|f| {
+        let read = (f.status == PickedStatus::Read).then(|| f.data.bytes().to_vec());
+        file(f.name, f.len, read)
+    });
+    chosen.take(AT_ONCE).collect()
+}
+
+/// The files dropped on the chat.
+pub fn dropped(drop: &FileDropEvent) -> Vec<Chosen> {
+    let given =
+        (drop.files.iter()).map(|f| file(f.name.clone(), f.len, Some(f.data.bytes().to_vec())));
+    let named = drop.uris.iter().map(|u| read(u));
+    given.chain(named).take(AT_ONCE).collect()
+}
+
+/// The files in a paste: a screenshot or an image copied from a page or
+/// an app, and files copied in a file manager. None in a paste of text
+/// alone, which the field takes as it is.
+pub fn pasted(paste: &PasteEvent) -> Vec<Chosen> {
+    let given = |f: &PastedFile| file(f.name.clone(), f.len, Some(f.data.clone()));
+    let large = |f: &PastedFile| file(f.name.clone(), f.len, None);
+    (paste.files.iter().map(given))
+        .chain(paste.too_large.iter().map(large))
+        .chain(paste.uris.iter().map(|u| read(u)))
+        .take(AT_ONCE)
+        .collect()
+}
+
+/// A file of `len` bytes by its name, with its bytes if they were read.
+fn file(name: String, len: u64, bytes: Option<Vec<u8>>) -> Chosen {
+    match bytes {
+        Some(b) if len <= READ_MAX && b.len() as u64 <= READ_MAX => Ok((name, Source::Bytes(b))),
+        _ => Err(FileProblem::TooLarge),
+    }
+}
+
+/// The file a `file:` URL names, by its path: the core reads it only as
+/// far as it must, and says why if it cannot.
+fn read(uri: &str) -> Chosen {
+    let url = url::Url::parse(uri).map_err(|_| FileProblem::Unreadable)?;
+    let path = url.to_file_path().map_err(|()| FileProblem::Unreadable)?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+    Ok((name.unwrap_or_default(), Source::Path(path)))
+}
+
+/// The line under a file's name: its size, or what it waits for.
+pub fn detail(file: &MessageFile) -> String {
+    match file.state {
+        FileState::Loading => strings::FILE_LOADING.get().to_owned(),
+        FileState::Gone => strings::FILE_EXPIRED.get().to_owned(),
+        FileState::Remote | FileState::Ready(_) => strings::file_size(file.size),
+    }
+}
+
+/// Whether a press does anything: the file is still somewhere.
+pub fn reachable(file: &MessageFile) -> bool {
+    file.state != FileState::Gone
+}
+
+pub fn problem_line(why: FileProblem) -> Word {
+    match why {
+        FileProblem::TooLarge => strings::FILE_TOO_LARGE,
+        FileProblem::Unreadable => strings::FILE_UNREADABLE,
+        FileProblem::Expired => strings::FILE_EXPIRED,
+        FileProblem::NotSaved => strings::FILE_NOT_SAVED,
+        FileProblem::NotOpened => strings::FILE_NOT_OPENED,
+    }
+}
+
+/// Copies the core's file, named by its hash, under the file's own name
+/// into `dir`, which holds only the file handed on last, and gives the
+/// copy's path. Another app reads the copy, so the core may drop its own.
+pub fn named_copy(from: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir)?;
+    let to = dir.join(name);
+    std::fs::copy(from, &to)?;
+    Ok(to)
+}
+
+#[cfg(test)]
+mod tests {
+    use howl_client::Hash;
+    use nsh_core::ImageData;
+
+    use super::*;
+
+    fn file(state: FileState) -> MessageFile {
+        MessageFile {
+            hash: Hash([1; 32]),
+            name: "报告.pdf".into(),
+            size: 1536,
+            state,
+        }
+    }
+
+    #[test]
+    fn a_file_shows_its_size_until_it_is_on_its_way_or_gone() {
+        assert_eq!(detail(&file(FileState::Remote)), "1.5 KB");
+        assert_eq!(detail(&file(FileState::Ready("/f".into()))), "1.5 KB");
+        assert_eq!(detail(&file(FileState::Loading)), strings::FILE_LOADING);
+        assert_eq!(detail(&file(FileState::Gone)), strings::FILE_EXPIRED);
+        assert!(!reachable(&file(FileState::Gone)));
+    }
+
+    #[test]
+    fn sizes_read_in_bytes_kb_and_mb() {
+        assert_eq!(strings::file_size(0), "0 B");
+        assert_eq!(strings::file_size(1023), "1023 B");
+        assert_eq!(strings::file_size(1024), "1 KB");
+        assert_eq!(strings::file_size(10 * 1024 - 1), "9.9 KB");
+        assert_eq!(strings::file_size(345 * 1024 + 900), "345 KB");
+        assert_eq!(strings::file_size(1024 * 1024), "1 MB");
+        assert_eq!(strings::file_size(MAX_FILE as u64), "100 MB");
+    }
+
+    /// The words say the bound the core keeps.
+    #[test]
+    fn the_line_for_a_large_file_names_max_file() {
+        let max = strings::file_size(MAX_FILE as u64);
+        assert!(strings::FILE_TOO_LARGE.get().contains(&max), "{max}");
+    }
+
+    fn given(name: &str, bytes: &[u8]) -> PickedFile {
+        let mut f = PickedFile::new(name, "", ImageData::from(bytes.to_vec()));
+        f.len = bytes.len() as u64;
+        f
+    }
+
+    /// Whatever its name or type, each file the user chose goes to the
+    /// core, which decides: only one too large to read stays behind.
+    #[test]
+    fn a_pick_gives_each_file_by_its_name_whatever_its_type() {
+        let files = vec![
+            given("a.txt", b"hi"),
+            given("photo.JPG", b"jpeg"),
+            given("empty.txt", b""),
+            PickedFile::too_large("huge.png", "", READ_MAX + 1),
+        ];
+        let chosen = [
+            Ok(("a.txt".to_owned(), Source::Bytes(b"hi".to_vec()))),
+            Ok(("photo.JPG".to_owned(), Source::Bytes(b"jpeg".to_vec()))),
+            Ok(("empty.txt".to_owned(), Source::Bytes(Vec::new()))),
+            Err(FileProblem::TooLarge),
+        ];
+        assert_eq!(picked(files), chosen);
+        assert_eq!(picked(vec![given("a.txt", b"a"); 12]).len(), 10);
+    }
+
+    /// A drop names its files by their paths, which the core reads only
+    /// as far as it must: the app reads none of them.
+    #[test]
+    fn a_drop_gives_each_file_by_its_path() {
+        let dir = std::env::temp_dir().join("howl-dropped");
+        let url = |name: &str| {
+            url::Url::from_file_path(dir.join(name))
+                .unwrap()
+                .to_string()
+        };
+        let mut drop = FileDropEvent::default();
+        let names = ["notes 1.pdf", "截图 1.PNG"];
+        drop.uris = names.map(url).into();
+        drop.uris.push("https://example.com/a.pdf".into());
+        let chosen = [
+            Ok((
+                "notes 1.pdf".to_owned(),
+                Source::Path(dir.join("notes 1.pdf")),
+            )),
+            Ok((
+                "截图 1.PNG".to_owned(),
+                Source::Path(dir.join("截图 1.PNG")),
+            )),
+            Err(FileProblem::Unreadable),
+        ];
+        assert_eq!(dropped(&drop), chosen);
+    }
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+    /// A paste sends every file in it, an image or not, and text alone
+    /// none.
+    #[test]
+    fn a_paste_sends_its_files_and_text_alone_sends_none() {
+        assert_eq!(pasted(&PasteEvent::new("你好")), Vec::new());
+        let mut paste = PasteEvent::new("");
+        paste
+            .files
+            .push(PastedFile::new("shot.png", "image/png", PNG.to_vec()));
+        let text = PastedFile::new("a.txt", "text/plain", b"a".to_vec());
+        paste.files.push(text);
+        let large = PastedFile::too_large("b.mov", "video/mp4", u64::MAX);
+        paste.too_large.push(large);
+        let chosen = vec![
+            Ok(("shot.png".to_owned(), Source::Bytes(PNG.to_vec()))),
+            Ok(("a.txt".to_owned(), Source::Bytes(b"a".to_vec()))),
+            Err(FileProblem::TooLarge),
+        ];
+        assert_eq!(pasted(&paste), chosen);
+        paste.files = vec![PastedFile::image(PNG.to_vec()); 12];
+        assert_eq!(pasted(&paste).len(), 10);
+    }
+
+    #[test]
+    fn a_copy_handed_on_takes_the_files_name_and_the_place_of_the_last() {
+        let dir = std::env::temp_dir().join(format!("howl-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let blob = dir.join("blob");
+        std::fs::write(&blob, b"one").unwrap();
+        let opened = dir.join("opened");
+        let first = named_copy(&blob, &opened, "a.txt").unwrap();
+        assert_eq!(first, opened.join("a.txt"));
+        let second = named_copy(&blob, &opened, "报告 v2.pdf").unwrap();
+        assert_eq!(std::fs::read(&second).unwrap(), b"one");
+        assert!(!first.exists(), "only the last stays");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

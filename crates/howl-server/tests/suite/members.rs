@@ -1,0 +1,579 @@
+//! Members, invites and admins, seen from real sessions.
+
+use std::time::Duration;
+
+use crate::common::{Session, bind, handshake, held, id, open, run, serve, start, start_running};
+use howl_proto::{
+    ChannelId, ChannelInfo, ClientMsg, CloseReason, DEFAULT_RELAY_BITRATE, Denied, Keypair,
+    ServerInfo, ServerMsg, Token, UserId, VoiceQuality,
+};
+use tokio::time::timeout;
+
+#[tokio::test(start_paused = true)]
+async fn only_a_member_or_someone_with_an_invite_gets_in() {
+    held(async {
+        let (addr, key, admin) = start().await;
+        let log_in =
+            async |me: &Keypair, invite| Session::log_in(addr, &key, me, &open("u", invite)).await;
+        let (ann, bob, cy) = (
+            Keypair::generate(),
+            Keypair::generate(),
+            Keypair::generate(),
+        );
+        let mut ann_in = log_in(&ann, Some(admin)).await.unwrap();
+        assert!(ann_in.admin(id(&ann)), "the admin invite makes an admin");
+
+        let refused = log_in(&bob, None).await.err();
+        assert_eq!(refused, Some(CloseReason::NotMember));
+        let link = ann_in.invite(false).await;
+        let bob_in = log_in(&bob, Some(link)).await.unwrap();
+        assert!(!bob_in.admin(id(&bob)));
+        let cy_in = log_in(&cy, Some(link)).await.unwrap();
+        assert!(!cy_in.admin(id(&cy)), "one member link lets in many");
+        let unknown = log_in(&Keypair::generate(), Some(Token([7; 16])))
+            .await
+            .err();
+        assert_eq!(unknown, Some(CloseReason::BadInvite), "unknown");
+        drop(bob_in);
+        // A member comes back without one, and an old one changes nothing.
+        log_in(&bob, None).await.unwrap();
+        log_in(&bob, Some(link)).await.unwrap();
+        let again = log_in(&ann, Some(admin)).await.unwrap();
+        assert!(again.admin(id(&ann)), "used up, so ignored");
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_member_link_stays_open_and_a_copy_gives_it_again() {
+    held(async {
+        let (addr, key, admin) = start().await;
+        let log_in = async |me: &Keypair, invite| {
+            Session::log_in(addr, &key, me, &open("u", Some(invite))).await
+        };
+        let ann = Keypair::generate();
+        let mut ann_in = log_in(&ann, admin).await.unwrap();
+        let link = ann_in.invite(false).await;
+        drop(ann_in);
+        let mut ann_in = log_in(&ann, link).await.unwrap();
+        Session::join(addr, &key, "Bob", link).await;
+        Session::join(addr, &key, "Cy", link).await;
+        assert_eq!(ann_in.invite(false).await, link, "her one link");
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn admins_grant_and_revoke_and_everyone_hears_of_it() {
+    held(async {
+        let (addr, key, admin) = start().await;
+        let mut ann = Session::join(addr, &key, "Ann", admin).await;
+        assert_eq!(ann.admins, 1);
+        let mut bob = Session::join(addr, &key, "Bob", ann.invite(false).await).await;
+        let mut cy = Session::join(addr, &key, "Cy", ann.invite(false).await).await;
+        assert_eq!(cy.admins, 1);
+        let set_admin = |id, admin| ClientMsg::SetAdmin { id, admin };
+
+        bob.send(set_admin(bob.id, true)).await;
+        bob.until(&ServerMsg::Denied(Denied::NotAdmin)).await;
+        ann.send(set_admin(ann.id, false)).await;
+        ann.until(&ServerMsg::Denied(Denied::LastAdmin)).await;
+
+        ann.send(set_admin(bob.id, true)).await;
+        let granted = ServerMsg::Admin {
+            id: bob.id,
+            admin: true,
+        };
+        for session in [&mut ann, &mut bob, &mut cy] {
+            session.until(&granted).await;
+            session.until(&ServerMsg::Admins(2)).await;
+        }
+        // Not the last any more, so Ann may step down.
+        ann.send(set_admin(ann.id, false)).await;
+        let revoked = ServerMsg::Admin {
+            id: ann.id,
+            admin: false,
+        };
+        for session in [&mut ann, &mut bob, &mut cy] {
+            session.until(&revoked).await;
+            session.until(&ServerMsg::Admins(1)).await;
+        }
+        // Any member learns who is a member, offline ones too.
+        drop(cy);
+        for session in [&mut ann, &mut bob] {
+            session.send(ClientMsg::Members).await;
+            let ServerMsg::Members(mut list) = session.answer().await else {
+                panic!("no Members")
+            };
+            list.sort_by_key(|m| m.name.clone());
+            let admins: Vec<_> = list.iter().map(|m| (m.name.as_str(), m.admin)).collect();
+            assert_eq!(admins, [("Ann", false), ("Bob", true), ("Cy", false)]);
+        }
+        // A newcomer sees who is an admin.
+        let dan = Session::join(addr, &key, "Dan", bob.invite(false).await).await;
+        assert!(dan.admin(bob.id) && !dan.admin(ann.id));
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_removed_member_is_dropped_at_once_and_needs_a_new_invite() {
+    held(async {
+        let (addr, key, admin) = start().await;
+        let bob = Keypair::generate();
+        let log_in = async |invite| Session::log_in(addr, &key, &bob, &open("Bob", invite)).await;
+        let mut ann = Session::join(addr, &key, "Ann", admin).await;
+        let mut bob_in = log_in(Some(ann.invite(false).await)).await.unwrap();
+        let kept = bob_in.invite(false).await;
+
+        ann.send(ClientMsg::Remove(bob_in.id)).await;
+        assert_eq!(bob_in.next().await, ServerMsg::Closed(CloseReason::Removed));
+        ann.until(&ServerMsg::Left(bob_in.id)).await;
+        ann.until(&ServerMsg::Removed(bob_in.id)).await;
+        assert_eq!(log_in(None).await.err(), Some(CloseReason::NotMember));
+        assert_eq!(
+            log_in(Some(kept)).await.err(),
+            Some(CloseReason::BadInvite),
+            "his own invite went with him"
+        );
+        ann.send(ClientMsg::Remove(bob_in.id)).await;
+        ann.until(&ServerMsg::Denied(Denied::NotMember)).await;
+        ann.send(ClientMsg::Remove(ann.id)).await;
+        ann.until(&ServerMsg::Denied(Denied::LastAdmin)).await;
+        log_in(Some(ann.invite(false).await)).await.unwrap();
+    })
+    .await;
+}
+
+/// Only an admin changes the server's name, a channel's voice quality and
+/// the relay's bitrate, and each change reaches everyone.
+#[tokio::test(start_paused = true)]
+async fn a_new_server_setting_reaches_everyone() {
+    held(async {
+        let (addr, key, admin) = start().await;
+        let mut ann = Session::join(addr, &key, "Ann", admin).await;
+        let mut bob = Session::join(addr, &key, "Bob", ann.invite(false).await).await;
+        assert_eq!(
+            bob.server.channels,
+            [ChannelInfo::new(ChannelId(1), "Lobby")]
+        );
+        assert_eq!(bob.server.relay_bitrate, DEFAULT_RELAY_BITRATE);
+        let quality = ClientMsg::SetChannelQuality {
+            channel: ChannelId(1),
+            quality: VoiceQuality::Highest,
+        };
+        for asked in [
+            ClientMsg::SetServerName("Bob's".into()),
+            quality.clone(),
+            ClientMsg::SetRelayBitrate(8_000_000),
+        ] {
+            bob.send(asked).await;
+            bob.until(&ServerMsg::Denied(Denied::NotAdmin)).await;
+        }
+        let mut info = ServerInfo {
+            name: Some("杭州".into()),
+            channels: vec![ChannelInfo::new(ChannelId(1), "Lobby")],
+            ..ServerInfo::default()
+        };
+        ann.send(ClientMsg::SetServerName("杭州".into())).await;
+        for s in [&mut ann, &mut bob] {
+            s.until(&ServerMsg::Server(info.clone())).await;
+        }
+        ann.send(quality).await;
+        info.channels[0].quality = VoiceQuality::Highest;
+        for s in [&mut ann, &mut bob] {
+            s.until(&ServerMsg::Server(info.clone())).await;
+        }
+        ann.send(ClientMsg::SetRelayBitrate(8_000_000)).await;
+        info.relay_bitrate = 8_000_000;
+        for s in [&mut ann, &mut bob] {
+            s.until(&ServerMsg::Server(info.clone())).await;
+        }
+    })
+    .await;
+}
+
+/// No admin sets a relay bitrate past what the server relays together:
+/// the server says the most one lane may take, refuses more, and lowers a
+/// bitrate set before the operator cut the relay.
+#[tokio::test]
+async fn the_relay_bitrate_stays_within_what_the_server_relays() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("server.db");
+    let up = async |mbps| {
+        let mut server = bind(&["Lobby"], &db).await;
+        server.set_relay_mbps(mbps);
+        let admin = server.admin_invite(false).unwrap();
+        let (addr, key, running) = run(server);
+        (addr, key, admin, running)
+    };
+    let ann = Keypair::generate();
+    let (addr, key, admin, running) = up(50).await;
+    let ann_in = Session::log_in(addr, &key, &ann, &open("Ann", admin)).await;
+    let mut ann_in = ann_in.unwrap();
+    assert_eq!(ann_in.server.relay_ceiling, 20_000_000);
+    ann_in.send(ClientMsg::SetRelayBitrate(8_000_000)).await;
+    let mut info = ServerInfo {
+        relay_bitrate: 8_000_000,
+        ..ann_in.server.clone()
+    };
+    ann_in.until(&ServerMsg::Server(info.clone())).await;
+    drop(ann_in);
+    running.stop().await.unwrap();
+
+    let (addr, key, _, running) = up(5).await;
+    let ann_in = Session::log_in(addr, &key, &ann, &open("Ann", None)).await;
+    let mut ann_in = ann_in.unwrap();
+    (info.relay_bitrate, info.relay_ceiling) = (5_000_000, 5_000_000);
+    assert_eq!(ann_in.server, info, "lowered to the ceiling");
+    ann_in.send(ClientMsg::SetRelayBitrate(2_000_000)).await;
+    info.relay_bitrate = 2_000_000;
+    ann_in.until(&ServerMsg::Server(info.clone())).await;
+    ann_in.send(ClientMsg::SetRelayBitrate(5_000_001)).await;
+    ann_in
+        .until(&ServerMsg::Closed(CloseReason::BadMessage))
+        .await;
+    running.stop().await.unwrap();
+
+    let (addr, key, _, running) = up(1).await;
+    let ann_in = Session::log_in(addr, &key, &ann, &open("Ann", None)).await;
+    let mut ann_in = ann_in.unwrap();
+    assert!(
+        ann_in.server.relay_bitrates().is_empty(),
+        "the server relays none"
+    );
+    ann_in.send(ClientMsg::SetRelayBitrate(2_000_000)).await;
+    ann_in
+        .until(&ServerMsg::Closed(CloseReason::BadMessage))
+        .await;
+    running.stop().await.unwrap();
+}
+
+/// The members, the admins, the server's info and the invites still open
+/// outlast a restart, and the admin invite is printed no more once used.
+#[tokio::test]
+async fn members_and_the_server_info_outlast_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("server.db");
+    let (addr, key, admin, running) = start_running(&["Lobby"], &db).await;
+    let (ann, bob) = (Keypair::generate(), Keypair::generate());
+    let ann_in = Session::log_in(addr, &key, &ann, &open("Ann", Some(admin))).await;
+    let mut ann_in = ann_in.unwrap();
+    let later = ann_in.invite(false).await;
+    let bob_invite = Some(ann_in.invite(false).await);
+    let bob_in = Session::log_in(addr, &key, &bob, &open("Bob", bob_invite)).await;
+    drop(bob_in.unwrap());
+    let named = ServerMsg::Server(ServerInfo {
+        name: Some("杭州".into()),
+        channels: vec![ChannelInfo::new(ChannelId(1), "Lobby")],
+        ..ServerInfo::default()
+    });
+    ann_in.send(ClientMsg::SetServerName("杭州".into())).await;
+    ann_in.until(&named).await;
+    ann_in
+        .send(ClientMsg::SetChannelQuality {
+            channel: ChannelId(1),
+            quality: VoiceQuality::High,
+        })
+        .await;
+    ann_in.send(ClientMsg::SetRelayBitrate(5_000_000)).await;
+    let set = ServerMsg::Server(ServerInfo {
+        name: Some("杭州".into()),
+        channels: vec![ChannelInfo {
+            quality: VoiceQuality::High,
+            ..ChannelInfo::new(ChannelId(1), "Lobby")
+        }],
+        relay_bitrate: 5_000_000,
+        ..ServerInfo::default()
+    });
+    ann_in.until(&set).await;
+    drop(ann_in);
+    running.stop().await.unwrap();
+
+    let mut server = bind(&["Lobby"], &db).await;
+    assert_eq!(server.admin_invite(false).unwrap(), None);
+    server.set_address("voice.example.com:7878".into()).unwrap();
+    let (addr, key) = serve(server);
+    let ann_in = Session::log_in(addr, &key, &ann, &open("Ann", None)).await;
+    let mut ann_in = ann_in.unwrap();
+    assert!(ann_in.admin(id(&ann)));
+    assert_eq!(ann_in.server.name.as_deref(), Some("杭州"));
+    assert_eq!(ann_in.server.channels[0].quality, VoiceQuality::High);
+    assert_eq!(ann_in.server.relay_bitrate, 5_000_000);
+    ann_in
+        .send(ClientMsg::Invite {
+            days: 1,
+            admin: false,
+        })
+        .await;
+    loop {
+        if let ServerMsg::Invite { addr, .. } = ann_in.next().await {
+            assert_eq!(addr.as_deref(), Some("voice.example.com:7878"));
+            break;
+        }
+    }
+    let bob_in = Session::log_in(addr, &key, &bob, &open("Bob", None)).await;
+    bob_in.unwrap();
+    Session::join(addr, &key, "Cy", later).await;
+}
+
+/// Demoting an admin deletes their unused admin invites in memory and on disk;
+/// removing an offline member still broadcasts `ServerMsg::Removed`.
+#[tokio::test]
+async fn demotion_revokes_admin_invites_across_restart_and_offline_removal_broadcasts() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("server.db");
+    let (addr, key, admin, running) = start_running(&["Lobby"], &db).await;
+    let bob = Keypair::generate();
+    let log_in =
+        async |addr, key, invite| Session::log_in(addr, &key, &bob, &open("Bob", invite)).await;
+    let mut ann = Session::join(addr, &key, "Ann", admin).await;
+    let mut bob_in = log_in(addr, key, Some(ann.invite(false).await))
+        .await
+        .unwrap();
+    let set_admin = |admin| ClientMsg::SetAdmin {
+        id: id(&bob),
+        admin,
+    };
+    let news = |admin| ServerMsg::Admin {
+        id: id(&bob),
+        admin,
+    };
+    ann.send(set_admin(true)).await;
+    bob_in.until(&news(true)).await;
+    let bob_admin_inv = Some(bob_in.invite(true).await);
+    ann.send(set_admin(false)).await;
+    bob_in.until(&news(false)).await;
+    drop(bob_in);
+    ann.until(&ServerMsg::Left(id(&bob))).await;
+    // His own invite from before the demotion does not make Bob an admin.
+    let bob_back = log_in(addr, key, bob_admin_inv).await.unwrap();
+    assert!(!bob_back.admin(id(&bob)));
+    drop(bob_back);
+    ann.until(&ServerMsg::Left(id(&bob))).await;
+
+    // Removing Bob while offline still tells Ann.
+    ann.send(ClientMsg::Remove(id(&bob))).await;
+    ann.until(&ServerMsg::Removed(id(&bob))).await;
+    drop(ann);
+    running.stop().await.unwrap();
+
+    // The disk lost that invite too.
+    let (addr, key) = serve(bind(&["Lobby"], &db).await);
+    let back = log_in(addr, key, bob_admin_inv).await.err();
+    assert_eq!(back, Some(CloseReason::BadInvite));
+}
+
+/// A new member hears the Welcome only once the disk keeps them in, and a
+/// server that stops while the disk refuses says so.
+#[tokio::test]
+async fn a_new_member_is_welcomed_only_once_the_disk_keeps_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("server.db");
+    let (addr, key, admin, running) = start_running(&["Lobby"], &db).await;
+    let mut ann = Session::join(addr, &key, "Ann", admin).await;
+    let (bob_invite, cy_invite) = (ann.invite(false).await, ann.invite(false).await);
+    let side = rusqlite::Connection::open(&db).unwrap();
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON member
+         BEGIN SELECT RAISE(ABORT, 'disk error'); END;";
+    side.execute_batch(refuse).unwrap();
+    let holds = |id: UserId| -> bool {
+        let found = "SELECT count(*) FROM member WHERE user = ?1";
+        side.query_row(found, [id.0], |row| row.get::<_, i64>(0))
+            .unwrap()
+            == 1
+    };
+
+    let bob = Keypair::generate();
+    let mut bob_link = handshake(addr, &key, &bob).await;
+    bob_link.send(&open("Bob", Some(bob_invite))).await.unwrap();
+    let early = timeout(Duration::from_millis(1500), bob_link.recv::<ServerMsg>()).await;
+    assert!(early.is_err(), "{early:?}");
+    assert!(!holds(id(&bob)));
+    side.execute_batch("DROP TRIGGER refuse").unwrap();
+    let welcome = timeout(Duration::from_secs(5), bob_link.recv::<ServerMsg>()).await;
+    assert!(
+        matches!(welcome, Ok(Ok(ServerMsg::Welcome { .. }))),
+        "{welcome:?}"
+    );
+    assert!(holds(id(&bob)));
+
+    side.execute_batch(refuse).unwrap();
+    let cy = Keypair::generate();
+    let mut cy_link = handshake(addr, &key, &cy).await;
+    cy_link.send(&open("Cy", Some(cy_invite))).await.unwrap();
+    while !matches!(ann.next().await, ServerMsg::Joined(u) if u.id == id(&cy)) {}
+    let stopped = running.stop().await;
+    assert!(stopped.is_err_and(|e| e.to_string().contains("not saved")));
+    assert!(!matches!(
+        cy_link.recv::<ServerMsg>().await,
+        Ok(ServerMsg::Welcome { .. })
+    ));
+}
+
+/// A member online uses an admin invite without logging in again: they
+/// become an admin, everyone hears it, and the session goes on.
+#[tokio::test]
+async fn a_member_online_redeems_an_admin_invite() {
+    let (addr, key, admin) = start().await;
+    let mut ann = Session::join(addr, &key, "Ann", admin).await;
+    let mut bob = Session::join(addr, &key, "Bob", ann.invite(false).await).await;
+    let soon = Duration::from_secs(5);
+    let ask = ClientMsg::Invite {
+        days: 1,
+        admin: true,
+    };
+    bob.send(ask).await;
+    let refused = ServerMsg::InviteDenied(Denied::NotAdmin);
+    timeout(soon, bob.until(&refused)).await.unwrap();
+    let promote = ann.invite(true).await;
+    bob.send(ClientMsg::Redeem(promote)).await;
+    let news = ServerMsg::Admin {
+        id: bob.id,
+        admin: true,
+    };
+    timeout(soon, bob.until(&news)).await.unwrap();
+    timeout(soon, ann.until(&news)).await.unwrap();
+    bob.send(ClientMsg::Ping).await;
+    timeout(soon, bob.until(&ServerMsg::Pong)).await.unwrap();
+    let cy = Session::log_in(addr, &key, &Keypair::generate(), &open("Cy", Some(promote))).await;
+    assert_eq!(cy.err(), Some(CloseReason::BadInvite));
+}
+
+/// An admin's mute holds a member's voice whatever they report, through
+/// their next login, until an admin lifts it. Voice that must arrive after
+/// held voice shows that the relay dropped it, as in `channels.rs`.
+#[tokio::test(start_paused = true)]
+async fn an_admins_mute_holds_a_members_voice_until_an_admin_lifts_it() {
+    held(async {
+        let (addr, key, admin) = start().await;
+        let bob = Keypair::generate();
+        let mut ann = Session::join(addr, &key, "Ann", admin).await;
+        let invite = ann.invite(false).await;
+        let mut bob_in = Session::log_in(addr, &key, &bob, &open("Bob", Some(invite)))
+            .await
+            .unwrap();
+        let silence = |silenced| ClientMsg::Silence {
+            id: id(&bob),
+            silenced,
+        };
+        let news = |silenced| ServerMsg::Silenced {
+            id: id(&bob),
+            silenced,
+        };
+
+        bob_in.send(silence(false)).await;
+        assert_eq!(bob_in.answer().await, ServerMsg::Denied(Denied::NotAdmin));
+        ann.send(silence(true)).await;
+        ann.until(&news(true)).await;
+        bob_in.until(&news(true)).await;
+        bob_in.voice.say("held").await;
+        ann.voice.say("through").await;
+        assert_eq!(bob_in.voice.hear().await, (ann.voice.id, "through".into()));
+
+        drop(bob_in);
+        ann.until(&ServerMsg::Left(id(&bob))).await;
+        let mut bob_in = Session::log_in(addr, &key, &bob, &open("Bob", None))
+            .await
+            .unwrap();
+        let me = bob_in.users.iter().find(|u| u.id == id(&bob)).unwrap();
+        assert!(me.silenced, "the mute lasts across a login");
+        bob_in.voice.say("still held").await;
+        ann.send(ClientMsg::Members).await;
+        let ServerMsg::Members(list) = ann.answer().await else {
+            panic!("no Members")
+        };
+        assert!(list.iter().any(|m| m.id == id(&bob) && m.silenced));
+
+        ann.send(silence(false)).await;
+        bob_in.until(&news(false)).await;
+        bob_in.voice.say("heard").await;
+        assert_eq!(ann.voice.hear().await, (bob_in.voice.id, "heard".into()));
+    })
+    .await;
+}
+
+/// A kick ends a session but not the membership: the member comes back
+/// without an invite.
+#[tokio::test(start_paused = true)]
+async fn a_kicked_member_leaves_the_call_and_comes_back_without_an_invite() {
+    held(async {
+        let (addr, key, admin) = start().await;
+        let bob = Keypair::generate();
+        let mut ann = Session::join(addr, &key, "Ann", admin).await;
+        let invite = ann.invite(false).await;
+        let mut bob_in = Session::log_in(addr, &key, &bob, &open("Bob", Some(invite)))
+            .await
+            .unwrap();
+
+        bob_in.send(ClientMsg::Kick(ann.id)).await;
+        assert_eq!(bob_in.answer().await, ServerMsg::Denied(Denied::NotAdmin));
+        ann.send(ClientMsg::Kick(ann.id)).await;
+        ann.until(&ServerMsg::Denied(Denied::Yourself)).await;
+        ann.send(ClientMsg::Kick(id(&bob))).await;
+        assert_eq!(bob_in.closed().await, CloseReason::Kicked);
+        ann.until(&ServerMsg::Left(id(&bob))).await;
+        ann.send(ClientMsg::Kick(id(&bob))).await;
+        ann.until(&ServerMsg::Denied(Denied::NotOnline)).await;
+
+        let back = Session::log_in(addr, &key, &bob, &open("Bob", None)).await;
+        assert!(back.is_ok(), "still a member");
+    })
+    .await;
+}
+
+/// A member lists and revokes their own link, an admin every invite, and
+/// a revoked invite stays revoked across a restart. After a revoke, a
+/// copy gives a new link.
+#[tokio::test]
+async fn members_list_and_revoke_invites_and_a_revoked_one_stays_revoked() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("server.db");
+    let (addr, key, admin, running) = start_running(&["Lobby"], &db).await;
+    let soon = Duration::from_secs(5);
+    let mut ann = Session::join(addr, &key, "Ann", admin).await;
+    let ann_link = ann.invite(false).await;
+    let mut bob = Session::join(addr, &key, "Bob", ann_link).await;
+    let anns = ann.invite(true).await;
+    let bobs = bob.invite(false).await;
+    assert_eq!(bob.invite(false).await, bobs, "Bob's one link");
+    let listed = async |s: &mut Session, msg| {
+        s.send(msg).await;
+        loop {
+            if let ServerMsg::Invites(list) = timeout(soon, s.next()).await.unwrap() {
+                let mut tokens: Vec<_> = list.iter().map(|i| (i.token, i.by, i.admin)).collect();
+                tokens.sort_by_key(|(t, ..)| t.0);
+                return tokens;
+            }
+        }
+    };
+    let sorted = |mut v: Vec<(Token, Option<UserId>, bool)>| {
+        v.sort_by_key(|(t, ..)| t.0);
+        v
+    };
+    let bob_id = Some(bob.id);
+    let own = vec![(bobs, bob_id, false)];
+    assert_eq!(listed(&mut bob, ClientMsg::Invites).await, own);
+    let anns = vec![(ann_link, Some(ann.id), false), (anns, Some(ann.id), true)];
+    let everyone = sorted([own.clone(), anns.clone()].concat());
+    assert_eq!(listed(&mut ann, ClientMsg::Invites).await, everyone);
+    assert_eq!(
+        listed(&mut bob, ClientMsg::Revoke(anns[1].0)).await,
+        own,
+        "not Bob's to revoke"
+    );
+    assert_eq!(listed(&mut bob, ClientMsg::Revoke(bobs)).await, []);
+    assert_eq!(
+        listed(&mut ann, ClientMsg::Revoke(bobs)).await,
+        sorted(anns)
+    );
+    let kept = bob.invite(false).await;
+    assert_ne!(kept, bobs, "a new link");
+    drop((ann, bob));
+    running.stop().await.unwrap();
+
+    let (addr, key) = serve(bind(&["Lobby"], &db).await);
+    let cy = Session::log_in(addr, &key, &Keypair::generate(), &open("Cy", Some(bobs))).await;
+    assert_eq!(cy.err(), Some(CloseReason::BadInvite));
+    Session::join(addr, &key, "Dan", kept).await;
+}

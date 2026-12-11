@@ -1,0 +1,283 @@
+//! The root: the core started with what the entry configured, and the
+//! main window.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+
+use howl_ui::core::{Media, Video};
+use howl_ui::invite::Invite;
+use howl_ui::language;
+use howl_ui::live::{self, NotStarted, core, end_core};
+use howl_ui::media;
+use howl_ui::strings;
+use howl_ui::theme::{self, colors};
+use nsh_core::desktop::{QuitMode, TitleBarOptions, TitleBarStyle, WindowAttributes};
+use nsh_core::element::Root;
+use nsh_core::element::desktop::{OpenChange, on_app_quit, on_reopen, set_quit_mode, window};
+use nsh_core::prelude::*;
+
+use crate::layer::{Layer, on};
+use crate::parts::{Typeset, fluent};
+use crate::state::State;
+use crate::{chat, column, dock, kept, rail, stage, tray, volume};
+
+/// Where the client keeps its files, the name to set, a server to add at
+/// start, and optional media: `None` runs silent `()` so tests never open real
+/// audio devices; `Config::from_env()` wires the platform's voice media.
+/// `video` shares and watches; `None` runs `()`, which does neither, and
+/// the platform entry sets the device's. `at_login`, asked as the app
+/// starts: the system opened the app as the user logged in, so it starts
+/// with no window, in the menu bar or the tray; the platform entry sets
+/// it.
+pub struct Config {
+    pub dir: PathBuf,
+    pub name: Option<String>,
+    pub server: Option<Invite>,
+    pub media: Option<Box<dyn Media>>,
+    pub video: Option<Arc<dyn Video>>,
+    pub at_login: fn() -> bool,
+    pub check_updates: bool,
+}
+
+impl Config {
+    /// `HOWL_DIR`, else the platform's place for app data; `HOWL_NAME`;
+    /// and `HOWL_INVITE`, an invite link. Wires real platform voice media.
+    pub fn from_env() -> Config {
+        let var = |name| std::env::var(name).ok();
+        Config {
+            dir: var("HOWL_DIR").map_or_else(howl_ui::core::config_dir, PathBuf::from),
+            name: var("HOWL_NAME"),
+            server: var("HOWL_INVITE").and_then(|link| Invite::parse(&link)),
+            media: Some(Box::new(
+                media::Voice::new().expect("audio media initializes"),
+            )),
+            video: None,
+            at_login: || false,
+            check_updates: true,
+        }
+    }
+}
+
+/// The config the next app takes as it starts, on the engine's thread
+/// after the platform or a test launched it.
+static CONFIG: Mutex<Option<Config>> = Mutex::new(None);
+/// An app took its config.
+static TAKEN: Condvar = Condvar::new();
+/// The platform draws the window's title bar, as Windows does; else the
+/// rail's top holds the window's buttons, as on macOS.
+static SYSTEM_TITLE_BAR: OnceLock<()> = OnceLock::new();
+
+/// The platform entry calls it before the app runs where the window keeps
+/// the system's title bar.
+pub fn use_system_title_bar() {
+    let _ = SYSTEM_TITLE_BAR.set(());
+}
+
+/// The size the platform's first window opens at, in points, as the main
+/// window's.
+pub fn window_size() -> (i32, i32) {
+    (theme::WINDOW_WIDTH as i32, theme::WINDOW_HEIGHT as i32)
+}
+
+/// The app as a platform runs it: it claims invite links, so the core
+/// passes on the ones the system opens it with.
+pub fn root() -> Root {
+    Root::of::<App>().url_schemes([howl_ui::invite::SCHEME])
+}
+
+/// Leaves `config` for the next app that starts. An app takes its config
+/// only once it runs, after its launch returned, so one launched next, as
+/// a test may, waits for that: a second config overwrote the first, and
+/// left the second app none.
+pub fn configure(config: Config) {
+    let slot = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+    let mut slot = TAKEN
+        .wait_while(slot, |s| s.is_some())
+        .unwrap_or_else(|e| e.into_inner());
+    *slot = Some(config);
+}
+
+/// The app's state, or `None` when a later build wrote the client's data.
+fn start() -> Option<State> {
+    let config = CONFIG
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .expect("the entry configures the app before it runs");
+    TAKEN.notify_all();
+    theme::start_pick(&config.dir);
+    language::start_pick(&config.dir);
+    let state = State::new(
+        kept::chat_open(&config.dir),
+        kept::keep_running(&config.dir),
+        !(config.at_login)(),
+        config.dir.clone(),
+    );
+    state.updater.start_silent_check(config.check_updates);
+    // The client makes the identity when the window first starts.
+    let audio_media: Box<dyn Media> = config.media.unwrap_or_else(|| Box::new(()));
+    let video = config.video.unwrap_or_else(|| Arc::new(()));
+    match live::start(state, &config.dir, audio_media, video) {
+        Ok(()) => {}
+        Err(NotStarted::NewerData) => return None,
+        Err(NotStarted::Io(e)) => panic!("the client's directory is writable: {e}"),
+    }
+    if let Some(name) = config.name {
+        // A name the core would refuse is the user's to fix on the card.
+        let _ = core(|c| c.set_name(&name));
+    }
+    if let Some(invite) = config.server {
+        state.live.adding.set(true);
+        state.joining.set(Some(invite.key));
+        core(|c| c.add_server(invite));
+    }
+    Some(state)
+}
+
+#[component]
+pub fn App() -> impl IntoElement {
+    let started = start();
+    // Closing the main window keeps the app and its call running while
+    // 关闭窗口后继续在后台运行 holds: the menu bar or tray icon, the Dock
+    // and a later launch open it again. Off, or with data from a later
+    // build and so no state, closing it ends the app on every platform.
+    // However the app ends (its last window, Quit, the icon's 退出 Howl,
+    // the system), the core ends first, as nothing drops what a process
+    // holds at its exit.
+    effect(move || {
+        set_quit_mode(if started.is_some_and(|s| s.keep_running.get()) {
+            QuitMode::Explicit
+        } else {
+            QuitMode::LastWindowClosed
+        });
+    });
+    on_app_quit(|| {
+        end_core();
+        async {}
+    });
+    if let Some(state) = started {
+        on_reopen(move || state.show_window());
+        tray::tray(state);
+    }
+    let mut attributes = WindowAttributes::default();
+    if SYSTEM_TITLE_BAR.get().is_none() {
+        let mut bar = TitleBarOptions::default();
+        bar.style = TitleBarStyle::Hidden;
+        // The window's buttons keep the system's place, inside the rail's
+        // top inset, as v0.1.2's do.
+        attributes.title_bar = Some(bar);
+    }
+    // The rail and the column, the stage's call bar and the chat panel.
+    attributes.min_size = Some(Some(size(
+        px(theme::SIDEBAR_WIDTH + theme::STAGE_MIN + theme::CHAT_WIDTH + theme::CARD_INSET),
+        px(theme::WINDOW_MIN_HEIGHT),
+    )));
+    let window = window()
+        .id("main")
+        .title(strings::APP_NAME)
+        .default_size(size(px(theme::WINDOW_WIDTH), px(theme::WINDOW_HEIGHT)))
+        .attributes(attributes);
+    match started {
+        Some(state) => window
+            .open(state.window_open)
+            .on_open_change(move |e: &OpenChange| {
+                state.window_open.set(e.open);
+                if !e.open {
+                    state.main_focused.set(false);
+                }
+            })
+            .content(move || main(state)),
+        None => window.content(newer_data),
+    }
+}
+
+/// The window when a later build wrote the client's data: it says so and
+/// asks for an update. Nothing in it can change that data.
+fn newer_data() -> impl IntoElement {
+    view()
+        .flex_1()
+        .justify_center()
+        .items_center()
+        .gap(px(theme::SPACE_3))
+        .bg(move || colors().surface_window)
+        .child(
+            text(strings::NEWER_DATA)
+                .font(theme::FONT_BODY_STRONG)
+                .font_weight(theme::weight(theme::WEIGHT_STRONG))
+                .text_color(move || colors().text_primary)
+                .role(AccessibilityRole::Text),
+        )
+        .child(
+            text(strings::UPDATE_HOWL)
+                .font(theme::FONT_BODY)
+                .text_color(move || colors().text_secondary)
+                .role(AccessibilityRole::Text),
+        )
+}
+
+/// From the left: the server rail on the window's base, then one card
+/// with the channel column, the stage and, while open, the chat panel.
+/// The dock floats over the rail and the column's foot. Tab reaches them
+/// in that order; each is on its layer (`layer.rs`).
+fn main(state: State) -> impl IntoElement {
+    let window = crate::state::hold_window(state.window);
+    effect(move || {
+        let focused = window.state().is_some_and(|s| s.focused);
+        state.main_focused.set(focused);
+    });
+    effect(move || state.watch_when_asked());
+    crate::call::mute_key(state);
+    crate::share::media(state);
+    view()
+        .flex_1()
+        .flex_row()
+        .relative()
+        .bg(move || colors().surface_rail)
+        .text_color(move || colors().text_primary)
+        .child(on(
+            rail::rail(state, SYSTEM_TITLE_BAR.get().is_some()),
+            Layer::Base,
+        ))
+        .child(on(card(state), Layer::Base))
+        .child(on(dock::dock(state), Layer::Controls))
+        .child(volume::popover(state))
+        .child(when(
+            move || state.live.viewed().is_some(),
+            move || on(crate::viewer::viewer(state), Layer::Cover),
+        ))
+        .child(crate::settings::settings(state))
+        .child(crate::server_settings::dialog(state))
+        .child(crate::invites::dialog(state))
+        .child(crate::share::own_window(state))
+        .child(crate::picker::picker(state))
+}
+
+/// The card on the base: inset and rounded on macOS; on Windows, under
+/// the system's title bar, flush with the window's right and bottom and
+/// rounded at its top left, as WinUI's content area is.
+fn card(state: State) -> View {
+    let card = view()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex_row()
+        .overflow_hidden()
+        .bg(move || colors().surface_window)
+        .test_id("card")
+        .child(column::column(state))
+        .child(stage::stage(state))
+        .child(chat::panel(state));
+    if fluent() {
+        return card
+            .rounded_tl(px(theme::RADIUS_FLUENT))
+            .border_t(px(theme::SPACE_HAIRLINE))
+            .border_l(px(theme::SPACE_HAIRLINE))
+            .border_color(move || colors().line);
+    }
+    view()
+        .flex_1()
+        .min_w(px(0.0))
+        .pt(px(theme::CARD_INSET))
+        .pr(px(theme::CARD_INSET))
+        .pb(px(theme::CARD_INSET))
+        .child(card.rounded(px(theme::RADIUS_SHELL)))
+}

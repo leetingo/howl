@@ -1,0 +1,195 @@
+//! The core's state for unit tests: each builder fills what a test does
+//! not name with a plain value, so a test spells out only what it is
+//! about.
+
+use howl_client::{
+    Channel, ChannelId, Color, Delivery, Hash, Img, ImgState, Member, Message, MessageImage, Room,
+    Server, ServerKey, Settings, ShareId, ShareKind, ShareQuality, Sharing, Status, Threshold,
+    Transmit, UserId, VoiceQuality, Volume,
+};
+
+use crate::drafts::Place;
+use crate::live::{Live, Shell};
+
+/// An app that adds nothing to what `Live` keeps.
+#[derive(Clone, Copy)]
+pub struct Bare(pub Live);
+
+impl Shell for Bare {
+    fn live(self) -> Live {
+        self.0
+    }
+    fn copied(self, _: ServerKey) {}
+    fn pressed(self, _: &Place) {}
+    fn opened(self, _: String) {}
+    fn chat_shown(self) -> Option<ServerKey> {
+        None
+    }
+    fn shows_time(self) -> bool {
+        false
+    }
+}
+
+/// This user.
+pub const ME: UserId = UserId([1; 32]);
+
+/// The color the server gave person `n`.
+pub fn color(n: u8) -> Color {
+    Color::new(n % Color::COUNT).unwrap()
+}
+
+/// Person `n`, named `m{n}`, in the channel of id `channel`.
+/// The screen share of member `n` in `channel`, its id `n`.
+pub fn sharing(n: u8, channel: u32) -> Sharing {
+    Sharing {
+        id: ShareId(n.into()),
+        channel: ChannelId(channel),
+        kind: ShareKind::Screen,
+        started_ms: 1_765_000_000_000,
+        paused: false,
+        full: false,
+    }
+}
+
+pub fn member(n: u8, channel: u32) -> Member {
+    Member {
+        silenced: false,
+        id: UserId([n; 32]),
+        name: format!("m{n}"),
+        suffix: None,
+        channel: ChannelId(channel),
+        muted: false,
+        deafened: false,
+        speaking: false,
+        sharing: None,
+        volume: Volume::default(),
+        admin: false,
+        color: color(n),
+        avatar: None,
+    }
+}
+
+/// Channels in this order. 大厅 and 游戏 keep ids 1 and 2 wherever they
+/// are; any other takes 3 and up by its place.
+pub fn channels(names: &[&str]) -> Vec<Channel> {
+    (names.iter().zip(3..))
+        .map(|(name, other)| Channel {
+            id: ChannelId(match *name {
+                "大厅" => 1,
+                "游戏" => 2,
+                _ => other,
+            }),
+            name: (*name).into(),
+            icon: None,
+            quality: VoiceQuality::Standard,
+            unread: false,
+        })
+        .collect()
+}
+
+/// A room of 大厅 and 游戏 that this user sees.
+pub fn room(members: Vec<Member>) -> Room {
+    Room {
+        version: howl_client::VERSION,
+        me: ME,
+        latency: None,
+        icon: None,
+        channels: channels(&["大厅", "游戏"]),
+        mentions: Vec::new(),
+        started: Vec::new(),
+        relay_bitrate: howl_client::DEFAULT_RELAY_BITRATE,
+        relay_ceiling: *howl_client::RELAY_BITRATES.end(),
+        open: false,
+        members,
+        going: None,
+        rights: howl_client::Rights {
+            create_channel: true,
+            delete_channel: true,
+            drop_admin: true,
+        },
+        notice: None,
+        share: None,
+        shares_known: true,
+        watch: None,
+        watching: None,
+        watchers: Vec::new(),
+        previewing: false,
+        watch_layers: Default::default(),
+        playback: Default::default(),
+        share_problem: None,
+    }
+}
+
+/// 杭州, at `key`.
+pub fn server(key: ServerKey, status: Status, room: Option<Room>) -> Server {
+    Server {
+        key,
+        addr: "h:1".into(),
+        label: "杭州".into(),
+        name: None,
+        status,
+        room,
+        avatar: None,
+        color: None,
+    }
+}
+
+/// This user's, named `m1`: sound on, voice activity, cues and notes on.
+pub fn settings() -> Settings {
+    Settings {
+        me: ME,
+        name: "m1".into(),
+        muted: false,
+        sound_off: false,
+        active: None,
+        talking_to: None,
+        input_device: None,
+        output_device: None,
+        denoise: true,
+        avatar: None,
+        transmit: Transmit::Voice,
+        threshold: Threshold::Auto,
+        talk_key: None,
+        cues: true,
+        notify: true,
+        share_quality: ShareQuality::default(),
+        share_fps: Default::default(),
+        share_bitrate: Default::default(),
+        share_volume: Volume::default(),
+        share_sound: true,
+        preview: false,
+    }
+}
+
+/// Message `id`, by person `author`, sent, from history, and empty.
+pub fn message(id: i64, author: u8) -> Message {
+    Message {
+        id,
+        author: UserId([author; 32]),
+        name: format!("m{author}"),
+        color: color(author),
+        suffix: None,
+        at_ms: 0,
+        text: String::new(),
+        mentions: Vec::new(),
+        mentions_me: false,
+        image: None,
+        file: None,
+        delivery: Delivery::Sent,
+        live: false,
+    }
+}
+
+/// A message's picture whose files are on their way.
+pub fn picture() -> MessageImage {
+    let img = |b| Img {
+        hash: Hash([b; 32]),
+        state: ImgState::Loading,
+    };
+    MessageImage {
+        thumb: img(1),
+        full: img(2),
+        width: 2048,
+        height: 1365,
+    }
+}

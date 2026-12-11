@@ -1,0 +1,676 @@
+//! The parts the sheets share: how a sheet is presented, its header, and
+//! the rows, groups and switch of its forms; and the menu key every page
+//! opens the system's menus with.
+
+use std::rc::Rc;
+
+use nsh_base::MenuButtonItem;
+use nsh_core::element::StyleRefinement;
+use nsh_core::element::header::HeaderItem;
+use nsh_core::element::{NativeEvent, NavPage};
+use nsh_core::platform::MENU_BUTTON_COMPONENT;
+use nsh_core::prelude::*;
+use nsh_core::{
+    AccessibilityValue, HeaderSystemItem, JsonValue, LiveRegion, ModalPresentation, SheetDetent,
+};
+
+use howl_ui::language::Word;
+use howl_ui::strings;
+use howl_ui::theme::{PHONE, Palette, SPACE_2, colors, weight};
+
+use crate::look::{color, icon, ios, label, reach, square, styled};
+use crate::state::{Side, State};
+
+/// The pages a sheet pushes over its `root`, while `shown`; `up` drops the
+/// top one.
+pub struct Deeper {
+    pub shown: Rc<dyn Fn() -> bool>,
+    pub up: Rc<dyn Fn()>,
+    pub pages: Vec<AnyElement>,
+}
+
+/// A sheet: a stack of pages under the system's header, `root` with the
+/// close key at its end and `deeper` pushed over it. `height` is where it
+/// rests, from the design; it also opens to the full height.
+pub fn present(
+    state: State,
+    name: impl Fn() -> String + Copy + 'static,
+    height: f32,
+    root: NavPage,
+    deeper: Option<Deeper>,
+) -> impl IntoElement {
+    let close = move || state.sheet.set(None);
+    let root = root
+        .header_right(close_key(close))
+        .header_right_system_item(HeaderSystemItem::Close);
+    sheet(state, name, height, root, deeper)
+}
+
+/// The key that ends a sheet's task, dimmed until `ready`.
+pub struct Confirm<R, P> {
+    pub word: Word,
+    pub id: &'static str,
+    pub ready: R,
+    pub press: P,
+}
+
+/// A sheet of one page that ends in a task, as iOS 26 lays it out: the
+/// close key at the header's start and `confirm` at its end, which iOS
+/// draws as the system's prominent Done.
+pub fn present_confirm(
+    state: State,
+    name: impl Fn() -> String + Copy + 'static,
+    height: f32,
+    root: NavPage,
+    confirm: Confirm<impl Fn() -> bool + Copy + 'static, impl Fn() + Copy + 'static>,
+) -> impl IntoElement {
+    let l = &PHONE;
+    let Confirm {
+        word,
+        id,
+        ready,
+        press,
+    } = confirm;
+    let close = move || state.sheet.set(None);
+    let key = text_key(move || word)
+        .test_id(id)
+        .opacity(move || if ready() { 1.0_f32 } else { l.disabled })
+        .disabled(move || !ready())
+        .on_press(press);
+    let root = root
+        .header_left(close_key(close))
+        .header_left_system_item(HeaderSystemItem::Close)
+        .header_right(key)
+        .header_right_items(move || {
+            vec![
+                HeaderItem::system(HeaderSystemItem::Done)
+                    .key(id)
+                    .label(word.get())
+                    .disabled(!ready())
+                    .on_press(press),
+            ]
+        });
+    sheet(state, name, height, root, None)
+}
+
+fn sheet(
+    state: State,
+    name: impl Fn() -> String + Copy + 'static,
+    height: f32,
+    root: NavPage,
+    deeper: Option<Deeper>,
+) -> impl IntoElement {
+    let l = &PHONE;
+    let close = move || state.sheet.set(None);
+    let (back, pages) = match deeper {
+        Some(d) => (Some((d.shown, d.up)), d.pages),
+        None => (None, Vec::new()),
+    };
+    let stack = nsh_base::nav_stack().flex_1().child(root).children(pages);
+    if ios() {
+        nsh_base::dialog()
+            .label(name)
+            .on_cancel(close)
+            .presentation(ModalPresentation::PageSheet)
+            .detents(vec![SheetDetent::Height(px(height)), SheetDetent::Large])
+            .grabber(true)
+            .child(stack)
+            .into_element()
+    } else {
+        // Material 3's modal bottom sheet: it rests at the design's height,
+        // its handle and a drag take it to the full height, and a swipe
+        // down, the scrim, back, or the close button close it.
+        let grabber = move |s: StyleRefinement| {
+            s.w(px(l.grabber_width))
+                .h(px(l.grabber_height))
+                .mt(px(l.grabber_top))
+                .self_center()
+                .rounded_full()
+                .bg(colors().fill_handle)
+        };
+        nsh_base::sheet()
+            .open(Some(true))
+            // Android hands back to the sheet, not to the stack in it: back
+            // goes up a page, and closes the sheet only from its root.
+            .on_open_change(move |e: &nsh_base::SheetEvent| match (e, &back) {
+                (
+                    nsh_base::SheetEvent::OpenChange(false, nsh_base::OpenChangeReason::Cancel),
+                    Some((shown, up)),
+                ) if shown() => up(),
+                _ => close(),
+            })
+            .close_on_swipe(true)
+            // The design's height is what the sheet shows: the system's
+            // navigation bar comes on top, or the last row draws under
+            // the bar's buttons.
+            .detents(move || {
+                vec![
+                    SheetDetent::Height(px(height + safe_area().bottom.0)),
+                    SheetDetent::Large,
+                ]
+            })
+            .grabber(true)
+            .grabber_style(grabber)
+            .grabber_accessibility_label(strings::SHEET_HEIGHT)
+            .accessibility_label(move || Some(SharedString::from(name())))
+            .backdrop_style(move |s| s.bg(colors().scrim))
+            .popup_style(move |s| s.rounded_t(px(l.radius_sheet)).overflow_hidden())
+            // The body carries the color, so a theme picked in the sheet
+            // repaints it at once; it is the forms' fill under the handle.
+            .child(
+                view()
+                    .flex_1()
+                    .pt(px(l.sheet_handle_room))
+                    .pb_safe_area()
+                    .bg(move || colors().surface_stage)
+                    .child(stack),
+            )
+            .into_element()
+    }
+}
+
+/// What a page holds, which sets its fill and its header's: a form's
+/// groups on the grouped fill, as iOS Settings, or a list on the window's.
+#[derive(Clone, Copy)]
+pub enum Surface {
+    Form,
+    List,
+}
+
+/// A page: the system's header with its back and `title`, over `content`;
+/// header and content share one fill, so they read as one surface.
+///
+/// On iOS the bar is clear and the page's fill runs under it, so the
+/// strip behind the bar slides with the page in a back swipe: an opaque
+/// bar stays put while only its items cross-fade. The content starts at
+/// the screen's top inset, which is the bottom of the bar. Android's
+/// toolbar already moves with its screen.
+pub fn page(
+    key: &'static str,
+    title: impl IntoReactive<SharedString>,
+    surface: Surface,
+    content: impl IntoElement,
+) -> NavPage {
+    let fill = move || match surface {
+        Surface::Form => colors().surface_stage,
+        Surface::List => colors().surface_window,
+    };
+    let under_bar = ios();
+    nsh_base::nav_page()
+        .key(key)
+        .title(title)
+        .header_style_with(move |s| crate::look::header(s).bg(fill()))
+        .header_shadow_visible(false)
+        .header_transparent(under_bar)
+        .child(
+            view()
+                .flex_1()
+                .bg(fill)
+                .when(under_bar, Styled::pt_safe_area)
+                .child(content),
+        )
+}
+
+/// 通知 or 我, pushed over the root or a room page.
+pub fn side_page(state: State, side: Side, title: Word, content: impl IntoElement) -> NavPage {
+    let (key, id, surface) = match side {
+        Side::Inbox => ("inbox", "page-inbox", Surface::List),
+        Side::Me(_) => ("me", "page-me", Surface::Form),
+    };
+    page(key, title, surface, content)
+        .test_id(id)
+        .on_dismiss(move || state.back_from(side.into()))
+}
+
+/// `word` at the end of `page`'s header, pressed only while `ready`. iOS
+/// draws UIKit's own bar button, so the bar sets its margin and its
+/// word's place as for every system bar button. It carries the app's word,
+/// not a system item: UIKit's Edit and Done follow the system's language,
+/// not the app's. Android's toolbar holds the `text_key`.
+pub fn word_key(
+    page: NavPage,
+    word: impl Fn() -> Word + Copy + 'static,
+    id: &'static str,
+    ready: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + Copy + 'static,
+) -> NavPage {
+    let l = &PHONE;
+    let key = text_key(word)
+        .test_id(id)
+        .opacity(move || if ready() { 1.0_f32 } else { l.disabled })
+        .disabled(move || !ready())
+        .on_press(press);
+    page.header_right(key).header_right_items(move || {
+        vec![
+            HeaderItem::new(word().get())
+                .key(id)
+                .disabled(!ready())
+                .on_press(press),
+        ]
+    })
+}
+
+/// The sheet's ×, which Android's header draws: a 30 pt circle on the key
+/// fill in a 44 pt tap. iOS draws the system's close item, which presses it.
+fn close_key(close: impl Fn() + 'static) -> impl IntoElement {
+    let l = &PHONE;
+    square(l.hit)
+        .role(AccessibilityRole::Button)
+        .label(strings::CLOSE)
+        .on_press(close)
+        .child(
+            view()
+                .w(px(l.sheet_close))
+                .h(px(l.sheet_close))
+                .rounded_full()
+                .items_center()
+                .justify_center()
+                .bg(move || colors().fill_key)
+                .text_color(move || colors().text_secondary)
+                .child(icon("x", l.chevron)),
+        )
+}
+
+/// A key that is its word in the accent, 44 pt tall and touched 48 pt
+/// tall: the system's plain bar and row buttons. The caller adds what a
+/// press does.
+pub fn text_key(word: impl Fn() -> Word + Copy + 'static) -> View {
+    let l = &PHONE;
+    view()
+        .h(px(l.hit))
+        .hit_slop(reach(l.hit))
+        .px(px(SPACE_2))
+        .justify_center()
+        .role(AccessibilityRole::Button)
+        .label(move || word().get())
+        .child(
+            label(move || word().get(), l.row_title)
+                .font_weight(weight(l.semibold))
+                .text_color(move || colors().accent_text)
+                .accessibility_elements_hidden(true),
+        )
+}
+
+/// The one primary button of a screen: a capsule as wide as its place,
+/// on the neutral primary fill. The caller adds what a press does.
+pub fn primary(word: impl Fn() -> Word + Copy + 'static) -> View {
+    let l = &PHONE;
+    view()
+        .h(px(l.primary_button))
+        .px(px(l.page))
+        .rounded_full()
+        .items_center()
+        .justify_center()
+        .bg(move || colors().button_primary_bg)
+        .active(move |s| s.opacity(l.pressed_opacity))
+        .role(AccessibilityRole::Button)
+        .label(move || word().get())
+        .child(
+            label(move || word().get(), l.button_large)
+                .font_weight(weight(l.semibold))
+                .text_color(move || colors().button_primary_text)
+                .accessibility_elements_hidden(true),
+        )
+}
+
+/// Why the image the user chose was of no use, while it shows: a line
+/// beside the groups of the sheet that chose it.
+pub fn bad_image(state: State) -> impl IntoElement {
+    let l = &PHONE;
+    let line = move || state.live.bad_image_line();
+    when(
+        move || line().is_some(),
+        move || {
+            label(move || line().unwrap_or_default().get(), l.footnote)
+                .text_color(move || colors().danger)
+                .px(px(l.page))
+                .role(AccessibilityRole::Text)
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .test_id("bad-image")
+        },
+    )
+}
+
+/// A group of rows under its section header: iOS's inset grouped card,
+/// Material 3's full-width rows under an accent header.
+pub fn group(heading: Word, rows: impl IntoElement) -> impl IntoElement {
+    let l = &PHONE;
+    view()
+        .child(
+            label(heading, l.section_header)
+                .font_weight(weight(l.semibold))
+                .px(px(styled(l.group_heading_x, l.page)))
+                .pt(px(l.section_top))
+                .pb(px(l.section_bottom))
+                .text_color(move || styled(colors().text_tertiary, colors().accent_text))
+                .role(AccessibilityRole::Header),
+        )
+        .child(card(rows))
+}
+
+/// A group's rows without a header.
+pub fn card(rows: impl IntoElement) -> View {
+    let l = &PHONE;
+    let rows = view().child(rows);
+    if ios() {
+        rows.mx(px(l.group_x))
+            .rounded(px(l.group_radius))
+            .overflow_hidden()
+            .bg(move || colors().surface_card)
+    } else {
+        rows
+    }
+}
+
+/// The line under a group that says what its rows do.
+pub fn footer(words: impl IntoReactive<SharedString>) -> Text {
+    let l = &PHONE;
+    text(words)
+        .text_size(px(l.footnote))
+        .px(px(styled(l.group_heading_x, l.page)))
+        .pt(px(l.section_bottom))
+        .text_color(move || colors().text_secondary)
+}
+
+/// The props of [`MenuKey`].
+#[derive(Debug, Clone, PartialEq, Props)]
+pub struct MenuKeyProps {
+    /// The menu's items, in order; one open keeps the items it opened
+    /// with.
+    #[prop(default)]
+    pub items: Prop<Vec<MenuButtonItem>>,
+    /// The menu's title, above its items.
+    pub title: Prop<Option<SharedString>>,
+    /// It opens nothing, and screen readers say it is dimmed.
+    #[prop(default)]
+    pub disabled: Prop<bool>,
+    /// What screen readers say for the key: the system's button over the
+    /// content is what they reach.
+    pub accessibility_label: Prop<Option<SharedString>>,
+    pub children: Prop<Children>,
+}
+
+/// The events of a [`MenuKey`].
+#[derive(Debug, Clone, PartialEq, Event)]
+pub enum MenuKeyEvent {
+    /// The user chose the item of this id; the menu has closed.
+    #[args(id)]
+    Select(SharedString),
+}
+
+/// A key that opens the system's menu of its `items` when the finger
+/// lifts, as every key of the app acts on release: on iOS a `UIMenu`
+/// (`ios.rs`'s `MENU_VIEW`), on Android the system's popup menu that
+/// `nsh_base::MenuButton` shows. The system's button covers the content
+/// and is what touches and screen readers reach.
+#[component]
+pub fn MenuKey(props: MenuKeyProps, cx: Scope<MenuKeyEvent>) -> impl IntoElement {
+    let items = props.items;
+    let text = |t: Prop<Option<SharedString>>| {
+        move || {
+            t.get()
+                .map_or(JsonValue::Null, |t| JsonValue::from(t.as_ref()))
+        }
+    };
+    let menu = if ios() {
+        crate::MENU_VIEW
+    } else {
+        MENU_BUTTON_COMPONENT
+    };
+    view().disabled(props.disabled).child(props.children).child(
+        native(menu)
+            .absolute()
+            .inset_0()
+            .prop("items", move || items.with(|items| menu_json(items)))
+            .prop("title", text(props.title))
+            .prop("disabled", move || JsonValue::Bool(props.disabled.get()))
+            .prop("accessibilityLabel", text(props.accessibility_label))
+            .on_native_event(move |event: &NativeEvent| {
+                if &*event.name == "select"
+                    && let Some(id) = event.data.as_str()
+                {
+                    cx.emit(MenuKeyEvent::Select(SharedString::from(id.to_owned())));
+                }
+            }),
+    )
+}
+
+/// The items as both platforms' menus read them: `[{ id, label, icon?,
+/// svg?, checked?, disabled?, destructive?, items?, inline?,
+/// singleSelection? }]`, as `nsh_base::MenuButton` sends them.
+fn menu_json(items: &[MenuButtonItem]) -> JsonValue {
+    (items.iter())
+        .map(|item| {
+            let nested = !item.items.is_empty();
+            let mut entry: Vec<(&str, JsonValue)> = vec![
+                ("id", item.id.as_ref().into()),
+                ("label", item.label.as_ref().into()),
+            ];
+            let texts = [("icon", &item.icon), ("svg", &item.svg)];
+            entry.extend(
+                texts
+                    .into_iter()
+                    .filter_map(|(k, v)| Some((k, v.as_ref()?.as_ref().into()))),
+            );
+            entry.extend(item.checked.map(|c| ("checked", c.into())));
+            let flags = [
+                ("disabled", item.disabled),
+                ("destructive", item.destructive),
+                ("inline", nested && item.inline),
+                ("singleSelection", nested && item.single_selection),
+            ];
+            entry.extend(
+                flags
+                    .into_iter()
+                    .filter(|(_, on)| *on)
+                    .map(|(k, _)| (k, true.into())),
+            );
+            if nested {
+                entry.push(("items", menu_json(&item.items)));
+            }
+            entry.into_iter().collect::<JsonValue>()
+        })
+        .collect()
+}
+
+/// The menu of an avatar or an icon: `choose` a picture, and `remove`
+/// only while one is `set`.
+pub fn picture_menu(choose: Word, remove: Word, set: bool) -> Vec<MenuButtonItem> {
+    let choose = MenuButtonItem::new("choose", choose.get());
+    let remove = MenuButtonItem::new("remove", remove.get()).destructive(true);
+    std::iter::once(choose)
+        .chain(set.then_some(remove))
+        .collect()
+}
+
+/// A row of a group: at least 48 pt, a hairline above all but the first.
+pub fn item(first: bool) -> View {
+    row(first, PHONE.page)
+}
+
+/// A row whose hairline starts `inset` in, where its title does, as iOS
+/// insets a list's separators.
+fn row(first: bool, inset: f32) -> View {
+    let l = &PHONE;
+    view()
+        .relative()
+        .min_h(px(l.item))
+        .flex_row()
+        .items_center()
+        .gap(px(l.row_gap))
+        .px(px(l.page))
+        .when(!first, |v| {
+            v.child(
+                view()
+                    .absolute()
+                    .top(px(0.0))
+                    .left(px(inset))
+                    .right(px(0.0))
+                    .h(px(l.hairline))
+                    .bg(move || colors().line),
+            )
+        })
+}
+
+/// What a row that opens a page shows at its start: `glyph` in white on
+/// a rounded square of `fill`, as iOS Settings marks its rows.
+#[derive(Clone, Copy)]
+pub struct Tile {
+    pub glyph: &'static str,
+    pub fill: fn(&Palette) -> Rgba,
+}
+
+/// A row that opens a page, as iOS Settings lists them: the tile, the
+/// title, what is set now if `value` says, and the chevron. The caller
+/// adds what a press does.
+pub fn link(
+    first: bool,
+    tile: Tile,
+    title: Word,
+    value: impl Fn() -> Option<SharedString> + Copy + 'static,
+) -> View {
+    let l = &PHONE;
+    row(first, l.page + l.icon_tile + l.icon_tile_gap)
+        .active(pressed)
+        .role(AccessibilityRole::Button)
+        .label(title)
+        .accessibility_value(move || {
+            value().map(|v| AccessibilityValue {
+                text: Some(v.as_ref().into()),
+                ..AccessibilityValue::default()
+            })
+        })
+        .child(
+            view()
+                .w(px(l.icon_tile))
+                .h(px(l.icon_tile))
+                .flex_none()
+                .mr(px(l.icon_tile_gap - l.row_gap))
+                .rounded(px(l.icon_tile_radius))
+                .border_curve(BorderCurve::Continuous)
+                .items_center()
+                .justify_center()
+                .bg(move || (tile.fill)(&colors()))
+                .text_color(move || colors().text_on_accent)
+                .child(icon(tile.glyph, l.icon_tile_glyph)),
+        )
+        .child(
+            label(title, l.row_title)
+                .flex_1()
+                .accessibility_elements_hidden(true),
+        )
+        .child(dynamic(move || {
+            value().map(|v| {
+                label(v, l.row_title)
+                    .text_color(move || colors().text_secondary)
+                    .accessibility_elements_hidden(true)
+            })
+        }))
+        .child(
+            view()
+                .text_color(move || colors().text_tertiary)
+                .child(icon("chevron-right", l.chevron)),
+        )
+}
+
+/// How a row that does something shows a press.
+pub fn pressed(s: StyleRefinement) -> StyleRefinement {
+    s.bg(colors().fill_key)
+}
+
+/// One choice of a few, as iOS Settings lists them: a row per choice and
+/// a checkmark on the one `on`; a press on another calls `choose` with it.
+/// `first`: the rows start their group.
+pub fn choices<T: Copy + PartialEq + 'static>(
+    first: bool,
+    all: impl IntoIterator<Item = T>,
+    name: impl Fn(T) -> Word + Copy + 'static,
+    on: impl Fn() -> Option<T> + Copy + 'static,
+    choose: impl Fn(T) + Copy + 'static,
+) -> Vec<View> {
+    let l = &PHONE;
+    all.into_iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let shown = move || on() == Some(c);
+            item(first && i == 0)
+                .active(pressed)
+                .role(AccessibilityRole::Radio)
+                .label(name(c))
+                .accessibility_state(move || howl_ui::widgets::a11y_checked(shown()))
+                .on_press(move || choose(c))
+                .child(
+                    label(name(c), l.row_title)
+                        .flex_1()
+                        .accessibility_elements_hidden(true),
+                )
+                .child(when(shown, || {
+                    view()
+                        .text_color(move || colors().accent_text)
+                        .child(icon("check", l.icon))
+                }))
+        })
+        .collect()
+}
+
+/// An on / off switch: the platform's own control draws it (iOS's
+/// `UISwitch`, Android's `Switch`), at the size it reports, and this view
+/// takes its presses, so a tap and a screen reader toggle it alike. The
+/// design's size holds until the control reports its own.
+pub fn toggle(
+    what: Word,
+    on: impl Fn() -> bool + Copy + 'static,
+    set: impl Fn(bool) + 'static,
+) -> impl IntoElement {
+    let l = &PHONE;
+    view()
+        .min_w(px(l.switch_width))
+        .min_h(px(l.switch_height))
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .hit_slop(reach(l.switch_height))
+        .role(AccessibilityRole::Switch)
+        .label(what)
+        .accessibility_state(move || howl_ui::widgets::a11y_checked(on()))
+        .on_press(move || set(!on()))
+        .child(
+            native(crate::SWITCH_VIEW)
+                .prop("on", move || JsonValue::Bool(on()))
+                .prop("tint", color(|c| c.accent))
+                // Android tints the whole switch, so the off state needs
+                // its colors too: the knob, and the text color the system
+                // gives its translucent track.
+                .prop("knob", color(|c| c.knob))
+                .prop("track", color(|c| c.text_primary))
+                .pointer_events(nsh_core::PointerEvents::None),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_menu_offers_removal_only_with_a_picture_set() {
+        let ids = |set| {
+            let menu = picture_menu(strings::CHOOSE_AVATAR, strings::REMOVE_AVATAR, set);
+            let ids = menu
+                .iter()
+                .map(|i| (i.id.to_string(), i.label.to_string(), i.destructive));
+            ids.collect::<Vec<_>>()
+        };
+        let choose = (
+            "choose".to_owned(),
+            strings::CHOOSE_AVATAR.get().to_owned(),
+            false,
+        );
+        let remove = (
+            "remove".to_owned(),
+            strings::REMOVE_AVATAR.get().to_owned(),
+            true,
+        );
+        assert_eq!(ids(false), vec![choose.clone()]);
+        assert_eq!(ids(true), vec![choose, remove]);
+    }
+}

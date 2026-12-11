@@ -1,0 +1,282 @@
+//! The window's layout in a call: the rail marks the server shown and the
+//! call's; the card holds the channel column, the stage with its people
+//! and its call bar, and a chat that starts closed and keeps the user's
+//! choice. The dock says who this user is and where the call is, and its
+//! bell counts the notes not read. ⌃ opens the audio settings. Another
+//! server in view only shows: the call stays until 加入.
+
+use std::time::Duration;
+
+use crate::support::drive::{WAIT, named, nodes, place, pressed, start, until};
+use crate::support::{Peer, named_server, server};
+use howl_desktop::Invite;
+use howl_ui::theme;
+use nsh_core::Checked;
+use nsh_core::prelude::*;
+use nsh_testing::Headless;
+
+fn shows(app: &Headless, selector: &str) -> bool {
+    app.screen().layout(selector).unwrap().is_some()
+}
+
+#[test]
+fn the_card_the_dock_and_the_audio_settings_in_a_call() {
+    let (addr, key) = server();
+    let dirs = tempfile::tempdir().unwrap();
+    let peer = Peer::join(&dirs.path().join("peer"), addr, key, "阿岚", 0, false);
+    let mut app = start(crate::support::config(
+        dirs.path().join("me"),
+        addr,
+        key,
+        Some(crate::support::invite(addr)),
+    ));
+    until(&mut app, "the room", |a| {
+        named(a, "离开").is_some() && named(a, "阿岚").is_some()
+    });
+
+    // The rail: 杭州 shown, with the call's badge.
+    let tile = (nodes(&app).into_iter())
+        .find(|n| n.role == Some(AccessibilityRole::Button) && n.name == "杭州")
+        .expect("杭州's tile");
+    assert!(tile.selected, "杭州 shown");
+    assert!(shows(&app, "id:in-call"), "the call's badge");
+
+    // The chat starts closed; its toggle says so.
+    assert!(!shows(&app, "id:chat-panel"));
+    assert_eq!(pressed(&app, "显示聊天"), Some(Checked::False));
+
+    // The stage: the channel's name, a card for each person in the
+    // channel tree's order, and the call bar's keys.
+    assert!(shows(&app, "id:stage >> role:header[大厅]"));
+    let (_, first_y, _, _) = place(&app, "id:people >> text:林舟");
+    let (_, other_y, _, _) = place(&app, "id:people >> text:阿岚");
+    assert_eq!(first_y, other_y, "one row");
+    assert!(
+        place(&app, "id:people >> text:阿岚").0 < place(&app, "id:people >> text:林舟").0,
+        "阿岚 before 林舟, as the tree lists them"
+    );
+    for key in ["闭麦", "关闭声音", "离开", "音频设置"] {
+        let at = format!("id:call >> role:button[{key}]");
+        assert!(shows(&app, &at), "{key} on the bar");
+    }
+
+    // The dock: the name, and where the call is in the accent.
+    assert!(shows(&app, "id:own >> text:林舟"));
+    assert!(named(&app, "已连接，大厅 / 杭州").is_some());
+    assert!(shows(&app, "id:voice-line >> text:大厅 · 杭州"));
+
+    // With no note, the notes offer no 全部已读.
+    app.press("id:bell").unwrap();
+    app.wait_id("id:inbox");
+    assert!(!shows(&app, "id:read-all"));
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("id:inbox", WAIT).unwrap();
+
+    // A mention lands on the bell's count; the bell opens the notes, and
+    // 全部已读 clears the count.
+    assert!(!shows(&app, "id:bell-count"));
+    peer.say_to("林舟", "@林舟 早");
+    until(&mut app, "the bell's count", |a| {
+        shows(a, "id:bell-count >> text:1")
+    });
+    app.press("id:bell").unwrap();
+    app.wait_id("id:inbox");
+    assert_eq!(app.screen().count("id:inbox >> id:note-row").unwrap(), 1);
+    app.press("id:read-all").unwrap();
+    until(&mut app, "no count", |a| !shows(a, "id:bell-count"));
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("id:inbox", WAIT).unwrap();
+
+    // ⌃: 降噪, then 语音设置…, which opens the 语音 page.
+    app.press("id:audio").unwrap();
+    app.wait_id("id:audio-settings");
+    assert_eq!(
+        named(&app, "降噪").and_then(|n| n.checked),
+        Some(Checked::True)
+    );
+    app.press("role:switch[降噪]").unwrap();
+    until(&mut app, "降噪 off", |a| {
+        named(a, "降噪").and_then(|n| n.checked) == Some(Checked::False)
+    });
+    app.press("id:voice-settings").unwrap();
+    app.wait_id("role:tab[语音]");
+    assert!(!shows(&app, "id:audio-settings"));
+    app.press_window_close("settings").unwrap();
+}
+
+/// A press on another server on the rail only shows it: the call stays,
+/// the stage previews this user's channel there with 加入, and the dock's
+/// voice line still says where the call is. ⇧⌘M mutes the call from any
+/// server in view. A press on the voice line goes back to the call; 加入
+/// brings the call to the server in view, and so does opening a channel.
+#[test]
+fn the_rail_only_shows_a_server_and_the_call_moves_with_a_join() {
+    let (hz, hz_key) = server();
+    let (sh, sh_key) = named_server("上海");
+    let dirs = tempfile::tempdir().unwrap();
+    let in_hz = Peer::join(&dirs.path().join("hz"), hz, hz_key, "阿岚", 0, false);
+    let in_sh = Peer::join(&dirs.path().join("sh"), sh, sh_key, "Bob", 0, false);
+    let mut app = start(crate::support::config(
+        dirs.path().join("me"),
+        hz,
+        hz_key,
+        Some(crate::support::invite(hz)),
+    ));
+    until(&mut app, "the call in 杭州", |a| {
+        named(a, "已连接，大厅 / 杭州").is_some()
+    });
+    // 上海, added, takes the call: joining a server is 加入.
+    app.press("id:add").unwrap();
+    app.wait_id("id:address");
+    let invite = Invite {
+        addr: sh.to_string(),
+        key: sh_key,
+        token: Some(crate::support::invite(sh)),
+        channel: None,
+    };
+    app.type_text("id:address", &invite.link()).unwrap();
+    app.press("role:button[加入]").unwrap();
+    let call_in =
+        |place: &'static str| move |a: &Headless| named(a, &format!("已连接，{place}")).is_some();
+    until(&mut app, "the call in 上海", call_in("大厅 / 上海"));
+    let (hz_peer, sh_peer) = (&in_hz, &in_sh);
+    let hears = |peer: &'static str, want: bool| {
+        let p = if peer == "杭州" { hz_peer } else { sh_peer };
+        move |_: &Headless| p.sees_muted("林舟") == Some(!want)
+    };
+    until(&mut app, "上海 hears this user", hears("上海", true));
+    until(&mut app, "杭州 does not", hears("杭州", false));
+
+    // 杭州 on the rail: its room, with 加入 and no call bar; the call and
+    // the voice line stay 上海's.
+    app.press("role:button[杭州]").unwrap();
+    until(&mut app, "杭州's room in view", |a| {
+        shows(a, "id:people >> text:阿岚") && shows(a, "id:join")
+    });
+    assert!(!shows(&app, "id:call"), "no call bar here");
+    assert!(shows(&app, "id:voice-line >> text:大厅 · 上海"));
+    app.wait(Duration::from_millis(300)).unwrap();
+    assert_eq!(in_sh.sees_muted("林舟"), Some(false), "the call stays");
+    assert_eq!(in_hz.sees_muted("林舟"), Some(true));
+
+    // ⇧⌘M mutes the call, with no call bar in view, and unmutes it.
+    app.press_key("mod+shift+m").unwrap();
+    until(&mut app, "muted in 上海", hears("上海", false));
+    app.press_key("mod+shift+m").unwrap();
+    until(&mut app, "unmuted in 上海", hears("上海", true));
+
+    // The voice line goes back to the call.
+    app.press("id:voice-line").unwrap();
+    until(&mut app, "上海 in view with its call bar", |a| {
+        shows(a, "id:call") && shows(a, "id:people >> text:Bob")
+    });
+
+    // 加入 on 杭州's preview brings the call there.
+    app.press("role:button[杭州]").unwrap();
+    app.wait_id("id:join");
+    app.press("id:join").unwrap();
+    until(&mut app, "the call in 杭州", call_in("大厅 / 杭州"));
+    until(&mut app, "杭州 hears this user", hears("杭州", true));
+    until(&mut app, "上海 does not", hears("上海", false));
+    app.wait_id("id:call");
+    assert!(!shows(&app, "id:join"));
+
+    // Opening a channel of 上海, in view, joins it: the call comes along.
+    app.press("role:button[上海]").unwrap();
+    app.wait_id("id:join");
+    app.press("role:button[游戏开黑]").unwrap();
+    until(
+        &mut app,
+        "the call in 上海's 游戏开黑",
+        call_in("游戏开黑 / 上海"),
+    );
+    until(&mut app, "上海 hears this user again", hears("上海", true));
+    app.wait_id("id:call");
+}
+
+/// The chat panel opens and closes as the user last left it, across
+/// launches; with no room yet, it neither shows nor offers its toggle.
+#[test]
+fn the_chat_panel_keeps_its_choice_and_shows_only_over_a_room() {
+    let (addr, key) = server();
+    let dirs = tempfile::tempdir().unwrap();
+    let me = dirs.path().join("me");
+    let mut app = start(crate::support::config(
+        me.clone(),
+        addr,
+        key,
+        Some(crate::support::invite(addr)),
+    ));
+    until(&mut app, "the room", |a| named(a, "离开").is_some());
+    assert!(!shows(&app, "id:chat-panel"), "closed at first");
+    app.press("id:chat-toggle").unwrap();
+    app.wait_id("id:chat-panel");
+    drop(app);
+
+    // Open again at the next launch; before the room, no panel.
+    let (gone, gone_key, stop) = crate::support::stoppable_server();
+    drop(stop);
+    let again = Some(crate::support::invite(addr));
+    let mut app = start(crate::support::config(me.clone(), addr, key, again));
+    until(&mut app, "the room again", |a| named(a, "离开").is_some());
+    app.wait_id("id:chat-panel");
+    app.press("id:add").unwrap();
+    app.wait_id("id:address");
+    let unreachable = Invite {
+        addr: gone.to_string(),
+        key: gone_key,
+        token: None,
+        channel: None,
+    };
+    app.type_text("id:address", &unreachable.link()).unwrap();
+    app.press("role:button[加入]").unwrap();
+    until(&mut app, "the server that never answers", |a| {
+        named(a, "立即重试").is_some()
+    });
+    assert!(!shows(&app, "id:chat-panel"), "no room, no chat");
+    assert!(!shows(&app, "id:chat-toggle"));
+
+    // Closed, it stays closed.
+    app.press("role:button[杭州]").unwrap();
+    app.wait_id("id:chat-panel");
+    app.press("id:chat-toggle").unwrap();
+    app.wait_for_gone("id:chat-panel", WAIT).unwrap();
+    drop(app);
+    let again = Some(crate::support::invite(addr));
+    let mut app = start(crate::support::config(me, addr, key, again));
+    until(&mut app, "the room once more", |a| {
+        named(a, "离开").is_some()
+    });
+    app.wait(Duration::from_millis(300)).unwrap();
+    assert!(!shows(&app, "id:chat-panel"));
+}
+
+/// The card sits inset and rounded on macOS's base, and flush with the
+/// window's right and bottom on Windows; the call bar's keys follow each
+/// platform's size.
+#[test]
+fn the_card_and_the_keys_follow_the_platform() {
+    use crate::support::drive::{HEIGHT, WIDTH, start_on};
+    use nsh_core::platform::Os;
+    let (addr, key) = server();
+    for (os, inset, call_key) in [
+        (Os::MacOs, theme::CARD_INSET, theme::CALL_KEY),
+        (Os::Windows, 0.0, theme::CALL_KEY_FLUENT),
+    ] {
+        let dirs = tempfile::tempdir().unwrap();
+        let config = crate::support::config(
+            dirs.path().join("me"),
+            addr,
+            key,
+            Some(crate::support::invite(addr)),
+        );
+        let mut app = start_on(os, config);
+        until(&mut app, "the room", |a| named(a, "离开").is_some());
+        let (x, y, w, h) = place(&app, "id:card");
+        assert_eq!(x, theme::RAIL_WIDTH, "{os:?}: the card by the rail");
+        assert_eq!(x + w, WIDTH - inset, "{os:?}: the card's right");
+        assert_eq!(y + h, HEIGHT - inset, "{os:?}: the card's bottom");
+        let (_, _, kw, kh) = place(&app, "id:mic");
+        assert_eq!((kw, kh), (call_key, call_key), "{os:?}: the keys");
+    }
+}

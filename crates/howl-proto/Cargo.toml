@@ -1,0 +1,43 @@
+[package]
+name = "howl-proto"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# The command-line rules of howl-server and the howl-client tool.
+cli = ["dep:lexopt"]
+# HTTPS client for checking and downloading signed releases.
+update-http = ["dep:ureq"]
+# Streaming .tar.gz extraction for self-updating server tarballs.
+update-tar = ["dep:flate2"]
+
+[dependencies]
+bytes = "1.12.2"
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+curve25519-dalek = "5.1.0"
+data-encoding = "2.11.1"
+flate2 = { version = "1", optional = true }
+lexopt = { version = "0.3.2", optional = true }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
+getrandom = "0.4"
+howl-wire-derive = { path = "../howl-wire-derive" }
+percent-encoding = "2.3.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+snow = { version = "0.10.3", default-features = false, features = ["std", "use-curve25519", "use-chacha20poly1305", "use-blake2", "use-getrandom"] }
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["net", "io-util"] }
+tokio-util = { version = "0.7.20", features = ["codec"] }
+sha2 = { version = "0.11", default-features = false }
+unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }
+ureq = { version = "3.5.2", default-features = false, features = ["rustls", "gzip"], optional = true }
+x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros", "rt", "io-util"] }

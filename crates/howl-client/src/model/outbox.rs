@@ -1,0 +1,354 @@
+//! What a session sends that waits for the server to store its blobs, and
+//! the blobs it moves to and from the server.
+
+use std::collections::{HashMap, VecDeque};
+use std::time::Duration;
+
+use howl_proto::ClientMsg;
+use tokio::time::Instant;
+
+use super::fx::Fx;
+use super::{Out, RoomState, Setting};
+use crate::cache::Cache;
+use crate::chat::Chats;
+use crate::view::{ChannelId, Hash, ImageError, ServerKey, Update};
+
+/// A fetch that failed is tried again after this, not at once, as the
+/// server or the network may need the time.
+pub(super) const FETCH_RETRY: Duration = Duration::from_secs(5);
+
+pub(super) struct Outbox {
+    /// What waits to be sent. Text alone goes at once, as an upload
+    /// takes seconds on a slow uplink; a picture or image setting waits
+    /// for its blobs and for each one before it, so they arrive in
+    /// order.
+    queue: VecDeque<Queued>,
+    /// The avatar the server has for this user once it reads what was
+    /// sent or queued.
+    sent_avatar: Option<Hash>,
+    blobs: Transfers,
+    unseen: Vec<Unseen>,
+}
+
+/// A message that waits for the server to store the blobs it names. Each
+/// one takes an upload of its own, as a blob stored before may be gone.
+pub(super) struct Queued {
+    msg: Queue,
+    /// The blobs it names.
+    blobs: Vec<Hash>,
+    /// Those the server has not stored for it yet.
+    left: Vec<Hash>,
+    /// Sent once before, and denied.
+    retried: bool,
+}
+
+impl Queued {
+    fn new(msg: Queue, blobs: Vec<Hash>) -> Self {
+        Self {
+            msg,
+            left: blobs.clone(),
+            blobs,
+            retried: false,
+        }
+    }
+}
+
+enum Queue {
+    /// One of this user's chat lines, by id.
+    Line(i64),
+    /// An avatar or icon to set, or with `None` to remove.
+    Image(Setting, Option<Hash>),
+}
+
+/// What one session does with its server's blobs, or learned of them.
+#[derive(Default)]
+struct Transfers {
+    blobs: HashMap<Hash, Transfer>,
+    /// When the fetches that failed go again.
+    retry: Option<Instant>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Transfer {
+    Putting,
+    Fetching,
+    /// The server had none when last asked; a new reference asks again.
+    Gone,
+    /// Fetched again at `retry`.
+    Failed,
+}
+
+/// An image message sent whose effect the room does not show yet. The
+/// server denies it if the blob went meanwhile; it then goes once more.
+struct Unseen {
+    setting: Setting,
+    image: Option<Hash>,
+    retried: bool,
+}
+
+/// The messages that cannot go: each line fails, and each image setting
+/// says it was not saved.
+#[derive(Default)]
+pub(super) struct Unsent {
+    pub(super) lines: Vec<i64>,
+    pub(super) images: Vec<(Setting, Option<Hash>)>,
+}
+
+impl Unsent {
+    fn from(items: Vec<Queued>) -> Self {
+        let mut unsent = Self::default();
+        for q in items {
+            match q.msg {
+                Queue::Line(id) => unsent.lines.push(id),
+                Queue::Image(setting, image) => unsent.images.push((setting, image)),
+            }
+        }
+        unsent
+    }
+}
+
+/// What a blob link's answer leaves for the model.
+pub(super) enum Landed {
+    Nothing,
+    /// The server did not store a blob these wait for.
+    Lost(Unsent),
+    /// The server has no such blob.
+    Missing(Hash),
+    Fetched(Hash, crate::cache::Content),
+}
+
+impl Outbox {
+    pub(super) fn new(sent_avatar: Option<Hash>) -> Self {
+        Self {
+            queue: VecDeque::new(),
+            sent_avatar,
+            blobs: Transfers::default(),
+            unseen: Vec::new(),
+        }
+    }
+
+    /// Queues this user's line `id`, which names `blobs`.
+    pub(super) fn line(&mut self, id: i64, blobs: Vec<Hash>) {
+        self.queue.push_back(Queued::new(Queue::Line(id), blobs));
+    }
+
+    /// An image setting sent once the server stores its blob, in place of
+    /// one for the same setting still waiting.
+    pub(super) fn image(&mut self, setting: Setting, image: Option<Hash>) {
+        (self.queue).retain(|q| !matches!(q.msg, Queue::Image(s, _) if s == setting));
+        let blobs = image.into_iter().collect();
+        self.queue
+            .push_back(Queued::new(Queue::Image(setting, image), blobs));
+    }
+
+    /// A server takes an avatar only once it stored the blob.
+    pub(super) fn avatar(&mut self, want: Option<Hash>) {
+        if want != self.sent_avatar {
+            self.sent_avatar = want;
+            self.image(Setting::Avatar, want);
+        }
+    }
+
+    /// The blobs the queued messages name.
+    pub(super) fn blobs(&self) -> impl Iterator<Item = Hash> + '_ {
+        self.queue.iter().flat_map(|q| q.blobs.iter().copied())
+    }
+
+    /// The images that the link lost: an avatar goes with the next login,
+    /// an icon is lost.
+    pub(super) fn lost_icons(&self) -> usize {
+        let icon = |q: &&Queued| match q.msg {
+            Queue::Image(Setting::Avatar, _) | Queue::Line(_) => false,
+            Queue::Image(_, image) => image.is_some(),
+        };
+        self.queue.iter().filter(icon).count()
+    }
+
+    /// The image settings the room shows now need no retry.
+    pub(super) fn seen(&mut self, room: &RoomState) {
+        self.unseen.retain(|u| !room.shows(u.setting, u.image));
+    }
+
+    /// Whether to start downloading the blob, which is then on its way.
+    pub(super) fn fetch(&mut self, hash: Hash) -> bool {
+        let new = !self.blobs.blobs.contains_key(&hash);
+        if new {
+            self.blobs.blobs.insert(hash, Transfer::Fetching);
+        }
+        new
+    }
+
+    /// Whether the server had none of the blob when last asked.
+    pub(super) fn gone(&self, hash: Hash) -> bool {
+        self.blobs.blobs.get(&hash) == Some(&Transfer::Gone)
+    }
+
+    /// A message named the blobs again, so a fetch asks again.
+    pub(super) fn renew(&mut self, hashes: impl IntoIterator<Item = Hash>) {
+        for hash in hashes {
+            if self.gone(hash) {
+                self.blobs.blobs.remove(&hash);
+            }
+        }
+    }
+
+    fn fail(&mut self, hash: Hash, now: Instant) {
+        self.blobs.blobs.insert(hash, Transfer::Failed);
+        self.blobs.retry.get_or_insert(now + FETCH_RETRY);
+    }
+
+    /// The disk failed to write the blob: it is fetched again later, not
+    /// at once.
+    pub(super) fn unwritten(&mut self, hash: Hash, now: Instant) {
+        if !self.blobs.blobs.contains_key(&hash) {
+            self.fail(hash, now);
+        }
+    }
+
+    pub(super) fn retry_at(&self) -> Option<Instant> {
+        self.blobs.retry
+    }
+
+    /// The fetches that failed may go again once due.
+    pub(super) fn retry_due(&mut self, now: Instant) {
+        if self.blobs.retry.is_some_and(|at| at <= now) {
+            self.blobs.retry = None;
+            self.blobs.blobs.retain(|_, t| *t != Transfer::Failed);
+        }
+    }
+
+    pub(super) fn on_blob(&mut self, event: super::BlobEvent, now: Instant) -> Landed {
+        use super::BlobEvent;
+        match event {
+            // From now the server may be named the blob by what waits for it.
+            BlobEvent::Stored(hash) => {
+                self.blobs.blobs.remove(&hash);
+                for q in &mut self.queue {
+                    q.left.retain(|h| *h != hash);
+                }
+            }
+            BlobEvent::Unstored(hash) => {
+                self.blobs.blobs.remove(&hash);
+                let (lost, kept): (Vec<_>, Vec<_>) = (std::mem::take(&mut self.queue).into_iter())
+                    .partition(|q| q.left.contains(&hash));
+                self.queue = kept.into();
+                return Landed::Lost(Unsent::from(lost));
+            }
+            BlobEvent::Missing(hash) => {
+                self.blobs.blobs.insert(hash, Transfer::Gone);
+                return Landed::Missing(hash);
+            }
+            BlobEvent::Unfetched(hash) => self.fail(hash, now),
+            BlobEvent::Fetched(hash, content) => {
+                self.blobs.blobs.remove(&hash);
+                return Landed::Fetched(hash, content);
+            }
+        }
+        Landed::Nothing
+    }
+
+    /// Sends what in the queue may go, and starts the uploads the rest
+    /// wait for. A line goes only to `here`, the channel it was written
+    /// for, which the user may have left meanwhile; there it fails, as
+    /// does a message whose blob the cache lost. Returns those, and the
+    /// avatars sent.
+    pub(super) fn flush(
+        &mut self,
+        key: ServerKey,
+        here: ChannelId,
+        chats: &Chats,
+        room: &RoomState,
+        cache: &Cache,
+        fx: &mut Fx,
+    ) -> (Unsent, Vec<Hash>) {
+        let (mut unsent, mut go, mut waiting) = (Vec::new(), Vec::new(), false);
+        for q in std::mem::take(&mut self.queue) {
+            let moved = match q.msg {
+                Queue::Line(id) => chats.find(id).is_none_or(|(c, _)| c != here),
+                Queue::Image(..) => false,
+            };
+            if moved || q.left.iter().any(|h| !cache.has(*h)) {
+                unsent.push(q);
+                continue;
+            }
+            for &blob in &q.left {
+                if cache.ready(blob)
+                    && self.blobs.blobs.insert(blob, Transfer::Putting) != Some(Transfer::Putting)
+                {
+                    fx.out(Out::Put(key, blob));
+                }
+            }
+            waiting |= !q.left.is_empty();
+            if q.blobs.is_empty() || !waiting {
+                go.push(q);
+            } else {
+                self.queue.push_back(q);
+            }
+        }
+        let mut avatars = Vec::new();
+        for q in go {
+            let msg = match q.msg {
+                Queue::Line(id) => {
+                    let Some((_, line)) = chats.find(id) else {
+                        continue;
+                    };
+                    ClientMsg::Say {
+                        say_id: line.say_id,
+                        text: line.text.clone(),
+                        mentions: line.mentions.clone(),
+                        image: line.image,
+                        file: line.file.clone(),
+                    }
+                }
+                Queue::Image(setting, image) => {
+                    if image.is_some() && !room.shows(setting, image) {
+                        self.unseen.push(Unseen {
+                            setting,
+                            image,
+                            retried: q.retried,
+                        });
+                    }
+                    if let (Setting::Avatar, Some(hash)) = (setting, image) {
+                        avatars.push(hash);
+                    }
+                    setting.msg(image)
+                }
+            };
+            fx.send(key, msg);
+        }
+        (Unsent::from(unsent), avatars)
+    }
+
+    /// Sends again, once, each image message the room does not show yet:
+    /// the server denied one of them. One sent again before is not saved.
+    pub(super) fn retry_images(&mut self, fx: &mut Fx) {
+        let mut lost = 0;
+        for u in std::mem::take(&mut self.unseen) {
+            // Only what the user still wants goes again.
+            let later = self.queue.iter().any(|q| match &q.msg {
+                Queue::Image(setting, _) => *setting == u.setting,
+                Queue::Line(_) => false,
+            });
+            let stale = match u.setting {
+                Setting::Avatar => u.image != self.sent_avatar,
+                _ => later,
+            };
+            if stale {
+                continue;
+            }
+            if u.retried {
+                lost += 1;
+                continue;
+            }
+            self.queue.push_back(Queued {
+                retried: true,
+                ..Queued::new(
+                    Queue::Image(u.setting, u.image),
+                    u.image.into_iter().collect(),
+                )
+            });
+        }
+        let not_saved = Update::BadImage(ImageError::NotSaved);
+        fx.answers(std::iter::repeat_n(not_saved, lost));
+    }
+}

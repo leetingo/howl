@@ -1,0 +1,77 @@
+[package]
+name = "howl-video"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# Stamped test pictures as a source, and what reads the stamps back: for
+# tests and the command-line client, never for a product build.
+measure = []
+
+[dependencies]
+thiserror = "2.0.21"
+
+# The codecs, the screen, and screen capture.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+block2 = "0.6.2"
+objc2 = { version = "0.6.4", default-features = false, features = ["std"] }
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "AVAnimation", "AVQueuedSampleBufferRendering", "AVSampleBufferDisplayLayer", "AVSampleBufferVideoRenderer", "objc2-core-media", "objc2-core-video", "objc2-quartz-core"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFBase", "CFCGTypes", "CFData", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMBase", "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMTime", "CMTimeRange", "objc2-core-audio-types", "objc2-core-video"] }
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVPixelBufferIOSurface", "CVPixelBufferPool", "CVReturn", "objc2-io-surface"] }
+objc2-io-surface = { version = "0.3.2", default-features = false, features = ["std", "IOSurfaceRef", "IOSurfaceTypes", "objc2-core-foundation"] }
+objc2-video-toolbox = { version = "0.3.2", default-features = false, features = ["std", "VTBase", "VTCompressionProperties", "VTCompressionSession", "VTDecompressionProperties", "VTDecompressionSession", "VTErrors", "VTSession", "VTUtilities", "objc2-core-media", "objc2-core-video"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSEnumerator", "NSError", "NSGeometry", "NSString", "NSThread"] }
+
+# The screen's capture. The bindings are made for macOS; iOS 27 has the
+# same calls but for those that only a Mac has, which only Mac code calls.
+# The iOS simulator's SDK has no ScreenCaptureKit to link; on a device it
+# links weakly (.cargo/config.toml), as iOS has it only from 27 on.
+[target.'cfg(all(target_vendor = "apple", not(target_abi = "sim")))'.dependencies]
+objc2-screen-capture-kit = { version = "0.3.2", default-features = false, features = ["std", "SCContentSharingPicker", "SCShareableContent", "SCStream", "block2", "dispatch2", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media"] }
+# The sound's format.
+objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
+
+# The test pictures' window.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication", "NSView", "NSWindow", "NSGraphics", "objc2-quartz-core"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGDirectDisplay"] }
+
+# The camera, and the screen's view.
+[target.'cfg(target_os = "ios")'.dependencies]
+dispatch2 = { version = "0.3.1", default-features = false, features = ["std", "objc2"] }
+objc2-av-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "AVPictureInPictureController", "AVPictureInPictureController_AVSampleBufferDisplayLayerSupport", "objc2-av-foundation", "objc2-core-media"] }
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "dispatch2", "AVCaptureDevice", "AVCaptureInput", "AVCaptureOutputBase", "AVCaptureSession", "AVCaptureSessionPreset", "AVCaptureVideoDataOutput", "AVMediaFormat", "objc2-core-foundation", "objc2-core-media"] }
+objc2-ui-kit = { version = "0.3.2", default-features = false, features = ["std", "UIResponder", "UIView", "objc2-quartz-core"] }
+
+# The codecs, the screen's view, and what records a share.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+# dlopen and dlsym, for the media calls newer than the app's oldest API.
+libc = "0.2.191"
+# The app's context, which starts the jar's activity and service.
+ndk-context = "0.1.1"
+ndk-sys = { version = "0.6.0", features = ["media"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101.0", features = ["Foundation", "Foundation_Numerics", "Graphics_Capture", "Graphics_DirectX_Direct3D11", "Security_Authorization_AppCapabilityAccess", "Wdk_System_SystemServices", "Win32_Devices_Display", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_DirectComposition", "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Media_MediaFoundation", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture", "Win32_UI_WindowsAndMessaging"] }
+# The implement macro, for the sound capture's activation handler, names
+# this crate.
+windows-core = "0.101.0"
+# The windows-rs version of NSH's Windows backend, which hands a native
+# view its composition device and takes back the screen's visual in it.
+windows-nsh = { package = "windows", version = "0.62", features = ["Win32_Graphics_DirectComposition"] }
+
+[dev-dependencies]
+# The tests measure what the codecs give.
+howl-video = { path = ".", features = ["measure"] }
+
+# The workspace forbids unsafe code. This crate needs it to call the system
+# video APIs, so only the files that call them allow it.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

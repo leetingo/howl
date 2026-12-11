@@ -1,0 +1,328 @@
+#![warn(clippy::undocumented_unsafe_blocks)]
+
+use std::ffi::c_int;
+use std::ptr::{self, NonNull};
+
+use opusic_sys as sys;
+
+use crate::{FRAME, SAMPLE_RATE};
+
+pub const DEFAULT_BITRATE: i32 = 32_000;
+/// A share's sound: stereo music, not a voice.
+pub const SHARE_BITRATE: i32 = 128_000;
+/// The largest Opus packet: what a voice datagram has room for. libopus
+/// writes far less at voice bitrates.
+pub const MAX_PACKET: usize = 1164;
+/// libopus 1.6 adds in-band FEC only from about 20 kb/s, and it may code a
+/// tonal frame in CELT-only mode, which has no FEC. Measured at 32 kb/s: at
+/// 5 % a 440 Hz tone had FEC in 17 of 100 packets, at 10 % in 99.
+const EXPECTED_LOSS_PERC: c_int = 10;
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum OpusError {
+    #[error("libopus error {0}")]
+    Code(i32),
+    #[error("the packet is not one 20 ms frame")]
+    NotOneFrame,
+}
+
+fn check(ret: c_int) -> Result<usize, OpusError> {
+    usize::try_from(ret).map_err(|_| OpusError::Code(ret))
+}
+
+pub struct Encoder {
+    raw: NonNull<sys::OpusEncoder>,
+    channels: usize,
+}
+
+// SAFETY: the state is heap memory that only this value owns, and libopus
+// keeps no thread-affine state. Every method takes `&mut self`.
+unsafe impl Send for Encoder {}
+
+impl Encoder {
+    /// VoIP mode with in-band FEC and no DTX: the jitter buffer relies on a
+    /// packet every 20 ms and on the next packet carrying the previous one.
+    pub fn new(bitrate: i32) -> Result<Self, OpusError> {
+        Self::create(
+            1,
+            sys::OPUS_APPLICATION_VOIP,
+            &[
+                (sys::OPUS_SET_BITRATE_REQUEST, bitrate),
+                (sys::OPUS_SET_INBAND_FEC_REQUEST, 1),
+                (sys::OPUS_SET_PACKET_LOSS_PERC_REQUEST, EXPECTED_LOSS_PERC),
+                (sys::OPUS_SET_DTX_REQUEST, 0),
+            ],
+        )
+    }
+
+    /// A share's sound: stereo, tuned for music and games, at
+    /// `SHARE_BITRATE`. No DTX, for the jitter buffer's packet every 20 ms;
+    /// no FEC, which only the speech modes carry.
+    pub fn share() -> Result<Self, OpusError> {
+        Self::create(
+            2,
+            sys::OPUS_APPLICATION_AUDIO,
+            &[
+                (sys::OPUS_SET_BITRATE_REQUEST, SHARE_BITRATE),
+                (sys::OPUS_SET_DTX_REQUEST, 0),
+            ],
+        )
+    }
+
+    fn create(
+        channels: usize,
+        application: c_int,
+        ctls: &[(c_int, i32)],
+    ) -> Result<Self, OpusError> {
+        let mut err = sys::OPUS_OK;
+        // SAFETY: valid rate, channel count and application; `err` outlives
+        // the call.
+        let raw = unsafe {
+            sys::opus_encoder_create(SAMPLE_RATE as i32, channels as c_int, application, &mut err)
+        };
+        check(err)?;
+        let raw = NonNull::new(raw).ok_or(OpusError::Code(sys::OPUS_ALLOC_FAIL))?;
+        let enc = Self { raw, channels };
+        for &(request, value) in ctls {
+            // SAFETY: each request takes one opus_int32 argument.
+            check(unsafe { sys::opus_encoder_ctl(enc.raw.as_ptr(), request, value) })?;
+        }
+        Ok(enc)
+    }
+
+    /// Writes one packet of at most `MAX_PACKET` bytes from one 20 ms frame,
+    /// each sample of it with a value for every channel, left first.
+    pub fn encode(&mut self, pcm: &[f32], out: &mut [u8]) -> Result<usize, OpusError> {
+        if pcm.len() != FRAME * self.channels {
+            return Err(OpusError::NotOneFrame);
+        }
+        let max = out.len().min(MAX_PACKET);
+        // SAFETY: `pcm` holds FRAME samples of each channel, and `out` has
+        // at least `max` writable bytes.
+        check(unsafe {
+            sys::opus_encode_float(
+                self.raw.as_ptr(),
+                pcm.as_ptr(),
+                FRAME as c_int,
+                out.as_mut_ptr(),
+                max as i32,
+            )
+        })
+    }
+
+    /// Encodes the next frame on at `bitrate`, keeping the stream: no
+    /// allocation and no system call, so the audio thread may call it.
+    pub fn set_bitrate(&mut self, bitrate: i32) -> Result<(), OpusError> {
+        // SAFETY: OPUS_SET_BITRATE_REQUEST takes one opus_int32 argument.
+        check(unsafe {
+            sys::opus_encoder_ctl(self.raw.as_ptr(), sys::OPUS_SET_BITRATE_REQUEST, bitrate)
+        })?;
+        Ok(())
+    }
+
+    /// Forgets prior frames so neither encoder prediction nor in-band FEC
+    /// carries audio across a capture boundary. Keeps bitrate and FEC settings.
+    pub fn reset(&mut self) {
+        // SAFETY: OPUS_RESET_STATE takes no argument and cannot fail on a
+        // valid encoder.
+        unsafe { sys::opus_encoder_ctl(self.raw.as_ptr(), sys::OPUS_RESET_STATE) };
+    }
+}
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        // SAFETY: created by opus_encoder_create and freed only here.
+        unsafe { sys::opus_encoder_destroy(self.raw.as_ptr()) }
+    }
+}
+
+pub struct Decoder(NonNull<sys::OpusDecoder>);
+
+// SAFETY: as for Encoder.
+unsafe impl Send for Decoder {}
+
+impl Decoder {
+    /// Mono: libopus mixes a stereo packet down as it decodes it.
+    pub fn new() -> Result<Self, OpusError> {
+        let mut err = sys::OPUS_OK;
+        // SAFETY: valid rate and channel count; `err` outlives the call.
+        let raw = unsafe { sys::opus_decoder_create(SAMPLE_RATE as i32, 1, &mut err) };
+        check(err)?;
+        Ok(Self(
+            NonNull::new(raw).ok_or(OpusError::Code(sys::OPUS_ALLOC_FAIL))?,
+        ))
+    }
+
+    pub fn decode(&mut self, packet: &[u8], out: &mut [f32; FRAME]) -> Result<(), OpusError> {
+        self.run(Some(one_frame(packet)?), false, out)
+    }
+
+    /// Rebuilds the lost frame from the FEC data in the packet after it.
+    pub fn decode_fec(&mut self, next: &[u8], out: &mut [f32; FRAME]) -> Result<(), OpusError> {
+        self.run(Some(one_frame(next)?), true, out)
+    }
+
+    pub fn conceal(&mut self, out: &mut [f32; FRAME]) -> Result<(), OpusError> {
+        self.run(None, false, out)
+    }
+
+    /// Forgets the last stream, so concealment and FEC never draw on it.
+    pub fn reset(&mut self) {
+        // SAFETY: OPUS_RESET_STATE takes no argument and cannot fail on a
+        // valid decoder.
+        unsafe { sys::opus_decoder_ctl(self.0.as_ptr(), sys::OPUS_RESET_STATE) };
+    }
+
+    fn run(
+        &mut self,
+        packet: Option<&[u8]>,
+        fec: bool,
+        out: &mut [f32; FRAME],
+    ) -> Result<(), OpusError> {
+        let (data, len) = packet.map_or((ptr::null(), 0), |p| (p.as_ptr(), p.len() as i32));
+        // SAFETY: `data` is null with length 0 or points to `len` bytes, and
+        // `out` has room for FRAME samples.
+        let n = check(unsafe {
+            sys::opus_decode_float(
+                self.0.as_ptr(),
+                data,
+                len,
+                out.as_mut_ptr(),
+                FRAME as c_int,
+                c_int::from(fec),
+            )
+        })?;
+        if n != FRAME {
+            return Err(OpusError::NotOneFrame);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        // SAFETY: created by opus_decoder_create and freed only here.
+        unsafe { sys::opus_decoder_destroy(self.0.as_ptr()) }
+    }
+}
+
+/// libopus decodes a 10 ms packet into half of `out` and fails on a 40 ms
+/// one, yet FEC from either claims a whole 20 ms frame.
+fn one_frame(packet: &[u8]) -> Result<&[u8], OpusError> {
+    // SAFETY: `packet` points to `packet.len()` readable bytes.
+    let n = unsafe {
+        sys::opus_packet_get_nb_samples(packet.as_ptr(), packet.len() as i32, SAMPLE_RATE as i32)
+    };
+    if n != FRAME as c_int {
+        return Err(OpusError::NotOneFrame);
+    }
+    Ok(packet)
+}
+
+/// Whether `packet` carries the frame before it as FEC.
+pub(crate) fn has_fec(packet: &[u8]) -> bool {
+    // libopus reads the first byte before it checks the length.
+    // SAFETY: `packet` points to `packet.len()` readable bytes, at least one.
+    !packet.is_empty()
+        && unsafe { sys::opus_packet_has_lbrr(packet.as_ptr(), packet.len() as i32) == 1 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Frame `i` of a 440 Hz sine.
+    fn tone(i: usize) -> [f32; FRAME] {
+        std::array::from_fn(|n| {
+            let t = (i * FRAME + n) as f32 / SAMPLE_RATE as f32;
+            0.5 * (2.0 * std::f32::consts::PI * 440.0 * t).sin()
+        })
+    }
+
+    /// What a share sends plays on the voice's mono decoder, as the mix
+    /// of its two sides.
+    #[test]
+    fn a_stereo_share_packet_plays_mixed_down_on_the_mono_decoder() {
+        let mut enc = Encoder::share().unwrap();
+        let mut dec = Decoder::new().unwrap();
+        let (mut out, mut heard) = ([0u8; MAX_PACKET], [0.0; FRAME]);
+        assert_eq!(
+            enc.encode(&tone(0), &mut out),
+            Err(OpusError::NotOneFrame),
+            "half a stereo frame"
+        );
+        let mut level = (0.0, 0.0);
+        for i in 0..20 {
+            // The tone on the left only: the mix holds it at half.
+            let left = tone(i);
+            let pcm: Vec<f32> = left.iter().flat_map(|&l| [l, 0.0]).collect();
+            let len = enc.encode(&pcm, &mut out).unwrap();
+            assert!(len <= MAX_PACKET);
+            dec.decode(&out[..len], &mut heard).unwrap();
+            if i >= 10 {
+                level.0 += left.iter().map(|s| s * s).sum::<f32>();
+                level.1 += heard.iter().map(|s| s * s).sum::<f32>();
+            }
+        }
+        let ratio = (level.1 / level.0).sqrt();
+        assert!(
+            (0.4..0.6).contains(&ratio),
+            "the mix at {ratio} of the left"
+        );
+    }
+
+    #[test]
+    fn an_empty_packet_carries_no_fec() {
+        assert!(!has_fec(&[]));
+    }
+
+    /// A receiver can rebuild a lost frame only if the next packet carries it.
+    #[test]
+    fn packets_carry_fec_at_voice_bitrates() {
+        for bitrate in [20_000, DEFAULT_BITRATE, 64_000] {
+            let mut enc = Encoder::new(bitrate).unwrap();
+            let mut out = [0u8; MAX_PACKET];
+            let mut with_fec = 0;
+            for i in 0..50 {
+                let pcm = tone(i);
+                let len = enc.encode(&pcm, &mut out).unwrap();
+                with_fec += usize::from(has_fec(&out[..len]));
+            }
+            assert!(with_fec >= 45, "{bitrate} b/s: {with_fec} of 50 carry FEC");
+        }
+    }
+
+    /// Resetting drops prior frame history (no FEC leak) while keeping FEC on.
+    #[test]
+    fn encoder_reset_clears_history_and_keeps_fec() {
+        let mut enc = Encoder::new(DEFAULT_BITRATE).unwrap();
+        let mut out = [0u8; MAX_PACKET];
+        for i in 0..10 {
+            let pcm = tone(i);
+            enc.encode(&pcm, &mut out).unwrap();
+        }
+        enc.reset();
+        let len = enc.encode(&[0.0; FRAME], &mut out).unwrap();
+        let mut dec = Decoder::new().unwrap();
+        let mut decoded = [0.0; FRAME];
+        dec.decode(&out[..len], &mut decoded).unwrap();
+        let peak = decoded.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+        assert!(peak < 1e-4, "pre-reset audio leaked into decode: {peak}");
+        let mut fec = [0.0; FRAME];
+        dec.decode_fec(&out[..len], &mut fec).unwrap();
+        let fec_peak = fec.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+        assert!(
+            fec_peak < 1e-4,
+            "pre-reset audio leaked into FEC: {fec_peak}"
+        );
+
+        // Subsequent speech still carries FEC after reset.
+        let mut with_fec = 0;
+        for i in 0..30 {
+            let pcm = tone(i);
+            let len = enc.encode(&pcm, &mut out).unwrap();
+            with_fec += usize::from(has_fec(&out[..len]));
+        }
+        assert!(with_fec >= 25, "FEC lost after reset: {with_fec}/30");
+    }
+}

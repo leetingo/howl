@@ -1,0 +1,15 @@
+[package]
+name = "howl-checks"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dev-dependencies]
+cargo_metadata = "0.23.1"
+proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
+syn = { version = "2", default-features = false, features = ["full", "visit", "parsing"] }
+walkdir = "2.5.1"
+
+[lints]
+workspace = true

@@ -1,0 +1,110 @@
+//! What a platform's Duplex lists, takes and reports, so a client core
+//! names devices the same way on every platform.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Input,
+    Output,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum DeviceError {
+    #[error("the system has no voice processing unit")]
+    NoVoiceProcessing,
+    #[error("no {0:?} device")]
+    NoDevice(Direction),
+    /// The system gave the audio to something else for now, such as a
+    /// phone call or Siri.
+    #[error("the system holds the audio")]
+    Interrupted,
+    /// A system call failed: an OSStatus on Apple platforms, an HRESULT on
+    /// Windows, an aaudio_result_t on Android.
+    #[error("{step} failed with status {status} ({status:#010x})")]
+    Os { step: &'static str, status: i32 },
+}
+
+/// A device a Duplex can use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Device {
+    /// Stays the same across reconnects and restarts; save this, not the
+    /// name.
+    pub uid: String,
+    pub name: DeviceName,
+    /// Whether the system default resolves to this device now.
+    pub default: bool,
+}
+
+/// What a device is called.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeviceName {
+    /// As the system names it: a product's name, or a desktop system's
+    /// name of a device.
+    Given(String),
+    /// A part of the phone, or a device the phone's system names after
+    /// its kind in its own language: the app words it in the user's.
+    Kind(DeviceKind),
+}
+
+impl DeviceName {
+    /// The name as the system gives it; `None` for a kind.
+    pub fn given(&self) -> Option<&str> {
+        match self {
+            DeviceName::Given(name) => Some(name),
+            DeviceName::Kind(_) => None,
+        }
+    }
+}
+
+/// A device that a phone names by what it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceKind {
+    Speaker,
+    /// The earpiece.
+    Receiver,
+    /// The phone's own microphone.
+    Microphone,
+    /// Headphones, or a headset with its microphone.
+    Wired,
+    Bluetooth,
+    Usb,
+    Car,
+    HearingAid,
+    Other,
+}
+
+/// The devices a Duplex should use, by UID. None follows the system
+/// default. A chosen device that is missing falls back to the default until
+/// it returns.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Choice {
+    pub input: Option<String>,
+    pub output: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeviceEvent {
+    /// What `devices` returns now. Comes on the first successful listing,
+    /// then each time a device comes or goes or a default changes.
+    ///
+    /// On macOS, Windows and Android, this comes before audio starts; on
+    /// macOS and Windows, if the first listing fails, `Failed` comes first
+    /// with no `Devices` until a listing succeeds. On iOS, the session
+    /// activates and audio starts before `Devices` is sent, though
+    /// `Devices` still precedes `Switched`.
+    Devices {
+        inputs: Vec<Device>,
+        outputs: Vec<Device>,
+    },
+    /// Audio runs on these devices. Comes when audio starts, after each
+    /// switch, and after a `choose` that keeps the devices.
+    Switched { input: Device, output: Device },
+    /// Audio stopped, or could not start. Comes when audio fails, after a
+    /// `choose` that fails, and when the error changes. The Duplex tries
+    /// again every second until audio runs.
+    Failed(DeviceError),
+    /// The user took the microphone from the app, or gave it back. Without
+    /// it the callback hears silence, and the speaker plays on. The
+    /// microphone counts as allowed until this says otherwise, so this
+    /// comes only on a change, after a `Switched`. Only iOS and Android tell.
+    Microphone { allowed: bool },
+}

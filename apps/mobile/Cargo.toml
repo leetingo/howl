@@ -1,0 +1,43 @@
+[package]
+name = "howl-mobile"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+howl-ui = { path = "../../crates/howl-ui" }
+nsh-core = { version = "0.8.1", features = ["svg"] }
+nsh-base = "0.8.1"
+nsh-extra = { version = "0.8.1", features = ["share"] }
+
+# The native views: where a watched share shows, the switch, glass keys,
+# and the menu keys' button.
+[target.'cfg(target_os = "ios")'.dependencies]
+nsh-platform-ios = { version = "0.8.1", default-features = false }
+block2 = "0.6.2"
+objc2 = { version = "0.6.4", default-features = false, features = ["std"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSString"] }
+objc2-ui-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "UIAction", "UIBezierPath", "UIButton", "UIColor", "UIContextMenuConfiguration", "UIContextMenuInteraction", "UIControl", "UICornerConfiguration", "UIGlassEffect", "UIImage", "UIImageConfiguration", "UIImageSymbolConfiguration", "UIImageView", "UIMenu", "UIMenuElement", "UIPreviewParameters", "UIResponder", "UISwitch", "UITargetedPreview", "UIView", "UIVisualEffect", "UIVisualEffectView", "objc2-core-foundation"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+nsh-platform-android = { version = "0.8.1", default-features = false }
+
+[dev-dependencies]
+howl-ui = { path = "../../crates/howl-ui", features = ["testing"] }
+howl-client = { path = "../../crates/howl-client", features = ["testing"] }
+howl-server = { path = "../../crates/howl-server", features = ["test-support"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+nsh-engine = { version = "0.8.1", default-features = false }
+nsh-testing = { version = "0.8.1", default-features = false }
+rusqlite = { version = "0.43", features = ["bundled"] }
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["rt-multi-thread"] }
+
+# The menu keys' button on iOS is UIKit code (`ios.rs`'s `mod menu`).
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

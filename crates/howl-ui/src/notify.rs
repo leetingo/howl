@@ -1,0 +1,669 @@
+//! When a new message shows a system notification, and what it says: a
+//! live message from someone else in this user's channel, or one that
+//! mentions this user in another channel, in a conversation this user
+//! does not see, as the app is in the back, another of its windows has
+//! the focus, or its main window shows another conversation or something
+//! over it. What came while the link was down counts as live once it is
+//! back, as the core marks it.
+//! Each conversation has one notification, which its newest message
+//! replaces and which goes once the user sees that conversation; a press
+//! opens it, once its server is online. The system's permission is asked
+//! when the user turns 消息通知 on and before the first notification
+//! shows, never at launch. A request the system could not put to the
+//! user, as Android's in the back, is asked again as the app comes to the
+//! front, and its notes wait until then.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use howl_client::{
+    ChannelId, Mentioned, Server, ServerKey, Settings, Status, Update, UserId, hex, parse_key,
+};
+use nsh_core::notifications::Notification;
+pub use nsh_core::notifications::NotificationPermission as Permission;
+use nsh_core::platform::Lifecycle;
+use nsh_core::prelude::*;
+
+use crate::drafts::Place;
+use crate::language::Word;
+use crate::task::owned;
+use crate::{scene, strings};
+
+/// Where this user can read a conversation as the blocks come.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Looking {
+    /// The app is in front and its main window has the focus; a phone's
+    /// app is its one window.
+    pub focused: bool,
+    /// The server whose conversation that window shows, with no page,
+    /// sheet or window over it.
+    pub chat: Option<ServerKey>,
+}
+
+impl Looking {
+    /// What this user sees now: the app's state, whether its main window
+    /// has the `focused`, and the server whose `chat` it shows. Reading it
+    /// in an effect follows each.
+    pub(crate) fn now(focused: bool, chat: Option<ServerKey>) -> Looking {
+        Looking {
+            focused: lifecycle() == Lifecycle::Active && focused,
+            chat,
+        }
+    }
+
+    /// The server whose conversation this user reads.
+    pub(crate) fn reads(self) -> Option<ServerKey> {
+        self.chat.filter(|_| self.focused)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Note {
+    /// The conversation's, so a newer note replaces the one before.
+    pub id: String,
+    /// The channel and the server.
+    pub title: String,
+    /// Who wrote what.
+    pub body: String,
+}
+
+/// The newest message each conversation had, and the newest mention on
+/// each server, so no message notifies twice.
+#[derive(Default)]
+pub(crate) struct Notifier {
+    newest: HashMap<Place, i64>,
+    mentioned: HashMap<ServerKey, u64>,
+}
+
+impl Notifier {
+    /// The notes for the messages `blocks` bring, one per conversation
+    /// with its newest message, from `servers` and 消息通知 `on` as they
+    /// were before.
+    pub fn notes<'a>(
+        &mut self,
+        mut servers: &'a [Server],
+        mut on: bool,
+        blocks: &'a [Update],
+        looking: Looking,
+    ) -> Vec<Note> {
+        let mut notes = Vec::new();
+        for block in blocks {
+            match block {
+                Update::Servers(all) => {
+                    servers = all;
+                    let mentions = self.mentions(servers, looking);
+                    if on {
+                        notes.extend(mentions);
+                    }
+                }
+                Update::Settings(settings) => on = settings.notify,
+                Update::Chat {
+                    server,
+                    chat: Some(chat),
+                } => {
+                    let Some(s) = servers.iter().find(|s| s.key == *server) else {
+                        continue;
+                    };
+                    let Some((place, me)) = mine(s, chat.channel) else {
+                        continue;
+                    };
+                    let newest = self.newest.entry(place.clone()).or_default();
+                    let Some(last) = (chat.messages.iter())
+                        .filter(|m| m.live && m.author != me && m.id > *newest)
+                        .max_by_key(|m| m.id)
+                    else {
+                        continue;
+                    };
+                    *newest = last.id;
+                    if on && looking.reads() != Some(*server) {
+                        let name = scene::full_name(&last.name, last.suffix.as_deref(), false);
+                        notes.push(Note {
+                            id: id_of(&place),
+                            title: strings::call_place(&channel_name(s, &place), &s.label),
+                            body: strings::said(&name, &scene::message_words(last)),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        notes
+    }
+}
+
+impl Notifier {
+    /// The notes for the live mentions of this user on `servers` not seen
+    /// before and not read, outside this user's channel, whose messages
+    /// notify of their own.
+    fn mentions(&mut self, servers: &[Server], looking: Looking) -> Vec<Note> {
+        let mut notes = Vec::new();
+        for s in servers {
+            let Some(room) = s.room.as_ref() else {
+                continue;
+            };
+            let Some(newest) = room.mentions.first().map(|m| m.seq) else {
+                continue;
+            };
+            let seen = self.mentioned.insert(s.key, newest).unwrap_or(0);
+            let here = scene::destination(room);
+            let fresh = (room.mentions.iter()).take_while(|m| m.seq > seen);
+            let notify = |m: &&Mentioned| m.live && !m.read && Some(m.channel) != here;
+            // One note per conversation: its newest mention.
+            let mut by_channel = Vec::new();
+            for m in fresh.filter(notify) {
+                if !by_channel
+                    .iter()
+                    .any(|c: &&Mentioned| c.channel == m.channel)
+                {
+                    by_channel.push(m);
+                }
+            }
+            for m in by_channel {
+                let place = Place {
+                    server: s.key,
+                    channel: m.channel,
+                };
+                if looking.reads() == Some(s.key) && seen_here(s, &place) {
+                    continue;
+                }
+                notes.push(Note {
+                    id: id_of(&place),
+                    title: strings::call_place(&channel_name(s, &place), &s.label),
+                    body: strings::said(&m.name, &m.text),
+                });
+            }
+        }
+        notes
+    }
+}
+
+/// `channel` on `server` is the conversation this user is in, and this
+/// user there.
+fn mine(server: &Server, channel: ChannelId) -> Option<(Place, UserId)> {
+    let place = Place::of(server)?;
+    let me = scene::me(server.room.as_ref()?)?;
+    (place.channel == channel).then_some((place, me.id))
+}
+
+/// `place` is the conversation the server's window shows.
+fn seen_here(server: &Server, place: &Place) -> bool {
+    Place::of(server).is_some_and(|p| p == *place)
+}
+
+/// The id of the conversation this user sees on `servers`, `looking` so.
+pub(crate) fn seen(servers: &[Server], looking: Looking) -> Option<String> {
+    let key = looking.reads()?;
+    let server = servers.iter().find(|s| s.key == key)?;
+    Place::of(server).map(|p| id_of(&p))
+}
+
+fn id_of(place: &Place) -> String {
+    format!("{}/{}", hex(&place.server.0), place.channel.0)
+}
+
+fn channel_name(server: &Server, place: &Place) -> String {
+    let room = server.room.as_ref();
+    let channel = room.and_then(|r| r.channel(place.channel));
+    channel.map(|c| c.name.clone()).unwrap_or_default()
+}
+
+/// The app's notifications: the rule, and what the system shows or has
+/// yet to let show. Its clones share them, on the app's thread.
+#[derive(Clone)]
+pub(crate) struct Notes(Rc<RefCell<Shown>>);
+
+struct Shown {
+    /// The app's, which outlives the effect that follows the focus: a
+    /// request for permission is no task of that effect's, which would
+    /// end with its next run.
+    owner: Owner,
+    /// The core's servers and settings as the app keeps them.
+    servers: Signal<Vec<Server>>,
+    settings: Signal<Option<Settings>>,
+    rule: Notifier,
+    looking: Looking,
+    front: bool,
+    /// Notes the system has not let show yet: one per conversation.
+    waiting: Vec<Note>,
+    /// The ids of the notes on screen.
+    shown: HashSet<String>,
+    /// A request for the system's permission is out.
+    asking: bool,
+    /// The system could not ask the user, so it asks as the app next
+    /// comes to the front.
+    ask_in_front: bool,
+}
+
+impl Shown {
+    /// 消息通知 is on, as the core last said.
+    fn on(&self) -> bool {
+        self.settings
+            .with_untracked(|s| s.as_ref().is_some_and(|s| s.notify))
+    }
+}
+
+impl Notes {
+    /// Starts to follow what this user sees, `looking`, which an effect
+    /// reads, so the signals it reads keep it up to date.
+    pub(crate) fn start(
+        (servers, settings): (Signal<Vec<Server>>, Signal<Option<Settings>>),
+        looking: impl Fn() -> Looking + 'static,
+    ) -> Notes {
+        let notes = Notes(Rc::new(RefCell::new(Shown {
+            owner: Owner::current(),
+            servers,
+            settings,
+            rule: Notifier::default(),
+            looking: Looking::default(),
+            front: false,
+            waiting: Vec::new(),
+            shown: HashSet::new(),
+            asking: false,
+            ask_in_front: false,
+        })));
+        let this = notes.clone();
+        effect(move || {
+            let front = lifecycle() == Lifecycle::Active;
+            let looking = looking();
+            untracked(|| this.look(front, looking));
+        });
+        notes
+    }
+
+    /// Takes in the core's `blocks` before they land: their new messages
+    /// that this user does not see wait to show as notes, which
+    /// [`Notes::settle`] shows once they landed.
+    pub(crate) fn pass(&self, blocks: &[Update]) {
+        let mut s = self.0.borrow_mut();
+        let (on, looking, servers) = (s.on(), s.looking, s.servers);
+        let notes = servers.with_untracked(|all| s.rule.notes(all, on, blocks, looking));
+        for note in notes {
+            s.waiting.retain(|n| n.id != note.id);
+            s.waiting.push(note);
+        }
+    }
+
+    fn look(&self, front: bool, looking: Looking) {
+        let mut s = self.0.borrow_mut();
+        let came = front && !s.front;
+        (s.front, s.looking) = (front, looking);
+        drop(s);
+        self.settle(came);
+    }
+
+    /// While 消息通知 is off, drops the notes waiting to show; those shown
+    /// stay. Drops the note of the conversation this user sees, and closes
+    /// it if it showed. Then asks the system to let the waiting notes
+    /// show: at once, or as the app comes to the front, `came`, after the
+    /// system could not ask the user.
+    pub(crate) fn settle(&self, came: bool) {
+        let mut s = self.0.borrow_mut();
+        if !s.on() {
+            s.waiting.clear();
+        }
+        let looking = s.looking;
+        if let Some(id) = s.servers.with_untracked(|all| seen(all, looking)) {
+            s.waiting.retain(|n| n.id != id);
+            if s.shown.remove(&id) {
+                close_notification(id);
+            }
+        }
+        let ask = if s.ask_in_front {
+            came
+        } else {
+            !s.waiting.is_empty()
+        };
+        if !ask || s.asking {
+            return;
+        }
+        s.asking = true;
+        let owner = s.owner;
+        drop(s);
+        let this = self.clone();
+        owner.run(|| {
+            owned(async move {
+                let answer = request_notification_permission().await;
+                this.answered(answer);
+            })
+        });
+    }
+
+    fn answered(&self, answer: Permission) {
+        let mut s = self.0.borrow_mut();
+        s.asking = false;
+        s.ask_in_front = answer == Permission::Default;
+        match answer {
+            Permission::Granted => {
+                for note in std::mem::take(&mut s.waiting) {
+                    s.shown.insert(note.id.clone());
+                    drop(show_notification(Notification::new(
+                        note.id, note.title, note.body,
+                    )));
+                }
+            }
+            // Kept for the app in front.
+            Permission::Default => {}
+            Permission::Denied | Permission::Unavailable => s.waiting.clear(),
+        }
+        drop(s);
+        // Notes that came while it asked.
+        self.settle(false);
+    }
+}
+
+/// Runs `open` with the conversation of each note the user presses, those
+/// that started the app first.
+pub fn on_press(open: impl Fn(Place) + 'static) {
+    owned(async move {
+        loop {
+            if let Some(place) = pressed(&next_notification_press().await) {
+                open(place);
+            }
+        }
+    });
+}
+
+/// What a pressed note's conversation needs, with `servers` as the core
+/// lists them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Open {
+    /// Its server is on its way: the press waits for it, as one that
+    /// started the app does.
+    Wait,
+    /// Its server is gone, or off: the press shows it, and no more.
+    Gone,
+    /// Online: `Core::open_note` opens it now.
+    Now,
+}
+
+/// What opening `place` needs with `servers` listed; none listed yet is
+/// the start, before the core's first list.
+pub fn open(place: &Place, servers: &[Server]) -> Open {
+    let Some(server) = servers.iter().find(|s| s.key == place.server) else {
+        return if servers.is_empty() {
+            Open::Wait
+        } else {
+            Open::Gone
+        };
+    };
+    match server.status {
+        Status::Online => Open::Now,
+        Status::Connecting { .. } | Status::Retrying { .. } => Open::Wait,
+        Status::Off | Status::Refused(_) => Open::Gone,
+    }
+}
+
+/// Turns 消息通知 on or off; on asks the system to let the app show
+/// notifications, and `permission` takes its answer.
+pub fn set(core: &crate::core::Core, on: bool, permission: Signal<Permission>) {
+    core.set_notify(on);
+    if on {
+        owned(async move {
+            permission.set(request_notification_permission().await);
+        });
+    }
+}
+
+/// Sets `permission` to what the system lets the app do, without asking:
+/// settings check as they show.
+pub fn check(permission: Signal<Permission>) {
+    owned(async move {
+        permission.set(notification_permission().await);
+    });
+}
+
+/// The conversation of the note `id` the user pressed.
+pub fn pressed(id: &str) -> Option<Place> {
+    let (key, channel) = id.split_once('/')?;
+    Some(Place {
+        server: ServerKey(parse_key(key)?),
+        channel: howl_client::ChannelId(channel.parse().ok()?),
+    })
+}
+
+/// The line under 消息通知 while it is on and the system shows no
+/// notifications: the user refused them, or this build cannot show any.
+pub fn permission_line(on: bool, permission: Permission) -> Option<Word> {
+    match permission {
+        _ if !on => None,
+        Permission::Denied => Some(strings::NOTIFY_REFUSED),
+        Permission::Unavailable => Some(strings::NOTIFY_UNAVAILABLE),
+        Permission::Default | Permission::Granted => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use howl_client::{ChannelId, Chat, Message, Status};
+
+    use super::*;
+    use crate::fixture;
+
+    const A: ServerKey = ServerKey([1; 32]);
+    const B: ServerKey = ServerKey([2; 32]);
+
+    fn server(key: ServerKey, label: &str) -> Server {
+        let room = fixture::room(vec![fixture::member(1, 2)]);
+        Server {
+            label: label.into(),
+            ..fixture::server(key, Status::Online, Some(room))
+        }
+    }
+
+    fn msg(id: i64, author: u8, live: bool, text: &str) -> Message {
+        Message {
+            live,
+            text: text.into(),
+            ..fixture::message(id, author)
+        }
+    }
+
+    fn chat(server: ServerKey, messages: Vec<Message>) -> Update {
+        Update::Chat {
+            server,
+            chat: Some(Chat {
+                channel: ChannelId(2),
+                older: Default::default(),
+                messages,
+            }),
+        }
+    }
+
+    const AWAY: Looking = Looking {
+        focused: false,
+        chat: Some(A),
+    };
+
+    /// The notes `blocks` bring to `n` on 杭州 and 上海, with 消息通知
+    /// on.
+    fn notes(n: &mut Notifier, blocks: &[Update], looking: Looking) -> Vec<Note> {
+        let servers = [server(A, "杭州"), server(B, "上海")];
+        n.notes(&servers, true, blocks, looking)
+    }
+
+    #[test]
+    fn a_live_message_from_someone_else_notifies_once_with_its_place() {
+        let mut n = Notifier::default();
+        let history = chat(A, vec![msg(1, 2, false, "旧")]);
+        assert_eq!(notes(&mut n, &[history], AWAY), [], "history");
+        let own = chat(A, vec![msg(1, 2, false, "旧"), msg(2, 1, true, "我")]);
+        assert_eq!(notes(&mut n, &[own], AWAY), [], "this user's own");
+        let new = chat(A, vec![msg(2, 1, true, "我"), msg(3, 2, true, "你好")]);
+        let note = Note {
+            id: format!("{}/2", hex(&A.0)),
+            title: "游戏 / 杭州".into(),
+            body: "m2：你好".into(),
+        };
+        assert_eq!(
+            notes(&mut n, std::slice::from_ref(&new), AWAY),
+            std::slice::from_ref(&note)
+        );
+        assert_eq!(notes(&mut n, &[new], AWAY), [], "the same message again");
+        // Two at once: one note, with the newest.
+        let two = chat(A, vec![msg(4, 2, true, "一"), msg(5, 3, true, "二")]);
+        let newest = Note {
+            body: "m3：二".into(),
+            ..note.clone()
+        };
+        assert_eq!(notes(&mut n, &[two], AWAY), [newest]);
+        assert_eq!(
+            pressed(&note.id),
+            Some(Place {
+                server: A,
+                channel: howl_client::ChannelId(2)
+            })
+        );
+        assert_eq!(pressed("杭州/游戏"), None);
+    }
+
+    /// A live mention in another channel notifies once, by its channel;
+    /// one this user read, one a login told of, and one in this user's
+    /// own channel, whose messages notify of their own, do not.
+    #[test]
+    fn a_mention_in_another_channel_notifies_once() {
+        let mut n = Notifier::default();
+        let mention = |channel, seq, read, live| Mentioned {
+            channel: ChannelId(channel),
+            seq,
+            author: UserId([2; 32]),
+            name: "m2".into(),
+            color: howl_client::Color::default(),
+            at_ms: seq,
+            text: format!("@m1 {seq}"),
+            read,
+            live,
+        };
+        let with = |mentions: Vec<Mentioned>| {
+            let mut s = server(A, "杭州");
+            s.room.as_mut().unwrap().mentions = mentions;
+            Update::Servers(vec![s])
+        };
+        let told = with(vec![mention(1, 3, false, false), mention(1, 2, true, true)]);
+        assert_eq!(notes(&mut n, &[told], AWAY), []);
+        let new = with(vec![
+            mention(2, 7, false, true),
+            mention(1, 6, false, true),
+            mention(1, 5, false, true),
+            mention(1, 3, false, false),
+        ]);
+        let note = Note {
+            id: format!("{}/1", hex(&A.0)),
+            title: "大厅 / 杭州".into(),
+            body: "m2：@m1 6".into(),
+        };
+        assert_eq!(notes(&mut n, std::slice::from_ref(&new), AWAY), [note]);
+        assert_eq!(notes(&mut n, &[new], AWAY), [], "the same again");
+    }
+
+    #[test]
+    fn a_message_the_user_sees_arrive_never_notifies() {
+        let mut n = Notifier::default();
+        let shown = Looking {
+            focused: true,
+            chat: Some(A),
+        };
+        assert_eq!(
+            notes(&mut n, &[chat(A, vec![msg(1, 2, true, "看")])], shown),
+            []
+        );
+        let elsewhere = Looking {
+            focused: true,
+            chat: Some(B),
+        };
+        let other = notes(&mut n, &[chat(A, vec![msg(2, 2, true, "嗨")])], elsewhere);
+        assert_eq!(other.len(), 1, "another conversation shows");
+        let closed = Looking {
+            focused: true,
+            chat: None,
+        };
+        assert_eq!(
+            notes(&mut n, &[chat(A, vec![msg(3, 2, true, "嗨")])], closed).len(),
+            1
+        );
+        assert_eq!(
+            notes(&mut n, &[chat(B, vec![msg(4, 2, true, "嗨")])], AWAY).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn with_notifications_off_nothing_shows_and_nothing_old_shows_later() {
+        let mut n = Notifier::default();
+        let servers = [server(A, "杭州")];
+        let one = chat(A, vec![msg(1, 2, true, "一")]);
+        assert_eq!(n.notes(&servers, false, &[one], AWAY), []);
+        let more = chat(A, vec![msg(1, 2, true, "一"), msg(2, 2, true, "二")]);
+        assert_eq!(n.notes(&servers, true, &[more], AWAY)[0].body, "m2：二");
+    }
+
+    /// A picture sent alone says so, as the chat reads it out.
+    #[test]
+    fn a_picture_alone_notifies_as_a_picture() {
+        let mut n = Notifier::default();
+        let picture = Message {
+            image: Some(fixture::picture()),
+            ..msg(1, 2, true, "")
+        };
+        let note = notes(&mut n, &[chat(A, vec![picture])], AWAY);
+        assert_eq!(note[0].body, "m2：图片");
+    }
+
+    /// The conversation seen is the one the focused main window shows.
+    #[test]
+    fn only_the_chat_of_a_focused_main_window_is_seen() {
+        let servers = [server(A, "杭州")];
+        let id = format!("{}/2", hex(&A.0));
+        let seen = |focused, chat| seen(&servers, Looking { focused, chat });
+        assert_eq!(seen(true, Some(A)), Some(id));
+        assert_eq!(seen(false, Some(A)), None, "another window");
+        assert_eq!(seen(true, None), None, "a sheet over it");
+    }
+
+    /// A press waits while its server is on its way, as at a cold start,
+    /// opens once it is online, and is let go for a server off or gone.
+    #[test]
+    fn a_press_opens_once_its_server_is_online() {
+        let place = Place {
+            server: A,
+            channel: howl_client::ChannelId(1),
+        };
+        let with = |status| {
+            vec![Server {
+                status,
+                ..server(A, "杭州")
+            }]
+        };
+        assert_eq!(open(&place, &[]), Open::Wait, "nothing listed yet");
+        assert_eq!(
+            open(&place, &with(Status::Connecting { attempt: 0 })),
+            Open::Wait
+        );
+        let retrying = Status::Retrying {
+            attempt: 1,
+            retry_at_ms: 0,
+            error: howl_client::Failure::Dropped,
+        };
+        assert_eq!(open(&place, &with(retrying)), Open::Wait);
+        assert_eq!(open(&place, &with(Status::Online)), Open::Now);
+        assert_eq!(open(&place, &with(Status::Off)), Open::Gone);
+        assert_eq!(open(&place, &[server(B, "上海")]), Open::Gone, "removed");
+    }
+
+    #[test]
+    fn a_line_says_why_no_notification_shows_while_the_switch_is_on() {
+        let line = |on, p| permission_line(on, p);
+        assert_eq!(
+            line(true, Permission::Denied),
+            Some(strings::NOTIFY_REFUSED)
+        );
+        assert_eq!(
+            line(true, Permission::Unavailable),
+            Some(strings::NOTIFY_UNAVAILABLE)
+        );
+        assert_eq!(line(false, Permission::Denied), None);
+        assert_eq!(line(false, Permission::Unavailable), None);
+        assert_eq!(line(true, Permission::Granted), None);
+        assert_eq!(line(true, Permission::Default), None);
+    }
+}

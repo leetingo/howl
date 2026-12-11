@@ -1,0 +1,441 @@
+//! How the app looks on both phones: the palette of the chosen theme, the
+//! phone tokens, and the parts every screen shares (text, icons, avatars,
+//! the tags, the small key, glass, the signal), so a shared element keeps
+//! its size and font across screens.
+
+use std::path::PathBuf;
+
+use howl_ui::icons;
+use howl_ui::images::Face;
+use howl_ui::language::Word;
+use howl_ui::scene::{self, Mark};
+use howl_ui::theme::{self, PHONE, Palette, box_shadow, colors, shadows};
+use nsh_core::element::StyleRefinement;
+use nsh_core::element::{Image, ImageSrc};
+use nsh_core::platform::Os;
+use nsh_core::prelude::*;
+use nsh_core::{GlassEffect, JsonValue};
+
+/// Whether the app runs on iOS. The layout is the same on both phones;
+/// the components follow each platform's style.
+pub fn ios() -> bool {
+    os() == Os::Ios
+}
+
+/// A value of the platform's component style: iOS's Liquid Glass style,
+/// else Material 3's.
+pub fn styled<T>(ios_style: T, material: T) -> T {
+    if ios() { ios_style } else { material }
+}
+
+/// Times, addresses and counts that line up.
+pub const MONO: &str = "SF Mono, Menlo, monospace";
+
+pub fn label(content: impl IntoReactive<SharedString>, size: f32) -> Text {
+    text(content).text_size(px(size)).whitespace_nowrap()
+}
+
+/// A stroke icon of the design in the element's text color. NSH draws SF
+/// Symbols only in header items and menus, so the body uses these.
+pub fn icon(name: &'static str, size: f32) -> impl IntoElement {
+    let markup = howl_ui::icons::svg(name).unwrap_or_else(|| unreachable!("no icon {name}"));
+    svg(ImageSrc::svg_markup(markup))
+        .w(px(size))
+        .h(px(size))
+        .flex_none()
+        .accessibility_elements_hidden(true)
+}
+
+/// Whether the system draws Liquid Glass: iOS 26 and later.
+fn liquid_glass() -> bool {
+    ios() && os_version().0 >= 26
+}
+
+/// A floating surface: Liquid Glass on iOS 26, the glass color with a
+/// blur before it; Material 3's solid tonal surface with its elevation on
+/// Android.
+pub fn floating(v: View) -> View {
+    if !ios() {
+        v.bg(move || colors().fill_thumb)
+            .style_with(move |s| s.shadow(box_shadow(shadows().shadow_e2)))
+    } else if liquid_glass() {
+        v.glass_effect(GlassEffect::Regular)
+    } else {
+        v.bg(move || colors().surface_glass)
+            .backdrop_blur(px(PHONE.blur))
+            .style_with(move |s| s.shadow(box_shadow(shadows().shadow_glass)))
+    }
+}
+
+/// A color of the theme as a native view's prop: RGBA, each part 0 to 1.
+pub fn color(pick: fn(&Palette) -> Rgba) -> impl Fn() -> JsonValue + Copy + 'static {
+    move || {
+        let c = pick(&colors());
+        JsonValue::Array(
+            [c.r, c.g, c.b, c.a]
+                .map(|v| JsonValue::from(f64::from(v)))
+                .into(),
+        )
+    }
+}
+
+/// A capsule of glass that reacts to the finger, as UIKit's glass buttons
+/// do, filling its view, with `glyph`'s SF Symbol on it. NSH's own glass
+/// never reacts to a touch. The glass reacts only to touches that land on
+/// it, so what the view shows over it lets them through. An ancestor that
+/// clips (`overflow_hidden`) cuts off what of its reaction goes past its
+/// view, so none of its ancestors clips.
+fn live_glass() -> NativeView {
+    native(crate::GLASS_VIEW)
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .bottom(px(0.0))
+}
+
+/// `live_glass` with `glyph`'s SF Symbol on it, `size` points, in `tint`.
+fn with_symbol(
+    glass: NativeView,
+    glyph: &'static str,
+    size: f32,
+    tint: fn(&Palette) -> Rgba,
+) -> NativeView {
+    let symbol = icons::sf_symbol(glyph).unwrap_or_else(|| unreachable!("no SF Symbol {glyph}"));
+    glass
+        .prop("symbol", JsonValue::from(symbol))
+        .prop("size", JsonValue::from(f64::from(size)))
+        .prop("tint", color(tint))
+}
+
+/// A pressable floating capsule: glass that reacts to the finger on iOS
+/// 26, `floating` before it and on Android. Its content must let touches
+/// through (`PointerEvents::None`) for the glass to feel them.
+pub fn glass_capsule(v: View) -> View {
+    let v = v.rounded_full();
+    if liquid_glass() {
+        v.child(live_glass())
+    } else {
+        floating(v)
+    }
+}
+
+/// An icon key on a floating surface of its own, a circle `size` across:
+/// glass that reacts to the finger on iOS 26, `floating` before it and
+/// on Android. The caller names it and adds what a press does.
+pub fn glass_key(glyph: &'static str, size: f32) -> View {
+    let l = &PHONE;
+    let key = view()
+        .w(px(size))
+        .h(px(size))
+        .flex_none()
+        .rounded_full()
+        .items_center()
+        .justify_center()
+        .hit_slop(around(size))
+        .text_color(move || colors().text_primary)
+        .role(AccessibilityRole::Button);
+    if liquid_glass() {
+        key.child(with_symbol(live_glass(), glyph, l.icon_bar, |c| {
+            c.text_primary
+        }))
+    } else {
+        floating(key).child(icon(glyph, l.icon_bar))
+    }
+}
+
+/// A round key over a picture, `size` across, its glyph `glyph_size`
+/// across in the light ink pictures take: glass that reacts to the
+/// finger on iOS 26; before it and on Android, the picture's dark fill
+/// with a blur. The caller names it and adds what a press does.
+pub fn picture_key(glyph: &'static str, size: f32, glyph_size: f32) -> View {
+    let key = view()
+        .w(px(size))
+        .h(px(size))
+        .flex_none()
+        .rounded_full()
+        .items_center()
+        .justify_center()
+        .text_color(move || colors().text_on_accent)
+        .role(AccessibilityRole::Button);
+    if liquid_glass() {
+        key.child(with_symbol(live_glass(), glyph, glyph_size, |c| {
+            c.text_on_accent
+        }))
+    } else {
+        key.bg(move || colors().fill_on_picture)
+            .backdrop_blur(px(PHONE.blur))
+            .child(icon(glyph, glyph_size))
+    }
+}
+
+/// An icon key of a bar: a glass circle on iOS, Material 3's 48 icon
+/// button without a fill on Android. The caller names it and adds what a
+/// press does.
+pub fn bar_key(glyph: &'static str) -> View {
+    let l = &PHONE;
+    if ios() {
+        return glass_key(glyph, l.hit);
+    }
+    view()
+        .w(px(l.material_key))
+        .h(px(l.material_key))
+        .flex_none()
+        .rounded_full()
+        .items_center()
+        .justify_center()
+        .hit_slop(around(l.material_key))
+        .text_color(move || colors().text_primary)
+        .role(AccessibilityRole::Button)
+        .active(move |s| s.bg(colors().fill_key))
+        .child(icon(glyph, l.icon_bar))
+}
+
+/// A picture file filling its box, cropped to its shape.
+pub fn picture(path: impl Fn() -> Option<PathBuf> + 'static) -> Image {
+    image(move || {
+        path()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    })
+    .w_full()
+    .h_full()
+}
+
+/// An avatar: the picture once it is here, else the initial on the
+/// person's color, with the speaking ring around it, apart from it by a
+/// gap the background shows through.
+pub fn avatar(
+    face: impl Fn() -> Face + 'static,
+    size: f32,
+    speaking: impl Fn() -> bool + 'static,
+) -> impl IntoElement {
+    let face = computed(face);
+    let pictured = move || face.with(|f| f.picture.is_some());
+    view()
+        .relative()
+        .flex_none()
+        .accessibility_elements_hidden(true)
+        .child(
+            view()
+                .w(px(size))
+                .h(px(size))
+                .rounded_full()
+                .overflow_hidden()
+                .items_center()
+                .justify_center()
+                .bg(move || colors().avatar(face.with(|f| f.color)))
+                .child(
+                    when(pictured, move || {
+                        picture(move || face.with(|f| f.picture.clone())).test_id("face-picture")
+                    })
+                    .otherwise(move || {
+                        text(move || face.with(|f| f.initial.clone()))
+                            .text_size(px(theme::initial_size(size)))
+                            .font_weight(theme::weight(PHONE.bold))
+                            .text_color(move || colors().text_on_accent)
+                    }),
+                ),
+        )
+        .child(
+            view()
+                .absolute()
+                .top(px(-PHONE.ring_gap))
+                .left(px(-PHONE.ring_gap))
+                .right(px(-PHONE.ring_gap))
+                .bottom(px(-PHONE.ring_gap))
+                .rounded_full()
+                .border(px(PHONE.ring_width))
+                .border_color(move || colors().accent)
+                .opacity(move || if speaking() { 1.0_f32 } else { 0.0 })
+                .transition_opacity()
+                .duration(howl_ui::theme::DURATION_FAST),
+        )
+}
+
+/// A server's or a channel's mark: its picture, else its initial on its
+/// palette color, in a square `size` across with corners `radius`.
+pub fn mark(face: impl Fn() -> Face + 'static, size: f32, radius: f32, text_size: f32) -> View {
+    let face = computed(face);
+    view()
+        .w(px(size))
+        .h(px(size))
+        .flex_none()
+        .rounded(px(radius))
+        .overflow_hidden()
+        .items_center()
+        .justify_center()
+        .bg(move || colors().avatar(face.with(|f| f.color)))
+        .accessibility_elements_hidden(true)
+        .child(
+            when(
+                move || face.with(|f| f.picture.is_some()),
+                move || picture(move || face.with(|f| f.picture.clone())),
+            )
+            .otherwise(move || {
+                text(move || face.with(|f| f.initial.clone()))
+                    .text_size(px(text_size))
+                    .font_weight(theme::weight(PHONE.bold))
+                    .text_color(move || colors().text_on_accent)
+            }),
+        )
+}
+
+/// A channel's own picture or its initial, on a rounded square.
+pub fn channel_avatar(face: impl Fn() -> Face + 'static) -> impl IntoElement {
+    let l = &PHONE;
+    mark(
+        face,
+        l.channel_mark,
+        l.channel_mark_radius,
+        l.channel_mark_text,
+    )
+}
+
+/// The dot that says something is unread.
+pub fn dot(size: f32) -> View {
+    view()
+        .w(px(size))
+        .h(px(size))
+        .flex_none()
+        .rounded_full()
+        .bg(move || colors().badge_bg)
+}
+
+/// An outlined tag after a name: 你, 管理员. Screen readers hear it in
+/// the row's own label.
+fn outlined(text: Word) -> View {
+    let l = &PHONE;
+    view()
+        .px(px(l.tag_x))
+        .rounded(px(l.radius_tag))
+        .border(px(l.hairline_strong))
+        .border_color(move || colors().line_strong)
+        .flex_none()
+        .accessibility_elements_hidden(true)
+        .child(label(text, l.chip_text).text_color(move || colors().text_secondary))
+}
+
+pub fn you_tag() -> impl IntoElement {
+    outlined(howl_ui::strings::YOU_TAG)
+}
+
+pub fn admin_tag() -> impl IntoElement {
+    outlined(howl_ui::strings::ADMIN)
+}
+
+/// `word`, as LIVE, on the live color. The control around it says what
+/// it does.
+pub fn live_tag(word: Word) -> View {
+    let l = &PHONE;
+    view()
+        .px(px(l.live_tag_x))
+        .py(px(l.live_tag_y))
+        .rounded(px(l.radius_tag))
+        .bg(move || colors().live)
+        .flex_none()
+        .accessibility_elements_hidden(true)
+        .child(
+            label(word, l.tag)
+                .font_weight(theme::weight(l.bold))
+                .font_family(MONO)
+                .text_color(move || colors().live_on),
+        )
+}
+
+/// The red mark at a row's end for mic off or sound off, and mic off on a
+/// red disc for an admin's mute; nothing else.
+pub fn voice_mark(mark: impl Fn() -> Mark + Copy + 'static) -> impl IntoElement {
+    let size = PHONE.icon_mark;
+    view()
+        .flex_none()
+        .children(
+            [
+                (Mark::MicOff, "mic-off"),
+                (Mark::SoundOff, "headphones-off"),
+            ]
+            .map(|(on, name)| {
+                when(
+                    move || mark() == on,
+                    move || {
+                        view()
+                            .text_color(move || colors().danger)
+                            .test_id(name)
+                            .child(icon(name, size))
+                    },
+                )
+            }),
+        )
+        .child(when(
+            move || mark() == Mark::Silenced,
+            move || {
+                view()
+                    .w(px(size))
+                    .h(px(size))
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(move || colors().danger)
+                    .text_color(move || colors().danger_on)
+                    .test_id("silenced")
+                    .child(icon("mic-off", PHONE.icon_tiny))
+            },
+        ))
+}
+
+/// The signal's bars, with the ring while it first connects.
+pub fn signal_icon(
+    signal: impl Fn() -> scene::Signal + Copy + 'static,
+    size: f32,
+) -> impl IntoElement {
+    canvas(move || icons::signal(signal(), size, true))
+        .w(px(size))
+        .h(px(size))
+        .flex_none()
+        // Every control that shows it says the state in its own label.
+        .accessibility_elements_hidden(true)
+}
+
+/// Extends a control `height` tall to the touch target, above and below,
+/// without changing how it looks.
+pub fn reach(height: f32) -> EdgeInsets {
+    let extra = Points(((PHONE.touch - height) / 2.0).max(0.0));
+    EdgeInsets {
+        top: extra,
+        right: Points(0.0),
+        bottom: extra,
+        left: Points(0.0),
+    }
+}
+
+/// A button `size` square, its content centered: it looks `size` and
+/// takes touches across the touch target on every side.
+pub fn square(size: f32) -> View {
+    view()
+        .w(px(size))
+        .h(px(size))
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .hit_slop(around(size))
+}
+
+/// What a control `size` square adds on every side to reach the touch
+/// target.
+pub fn around(size: f32) -> EdgeInsets {
+    let extra = reach(size).top;
+    EdgeInsets {
+        top: extra,
+        right: extra,
+        bottom: extra,
+        left: extra,
+    }
+}
+
+/// The system header in the chosen theme: UIKit's own background follows
+/// only light and dark, so warm paper and the dark surface would differ.
+pub fn header(s: StyleRefinement) -> StyleRefinement {
+    s.bg(colors().surface_window)
+        .text_color(colors().text_primary)
+        .tint_color(colors().text_primary)
+}

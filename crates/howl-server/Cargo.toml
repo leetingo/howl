@@ -1,0 +1,25 @@
+[package]
+name = "howl-server"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# `Server::member_invites` and the `testing` module: for tests that need a
+# real server, never for a product build.
+test-support = []
+
+[dependencies]
+howl-proto = { path = "../howl-proto", features = ["cli", "update-http", "update-tar"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "signal", "fs"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+allocation-counter = "0.8.1"
+howl-server = { path = ".", features = ["test-support"] }
+tokio = { version = "1.54.1", features = ["io-util", "test-util"] }

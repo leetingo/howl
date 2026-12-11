@@ -1,0 +1,15 @@
+[env]
+# rustc links iOS code for iOS 10 unless told otherwise, while the C in
+# opusic-sys builds for the SDK's version and then calls ___chkstk_darwin,
+# which iOS 10 to 12 lack. 17.0 is the oldest iOS the audio backend runs on.
+IPHONEOS_DEPLOYMENT_TARGET = "17.0"
+# The bundled SQLite without the modules no store uses: full-text search,
+# R-trees, dbstat, STAT4 and loadable extensions.
+LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_ENABLE_FTS5 -USQLITE_ENABLE_RTREE -USQLITE_ENABLE_DBSTAT_VTAB -USQLITE_ENABLE_STAT4 -USQLITE_ENABLE_LOAD_EXTENSION -DSQLITE_OMIT_LOAD_EXTENSION"
+
+# howl-video's screen share needs ScreenCaptureKit, which iOS has from 27
+# on: weak, so the app still opens on iOS 17. Only on a device: the
+# simulator's SDK has no ScreenCaptureKit, and howl-video leaves it out
+# there. nsh's linkerArgs would pass it for both.
+[target.'cfg(all(target_os = "ios", not(target_abi = "sim")))']
+rustflags = ["-C", "link-arg=-Wl,-weak_framework,ScreenCaptureKit"]

@@ -1,0 +1,674 @@
+//! Each server's chat: the lines held, what this user read, the mentions
+//! of them, and what a session asked for and sent of it.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::Duration;
+
+use howl_proto::{
+    ChannelInfo, ChannelRead, Chat as Said, ChatFile, ClientMsg, HISTORY, Mention, Picture, Posted,
+    SayId, ServerMsg, User, now_ms, valid_say,
+};
+use tokio::time::Instant;
+
+use super::fx::Fx;
+use super::outbox::Outbox;
+use super::{Entry, RoomState, Session, Want};
+use crate::chat::{Chats, Line};
+use crate::store::Write;
+use crate::view::{ChannelId, Delivery, Hash, Mentioned, Older, ServerKey, UserId};
+
+/// Read marks go to a server at most this often: one that comes with each
+/// message read would spend the link's message budget.
+pub(super) const READ_GAP: Duration = Duration::from_secs(1);
+/// The most mentions a server's entry keeps; older ones fall off.
+const KEPT_MENTIONS: usize = 100;
+
+/// The ids of this device's lines, on from the last the store kept.
+pub(super) struct LineIds(i64);
+
+impl LineIds {
+    pub(super) fn new(next: i64) -> Self {
+        Self(next)
+    }
+
+    fn take(&mut self) -> i64 {
+        self.0 += 1;
+        self.0 - 1
+    }
+}
+
+/// How a message from the server came to this device.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Came {
+    /// As it was said.
+    Live,
+    /// In a `History` of the channel followed, past what this device held
+    /// as the login began: it came while the link was down, news.
+    Missed,
+    /// In a `History` or a page, from before.
+    Old,
+}
+
+#[derive(Default)]
+pub(super) struct Messages {
+    chats: Chats,
+    /// The channel whose chat the user chose to see, one the room has;
+    /// `None` is this user's own.
+    viewing: Option<ChannelId>,
+    /// By channel: the seq of the newest message this user read there, on
+    /// any device.
+    reads: HashMap<ChannelId, u64>,
+    /// By channel: the seq of the newest message there, as the last login
+    /// and the messages since told it.
+    lasts: HashMap<ChannelId, u64>,
+    /// The messages from others that mention this user, by seq, the
+    /// newest `KEPT_MENTIONS`; their read state is `reads`'.
+    mentions: VecDeque<Mentioned>,
+    /// A login's `Unread` came since the link last ended for good, so the
+    /// mentions a later one adds came while the link was down: news.
+    summed: bool,
+    /// The channel this user goes to whose `History` came since the link
+    /// last ended for good, and the newest seq this device has held there
+    /// as a login began: the messages past it that a later `History` of it
+    /// brings came while the link was down, news. A login lands in the
+    /// first channel, so its `History` there is no catch-up.
+    followed: Option<(ChannelId, u64)>,
+}
+
+/// What a session asked for and told the server of the chat.
+pub(super) struct Sent {
+    /// The page asked for and not answered yet, by channel and `before`:
+    /// one at a time keeps the requests within the server's budget.
+    paging: Option<(ChannelId, u64)>,
+    /// This user's messages that the server answered `NotSaid` or
+    /// `SayBusy` once on this link: the next such answer fails them.
+    retried: HashSet<SayId>,
+    /// The read marks the server holds, by channel, once its `Unread`
+    /// told them; marks newer than these go to it.
+    sent_reads: Option<HashMap<ChannelId, u64>>,
+    /// When the next read marks may go.
+    read_at: Instant,
+}
+
+impl Sent {
+    pub(super) fn new(now: Instant) -> Self {
+        Self {
+            paging: None,
+            retried: HashSet::new(),
+            sent_reads: None,
+            read_at: now,
+        }
+    }
+}
+
+/// A message of this user's own, kept as failed until a link takes it.
+pub(super) fn own(
+    id: &mut LineIds,
+    me: &User,
+    text: String,
+    mentions: Vec<Mention>,
+    image: Option<Picture>,
+    file: Option<ChatFile>,
+) -> Line {
+    // A server closes a link for a message it cannot take.
+    assert!(
+        valid_say(&text, image.is_some(), file.as_ref()),
+        "{text:?} {file:?}"
+    );
+    Line {
+        id: id.take(),
+        seq: None,
+        say_id: SayId::generate(),
+        author: me.id,
+        name: me.name.clone(),
+        color: me.color,
+        at: now_ms(),
+        text,
+        mentions,
+        image,
+        file,
+        delivery: Delivery::Failed,
+        live: true,
+    }
+}
+
+impl Messages {
+    pub(super) fn keep_line(&mut self, channel: ChannelId, line: Line) {
+        self.chats.add(channel, line);
+    }
+
+    pub(super) fn keep_read(&mut self, channel: ChannelId, seq: u64) {
+        self.reads.insert(channel, seq);
+    }
+
+    pub(super) fn chats(&self) -> &Chats {
+        &self.chats
+    }
+
+    pub(super) fn lines(&self, channel: ChannelId) -> impl Iterator<Item = &Line> {
+        self.chats.lines(channel)
+    }
+
+    pub(super) fn holds(&self, id: i64) -> bool {
+        self.chats.find(id).is_some()
+    }
+
+    /// The seq of the newest message this user read in `channel`.
+    fn read(&self, channel: ChannelId) -> u64 {
+        self.reads.get(&channel).copied().unwrap_or(0)
+    }
+
+    /// The seq of the newest message known in `channel`.
+    fn last(&self, channel: ChannelId) -> u64 {
+        let told = self.lasts.get(&channel).copied().unwrap_or(0);
+        told.max(self.chats.newest(channel).unwrap_or(0))
+    }
+
+    pub(super) fn is_unread(&self, channel: ChannelId) -> bool {
+        self.read(channel) < self.last(channel)
+    }
+
+    pub(super) fn mentions_view(&self) -> Vec<Mentioned> {
+        (self.mentions.iter().rev())
+            .map(|m| Mentioned {
+                read: m.seq <= self.read(m.channel),
+                ..m.clone()
+            })
+            .collect()
+    }
+
+    /// The channel whose chat shows: the one the user chose to see, else
+    /// the one a move of theirs goes to, else where the server holds them.
+    /// So a login, which lands in the first channel, shows the channel it
+    /// goes back to.
+    pub(super) fn viewed(
+        &self,
+        going: Option<ChannelId>,
+        room: Option<&RoomState>,
+    ) -> Option<ChannelId> {
+        (self.viewing.or(going)).or_else(|| room.map(RoomState::here))
+    }
+
+    pub(super) fn open_viewed(&mut self, going: Option<ChannelId>, room: Option<&RoomState>) {
+        let open = self.viewed(going, room);
+        self.chats.open(open);
+    }
+
+    /// The user chose to see `channel`'s chat, one the room has.
+    pub(super) fn view(
+        &mut self,
+        channel: Option<ChannelId>,
+        going: Option<ChannelId>,
+        room: Option<&RoomState>,
+    ) {
+        self.viewing = channel.filter(|c| room.is_some_and(|r| r.channel(*c).is_some()));
+        self.open_viewed(going, room);
+    }
+
+    pub(super) fn older(&self, channel: ChannelId, sent: Option<&Sent>) -> Older {
+        let paging = sent.and_then(|s| s.paging);
+        match paging {
+            _ if self.chats.start(channel) => Older::Start,
+            Some((c, _)) if c == channel => Older::Loading,
+            _ => Older::More,
+        }
+    }
+
+    /// Asks for the page before the oldest line held in `channel`, one at
+    /// a time.
+    /// Whether it asked the server.
+    pub(super) fn page(
+        &self,
+        key: ServerKey,
+        channel: ChannelId,
+        sent: &mut Sent,
+        fx: &mut Fx,
+    ) -> bool {
+        let before = self.chats.oldest(channel).unwrap_or(u64::MAX);
+        if self.chats.start(channel) || sent.paging.is_some() {
+            return false;
+        }
+        sent.paging = Some((channel, before));
+        fx.send(key, ClientMsg::Page { channel, before });
+        fx.chat_changed(key);
+        true
+    }
+
+    pub(super) fn mark_read(&mut self, key: ServerKey, channel: ChannelId, seq: u64, fx: &mut Fx) {
+        let seq = seq.min(self.last(channel));
+        if self.read(channel) < seq {
+            self.reads.insert(channel, seq);
+            fx.write(Write::Read {
+                server: key,
+                channel,
+                seq,
+            });
+            fx.server_changed();
+        }
+    }
+
+    /// Sends the read marks newer than the server's, at most once each
+    /// `READ_GAP`.
+    pub(super) fn send_reads(&self, key: ServerKey, s: &mut Sent, now: Instant, fx: &mut Fx) {
+        let Some(sent) = &mut s.sent_reads else {
+            return;
+        };
+        if s.read_at > now {
+            return;
+        }
+        let mut any = false;
+        for (&channel, &seq) in &self.reads {
+            if sent.get(&channel).is_none_or(|s| *s < seq) {
+                sent.insert(channel, seq);
+                fx.send(key, ClientMsg::Read { channel, seq });
+                any = true;
+            }
+        }
+        if any {
+            s.read_at = now + READ_GAP;
+        }
+    }
+
+    /// When the read marks that wait go, if any wait.
+    pub(super) fn reads_at(&self, s: &Sent) -> Option<Instant> {
+        let sent = s.sent_reads.as_ref()?;
+        let due = (self.reads.iter()).any(|(c, seq)| sent.get(c).is_none_or(|s| s < seq));
+        due.then_some(s.read_at)
+    }
+
+    /// Keeps the message, shown at once as sending while a session takes
+    /// it.
+    pub(super) fn say(
+        &mut self,
+        key: ServerKey,
+        channel: ChannelId,
+        mut line: Line,
+        outbox: Option<&mut Outbox>,
+        fx: &mut Fx,
+    ) {
+        if let Some(outbox) = outbox {
+            outbox.line(line.id, line.blobs());
+            line.delivery = Delivery::Sending;
+        }
+        self.add_line(key, channel, line, fx);
+    }
+
+    /// Sends a failed message again, in the channel it was written for,
+    /// if the user is there. Returns whether it went to the outbox.
+    pub(super) fn resend(&mut self, key: ServerKey, id: i64, s: &mut Session, fx: &mut Fx) -> bool {
+        let Some((channel, line)) = self.chats.find(id) else {
+            return false;
+        };
+        if line.delivery != Delivery::Failed || s.presence.channel() != channel {
+            return false;
+        }
+        s.messages.retried.remove(&line.say_id);
+        let (channel, mut line) = self.chats.take(id).unwrap();
+        line.delivery = Delivery::Sending;
+        line.at = now_ms();
+        s.outbox.line(id, line.blobs());
+        self.add_line(key, channel, line, fx);
+        true
+    }
+
+    pub(super) fn discard(&mut self, key: ServerKey, id: i64, fx: &mut Fx) {
+        if (self.chats.find(id)).is_some_and(|(_, l)| l.delivery == Delivery::Failed) {
+            self.chats.take(id);
+            fx.write(Write::RemoveLine(id));
+            fx.chat_changed(key);
+        }
+    }
+
+    /// Marks the lines failed: they may never have reached the server.
+    pub(super) fn fail(&mut self, key: ServerKey, ids: impl IntoIterator<Item = i64>, fx: &mut Fx) {
+        for id in ids {
+            if let Some((channel, mut line)) = self.chats.take(id) {
+                line.delivery = Delivery::Failed;
+                // Not numbered, so it fits.
+                self.chats.add(channel, line.clone());
+                fx.write(Write::Line {
+                    server: key,
+                    channel,
+                    line,
+                });
+            }
+        }
+    }
+
+    /// The link dropped. Those sent may have reached the server: its copy,
+    /// by the `say_id`, turns them sent again.
+    pub(super) fn fail_sending(&mut self, key: ServerKey, fx: &mut Fx) {
+        let sending = (self.chats.all())
+            .filter(|(_, l)| l.delivery == Delivery::Sending)
+            .map(|(_, l)| l.id)
+            .collect::<Vec<_>>();
+        self.fail(key, sending, fx);
+    }
+
+    /// The link ended for good: the next login's catch-up is no news.
+    pub(super) fn end(&mut self) {
+        (self.summed, self.followed) = (false, None);
+    }
+
+    /// A login: its server's `channels` are known now.
+    pub(super) fn welcome(&mut self, _key: ServerKey, _channels: &[ChannelInfo], _fx: &mut Fx) {
+        // The `Unread` to come may drop the lines held, and one of a login
+        // that dropped before its `History` came did: the tail it took
+        // still stands.
+        if let Some((channel, tail)) = &mut self.followed {
+            *tail = self.chats.newest(*channel).unwrap_or(0).max(*tail);
+        }
+    }
+
+    /// A channel the server lacks was deleted, and its chat with it.
+    pub(super) fn forget_gone(&mut self, room: &RoomState, fx: &mut Fx) {
+        let gone = self.chats.retain(|c| room.channel(c).is_some());
+        if self.viewing.is_some_and(|c| room.channel(c).is_none()) {
+            self.viewing = None;
+        }
+        self.reads.retain(|c, _| room.channel(*c).is_some());
+        self.lasts.retain(|c, _| room.channel(*c).is_some());
+        self.mentions.retain(|m| room.channel(m.channel).is_some());
+        fx.writes(gone.into_iter().map(Write::RemoveLine));
+    }
+
+    /// The images the chat names that stay in the cache. The full
+    /// pictures a channel shows stay only while open, as they would fill
+    /// the cache, and its files only while asked for; a message not sent
+    /// yet stays whole.
+    pub(super) fn pins(&self, here: Option<ChannelId>) -> impl Iterator<Item = Hash> + '_ {
+        (self.chats.all()).flat_map(move |(channel, line)| {
+            if line.delivery != Delivery::Sent {
+                line.blobs()
+            } else if let Some(p) = line.image
+                && Some(channel) == here
+            {
+                vec![p.thumb]
+            } else {
+                Vec::new()
+            }
+        })
+    }
+
+    /// The thumbnails of the chat that shows, or of `here`.
+    pub(super) fn thumbs(&self, here: ChannelId) -> impl Iterator<Item = Hash> + '_ {
+        (self.chats.lines(self.viewing.unwrap_or(here))).filter_map(|l| Some(l.image?.thumb))
+    }
+
+    /// What this user read, and the mentions they did not, as a login
+    /// tells it after the `History`. A mark that another device moved on
+    /// counts here too; one this device moved past the server's goes to
+    /// it. A channel whose lines held stop before its newest message has a
+    /// gap after them, so they go, and pages bring them back.
+    fn unread(
+        &mut self,
+        key: ServerKey,
+        channels: Vec<ChannelRead>,
+        mentions: Vec<Posted>,
+        s: &mut Sent,
+        fx: &mut Fx,
+    ) {
+        let mut sent = HashMap::new();
+        for r in channels {
+            sent.insert(r.channel, r.read);
+            self.lasts.insert(r.channel, r.last);
+            if self.chats.newest(r.channel).is_some_and(|n| n < r.last) {
+                let gone = self.chats.cut(r.channel, r.last);
+                fx.writes(gone.into_iter().map(Write::RemoveLine));
+            }
+            if self.reads.get(&r.channel).is_none_or(|s| *s < r.read) {
+                self.reads.insert(r.channel, r.read);
+                fx.write(Write::Read {
+                    server: key,
+                    channel: r.channel,
+                    seq: r.read,
+                });
+            }
+        }
+        s.sent_reads = Some(sent);
+        let missed = std::mem::replace(&mut self.summed, true);
+        for Posted { channel, chat } in mentions {
+            self.mentioned(channel, &chat, missed);
+        }
+        fx.chat_changed(key);
+    }
+
+    /// The server lost a blob of the message `say_id` (`reupload_blobs`
+    /// = true via `NotSaid`) or refused it under write backpressure
+    /// (`reupload_blobs` = false via `SayBusy`). Retry once, re-uploading
+    /// blobs only when needed; after that it fails. A line that shows
+    /// failed waits for the user to resend it. Returns whether it went to
+    /// the outbox again.
+    fn not_said(
+        &mut self,
+        key: ServerKey,
+        say_id: SayId,
+        reupload_blobs: bool,
+        s: &mut Session,
+        fx: &mut Fx,
+    ) -> bool {
+        let sending = |l: &&Line| l.delivery == Delivery::Sending;
+        let Some(line) = self.chats.unsent(say_id).filter(sending) else {
+            return false;
+        };
+        let id = line.id;
+        if !s.messages.retried.insert(say_id) {
+            self.fail(key, [id], fx);
+            fx.chat_changed(key);
+            return false;
+        }
+        let blobs = if reupload_blobs {
+            line.blobs()
+        } else {
+            Vec::new()
+        };
+        s.outbox.line(id, blobs);
+        true
+    }
+
+    /// Keeps a message from the server, once: the seq names it. A
+    /// message of this user's turns the line of its `say_id` sent, whether
+    /// it comes live, in a history or in a page, so a line that failed as
+    /// the link dropped shows once when the server had taken it.
+    #[allow(clippy::too_many_arguments)]
+    fn heard(
+        &mut self,
+        key: ServerKey,
+        channel: ChannelId,
+        said: Said,
+        came: Came,
+        me: UserId,
+        s: &mut Session,
+        ids: &mut LineIds,
+        fx: &mut Fx,
+    ) {
+        let history = came != Came::Live;
+        let mine = said.from == me;
+        let last = self.lasts.entry(channel).or_default();
+        *last = (*last).max(said.seq);
+        // The server marks its author's message read for them.
+        if mine && self.read(channel) < said.seq {
+            self.reads.insert(channel, said.seq);
+            if let Some(sent) = &mut s.messages.sent_reads {
+                sent.insert(channel, said.seq);
+            }
+            fx.write(Write::Read {
+                server: key,
+                channel,
+                seq: said.seq,
+            });
+        }
+        if !history && !mine && said.mentions.iter().any(|m| m.user == me) {
+            self.mentioned(channel, &said, true);
+        }
+        let waiting = match mine {
+            true => self.chats.unsent(said.say_id).map(|l| l.id),
+            false => None,
+        };
+        if waiting.is_none()
+            && let Some((id, kept)) = self.chats.numbered(said.seq).map(|l| (l.id, l.color))
+        {
+            // A cache from before server colors holds a stand-in color.
+            if kept != said.color {
+                let (channel, line) = self.chats.take(id).unwrap();
+                let color = said.color;
+                self.add_line(key, channel, Line { color, ..line }, fx);
+            }
+            return;
+        }
+        if waiting.is_none() {
+            let pictured = said.image.iter().flat_map(|p| [p.full, p.thumb]);
+            (s.outbox).renew(pictured.chain(said.file.as_ref().map(|f| f.hash)));
+        }
+        let line = match waiting.and_then(|id| self.chats.take(id)) {
+            Some((_, line)) => Line {
+                seq: Some(said.seq),
+                name: said.name,
+                color: said.color,
+                at: said.at,
+                mentions: said.mentions,
+                delivery: Delivery::Sent,
+                ..line
+            },
+            None => Line {
+                id: ids.take(),
+                seq: Some(said.seq),
+                say_id: said.say_id,
+                author: said.from,
+                name: said.name,
+                color: said.color,
+                at: said.at,
+                text: said.text,
+                mentions: said.mentions,
+                image: said.image,
+                file: said.file,
+                delivery: Delivery::Sent,
+                live: came != Came::Old,
+            },
+        };
+        self.add_line(key, channel, line, fx);
+    }
+
+    /// Keeps `said`, which mentions this user, once.
+    fn mentioned(&mut self, channel: ChannelId, said: &Said, live: bool) {
+        let at = self.mentions.partition_point(|m| m.seq < said.seq);
+        if self.mentions.get(at).is_some_and(|m| m.seq == said.seq) {
+            return;
+        }
+        self.mentions.insert(
+            at,
+            Mentioned {
+                channel,
+                seq: said.seq,
+                author: said.from,
+                name: said.name.clone(),
+                color: said.color,
+                at_ms: said.at,
+                text: said.text.clone(),
+                read: false,
+                live,
+            },
+        );
+        if self.mentions.len() > KEPT_MENTIONS {
+            self.mentions.pop_front();
+        }
+    }
+
+    fn add_line(&mut self, key: ServerKey, channel: ChannelId, line: Line, fx: &mut Fx) {
+        let write = Write::Line {
+            server: key,
+            channel,
+            line: line.clone(),
+        };
+        let added = self.chats.add(channel, line);
+        if added.kept {
+            fx.write(write);
+        }
+        fx.writes(added.gone.into_iter().map(Write::RemoveLine));
+        fx.chat_changed(key);
+    }
+}
+
+impl Entry {
+    /// Takes the server's messages of the chat. Returns whether the outbox
+    /// may send now.
+    pub(super) fn on_chat(&mut self, msg: ServerMsg, ids: &mut LineIds, fx: &mut Fx) -> bool {
+        let (Some(s), Some(room)) = (self.conn.session_mut(), self.room.as_ref()) else {
+            return false;
+        };
+        let (key, me, want, messages) =
+            (self.saved.key, room.me_id(), &self.want, &mut self.messages);
+        match msg {
+            ServerMsg::Chat { channel, chat } => {
+                messages.heard(key, channel, chat, Came::Live, me, s, ids, fx);
+            }
+            ServerMsg::NotSaid(say_id) => return messages.not_said(key, say_id, true, s, fx),
+            ServerMsg::SayBusy(say_id) => return messages.not_said(key, say_id, false, s, fx),
+            ServerMsg::History { channel, chats } => {
+                let tail = (messages.followed).and_then(|(c, tail)| (c == channel).then_some(tail));
+                // After a login, the move back to the channel shown is on
+                // its way.
+                messages.open_viewed(s.presence.going(), Some(room));
+                if chats.len() < HISTORY {
+                    messages.chats.reached_start(channel);
+                } else if let Some(first) = chats.first()
+                    && messages.chats.numbered(first.seq).is_none()
+                {
+                    // Messages may have come between those held and these.
+                    let gone = messages.chats.cut(channel, first.seq);
+                    fx.writes(gone.into_iter().map(Write::RemoveLine));
+                }
+                for chat in chats {
+                    let came = match tail {
+                        Some(tail) if chat.seq > tail => Came::Missed,
+                        _ => Came::Old,
+                    };
+                    messages.heard(key, channel, chat, came, me, s, ids, fx);
+                }
+                if matches!(want, Want::Channel(c) if *c == channel) {
+                    messages.followed =
+                        Some((channel, messages.chats.newest(channel).unwrap_or(0)));
+                }
+                fx.chat_changed(key);
+            }
+            ServerMsg::Unread { channels, mentions } => {
+                messages.unread(key, channels, mentions, &mut s.messages, fx);
+            }
+            ServerMsg::Page {
+                channel,
+                before,
+                chats,
+                start,
+            } => {
+                // The page asked for. One that no longer adjoins the
+                // oldest message held, as a `History` cut the lines it went
+                // before, is dropped: the user may ask again. So is one for
+                // a channel the user left, as only the open channel holds
+                // lines past the window.
+                if s.messages.paging != Some((channel, before)) {
+                    return false;
+                }
+                s.messages.paging = None;
+                let known = room.channel(channel).is_some();
+                let adjoins = messages.chats.oldest(channel).unwrap_or(u64::MAX) == before;
+                let open = messages.chats.is_open(channel);
+                fx.chat_changed(key);
+                if !known || !adjoins || !open {
+                    return false;
+                }
+                // Newest first, so each line is the oldest held as it
+                // comes, and one that leaves the window goes to the older
+                // pages.
+                for chat in chats.into_iter().rev() {
+                    messages.heard(key, channel, chat, Came::Old, me, s, ids, fx);
+                }
+                if start {
+                    messages.chats.reached_start(channel);
+                }
+            }
+            // The model routes only the messages above here.
+            _ => {}
+        }
+        false
+    }
+}

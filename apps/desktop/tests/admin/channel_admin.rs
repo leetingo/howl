@@ -1,0 +1,219 @@
+//! An admin edits the channels: from a channel's menu in the column,
+//! whose 重命名 and 新建频道 edit the name in place, and on 频道 in the
+//! server settings, with each name, 上移 and 下移, 删除频道 and 新建频道.
+//! A name the core refuses shows under its field; one the server refuses
+//! shows its notice.
+
+use crate::support::drive::{WAIT, named, nodes, start, until};
+use crate::support::members_only_server;
+use nsh_testing::{DialogAnswer, Headless};
+
+/// The channels in the column, top to bottom.
+fn column(app: &Headless) -> Vec<String> {
+    let mut rows: Vec<(f32, String)> = Vec::new();
+    for name in ["大厅", "游戏开黑", "自习室", "闲聊", "电影", "开黑", "临时"] {
+        let at = format!("id:tree >> role:button[{name}]");
+        if let Some(l) = app.screen().layout(&at).ok().flatten() {
+            rows.push((l.bounds.origin.y.0, name.to_owned()));
+        }
+    }
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    rows.into_iter().map(|(_, n)| n).collect()
+}
+
+fn shows(app: &Headless, line: &str) -> bool {
+    app.screen().texts().contains(&line)
+}
+
+/// Drives `flows::CHANNEL_ADMIN`.
+#[test]
+fn an_admin_creates_renames_reorders_and_deletes_channels() {
+    crate::support::drives(&[howl_ui::flows::CHANNEL_ADMIN]);
+    let (addr, key, admin) = members_only_server();
+    let dirs = tempfile::tempdir().unwrap();
+    let mut app = start(crate::support::config(
+        dirs.path().join("me"),
+        addr,
+        key,
+        Some(admin),
+    ));
+    app.answer_dialogs_myself();
+    until(&mut app, "the admin online", |a| {
+        named(a, "林舟（你），管理员").is_some()
+    });
+
+    // An admin's channel menu: 重命名, 新建频道 and 删除频道.
+    app.right_click("id:tree >> role:button[闲聊]").unwrap();
+    let items: Vec<_> = (app.menu().expect("the channel's menu").into_iter())
+        .map(|e| e.label)
+        .collect();
+    assert_eq!(items, ["重命名", "新建频道", "删除频道"]);
+
+    // 新建频道 edits a name at the column's end; a name another channel
+    // has comes back as the server's notice.
+    app.choose_menu_item("新建频道").unwrap();
+    app.wait_id("id:new-channel");
+    app.type_text("id:new-channel", "游戏开黑").unwrap();
+    app.submit("id:new-channel").unwrap();
+    until(&mut app, "the name refused", |a| {
+        shows(a, "频道名称已被使用")
+    });
+    assert!(app.screen().layout("id:new-channel").unwrap().is_none());
+    app.right_click("id:tree >> role:button[闲聊]").unwrap();
+    app.choose_menu_item("新建频道").unwrap();
+    app.type_text("id:new-channel", "电影").unwrap();
+    app.submit("id:new-channel").unwrap();
+    until(&mut app, "电影 last", |a| {
+        column(a) == ["大厅", "游戏开黑", "自习室", "闲聊", "电影"]
+    });
+
+    // 重命名 edits the name in its row; an empty one says why under it.
+    app.right_click("id:tree >> role:button[游戏开黑]").unwrap();
+    app.choose_menu_item("重命名").unwrap();
+    let field = "id:rename-channel-2";
+    app.wait_for_within(field, WAIT).unwrap();
+    assert_eq!(app.screen().input_text(field).unwrap(), Some("游戏开黑"));
+    app.clear(field).unwrap();
+    app.submit(field).unwrap();
+    app.wait_id("id:channel-name-error");
+    assert!(shows(&app, "请填写名字"));
+    app.clear(field).unwrap();
+    app.type_text(field, "开黑").unwrap();
+    app.submit(field).unwrap();
+    until(&mut app, "游戏开黑 renamed", |a| {
+        column(a) == ["大厅", "开黑", "自习室", "闲聊", "电影"]
+    });
+
+    // 频道 in the server settings: 上移, 下移, a name, 新建频道.
+    app.press("id:server").unwrap();
+    app.choose_menu_item("服务器设置…").unwrap();
+    app.wait_id("id:server-name");
+    app.press("role:tab[频道]").unwrap();
+    app.wait_id("id:channel-name-5");
+    // The first goes no higher, the last no lower.
+    let off = |name: &str| {
+        let all: Vec<_> = (nodes(&app).into_iter())
+            .filter(|n| n.name == name)
+            .collect();
+        (all.len(), all.iter().filter(|n| n.disabled).count())
+    };
+    assert_eq!((off("上移"), off("下移")), ((5, 1), (5, 1)));
+    app.press("id:channel-up-5").unwrap();
+    until(&mut app, "电影 up", |a| {
+        column(a) == ["大厅", "开黑", "自习室", "电影", "闲聊"]
+    });
+    // A name another channel has: the server's refusal shows in the
+    // window.
+    app.clear("id:channel-name-3").unwrap();
+    app.type_text("id:channel-name-3", "闲聊").unwrap();
+    app.submit("id:channel-name-3").unwrap();
+    app.wait_for_within("id:server-settings-denied", WAIT)
+        .unwrap();
+    assert!(shows(&app, "频道名称已被使用"));
+    until(&mut app, "the name the server has", |a| {
+        a.screen().input_text("id:channel-name-3").unwrap() == Some("自习室")
+    });
+    app.press("id:channel-create").unwrap();
+    app.wait_id("id:channel-new-error");
+    app.type_text("id:channel-new", "临时").unwrap();
+    app.press("id:channel-create").unwrap();
+    until(&mut app, "临时 last", |a| {
+        column(a) == ["大厅", "开黑", "自习室", "电影", "闲聊", "临时"]
+    });
+    assert_eq!(app.screen().input_text("id:channel-new").unwrap(), Some(""));
+
+    // 删除频道 asks first: 取消 keeps the channel; from the column's
+    // menu too, where 删除频道 deletes it. The server takes 8 admin
+    // requests in 10 s, so this test sends fewer.
+    app.press("role:button[删除频道] >> nth=5").unwrap();
+    until(&mut app, "the question", |a| a.pending_dialog().is_some());
+    let title = app.pending_dialog().unwrap().title.clone();
+    assert_eq!(title.as_deref(), Some("删除频道“临时”？"));
+    app.answer_dialog(DialogAnswer::Press("取消".into()))
+        .unwrap();
+    assert!(column(&app).contains(&"临时".to_owned()));
+    app.right_click("id:tree >> role:button[临时]").unwrap();
+    app.choose_menu_item("删除频道").unwrap();
+    until(&mut app, "the column's question", |a| {
+        a.pending_dialog().is_some()
+    });
+    app.answer_dialog(DialogAnswer::Press("删除频道".into()))
+        .unwrap();
+    until(&mut app, "临时 gone", |a| {
+        column(a) == ["大厅", "开黑", "自习室", "电影", "闲聊"]
+    });
+}
+
+fn server_with_channels(
+    channels: Vec<String>,
+) -> (
+    std::net::SocketAddr,
+    howl_client::ServerKey,
+    howl_client::Token,
+) {
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    std::mem::forget(stop);
+    let keys = howl_server::Keypair::generate();
+    let pubkey = howl_client::ServerKey(*keys.public());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async move {
+            let mut server =
+                howl_server::Server::bind("127.0.0.1:0", keys, channels, ":memory:".as_ref())
+                    .await
+                    .unwrap();
+            let admin = server.admin_invite(false).unwrap().unwrap();
+            tx.send((server.local_addr().unwrap(), admin)).unwrap();
+            server
+                .run(async {
+                    let _ = stopped.await;
+                })
+                .await
+                .unwrap();
+        });
+    });
+    let (addr, admin) = rx.recv().unwrap();
+    (addr, pubkey, admin)
+}
+
+#[test]
+fn desktop_server_settings_hides_create_at_limit_and_delete_for_one_channel() {
+    let channels_64: Vec<_> = (1..=64).map(|i| format!("c{i}")).collect();
+    let (addr_full, key_full, admin_full) = server_with_channels(channels_64);
+    let dirs = tempfile::tempdir().unwrap();
+    let mut full = start(crate::support::config(
+        dirs.path().join("full"),
+        addr_full,
+        key_full,
+        Some(admin_full),
+    ));
+    until(&mut full, "online on 64-channel server", |a| {
+        named(a, "林舟（你），管理员").is_some()
+    });
+    full.press("id:server").unwrap();
+    full.choose_menu_item("服务器设置…").unwrap();
+    full.wait_for_within("id:server-name", WAIT).unwrap();
+    full.press("role:tab[频道]").unwrap();
+    full.wait_for_within("id:channel-name-1", WAIT).unwrap();
+    assert!(full.screen().layout("id:channel-new").unwrap().is_none());
+    assert!(full.screen().layout("id:channel-create").unwrap().is_none());
+    drop(full);
+
+    let (addr_one, key_one, admin_one) = server_with_channels(vec!["大厅".into()]);
+    let mut one = start(crate::support::config(
+        dirs.path().join("one"),
+        addr_one,
+        key_one,
+        Some(admin_one),
+    ));
+    until(&mut one, "online on 1-channel server", |a| {
+        named(a, "林舟（你），管理员").is_some()
+    });
+    one.press("id:server").unwrap();
+    one.choose_menu_item("服务器设置…").unwrap();
+    one.wait_for_within("id:server-name", WAIT).unwrap();
+    one.press("role:tab[频道]").unwrap();
+    one.wait_for_within("id:channel-new", WAIT).unwrap();
+    assert!(named(&one, "删除频道").is_none());
+}

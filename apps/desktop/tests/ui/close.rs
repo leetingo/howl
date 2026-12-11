@@ -1,0 +1,116 @@
+//! Closing the main window keeps Howl and its call running while 关闭窗口
+//! 后继续在后台运行 holds, as it does until the user turns it off: the
+//! Dock or a later launch opens the window again. Off, closing it ends the
+//! app, on Windows and on macOS alike. However the app ends, its last
+//! window closed or Quit (Command-Q) with the window still open, the core
+//! ends first, so the user leaves the room rather than stay in it unseen.
+//! Drives `flows::KEEP_RUNNING`.
+
+use std::time::{Duration, Instant};
+
+use crate::support::drive::{Driver, WAIT, named, start_on, until};
+use crate::support::{Peer, server};
+use howl_desktop::Config;
+use nsh_core::Checked;
+use nsh_core::platform::Os;
+use nsh_testing::Headless;
+
+fn open(os: Os, config: Config) -> Driver {
+    start_on(os, config)
+}
+
+/// The app is in the room, as `peer` sees it.
+fn in_room(app: &mut Headless, peer: &Peer) {
+    until(app, "the room", |a| named(a, "离开").is_some());
+    until(app, "the peer sees this user", |_| {
+        peer.sees_muted("林舟").is_some()
+    });
+}
+
+/// The platform stops the app's engine once it quit; then `peer` sees
+/// this user leave.
+fn ends(app: Driver, peer: &Peer, how: &str) {
+    drop(app);
+    let left = Instant::now() + WAIT;
+    while peer.sees_muted("林舟").is_some() {
+        assert!(Instant::now() < left, "{how}: still in the room");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn open_window(app: &mut Headless, id: &str) -> bool {
+    app.window_ids().unwrap().iter().any(|w| w == id)
+}
+
+#[test]
+fn closing_the_window_keeps_the_call_until_the_app_quits() {
+    crate::support::drives(&[howl_ui::flows::KEEP_RUNNING]);
+    let (addr, key) = server();
+    let dirs = tempfile::tempdir().unwrap();
+    let peer = Peer::join(&dirs.path().join("peer"), addr, key, "小周", 0, false);
+    let config = |dir| {
+        crate::support::config(
+            dirs.path().join(dir),
+            addr,
+            key,
+            Some(crate::support::invite(addr)),
+        )
+    };
+    for (os, dir) in [(Os::Windows, "win"), (Os::MacOs, "mac")] {
+        let mut app = open(os, config(dir));
+        in_room(&mut app, &peer);
+        app.press_window_close("main").unwrap();
+        until(&mut app, "the window closed", |a| {
+            named(a, "离开").is_none()
+        });
+        assert!(!open_window(&mut app, "main"), "{os:?}: the window is gone");
+        assert!(!app.quit(), "{os:?}: the app runs on");
+        // The Dock on macOS, a later launch on Windows.
+        app.reopen().unwrap();
+        until(&mut app, "the window again, in the call", |a| {
+            named(a, "离开").is_some()
+        });
+        assert!(
+            peer.sees_muted("林舟").is_some(),
+            "{os:?}: still in the room"
+        );
+        if os == Os::MacOs {
+            // Command-Q, the app menu's Quit, asks nothing: the platform
+            // stops the app at once.
+            app.press_key("cmd+q").unwrap();
+        }
+        ends(app, &peer, &format!("{os:?} quit"));
+    }
+}
+
+#[test]
+fn with_the_switch_off_closing_the_window_quits() {
+    let (addr, key) = server();
+    let dirs = tempfile::tempdir().unwrap();
+    let peer = Peer::join(&dirs.path().join("peer"), addr, key, "小周", 0, false);
+    for (os, dir) in [(Os::Windows, "win"), (Os::MacOs, "mac")] {
+        let dir = dirs.path().join(dir);
+        let config =
+            crate::support::config(dir.clone(), addr, key, Some(crate::support::invite(addr)));
+        let mut app = open(os, config);
+        in_room(&mut app, &peer);
+        app.press("id:settings").unwrap();
+        app.wait_id("role:tab[通用]");
+        app.press("role:tab[通用]").unwrap();
+        let checked = |a: &Headless| named(a, "关闭窗口后继续在后台运行").and_then(|n| n.checked);
+        until(&mut app, "on until turned off", |a| {
+            checked(a) == Some(Checked::True)
+        });
+        app.press("role:switch[关闭窗口后继续在后台运行]").unwrap();
+        until(&mut app, "off", |a| checked(a) == Some(Checked::False));
+        let kept = std::fs::read_to_string(dir.join("keep-running")).unwrap();
+        assert_eq!(kept, "off", "kept for the next launch");
+        // Settings closed leave the main window the last one.
+        app.press_window_close("settings").unwrap();
+        assert!(!open_window(&mut app, "settings"), "{os:?}");
+        assert!(!app.quit(), "{os:?}: the main window is still open");
+        app.press_window_close("main").unwrap();
+        assert!(app.quit(), "{os:?}: the app ends");
+        ends(app, &peer, &format!("{os:?} closed"));
+    }
+}

@@ -1,0 +1,8 @@
+/target
+*.key
+*.db
+*.db-shm
+*.db-wal
+*.db.lock
+*.bak
+.DS_Store

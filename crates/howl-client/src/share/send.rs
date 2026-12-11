@@ -1,0 +1,319 @@
+//! The sharer's end of a lane to one watcher: the rate it may send at,
+//! the pacer that holds it to that, and the datagrams it keeps to send
+//! again.
+
+use std::collections::VecDeque;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use howl_proto::{Codecs, Feedback, Nack, RELAY_BURST, Sealer, TICK, lane_seq};
+use tokio::time::Instant;
+
+use super::rate::{Rate, Report};
+use super::receive::FRAME_DEADLINE;
+
+/// The pacer sends this much faster than the estimate, so a keyframe of
+/// some nine frames goes in about four frame times, not all at once.
+const PACE: f64 = 2.5;
+/// How far behind the clock an idle pacer starts when work comes, so the
+/// layers of one frame, which come together, go at once.
+const SLACK: Duration = Duration::from_millis(2);
+/// How long a sent fragment is kept to send again.
+const HISTORY: Duration = Duration::from_millis(500);
+/// A frame is dropped rather than queued behind this much at the estimate:
+/// it would come too late to show.
+const MOST_QUEUED: Duration = Duration::from_millis(200);
+/// With no report this long after a datagram went, the path may be gone
+/// or full: the estimate halves, once each such time.
+const SILENCE: Duration = Duration::from_secs(1);
+
+pub struct Sending {
+    /// The watcher decodes these.
+    pub decodes: Codecs,
+    /// The watcher's path is too slow, so it gets no more frames.
+    pub dropped: bool,
+    /// Since when the estimate has stayed under the smallest layer's
+    /// floor.
+    pub slow_since: Option<Instant>,
+    rate: Rate,
+    queue: VecDeque<Out>,
+    /// The bytes of the new fragments in `queue`.
+    queued: usize,
+    /// The bytes of them that belong to the newest keyframe, which go
+    /// first.
+    key_left: usize,
+    /// When the pacer sends next.
+    next: Instant,
+    history: VecDeque<Sent>,
+    rtt: Option<Duration>,
+    /// The watcher's clock at its first report.
+    clock: Option<u32>,
+    /// When the first datagram went that no report has covered yet.
+    unreported: Option<Instant>,
+    /// On a relayed lane, the relay's budget as this end spends it: when
+    /// it is full again. The server drops what goes past its budget, and
+    /// a keyframe that loses a fragment there is lost.
+    relay: Option<Instant>,
+    /// On a relayed lane, the rate it spends the budget at: under the
+    /// relay's bound, so the watcher's reports and NACKs fit in what is
+    /// left.
+    relay_target: u32,
+}
+
+enum Out {
+    /// A fragment, sealed as it goes.
+    Fresh(Arc<[u8]>),
+    /// A datagram sent before, which goes again as it was.
+    Again(u64),
+}
+
+struct Sent {
+    seq: u64,
+    at: Instant,
+    datagram: Vec<u8>,
+    resent: bool,
+}
+
+impl Sending {
+    /// A lane's sending on a new path; through the relay, held under
+    /// its target.
+    pub fn new(decodes: Codecs, relay_target: Option<u32>, now: Instant) -> Self {
+        let mut rate = Rate::new();
+        if let Some(target) = relay_target {
+            rate.cap(target);
+        }
+        Self {
+            decodes,
+            dropped: false,
+            slow_since: None,
+            rate,
+            queue: VecDeque::new(),
+            queued: 0,
+            key_left: 0,
+            next: now,
+            history: VecDeque::new(),
+            rtt: None,
+            clock: None,
+            unreported: None,
+            relay: relay_target.map(|_| now),
+            relay_target: relay_target.unwrap_or(0),
+        }
+    }
+
+    /// A relayed lane holds to the new target from now; a lane straight
+    /// to its watcher keeps its own estimate.
+    pub fn relay_target(&mut self, target: u32) {
+        if self.relay.is_some() {
+            self.relay_target = target;
+            self.rate.cap(target);
+        }
+    }
+
+    /// Starts the estimate at `bps`, if that is less: it rises from there
+    /// as the path shows room.
+    pub fn start_at(&mut self, bps: u32) {
+        self.rate.start_at(bps);
+    }
+
+    /// Holds the estimate under `bps`, as a slow path would.
+    #[cfg(test)]
+    pub fn cap(&mut self, bps: u32) {
+        self.rate.cap(bps);
+    }
+
+    /// The estimate, in bits per second.
+    pub fn target(&self) -> u32 {
+        self.rate.target()
+    }
+
+    /// The round trip, smoothed, once a report showed it.
+    pub fn rtt(&self) -> Option<Duration> {
+        self.rtt
+    }
+
+    /// Starts over on a new path: what the old one showed of its rate
+    /// says nothing of this one, and what waited for it is stale.
+    pub fn new_path(&mut self, relay_target: Option<u32>, now: Instant) {
+        *self = Self {
+            dropped: self.dropped,
+            ..Self::new(self.decodes, relay_target, now)
+        };
+    }
+
+    /// Goes on along a better path, which an upgrade never finds through
+    /// the relay: what waits, what went and the estimate carry on, as the
+    /// watcher takes datagrams along either path, and the relay's cap
+    /// lifts.
+    pub fn moved(&mut self) {
+        self.rate.cap(u32::MAX);
+        (self.relay, self.relay_target) = (None, 0);
+    }
+
+    /// Counts a datagram of `bytes` that went on the lane at `now`
+    /// outside the pacer, such as sound, against the relay's budget. A
+    /// spent budget holds the pacer back until it refills.
+    pub fn spent(&mut self, bytes: usize, now: Instant) {
+        if let Some(full) = &mut self.relay {
+            let target = f64::from(self.relay_target);
+            let cost = Duration::from_secs_f64(bytes as f64 * 8.0 / target);
+            *full = (*full).max(now) + cost;
+            if let Some(refilled) = full.checked_sub(RELAY_BURST) {
+                self.next = self.next.max(refilled);
+            }
+        }
+    }
+
+    /// Queues the fragments of a frame. A keyframe makes the frames
+    /// queued before it useless, and always goes. The frames after it
+    /// wait behind it, as each needs it: a large keyframe takes longer
+    /// than `MOST_QUEUED` to send, and dropping them would only bring on
+    /// another keyframe.
+    pub fn frame(&mut self, pieces: &[Arc<[u8]>], keyframe: bool, now: Instant) {
+        let bytes: usize = pieces.iter().map(|p| p.len()).sum();
+        self.wake(now);
+        if keyframe {
+            self.queue.retain(|o| matches!(o, Out::Again(_)));
+            self.queued = 0;
+            self.key_left = bytes;
+        } else {
+            let most = f64::from(self.target()) / 8.0 * MOST_QUEUED.as_secs_f64();
+            if (self.queued - self.key_left + bytes) as f64 > most.max(bytes as f64) {
+                return;
+            }
+        }
+        self.queued += bytes;
+        (self.queue).extend(pieces.iter().map(|p| Out::Fresh(p.clone())));
+    }
+
+    /// A pacer with nothing to send earns no time to send in at once
+    /// later. One whose timer woke late does: Windows wakes a timer up to
+    /// 16 ms late, and a pacer that forgot that time would fall behind
+    /// the estimate and drop frames.
+    fn wake(&mut self, now: Instant) {
+        if self.queue.is_empty() {
+            self.next = self.next.max(now.checked_sub(SLACK).unwrap_or(now));
+        }
+    }
+
+    /// Stops sending: what waits is dropped.
+    pub fn drop_queue(&mut self) {
+        self.queue.clear();
+        self.queued = 0;
+        self.key_left = 0;
+    }
+
+    /// When the pacer or the estimate has work next.
+    pub fn deadline(&self) -> Option<Instant> {
+        let silent = self.unreported.map(|at| at + SILENCE);
+        let paced = (!self.queue.is_empty()).then_some(self.next);
+        silent.into_iter().chain(paced).min()
+    }
+
+    /// Sends what is due at `now` to `to`, sealed with `seal`.
+    pub fn pace(
+        &mut self,
+        now: Instant,
+        seal: &mut Sealer,
+        to: SocketAddr,
+        out: &mut Vec<(SocketAddr, Vec<u8>)>,
+    ) {
+        if self.unreported.is_some_and(|at| now >= at + SILENCE) {
+            self.rate.halve(now);
+            self.unreported = Some(now);
+        }
+        while let Some(first) = self.history.front()
+            && first.at + HISTORY < now
+        {
+            self.history.pop_front();
+        }
+        let bps = f64::from(self.target()) * PACE;
+        while self.next <= now
+            && let Some(item) = self.queue.pop_front()
+        {
+            let datagram = match item {
+                Out::Fresh(plain) => {
+                    self.queued -= plain.len();
+                    self.key_left = self.key_left.saturating_sub(plain.len());
+                    let mut datagram = Vec::new();
+                    seal.seal_into(&plain, &mut datagram);
+                    let seq = lane_seq(&datagram).expect("a sealed datagram has a number");
+                    self.unreported.get_or_insert(now);
+                    self.history.push_back(Sent {
+                        seq,
+                        at: now,
+                        datagram: datagram.clone(),
+                        resent: false,
+                    });
+                    datagram
+                }
+                Out::Again(seq) => match self.find(seq) {
+                    Some(at) => {
+                        self.history[at].resent = true;
+                        self.history[at].datagram.clone()
+                    }
+                    None => continue,
+                },
+            };
+            self.next += Duration::from_secs_f64(datagram.len() as f64 * 8.0 / bps);
+            self.spent(datagram.len(), now);
+            out.push((to, datagram));
+        }
+    }
+
+    /// Takes the watcher's report of what came.
+    pub fn report(&mut self, feedback: &Feedback, now: Instant) {
+        let first = *self.clock.get_or_insert(feedback.now);
+        let clock = i64::from(feedback.now.wrapping_sub(first)) * TICK.as_micros() as i64;
+        let mut reports = Vec::new();
+        let mut newest = None;
+        for (seq, ago) in feedback.arrivals() {
+            let Some(at) = self.find(seq) else { continue };
+            let sent = &self.history[at];
+            let ago = ago.map(|t| Duration::from_micros(u64::from(t) * TICK.as_micros() as u64));
+            if let Some(ago) = ago {
+                newest = Some((sent.at, ago));
+            }
+            reports.push(Report {
+                sent: sent.at,
+                size: sent.datagram.len(),
+                came: ago.map(|ago| clock - ago.as_micros() as i64),
+                resent: sent.resent,
+            });
+        }
+        self.unreported = None;
+        if let Some((sent, ago)) = newest {
+            let sample = now.duration_since(sent).saturating_sub(ago);
+            self.rtt = Some(self.rtt.map_or(sample, |rtt| (rtt * 7 + sample) / 8));
+        }
+        self.rate.report(&reports, self.rtt, now);
+    }
+
+    /// Takes the watcher's NACK: the datagrams it names go again first, as
+    /// the pacer allows. False when the round trip is so long that a
+    /// resend comes after the watcher gave its frame up, so the watcher
+    /// needs a keyframe.
+    pub fn nack(&mut self, nack: &Nack, now: Instant) -> bool {
+        if self.rtt.is_some_and(|rtt| rtt >= FRAME_DEADLINE) {
+            return false;
+        }
+        self.wake(now);
+        let again: Vec<u64> = (nack.seqs())
+            .filter(|seq| self.find(*seq).is_some())
+            .filter(|seq| {
+                !self
+                    .queue
+                    .iter()
+                    .any(|o| matches!(o, Out::Again(s) if s == seq))
+            })
+            .collect();
+        for seq in again.into_iter().rev() {
+            self.queue.push_front(Out::Again(seq));
+        }
+        true
+    }
+
+    fn find(&self, seq: u64) -> Option<usize> {
+        self.history.binary_search_by_key(&seq, |s| s.seq).ok()
+    }
+}

@@ -1,0 +1,432 @@
+//! Signed release update checks, verified downloads, and platform install
+//! orchestration shared by desktop and mobile apps.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+pub use howl_client::{AvailableUpdate, UpdateTarget};
+use howl_client::{
+    MANIFEST_URL, UpdateError, VERSION, Version, download_verified, fetch_manifest,
+    update_public_key,
+};
+use nsh_core::prelude::*;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::language::Word;
+use crate::strings;
+use crate::task::outlive;
+
+const UPDATES_DIR: &str = "updates";
+
+/// What the UI thread must do once a platform installer has prepared an update.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstallOutcome {
+    /// macOS swapped the bundle and asks NSH to relaunch the new app.
+    Restart,
+    /// Windows launched `/S /RELAUNCH` and asks this process to exit cleanly.
+    Quit,
+    /// Android asks NSH's `open_path` (FilesProvider) to open the APK installer.
+    OpenPath(PathBuf),
+    /// The system installer/DMG was opened externally; this app keeps running.
+    HandedOff,
+}
+
+/// Platform-specific update configuration registered before the UI starts.
+#[derive(Clone)]
+pub struct PlatformUpdater {
+    pub target: Option<UpdateTarget>,
+    pub can_install: bool,
+    pub proxy: fn() -> Option<String>,
+    pub install: Arc<dyn Fn(PathBuf) -> Result<InstallOutcome, String> + Send + Sync>,
+}
+
+/// Local HTTP override for end-to-end tests.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct TestSource {
+    pub url: String,
+    pub pubkey: [u8; 32],
+    pub allow_local_http: bool,
+}
+
+static PLATFORM: Mutex<Option<PlatformUpdater>> = Mutex::new(None);
+static TEST_SOURCE: Mutex<Option<TestSource>> = Mutex::new(None);
+static SILENT_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// Registers the platform's updater implementation.
+pub fn set_platform_updater(updater: PlatformUpdater) {
+    *PLATFORM.lock().unwrap_or_else(|e| e.into_inner()) = Some(updater);
+}
+
+/// Returns a copy of the registered platform updater, if any.
+pub fn platform_updater() -> Option<PlatformUpdater> {
+    PLATFORM.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Clears the registered platform updater (for test teardown).
+#[doc(hidden)]
+pub fn clear_platform_updater() {
+    *PLATFORM.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    SILENT_STARTED.store(false, Ordering::Relaxed);
+}
+
+/// Overrides manifest URL and verification key for integration tests.
+#[doc(hidden)]
+pub fn set_test_source(source: Option<TestSource>) {
+    *TEST_SOURCE.lock().unwrap_or_else(|e| e.into_inner()) = source;
+}
+
+/// Whether this platform can download and launch updates directly in-app.
+pub fn can_self_install() -> bool {
+    platform_updater().is_some_and(|p| p.can_install)
+}
+
+/// Which stage of an update attempt failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateFailure {
+    Network,
+    Verify,
+    Download,
+    Install,
+}
+
+impl UpdateFailure {
+    pub fn message(self) -> Word {
+        match self {
+            Self::Network => strings::UPDATE_ERR_NETWORK,
+            Self::Verify => strings::UPDATE_ERR_VERIFY,
+            Self::Download => strings::UPDATE_ERR_DOWNLOAD,
+            Self::Install => strings::UPDATE_ERR_INSTALL,
+        }
+    }
+}
+
+/// Reactive state of update checking and installation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateStatus {
+    Idle,
+    Checking,
+    UpToDate,
+    Available(AvailableUpdate),
+    Downloading {
+        version: Version,
+        received: u64,
+        total: Option<u64>,
+    },
+    Installing {
+        version: Version,
+    },
+    HandedOff {
+        version: Version,
+        notes_url: String,
+    },
+    Failed {
+        kind: UpdateFailure,
+        notes_url: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub struct Updater {
+    pub status: Signal<UpdateStatus>,
+    pub dismissed: Signal<Option<Version>>,
+    dir: Stored<PathBuf>,
+}
+
+enum DownloadMsg {
+    Progress { received: u64, total: Option<u64> },
+    Ready(PathBuf),
+    Failed(UpdateFailure),
+}
+
+impl Updater {
+    /// Creates an updater storing downloaded installers under `data_dir/updates`
+    /// and cleans up stale files from earlier runs in the background.
+    pub fn new(data_dir: PathBuf) -> Self {
+        let updates_dir = data_dir.join(UPDATES_DIR);
+        let cleanup_dir = updates_dir.clone();
+        std::thread::spawn(move || cleanup_updates_dir(&cleanup_dir));
+        Self {
+            status: signal(UpdateStatus::Idle),
+            dismissed: signal(None),
+            dir: stored(updates_dir),
+        }
+    }
+
+    /// Runs one silent check shortly after launch when enabled and supported.
+    /// Silent errors or up-to-date responses leave [`UpdateStatus::Idle`] alone.
+    pub fn start_silent_check(self, enabled: bool) {
+        if !enabled || std::env::var_os("HOWL_NO_UPDATE_CHECK").is_some() {
+            return;
+        }
+        let Some(platform) = platform_updater() else {
+            return;
+        };
+        if platform.target.is_none() || SILENT_STARTED.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let source = current_source();
+        let (tx, rx) = oneshot::channel();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            let res = check_blocking(&platform, &source);
+            let _ = tx.send(res);
+        });
+        outlive(async move {
+            if let Ok(Ok(Some(avail))) = rx.await
+                && matches!(self.status.get_untracked(), UpdateStatus::Idle)
+            {
+                self.status.set(UpdateStatus::Available(avail));
+            }
+        });
+    }
+
+    /// Checks immediately and surfaces the result (`UpToDate`, `Available`, or `Failed`).
+    pub fn check_now(self) {
+        if matches!(
+            self.status.get_untracked(),
+            UpdateStatus::Checking
+                | UpdateStatus::Downloading { .. }
+                | UpdateStatus::Installing { .. }
+        ) {
+            return;
+        }
+        let Some(platform) = platform_updater() else {
+            self.status.set(UpdateStatus::Failed {
+                kind: UpdateFailure::Network,
+                notes_url: None,
+            });
+            return;
+        };
+        if platform.target.is_none() {
+            self.status.set(UpdateStatus::UpToDate);
+            return;
+        }
+        self.status.set(UpdateStatus::Checking);
+        let source = current_source();
+        let (tx, rx) = oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(check_blocking(&platform, &source));
+        });
+        outlive(async move {
+            match rx.await {
+                Ok(Ok(Some(avail))) => {
+                    self.dismissed.set(None);
+                    self.status.set(UpdateStatus::Available(avail));
+                }
+                Ok(Ok(None)) => self.status.set(UpdateStatus::UpToDate),
+                Ok(Err(kind)) => self.status.set(UpdateStatus::Failed {
+                    kind,
+                    notes_url: None,
+                }),
+                Err(_) => self.status.set(UpdateStatus::Failed {
+                    kind: UpdateFailure::Network,
+                    notes_url: None,
+                }),
+            }
+        });
+    }
+
+    /// Installs the available update (or opens release notes when the platform
+    /// cannot self-install). `on_outcome` runs on the UI thread.
+    pub fn install(self, on_outcome: impl Fn(InstallOutcome) + 'static) {
+        let avail = match self.status.get_untracked() {
+            UpdateStatus::Available(u) => u,
+            _ => return,
+        };
+        let Some(platform) = platform_updater() else {
+            let url = avail.notes_url.clone();
+            outlive(async move {
+                let _ = open_url(&url).await;
+            });
+            return;
+        };
+        if !platform.can_install {
+            let url = avail.notes_url.clone();
+            outlive(async move {
+                let _ = open_url(&url).await;
+            });
+            return;
+        }
+
+        let version = avail.version;
+        let notes_url = avail.notes_url.clone();
+        let dest = self.dir.with(|d| d.join(&avail.asset.name));
+        let source = current_source();
+        self.status.set(UpdateStatus::Downloading {
+            version,
+            received: 0,
+            total: Some(avail.asset.size),
+        });
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let dl_platform = platform.clone();
+        std::thread::spawn(move || {
+            let proxy = (dl_platform.proxy)();
+            let res = download_verified(
+                &avail.asset.url,
+                &dest,
+                &avail.asset.sha256,
+                Some(avail.asset.size),
+                proxy.as_deref(),
+                source.allow_local_http,
+                &mut |received, total| {
+                    let _ = tx.send(DownloadMsg::Progress { received, total });
+                },
+            );
+            match res {
+                Ok(()) => {
+                    let _ = tx.send(DownloadMsg::Ready(dest));
+                }
+                Err(UpdateError::ChecksumMismatch | UpdateError::InvalidSignature) => {
+                    let _ = tx.send(DownloadMsg::Failed(UpdateFailure::Verify));
+                }
+                Err(_) => {
+                    let _ = tx.send(DownloadMsg::Failed(UpdateFailure::Download));
+                }
+            }
+        });
+
+        outlive(async move {
+            let mut ready_path = None;
+            while let Some(msg) = rx.recv().await {
+                match msg {
+                    DownloadMsg::Progress { received, total } => {
+                        self.status.set(UpdateStatus::Downloading {
+                            version,
+                            received,
+                            total,
+                        });
+                    }
+                    DownloadMsg::Ready(path) => {
+                        ready_path = Some(path);
+                        break;
+                    }
+                    DownloadMsg::Failed(kind) => {
+                        self.status.set(UpdateStatus::Failed {
+                            kind,
+                            notes_url: Some(notes_url),
+                        });
+                        return;
+                    }
+                }
+            }
+            let Some(path) = ready_path else {
+                self.status.set(UpdateStatus::Failed {
+                    kind: UpdateFailure::Download,
+                    notes_url: Some(notes_url),
+                });
+                return;
+            };
+
+            self.status.set(UpdateStatus::Installing { version });
+            let (itx, irx) = oneshot::channel();
+            std::thread::spawn(move || {
+                let _ = itx.send((platform.install)(path));
+            });
+            match irx.await {
+                Ok(Ok(InstallOutcome::HandedOff)) => {
+                    self.status
+                        .set(UpdateStatus::HandedOff { version, notes_url });
+                }
+                Ok(Ok(outcome)) => {
+                    if matches!(outcome, InstallOutcome::OpenPath(_)) {
+                        self.status.set(UpdateStatus::HandedOff {
+                            version,
+                            notes_url: notes_url.clone(),
+                        });
+                    }
+                    on_outcome(outcome);
+                }
+                Ok(Err(_)) | Err(_) => {
+                    self.status.set(UpdateStatus::Failed {
+                        kind: UpdateFailure::Install,
+                        notes_url: Some(notes_url),
+                    });
+                }
+            }
+        });
+    }
+
+    /// Hides the banner for the currently offered version without clearing settings state.
+    pub fn dismiss_banner(self) {
+        if let UpdateStatus::Available(u) = self.status.get_untracked() {
+            self.dismissed.set(Some(u.version));
+        }
+    }
+
+    /// Returns the update that should appear in a top-level banner, if not dismissed.
+    pub fn banner_update(&self) -> Option<AvailableUpdate> {
+        match self.status.get() {
+            UpdateStatus::Available(u) if self.dismissed.get() != Some(u.version) => Some(u),
+            _ => None,
+        }
+    }
+
+    /// Version shown next to the update button on the settings summary row.
+    pub fn available_version(&self) -> Option<Version> {
+        match self.status.get() {
+            UpdateStatus::Available(u) => Some(u.version),
+            UpdateStatus::Downloading { version, .. }
+            | UpdateStatus::Installing { version }
+            | UpdateStatus::HandedOff { version, .. } => Some(version),
+            _ => None,
+        }
+    }
+}
+
+fn current_source() -> TestSource {
+    if let Some(src) = TEST_SOURCE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+    {
+        return src;
+    }
+    TestSource {
+        url: MANIFEST_URL.to_owned(),
+        pubkey: update_public_key(),
+        allow_local_http: false,
+    }
+}
+
+fn check_blocking(
+    platform: &PlatformUpdater,
+    source: &TestSource,
+) -> Result<Option<AvailableUpdate>, UpdateFailure> {
+    let Some(target) = platform.target else {
+        return Ok(None);
+    };
+    let proxy = (platform.proxy)();
+    let manifest = fetch_manifest(
+        &source.url,
+        &source.pubkey,
+        proxy.as_deref(),
+        source.allow_local_http,
+    )
+    .map_err(classify_check_err)?;
+    match manifest.available_for(VERSION, target) {
+        Ok(avail) => Ok(avail),
+        Err(UpdateError::MissingAsset) => Ok(None),
+        Err(e) => Err(classify_check_err(e)),
+    }
+}
+
+fn classify_check_err(err: UpdateError) -> UpdateFailure {
+    match err {
+        UpdateError::InvalidSignature | UpdateError::InvalidManifest(_) => UpdateFailure::Verify,
+        _ => UpdateFailure::Network,
+    }
+}
+
+fn cleanup_updates_dir(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let _ = fs::remove_file(entry.path());
+    }
+}

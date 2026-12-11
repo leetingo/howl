@@ -1,0 +1,122 @@
+//! The preview of this user's own share: in their card on the stage, and
+//! big beside a watched share, with 统计信息 of what the share sends.
+
+use crate::support::drive::{named, start, until};
+use crate::support::video::{FakeVideo, config};
+use crate::support::{Peer, server};
+use howl_client::ShareSource;
+use nsh_core::platform::Lifecycle;
+
+fn count(app: &nsh_testing::Headless, id: &str) -> usize {
+    app.screen().count(&format!("id:{id}")).unwrap()
+}
+
+/// While this user shares, their card shows the preview, which decodes
+/// what the share sends with no one watching. A press puts it big on the
+/// stage, beside the share this user watches, which goes on playing;
+/// 统计信息 there names each layer and the watchers. 关闭 puts it back in
+/// the card, and it goes as the share ends.
+/// Drives `flows::PREVIEW`.
+#[test]
+fn the_preview_shows_in_the_card_and_big_beside_a_watch() {
+    crate::support::drives(&[howl_ui::flows::PREVIEW]);
+    let (addr, key) = server();
+    let dirs = tempfile::tempdir().unwrap();
+    let _xu = Peer::sharing(
+        &dirs.path().join("xu"),
+        addr,
+        key,
+        "老许",
+        0,
+        FakeVideo::default(),
+        ShareSource::Screen(1),
+    );
+    let video = FakeVideo::default();
+    let mut app = start(config(dirs.path(), addr, key, &video));
+    until(&mut app, "the room", |a| named(a, "共享屏幕").is_some());
+    assert_eq!(count(&app, "preview"), 0, "no share, no preview");
+
+    app.press("id:share").unwrap();
+    app.press("id:start-share").unwrap();
+    until(&mut app, "the picker", |_| video.picking());
+    video.answer(Ok(Some(ShareSource::Screen(1))));
+    // It waits only until the core decodes it.
+    until(&mut app, "the preview in the card", |a| {
+        count(a, "preview") == 1 && video.previewed() > 3 && count(a, "preview-waits") == 0
+    });
+
+    app.press("id:tree >> role:button[观看老许的屏幕]").unwrap();
+    until(&mut app, "the watch", |a| {
+        count(a, "share-view") == 1 && video.decoded() > 0
+    });
+    app.press("id:preview").unwrap();
+    until(&mut app, "the preview big beside the watch", |a| {
+        count(a, "preview-big") == 1 && count(a, "preview") == 0 && count(a, "share-view") == 1
+    });
+    let (decoded, previewed) = (video.decoded(), video.previewed());
+    until(&mut app, "both pictures play", |_| {
+        video.decoded() > decoded + 3 && video.previewed() > previewed + 3
+    });
+
+    app.press("id:preview-more").unwrap();
+    let items: Vec<_> = (app.menu().expect("the menu").into_iter())
+        .map(|e| e.label)
+        .collect();
+    assert_eq!(items, ["统计信息"]);
+    app.choose_menu_item("统计信息").unwrap();
+    until(&mut app, "what the share sends", |a| {
+        named(a, "观看人数，0").is_some() && a.screen().count("id:stats").unwrap() == 2
+    });
+
+    app.press("id:preview-close").unwrap();
+    until(&mut app, "the preview back in the card", |a| {
+        count(a, "preview-big") == 0 && count(a, "preview") == 1
+    });
+    app.press("id:share").unwrap();
+    app.press("id:stop-share").unwrap();
+    until(&mut app, "no preview after the share", |a| {
+        count(a, "preview") == 0 && named(a, "共享屏幕").is_some()
+    });
+}
+
+/// The preview and 统计信息 run only while the window shows them: hidden
+/// with the app, minimized or closed to the menu bar, the preview's
+/// decoder stops. The preview stays big and 统计信息 on, and both come
+/// back with the window.
+#[test]
+fn the_preview_stops_while_the_window_is_hidden_and_keeps_its_place() {
+    let (addr, key) = server();
+    let dirs = tempfile::tempdir().unwrap();
+    let video = FakeVideo::default();
+    let mut app = start(config(dirs.path(), addr, key, &video));
+    until(&mut app, "the room", |a| named(a, "共享屏幕").is_some());
+    app.press("id:share").unwrap();
+    app.press("id:start-share").unwrap();
+    until(&mut app, "the picker", |_| video.picking());
+    video.answer(Ok(Some(ShareSource::Screen(1))));
+    until(&mut app, "the preview in the card", |a| {
+        count(a, "preview") == 1 && video.previewing()
+    });
+    app.press("id:preview").unwrap();
+    app.press("id:preview-more").unwrap();
+    app.choose_menu_item("统计信息").unwrap();
+    until(&mut app, "the preview big with its stats", |a| {
+        count(a, "preview-big") == 1 && count(a, "stats") == 1
+    });
+
+    app.set_environment("the app hidden", |e| {
+        e.lifecycle = Lifecycle::Background;
+    })
+    .unwrap();
+    until(&mut app, "no preview while hidden", |_| !video.previewing());
+    app.set_environment("the app shown", |e| e.lifecycle = Lifecycle::Active)
+        .unwrap();
+    until(&mut app, "the preview big again, with its stats", |a| {
+        video.previewing() && count(a, "preview-big") == 1 && count(a, "stats") == 1
+    });
+
+    app.press_window_close("main").unwrap();
+    until(&mut app, "no preview with the window closed", |_| {
+        !video.previewing()
+    });
+}

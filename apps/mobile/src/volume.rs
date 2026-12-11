@@ -1,0 +1,222 @@
+//! One person: their volume for this user only, and the actions this user
+//! may take on them as an admin. The watched share's sound has the same
+//! volume and mute.
+
+use howl_ui::core::{MAX_DB, MIN_DB, ServerKey, UserId, Volume};
+use howl_ui::live::core;
+use howl_ui::scene::{db_label, full_name, name_tail};
+use howl_ui::strings;
+use howl_ui::theme::{PHONE, SPACE_2, SPACE_6, SPACE_10, box_shadow, colors, shadows, weight};
+use nsh_base::SliderValue;
+use nsh_core::prelude::*;
+
+use crate::admin;
+use crate::look::{avatar, label};
+use crate::parts::{item, pressed, toggle};
+use crate::state::State;
+
+/// The volume sheet's title: the person's avatar and name, which screen
+/// readers hear once, as the header.
+pub fn title(state: State, server: ServerKey, user: UserId) -> AnyElement {
+    let l = &PHONE;
+    let member = move || state.member_on(server, user);
+    let name = move || member().map(|m| m.name).unwrap_or_default();
+    let full = move || {
+        member()
+            .map(|m| full_name(&m.name, m.suffix.as_deref(), false))
+            .unwrap_or_default()
+    };
+    view()
+        .role(AccessibilityRole::Header)
+        .label(full)
+        .flex_row()
+        .items_center()
+        .gap(px(l.volume_title_gap))
+        .child(avatar(move || state.face(user), l.volume_avatar, || false))
+        .child(
+            view()
+                .flex_row()
+                .items_baseline()
+                .child(label(name, l.nav_title).font_weight(weight(PHONE.bold)))
+                .child(
+                    label(
+                        move || {
+                            member()
+                                .map(|m| name_tail(m.suffix.as_deref(), false))
+                                .unwrap_or_default()
+                        },
+                        l.nav_title,
+                    )
+                    .text_color(move || colors().text_tertiary),
+                ),
+        )
+        .into_element()
+}
+
+/// One person's volume for this user: −30 to +10 dB in whole steps, and a
+/// mute only this user hears.
+pub fn page(state: State, server: ServerKey, user: UserId) -> impl IntoElement {
+    let member = move || state.member_on(server, user);
+    let volume = move || member().map(|m| m.volume).unwrap_or_default();
+    let who = move || {
+        member()
+            .map(|m| full_name(&m.name, m.suffix.as_deref(), false))
+            .unwrap_or_default()
+    };
+    let set = move |v: Volume| {
+        core(|c| c.set_volume(user, v));
+    };
+    body()
+        .child(controls(move || strings::volume_of(&who()), volume, set))
+        .child(actions(state, server, user))
+}
+
+/// The sound of the shares this user watches, on every server: its level
+/// and a mute, as a person's.
+pub fn share_page(state: State) -> impl IntoElement {
+    let volume = move || state.live.share_volume();
+    let set = move |v: Volume| {
+        core(|c| c.set_share_volume(v));
+    };
+    body().child(controls(
+        || strings::SHARE_VOLUME.get().to_owned(),
+        volume,
+        set,
+    ))
+}
+
+fn body() -> View {
+    view().flex_1().pt(px(SPACE_2))
+}
+
+/// −30 to +10 dB in whole steps on a slider named `name`, and
+/// 只对我静音.
+fn controls(
+    name: impl Fn() -> String + 'static,
+    volume: impl Fn() -> Volume + Copy + 'static,
+    set: impl Fn(Volume) + Copy + 'static,
+) -> impl IntoElement {
+    let l = &PHONE;
+    let db = move || db_label(volume().db);
+    let db_ref = element_ref();
+    view()
+        .mx(px(l.group_x))
+        .rounded(px(l.group_radius))
+        .overflow_hidden()
+        .bg(move || colors().surface_card)
+        .child(
+            view()
+                .px(px(l.item_x))
+                .py(px(SPACE_6))
+                .gap(px(SPACE_6))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .child(label(strings::VOLUME, l.row_title).flex_1())
+                        .child(
+                            label(db, l.row_title)
+                                .tabular_nums()
+                                .text_color(move || colors().text_secondary)
+                                .element_ref(&db_ref),
+                        ),
+                )
+                .child(
+                    nsh_base::slider()
+                        .min(f64::from(MIN_DB))
+                        .max(f64::from(MAX_DB))
+                        .step(1.0)
+                        .value(move || Some(SliderValue::Single(f64::from(volume().db))))
+                        .accessibility_label(move || Some(name().into()))
+                        .accessibility_described_by(db_ref)
+                        .test_id("volume")
+                        // The track takes touches over the full
+                        // touch-target height; the indicator draws the
+                        // 6 pt rail centered inside it.
+                        .track_style(move |s| s.h(px(l.touch)).justify_center())
+                        .indicator_style(move |s| {
+                            s.h(px(l.track)).rounded_full().bg(colors().line_strong)
+                        })
+                        .range_style(move |s| {
+                            s.h(px(l.track)).rounded_full().bg(colors().text_primary)
+                        })
+                        .thumb_style(move |s| {
+                            s.w(px(l.slider))
+                                .h(px(l.slider))
+                                .rounded_full()
+                                .bg(colors().knob)
+                                .shadow(box_shadow(shadows().shadow_card))
+                        })
+                        .on_change(move |v: &SliderValue| {
+                            if let SliderValue::Single(db) = *v {
+                                set(Volume {
+                                    db: db.round() as i8,
+                                    muted: volume().muted,
+                                });
+                            }
+                        }),
+                ),
+        )
+        .child(
+            item(false)
+                .child(label(strings::MUTE_FOR_ME, l.row_title).flex_1())
+                .child(toggle(
+                    strings::MUTE_FOR_ME,
+                    move || volume().muted,
+                    move |muted| set(Volume { muted, ..volume() }),
+                )),
+        )
+}
+
+/// The admin's actions as a group of rows, a removal in red. The sheet
+/// closes once one is sent; a removal asks first.
+fn actions(state: State, server: ServerKey, user: UserId) -> impl IntoElement {
+    let l = &PHONE;
+    let all = move || admin::admin_actions(state, server, user);
+    when(
+        move || !all().is_empty(),
+        move || {
+            view()
+                .mt(px(SPACE_10))
+                .mx(px(l.group_x))
+                .rounded(px(l.group_radius))
+                .overflow_hidden()
+                .bg(move || colors().surface_card)
+                .child(each(
+                    all,
+                    |a| *a,
+                    move |a, i| {
+                        let what = move || a.get().label();
+                        item(i.get_untracked() == 0)
+                            .role(AccessibilityRole::Button)
+                            .label(move || what().get())
+                            .active(pressed)
+                            .on_press(move || {
+                                let Some(m) = state.member_on(server, user) else {
+                                    return;
+                                };
+                                state.live.person_action(
+                                    server,
+                                    user,
+                                    (&m.name, m.suffix.as_deref()),
+                                    a.get_untracked(),
+                                    move || state.sheet.set(None),
+                                    admin::ask,
+                                );
+                            })
+                            .child(
+                                label(move || what().get(), l.row_title)
+                                    .flex_1()
+                                    .text_color(move || {
+                                        if a.get().is_danger() {
+                                            colors().danger
+                                        } else {
+                                            colors().text_primary
+                                        }
+                                    }),
+                            )
+                    },
+                ))
+        },
+    )
+}

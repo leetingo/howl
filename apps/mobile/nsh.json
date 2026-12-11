@@ -1,0 +1,50 @@
+{
+  "name": "Howl",
+  "id": "app.howl.phone",
+  "version": "0.1.0",
+  "build": 1000,
+  "rust": ".",
+  "root": "App",
+  "icon": {
+    "ios": "icon/icon.png",
+    "android": {
+      "foreground": "icon/foreground.png",
+      "background": "icon/background.png",
+      "monochrome": "icon/monochrome.png"
+    }
+  },
+  "schemes": ["howl"],
+  "ios": {
+    "infoPlist": {
+      "MinimumOSVersion": "17.0",
+      "NSMicrophoneUsageDescription": "Howl uses the microphone when you talk in a voice channel.",
+      "NSCameraUsageDescription": "Howl uses the camera when you share it in a voice channel.",
+      "UIBackgroundModes": ["audio", "screen-capture"]
+    },
+    "infoPlistStrings": {
+      "zh-Hans": {
+        "NSMicrophoneUsageDescription": "在语音频道中说话时需要使用麦克风。",
+        "NSCameraUsageDescription": "在语音频道中共享摄像头时需要使用摄像头。"
+      }
+    }
+  },
+  "android": {
+    "permissions": [
+      "android.permission.RECORD_AUDIO",
+      "android.permission.FOREGROUND_SERVICE",
+      "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+      "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
+      "android.permission.CAMERA",
+      "android.permission.REQUEST_INSTALL_PACKAGES"
+    ],
+    "application": [
+      "<service android:name=\"app.howl.audio.CallService\" android:exported=\"false\" android:foregroundServiceType=\"microphone\" />",
+      "<service android:name=\"app.howl.video.Projection\" android:exported=\"false\" android:foregroundServiceType=\"mediaProjection\" />",
+      "<activity android:name=\"app.howl.video.Consent\" android:exported=\"false\" android:excludeFromRecents=\"true\" android:theme=\"@android:style/Theme.Translucent.NoTitleBar\" android:configChanges=\"orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden\" />"
+    ],
+    "libraries": [
+      "../../crates/howl-audio/android/howl-audio.jar",
+      "../../crates/howl-video/android/howl-video.jar"
+    ]
+  }
+}

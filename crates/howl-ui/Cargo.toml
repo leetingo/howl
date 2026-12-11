@@ -1,0 +1,28 @@
+[package]
+name = "howl-ui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+howl-client = { path = "../howl-client" }
+jiff = "1"
+nsh-core = "0.8.1"
+pinyin = { version = "0.11", default-features = false, features = ["plain"] }
+tokio = { version = "1.54.1", features = ["sync"] }
+url = "2.5"
+
+[build-dependencies]
+serde_json = "1"
+
+[dev-dependencies]
+howl-ui = { path = ".", features = ["testing"] }
+
+[features]
+# What the apps' UI tests share: the flows each app drives, and silent
+# media. Product builds leave it out.
+testing = []
+
+[lints]
+workspace = true

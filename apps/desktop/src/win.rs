@@ -1,0 +1,162 @@
+//! The Windows entry: the Win32 backend runs the app's window under the
+//! system's title bar, and a watched share and the preview each show in
+//! a screen of the device's, a native view whose visual NSH composes with
+//! its own drawing. The app's login item is a value of the `Run` key.
+
+#[allow(unsafe_code)]
+#[path = "win/login.rs"]
+mod login;
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
+
+use howl_ui::media::{DeviceVideo, Mount, Place, Screen, Shows, screen_view};
+use howl_ui::update::{InstallOutcome, PlatformUpdater, UpdateTarget, set_platform_updater};
+use nsh_core::JsonValue;
+use nsh_platform_windows::windows::Win32::Graphics::DirectComposition::{
+    IDCompositionDesktopDevice, IDCompositionVisual2,
+};
+use nsh_platform_windows::{
+    ComponentContext, Components, NativeComponent, Placement, set_components,
+};
+
+/// The one screen of each of `Shows`, made at start: the decoders feed
+/// them from threads of their own, and each time a screen mounts, its
+/// view on NSH's UI thread, not this one, puts the screen's visual in.
+/// One watch and one preview show at a time, so a screen is never in two
+/// places.
+static SCREENS: OnceLock<[Screen; 2]> = OnceLock::new();
+
+/// The app's id: its taskbar group, and the name of its `Run` value.
+const APP_ID: &str = "Howl.Desktop";
+
+pub fn run() -> std::process::ExitCode {
+    use nsh_platform_windows::{AppOptions, AppSource, run_app};
+    set_platform_updater(PlatformUpdater {
+        target: Some(UpdateTarget::WindowsX64),
+        can_install: true,
+        proxy: login::system_proxy,
+        install: Arc::new(install_exe),
+    });
+    let mut config = howl_desktop::Config::from_env();
+    config.video = Some(Arc::new(video()));
+    config.at_login = login::at_login;
+    howl_desktop::configure(config);
+    howl_desktop::use_login_mark(|| login::mark(APP_ID));
+    set_components(register);
+    howl_desktop::use_screens();
+    howl_desktop::use_system_title_bar();
+    let root = howl_desktop::root();
+    // Windows has no Info.plist: the runner registers these schemes for
+    // the user and passes on a link from the command line, at launch or
+    // to the instance that runs.
+    let schemes = root.url_schemes_ref().to_vec();
+    run_app(
+        AppSource::Rust(root),
+        AppOptions {
+            app_id: APP_ID.to_owned(),
+            title: howl_ui::strings::APP_NAME.to_owned(),
+            size: howl_desktop::window_size(),
+            schemes,
+            // A second instance would fail on the data folder the first
+            // holds: a later launch, link or not, goes to the first.
+            single_instance: true,
+            login_item: true,
+            ..AppOptions::default()
+        },
+    )
+}
+
+fn install_exe(exe_path: PathBuf) -> Result<InstallOutcome, String> {
+    Command::new(&exe_path)
+        .args(["/S", "/RELAUNCH"])
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    Ok(InstallOutcome::Quit)
+}
+
+/// The device's codecs, with the decoded pictures on the screens.
+fn video() -> DeviceVideo {
+    let screens = SCREENS.get_or_init(|| Shows::ALL.map(|_| Screen::default()));
+    let (shown, cleared) = (
+        screens.each_ref().map(Screen::feed),
+        screens.each_ref().map(Screen::feed),
+    );
+    DeviceVideo::new(
+        move |shows, picture| shown[shows as usize].show(picture),
+        move |shows| cleared[shows as usize].clear(),
+    )
+}
+
+fn register(components: &Components) {
+    for shows in Shows::ALL {
+        components.register(
+            screen_view(shows),
+            Rc::new(move |cx| {
+                Box::new(Shown {
+                    cx,
+                    shows,
+                    mount: None,
+                })
+            }),
+        );
+    }
+}
+
+/// A screen's view, as NSH lays it out: the screen's visual, once NSH
+/// asks for it, placed where NSH draws the view.
+struct Shown {
+    cx: ComponentContext,
+    shows: Shows,
+    mount: Option<Mount>,
+}
+
+impl NativeComponent for Shown {
+    fn composed(&self) -> bool {
+        true
+    }
+
+    fn visual(&mut self, device: &IDCompositionDesktopDevice) -> Option<IDCompositionVisual2> {
+        // A frame of the window places the view.
+        let cx = self.cx.clone();
+        let screen = &SCREENS.get()?[self.shows as usize];
+        self.mount = screen.mount(device, move || cx.redraw());
+        self.mount.as_ref().map(Mount::visual)
+    }
+
+    fn placed(&mut self, at: Option<Placement>) {
+        let Some(mount) = &mut self.mount else { return };
+        mount.place(at.map(|p| Place {
+            matrix: [
+                p.matrix.M11,
+                p.matrix.M12,
+                p.matrix.M21,
+                p.matrix.M22,
+                p.matrix.M31,
+                p.matrix.M32,
+            ],
+            size: p.size,
+            clip: [p.clip.left, p.clip.top, p.clip.right, p.clip.bottom],
+            radii: p.radii,
+            alpha: p.alpha,
+        }));
+    }
+
+    fn set_prop(&mut self, _: &str, _: Option<&JsonValue>) {}
+}
+
+impl Drop for Shown {
+    /// While a screen is mounted, NSH draws what lies above its visual
+    /// (the call bar, the dock) into a composition layer, not into the
+    /// window's swap chain. With the last screen the layer goes, and NSH's
+    /// next frames redraw only what changed over a buffer from before:
+    /// everything that was in the layer would stay blank. A whole frame
+    /// draws it into the swap chain.
+    fn drop(&mut self) {
+        if self.mount.is_some() {
+            self.cx.redraw();
+        }
+    }
+}

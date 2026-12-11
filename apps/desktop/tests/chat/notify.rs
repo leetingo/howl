@@ -1,0 +1,213 @@
+//! A new message from someone else shows a system notification while the
+//! window is in the back or settings have the focus, once the system lets
+//! the app: the first one asks. A message the user sees arrive shows none,
+//! a note goes once its conversation is seen, and pressing one opens its
+//! own channel. Settings say when the system refuses, and 消息通知 turned
+//! on asks.
+
+use crate::support::drive::{named, nodes, open_chat, start, until};
+use crate::support::notes::{answer, asked, closed};
+use crate::support::{Peer, server};
+use nsh_core::AccessibilityRole;
+use nsh_core::PayloadValue;
+use nsh_core::notifications::{Notification, NotificationCommand, NotificationEvent};
+use nsh_core::platform::Lifecycle;
+use nsh_testing::Headless;
+
+#[test]
+fn a_message_in_the_back_shows_a_note_that_shows_its_conversation() {
+    let (addr, key) = server();
+    let dirs = tempfile::tempdir().unwrap();
+    let peer = Peer::join(&dirs.path().join("peer"), addr, key, "阿岚", 0, false);
+    let mut app = start(crate::support::config(
+        dirs.path().join("me"),
+        addr,
+        key,
+        Some(crate::support::invite(addr)),
+    ));
+    open_chat(&mut app);
+    app.set_environment("a platform that shows notifications", |e| {
+        e.notifications = true;
+    })
+    .unwrap();
+    until(&mut app, "the room", |a| {
+        named(a, "离开").is_some() && named(a, "阿岚").is_some()
+    });
+
+    // In front, with the chat shown: nothing asks, nothing shows.
+    peer.say("早");
+    until(&mut app, "the message", |a| a.screen().shows("早"));
+    assert_eq!(asked(&app), []);
+
+    app.set_environment("the window in the back", |e| {
+        e.lifecycle = Lifecycle::Inactive;
+    })
+    .unwrap();
+    peer.say("在吗");
+    until(&mut app, "the first note asks", |a| asked(a).len() == 1);
+    let NotificationCommand::Permission { id, ask: true } = asked(&app)[0] else {
+        panic!("{:?}", asked(&app));
+    };
+    answer(
+        &mut app,
+        vec![
+            (NotificationEvent::ID, PayloadValue::Number(f64::from(id))),
+            (
+                NotificationEvent::PERMISSION,
+                PayloadValue::Str("granted".into()),
+            ),
+        ],
+    );
+    until(&mut app, "the note", |a| asked(a).len() == 2);
+    let NotificationCommand::Show { notification, .. } = asked(&app)[1].clone() else {
+        panic!("{:?}", asked(&app));
+    };
+    let Notification {
+        id, title, body, ..
+    } = notification;
+    assert_eq!(
+        (title.as_str(), body.as_str()),
+        ("大厅 / 杭州", "阿岚：在吗")
+    );
+
+    // Pressed while in another channel and on another page, the note
+    // opens its own channel, 大厅, with its message.
+    let selected = |a: &Headless, channel: &str| {
+        nodes(a)
+            .iter()
+            .any(|n| n.role == Some(AccessibilityRole::Button) && n.name == channel && n.selected)
+    };
+    app.press("role:button[游戏开黑]").unwrap();
+    until(&mut app, "in 游戏开黑", |a| selected(a, "游戏开黑"));
+    let adding = |a: &Headless| a.screen().matches("role:button[加入]").unwrap();
+    app.press("id:add").unwrap();
+    until(&mut app, "the page to add a server", adding);
+    answer(
+        &mut app,
+        vec![(NotificationEvent::PRESSED, PayloadValue::Str(id.clone()))],
+    );
+    until(&mut app, "大厅 again", |a| {
+        !adding(a) && selected(a, "大厅") && a.screen().shows("在吗")
+    });
+    assert_eq!(closed(&app), Vec::<String>::new(), "seen in the back");
+
+    // Seen in the main window in front, the note goes.
+    app.set_environment("the window in front", |e| {
+        e.lifecycle = Lifecycle::Active;
+    })
+    .unwrap();
+    until(&mut app, "the note closed", |a| closed(a) == [id.clone()]);
+
+    // Settings in front of the chat: a new message there notifies.
+    app.press("id:settings").unwrap();
+    app.wait_id("role:tab[通知]");
+    let focused = app.window_state("settings").unwrap().map(|s| s.focused);
+    assert_eq!(focused, Some(true), "settings have the focus");
+    peer.say("还在");
+    until(&mut app, "the note asks", |a| asked(a).len() == 3);
+    let NotificationCommand::Permission { id, ask: true } = asked(&app)[2] else {
+        panic!("{:?}", asked(&app));
+    };
+    answer(
+        &mut app,
+        vec![
+            (NotificationEvent::ID, PayloadValue::Number(f64::from(id))),
+            (
+                NotificationEvent::PERMISSION,
+                PayloadValue::Str("granted".into()),
+            ),
+        ],
+    );
+    until(&mut app, "the note over settings", |a| {
+        matches!(
+            asked(a).get(3),
+            Some(NotificationCommand::Show { notification, .. })
+                if notification.body == "阿岚：还在"
+        )
+    });
+
+    // 通知 checks without asking; a refusal shows while the switch is on.
+    app.press("role:tab[通知]").unwrap();
+    until(&mut app, "the check", |a| asked(a).len() == 5);
+    let NotificationCommand::Permission { id, ask: false } = asked(&app)[4] else {
+        panic!("{:?}", asked(&app));
+    };
+    answer(
+        &mut app,
+        vec![
+            (NotificationEvent::ID, PayloadValue::Number(f64::from(id))),
+            (
+                NotificationEvent::PERMISSION,
+                PayloadValue::Str("denied".into()),
+            ),
+        ],
+    );
+    let refusal = |a: &Headless| a.screen().shows("请在系统设置中允许通知");
+    until(&mut app, "the refusal", refusal);
+    app.press("role:switch[消息通知]").unwrap();
+    until(&mut app, "no refusal while off", |a| !refusal(a));
+    assert_eq!(asked(&app).len(), 5, "turning off asks nothing");
+    app.press("role:switch[消息通知]").unwrap();
+    until(&mut app, "turning on asks", |a| {
+        matches!(
+            asked(a).get(5),
+            Some(NotificationCommand::Permission { ask: true, .. })
+        )
+    });
+}
+
+/// With the main window closed and the app in the menu bar or the tray,
+/// a pressed note opens the window, with the focus, on its channel.
+#[test]
+fn a_note_pressed_with_the_window_closed_opens_the_window() {
+    let (addr, key) = server();
+    let dirs = tempfile::tempdir().unwrap();
+    let peer = Peer::join(&dirs.path().join("peer"), addr, key, "阿岚", 0, false);
+    let mut app = start(crate::support::config(
+        dirs.path().join("me"),
+        addr,
+        key,
+        Some(crate::support::invite(addr)),
+    ));
+    open_chat(&mut app);
+    app.set_environment("a platform that shows notifications", |e| {
+        e.notifications = true;
+    })
+    .unwrap();
+    until(&mut app, "the room", |a| {
+        named(a, "离开").is_some() && named(a, "阿岚").is_some()
+    });
+    app.press_window_close("main").unwrap();
+    assert!(!app.quit(), "the app runs on");
+    peer.say("在吗");
+    until(&mut app, "the first note asks", |a| asked(a).len() == 1);
+    let NotificationCommand::Permission { id, .. } = asked(&app)[0] else {
+        panic!("{:?}", asked(&app));
+    };
+    answer(
+        &mut app,
+        vec![
+            (NotificationEvent::ID, PayloadValue::Number(f64::from(id))),
+            (
+                NotificationEvent::PERMISSION,
+                PayloadValue::Str("granted".into()),
+            ),
+        ],
+    );
+    until(&mut app, "the note", |a| asked(a).len() == 2);
+    let NotificationCommand::Show { notification, .. } = asked(&app)[1].clone() else {
+        panic!("{:?}", asked(&app));
+    };
+    answer(
+        &mut app,
+        vec![(
+            NotificationEvent::PRESSED,
+            PayloadValue::Str(notification.id),
+        )],
+    );
+    until(&mut app, "the window on the message", |a| {
+        a.screen().shows("在吗")
+    });
+    let focused = app.window_state("main").unwrap().map(|s| s.focused);
+    assert_eq!(focused, Some(true), "the window has the focus");
+}

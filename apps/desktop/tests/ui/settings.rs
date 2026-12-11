@@ -1,0 +1,320 @@
+//! The settings window: it opens from this user's row, its pages switch,
+//! 语音 lists each side's devices and drives noise suppression and audio
+//! errors, 提示音 silences the cues and 消息通知 switches, the appearance
+//! pick holds and is kept for the next start, the global name reaches the
+//! core, and one server's own name can be set and cleared. 身份 follows a
+//! server's name while it shows.
+
+use std::sync::{Arc, Mutex};
+
+use crate::support::drive::{named, picked, start, start_with, until};
+use crate::support::{Peer, members_only_server, server};
+use howl_client::{Action, AdminChange};
+use howl_ui::core::{AudioDevice, AudioDirection, AudioError, AudioEvent, Cue, Media};
+use nsh_core::{AccessibilityRole, Checked};
+use nsh_testing::Headless;
+
+#[derive(Default)]
+struct FakeState {
+    events: Vec<AudioEvent>,
+    choices: Vec<(Option<String>, Option<String>)>,
+    denoise: Vec<bool>,
+    refreshes: usize,
+    cues: Vec<Cue>,
+}
+
+#[derive(Clone, Default)]
+struct FakeAudio(Arc<Mutex<FakeState>>);
+
+impl FakeAudio {
+    fn with_events(events: Vec<AudioEvent>) -> Self {
+        Self(Arc::new(Mutex::new(FakeState {
+            events,
+            ..FakeState::default()
+        })))
+    }
+
+    fn push(&self, event: AudioEvent) {
+        self.0.lock().unwrap().events.push(event);
+    }
+
+    fn last_choice(&self) -> Option<(Option<String>, Option<String>)> {
+        self.0.lock().unwrap().choices.last().cloned()
+    }
+
+    fn last_denoise(&self) -> Option<bool> {
+        self.0.lock().unwrap().denoise.last().copied()
+    }
+
+    fn refreshes(&self) -> usize {
+        self.0.lock().unwrap().refreshes
+    }
+
+    fn cues(&self) -> Vec<Cue> {
+        self.0.lock().unwrap().cues.clone()
+    }
+}
+
+impl Media for FakeAudio {
+    fn set_denoise(&mut self, on: bool) {
+        self.0.lock().unwrap().denoise.push(on);
+    }
+
+    fn cue(&mut self, cue: Cue) {
+        self.0.lock().unwrap().cues.push(cue);
+    }
+
+    fn refresh_devices(&mut self) {
+        self.0.lock().unwrap().refreshes += 1;
+    }
+
+    fn choose(&mut self, input: Option<&str>, output: Option<&str>) {
+        self.0
+            .lock()
+            .unwrap()
+            .choices
+            .push((input.map(str::to_owned), output.map(str::to_owned)));
+    }
+
+    fn events(&mut self, report: &mut dyn FnMut(AudioEvent)) {
+        let pending = std::mem::take(&mut self.0.lock().unwrap().events);
+        for e in pending {
+            report(e);
+        }
+    }
+}
+
+fn dev(uid: &str, name: &str, default: bool) -> AudioDevice {
+    AudioDevice {
+        uid: uid.into(),
+        name: howl_ui::core::DeviceName::Given(name.into()),
+        default,
+    }
+}
+
+#[test]
+fn settings_open_from_the_own_row_and_each_tab_applies() {
+    let (addr, key) = server();
+    let dirs = tempfile::tempdir().unwrap();
+    let dir = dirs.path().join("me");
+    let mic_builtin = dev("mic-builtin", "内置麦克风", true);
+    let mic_usb = dev("mic-usb", "USB 麦", false);
+    let spk_builtin = dev("spk-builtin", "内置扬声器", true);
+    let spk_hp = dev("spk-hp", "耳机", false);
+    let fake = FakeAudio::with_events(vec![AudioEvent::Devices {
+        inputs: vec![mic_builtin.clone(), mic_usb.clone()],
+        outputs: vec![spk_builtin.clone(), spk_hp.clone()],
+    }]);
+    let mut app = start_with(
+        crate::support::config(dir.clone(), addr, key, Some(crate::support::invite(addr))),
+        fake.clone(),
+    );
+    until(&mut app, "the room", |a| named(a, "离开").is_some());
+    until(&mut app, "the cue of joining", |_| {
+        fake.cues() == [Cue::Join]
+    });
+
+    // Audio failure shows in the user panel (mic button + alert)
+    // before opening settings, and clears when Switched arrives.
+    fake.push(AudioEvent::Failed(AudioError::NoDevice(
+        AudioDirection::Input,
+    )));
+    until(&mut app, "audio failure in the user panel", |a| {
+        let nodes = crate::support::drive::nodes(a);
+        nodes
+            .iter()
+            .any(|n| n.role == Some(AccessibilityRole::Alert) && n.name == "未找到输入设备")
+            && nodes
+                .iter()
+                .any(|n| n.role == Some(AccessibilityRole::Button) && n.name == "未找到输入设备")
+    });
+    // The broken mic opens settings, which list the devices anew.
+    let before = fake.refreshes();
+    app.press("id:mic").unwrap();
+    app.wait_id("role:tab[语音]");
+    until(&mut app, "a refresh from the mic", |_| {
+        fake.refreshes() == before + 1
+    });
+    app.press_window_close("settings").unwrap();
+    fake.push(AudioEvent::Switched {
+        input: mic_builtin.clone(),
+        output: spk_builtin.clone(),
+    });
+    until(&mut app, "audio failure cleared in the user panel", |a| {
+        named(a, "未找到输入设备").is_none() && named(a, "闭麦").is_some()
+    });
+
+    app.press("id:settings").unwrap();
+    app.wait_id("role:tab[语音]");
+    assert!(app.window_ids().unwrap().contains(&"settings".to_owned()));
+    until(&mut app, "a refresh from the settings button", |_| {
+        fake.refreshes() == before + 2
+    });
+
+    // 语音 first: both device lists follow the system and 降噪 starts on.
+    until(&mut app, "input and output pickers", |a| {
+        picked(a, "输入设备").as_deref() == Some("跟随系统（内置麦克风）")
+            && picked(a, "输出设备").as_deref() == Some("跟随系统（内置扬声器）")
+    });
+    assert_eq!(
+        named(&app, "降噪").and_then(|n| n.checked),
+        Some(Checked::True)
+    );
+    assert_eq!(fake.last_denoise(), Some(true));
+
+    // Picking input and output reaches the media and checks the device.
+    app.press("id:input-device >> role:radio[USB 麦]").unwrap();
+    until(&mut app, "USB mic selected", |a| {
+        picked(a, "输入设备").as_deref() == Some("USB 麦")
+    });
+    assert_eq!(fake.last_choice(), Some((Some("mic-usb".into()), None)));
+
+    app.press("id:output-device >> role:radio[耳机]").unwrap();
+    until(&mut app, "headphones selected", |a| {
+        picked(a, "输出设备").as_deref() == Some("耳机")
+    });
+    assert_eq!(
+        fake.last_choice(),
+        Some((Some("mic-usb".into()), Some("spk-hp".into())))
+    );
+
+    // Toggling 降噪 off reaches the media.
+    app.press("role:switch[降噪]").unwrap();
+    until(&mut app, "denoise off", |a| {
+        named(a, "降噪").and_then(|n| n.checked) == Some(Checked::False)
+    });
+    assert_eq!(fake.last_denoise(), Some(false));
+
+    // Unplugging the chosen mic checks no device and shows 原设备已断开
+    // along with the active fallback device, while keeping the saved
+    // choice.
+    fake.push(AudioEvent::Devices {
+        inputs: vec![mic_builtin.clone()],
+        outputs: vec![spk_builtin.clone(), spk_hp.clone()],
+    });
+    until(&mut app, "missing mic notice with active fallback", |a| {
+        picked(a, "输入设备").as_deref() == Some("原设备已断开（当前：内置麦克风）")
+            && a.screen().shows("原设备已断开（当前：内置麦克风）")
+            && named(a, "内置麦克风").and_then(|n| n.checked) == Some(Checked::False)
+    });
+
+    // Audio failure shows an alert, and Switched clears it.
+    fake.push(AudioEvent::Failed(AudioError::NoDevice(
+        AudioDirection::Input,
+    )));
+    until(&mut app, "audio failure alert", |a| {
+        named(a, "未找到输入设备").is_some()
+    });
+    fake.push(AudioEvent::Switched {
+        input: mic_builtin,
+        output: spk_hp,
+    });
+    until(&mut app, "audio failure cleared", |a| {
+        named(a, "未找到输入设备").is_none()
+    });
+
+    // 通知: both on; with 提示音 off a mute plays nothing.
+    app.press("role:tab[通知]").unwrap();
+    let checked = |a: &Headless, name| named(a, name).and_then(|n| n.checked);
+    until(&mut app, "both switches on", |a| {
+        checked(a, "提示音") == Some(Checked::True) && checked(a, "消息通知") == Some(Checked::True)
+    });
+    app.press("role:switch[提示音]").unwrap();
+    until(&mut app, "提示音 off", |a| {
+        checked(a, "提示音") == Some(Checked::False)
+    });
+    app.press("role:switch[消息通知]").unwrap();
+    until(&mut app, "消息通知 off", |a| {
+        checked(a, "消息通知") == Some(Checked::False)
+    });
+    app.press("id:mic").unwrap();
+    until(&mut app, "muted", |a| named(a, "取消闭麦").is_some());
+    assert_eq!(fake.cues(), [Cue::Join], "a cue with 提示音 off");
+    app.press("role:switch[提示音]").unwrap();
+    until(&mut app, "提示音 on", |a| {
+        checked(a, "提示音") == Some(Checked::True)
+    });
+    app.press("id:mic").unwrap();
+    until(&mut app, "the cue of unmuting", |_| {
+        fake.cues() == [Cue::Join, Cue::Unmute]
+    });
+
+    // 外观: the pick holds and is kept beside the client's files.
+    app.press("role:tab[外观]").unwrap();
+    app.press("role:radio[夜间]").unwrap();
+    until(&mut app, "the dark pick", |a| {
+        named(a, "夜间").is_some_and(|n| n.checked == Some(Checked::True))
+    });
+    assert_eq!(
+        std::fs::read_to_string(dir.join("appearance")).unwrap(),
+        "dark"
+    );
+    assert!(named(&app, "清透").is_some_and(|n| n.checked == Some(Checked::False)));
+
+    // 身份: the global name applies on Enter; the server's own name is
+    // empty while it is the global one.
+    app.press("role:tab[身份]").unwrap();
+    app.wait_id("text:在各服务器显示为");
+    app.clear("label:名字").unwrap();
+    app.type_text("label:名字", "林舟舟").unwrap();
+    app.submit("label:名字").unwrap();
+    until(&mut app, "the global name", |a| {
+        a.screen().input_text("label:名字").unwrap() == Some("林舟舟")
+    });
+    assert_eq!(
+        app.screen().input_text("label:杭州的名字").unwrap(),
+        Some("")
+    );
+    app.type_text("label:杭州的名字", "舟").unwrap();
+    app.submit("label:杭州的名字").unwrap();
+    until(&mut app, "the server's name", |a| {
+        a.screen().input_text("label:杭州的名字").unwrap() == Some("舟")
+    });
+    app.clear("label:杭州的名字").unwrap();
+    app.submit("label:杭州的名字").unwrap();
+    until(&mut app, "the server's name cleared", |a| {
+        a.screen().input_text("label:杭州的名字").unwrap() == Some("")
+    });
+}
+
+/// A server that names itself while 身份 shows has its name there at
+/// once: in the row and in what a screen reader hears of the row's field.
+#[test]
+fn the_identity_page_follows_a_server_name() {
+    let (addr, key, admin) = members_only_server();
+    let dirs = tempfile::tempdir().unwrap();
+    let boss = Peer::join_with_invite(
+        &dirs.path().join("boss"),
+        addr,
+        key,
+        "老许",
+        0,
+        false,
+        Some(admin),
+    );
+    let mut app = start(crate::support::config(
+        dirs.path().join("me"),
+        addr,
+        key,
+        Some(boss.invite()),
+    ));
+    until(&mut app, "the room", |a| named(a, "离开").is_some());
+    app.press("id:settings").unwrap();
+    app.press("role:tab[身份]").unwrap();
+    // Unnamed, the server goes by its host.
+    let host = addr.ip().to_string();
+    let field = |a: &Headless, server: &str| {
+        a.screen()
+            .input_text(&format!("label:{server}的名字"))
+            .unwrap()
+            .is_some()
+    };
+    until(&mut app, "the row by the host", |a| field(a, &host));
+    boss.client.act(Action::Admin {
+        server: key,
+        change: AdminChange::ServerName("西湖".into()),
+    });
+    until(&mut app, "the row by the name", |a| {
+        field(a, "西湖") && a.screen().count(&format!("text:{host}")) == Ok(0)
+    });
+}

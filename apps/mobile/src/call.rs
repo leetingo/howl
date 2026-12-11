@@ -1,0 +1,535 @@
+//! The room page's call bar at its bottom: a grab handle over four equal
+//! keys, the mic, the sound, 共享屏幕 and 离开. The bar follows a pull;
+//! pulling it up, or a tap on the handle, shows 降噪 and the devices under
+//! the keys; pulling it down hides them. 按键说话 talks while the mic key is held.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use howl_ui::core::{ShareBitrate, ShareFps, ShareProblem, ShareSource};
+use howl_ui::live::core;
+use howl_ui::scene::{MicButton, shows_talk_button};
+use howl_ui::share::{self, PhoneShare};
+use howl_ui::strings;
+use howl_ui::task::outlive;
+use howl_ui::theme::{PHONE, colors, half};
+use nsh_base::MenuButtonItem;
+use nsh_core::platform::Lifecycle;
+use nsh_core::prelude::*;
+use nsh_core::{Checked, LayoutAnimation, LayoutCurve, LayoutTransition};
+
+use crate::gesture;
+use crate::look::{floating, icon, ios, reach, styled};
+use crate::parts::menu_key;
+use crate::state::{Panel, Setting, Side, State};
+
+/// Moves the panel to `to`. After a press it slides as the platform's
+/// sheets do, with no bounce: iOS's sheet curve, Material 3's emphasized
+/// decelerate. After a drag it springs with the drag's slight bounce.
+fn slide(state: State, to: Panel, dragged: bool) {
+    let l = &PHONE;
+    if reduce_motion() {
+        state.panel.set(to);
+        return;
+    }
+    let move_ = if dragged {
+        LayoutTransition::spring(gesture::release_spring(0.0, false))
+    } else if ios() {
+        LayoutTransition::new(LayoutCurve::bezier(0.32, 0.72, 0.0, 1.0), l.panel_slide)
+    } else {
+        LayoutTransition::new(
+            LayoutCurve::bezier(0.05, 0.7, 0.1, 1.0),
+            l.material_panel_slide,
+        )
+    };
+    animate_layout(LayoutAnimation {
+        create: Some(move_),
+        update: Some(move_),
+        delete: Some(move_),
+    });
+    state.panel.set(to);
+}
+
+pub fn bar(state: State) -> impl IntoElement {
+    let l = &PHONE;
+    let open = move || state.panel.get() != Panel::Down;
+    // How far the bar's top moves as the panel opens: the panel's height
+    // when it last showed, and before that what its three rows take.
+    let travel = signal(l.panel_top + 3.0 * l.row);
+    // The drag moves `lift` natively: the bar follows the finger toward
+    // the other state as far as the panel reaches, and the other way, or
+    // further, with resistance.
+    let lift = animated_value(0.0);
+    let range = move || {
+        let travel = travel.get();
+        if open() {
+            (0.0, travel)
+        } else {
+            (-travel, 0.0)
+        }
+    };
+    let (lo, span) = (animated_value(0.0), animated_value(1.0));
+    effect(move || {
+        let (min, max) = range();
+        let (a, b) = gesture::limits(min, max);
+        lo.set(a);
+        span.set(b);
+    });
+    let shown = gesture::band(&lift, &lo, &span);
+    // How far below its place the layout puts the bar.
+    let nudge = signal(0.0);
+    // A pull far enough or a flick toward the other state takes the panel
+    // there; else the bar springs back from the finger's speed. A change
+    // moves the bar by its layout alone: one frame puts it where the finger
+    // left it, and the next springs it to its place. `lift` on top of the
+    // layout's own animation would move it on two clocks, which jitters.
+    let pulled = move |e: &PanEvent| {
+        let dy = e.value_y.unwrap_or(0.0);
+        let opened = untracked(open);
+        let (toward, speed) = if opened {
+            (dy, e.velocity_y)
+        } else {
+            (-dy, -e.velocity_y)
+        };
+        if e.cancelled || !gesture::commits(toward, speed, l.panel_pull) {
+            gesture::release(&lift, 0.0, e.velocity_y);
+            return;
+        }
+        let (min, max) = untracked(range);
+        nudge.set(gesture::banded(dy, min, max));
+        lift.set(0.0);
+        let to = if opened { Panel::Down } else { Panel::Open };
+        outlive(async move {
+            next_frame().await;
+            slide(state, to, true);
+            // The page may have closed within the frame.
+            nudge.try_set(0.0);
+        });
+    };
+    when(
+        move || state.live.call().is_some() && keyboard_height().0 == 0.0,
+        move || {
+            floating(
+                view()
+                    .absolute()
+                    .left(px(styled(l.dock_x, l.material_dock_x)))
+                    .right(px(styled(l.dock_x, l.material_dock_x)))
+                    .bottom(move || px(crate::dock::bottom() - nudge.get()))
+                    .pb(px(l.call_bar_end))
+                    .rounded(px(styled(l.call_bar_radius, l.material_call_bar_radius))),
+            )
+            .overflow_hidden()
+            .role(AccessibilityRole::Group)
+            .label(strings::CALL)
+            .test_id("call")
+            .pan_activation(PanActivation::default())
+            .pan_values(None, Some(&lift))
+            .bind_translate_y(&shown)
+            .on_pan_end(pulled)
+            .child(handle(state))
+            .child(
+                view()
+                    .h(px(l.call_keys))
+                    .px(px(l.call_keys_x))
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(mic(state))
+                    .child(sound(state))
+                    .child(share(state))
+                    .child(leave(state)),
+            )
+            .child(when(open, move || {
+                view()
+                    .on_layout(move |b: &Bounds<Points>| {
+                        travel.set(l.panel_top + b.size.height.0);
+                    })
+                    .mt(px(l.panel_top))
+                    .mx(px(l.panel_x))
+                    .rounded(px(l.group_radius))
+                    .overflow_hidden()
+                    .bg(move || colors().fill_key)
+                    .child(crate::voice::page(state))
+            }))
+        },
+    )
+}
+
+/// The grab handle: a tap shows or hides the audio settings.
+fn handle(state: State) -> impl IntoElement {
+    let l = &PHONE;
+    let open = move || state.panel.get() != Panel::Down;
+    view()
+        .self_center()
+        .w(px(l.call_handle_area))
+        .h(px(styled(l.call_handle, l.material_call_handle)))
+        .hit_slop(reach(styled(l.call_handle, l.material_call_handle)))
+        .items_center()
+        .justify_center()
+        .role(AccessibilityRole::Button)
+        .label(strings::AUDIO_SETTINGS)
+        .accessibility_state(move || AccessibilityState {
+            expanded: Some(open()),
+            ..AccessibilityState::default()
+        })
+        .test_id("call-handle")
+        .on_press(move || {
+            let to = if untracked(open) {
+                Panel::Down
+            } else {
+                Panel::Open
+            };
+            slide(state, to, false);
+        })
+        .child(
+            view()
+                .w(px(styled(
+                    l.call_handle_width,
+                    l.material_call_handle_width,
+                )))
+                .h(px(styled(
+                    l.call_handle_height,
+                    l.material_call_handle_height,
+                )))
+                .rounded_full()
+                .bg(move || colors().fill_handle),
+        )
+}
+
+/// A key of the bar: a circle on iOS, Material 3's rounded square on
+/// Android, `call_key` across. `fill` gives the fill and the ink.
+fn key<F: IntoElement>(
+    fill: impl Fn() -> (Rgba, Rgba) + Copy + 'static,
+    faces: impl IntoIterator<Item = F>,
+) -> View {
+    let l = &PHONE;
+    view().flex_none().child(
+        view()
+            .w(px(l.call_key))
+            .h(px(l.call_key))
+            .rounded(px(styled(half(l.call_key), l.material_call_key_radius)))
+            .items_center()
+            .justify_center()
+            .bg(move || fill().0)
+            .text_color(move || fill().1)
+            .test_id("fill")
+            .children(faces),
+    )
+}
+
+/// One item of the share key's menu.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Choice {
+    Share(PhoneShare),
+    Fps(ShareFps),
+    Bitrate(ShareBitrate),
+    Sound,
+}
+
+impl Choice {
+    /// What the system's menu reports when it is chosen.
+    fn id(self) -> String {
+        match self {
+            Choice::Share(PhoneShare::Screen) => "screen".into(),
+            Choice::Share(PhoneShare::Camera) => "camera".into(),
+            Choice::Share(PhoneShare::SwitchLens) => "switch-lens".into(),
+            Choice::Share(PhoneShare::Stop) => "stop".into(),
+            Choice::Fps(f) => format!("fps-{}", f.fps()),
+            Choice::Bitrate(b) => match b.mbps() {
+                Some(mbps) => format!("bitrate-{mbps}"),
+                None => "bitrate-auto".into(),
+            },
+            Choice::Sound => "sound".into(),
+        }
+    }
+}
+
+/// What this user shares, on any server, from the moment they ask.
+fn my_source(state: State) -> Option<ShareSource> {
+    (state.live.servers).with(|all| share::my_source(all).map(|(_, s)| s.clone()))
+}
+
+/// The share key's menu: what starts, changes or stops a share; then the
+/// share's options, 帧率, 码率 and, where the device carries the sound,
+/// 共享声音; 停止共享 last.
+fn menu(state: State) -> Vec<MenuButtonItem> {
+    let choices = state.live.phone_choices();
+    let item = |c: Choice, label: String| MenuButtonItem::new(c.id(), label);
+    let (stop, start): (Vec<_>, Vec<_>) =
+        (choices.into_iter()).partition(|c| *c == PhoneShare::Stop);
+    let most = state.live.most_fps.get();
+    let fps = share::fps_shown(state.live.share_fps(), most);
+    let bitrate = state.live.share_bitrate();
+    let fps = (share::fps_choices(most).into_iter())
+        .map(|f| item(Choice::Fps(f), share::fps_label(f)).checked(f == fps));
+    let bitrates = (share::bitrate_choices().into_iter())
+        .map(|b| item(Choice::Bitrate(b), share::bitrate_label(b)).checked(b == bitrate));
+    let sound = (state.live.offers_share_sound(my_source(state).as_ref())).then(|| {
+        item(Choice::Sound, strings::SHARE_SOUND.get().into()).checked(state.live.share_sound())
+    });
+    let options = [
+        MenuButtonItem::submenu(strings::FRAME_RATE.get(), fps).single_selection(true),
+        MenuButtonItem::submenu(strings::BITRATE.get(), bitrates).single_selection(true),
+    ];
+    (start.into_iter())
+        .map(|c| item(Choice::Share(c), c.label().get().into()))
+        .chain([MenuButtonItem::section(
+            "",
+            options.into_iter().chain(sound),
+        )])
+        .chain(
+            stop.into_iter()
+                .map(|c| item(Choice::Share(c), c.label().get().into()).destructive(true)),
+        )
+        .collect()
+}
+
+/// The choice of `menu` the system reports as `id`.
+fn chosen(state: State, id: &str) -> Option<Choice> {
+    let most = untracked(|| state.live.most_fps.get());
+    let shares = untracked(|| state.live.phone_choices())
+        .into_iter()
+        .map(Choice::Share);
+    let fps = share::fps_choices(most).into_iter().map(Choice::Fps);
+    let bitrates = share::bitrate_choices().into_iter().map(Choice::Bitrate);
+    (shares.chain(fps).chain(bitrates).chain([Choice::Sound])).find(|c| c.id() == id)
+}
+
+/// 共享屏幕 on a phone that can share: the system's menu of `menu`. It
+/// shows the live color while this user shares.
+fn share(state: State) -> impl IntoElement {
+    let l = &PHONE;
+    let choices = move || state.live.phone_choices();
+    let on = move || choices().contains(&PhoneShare::Stop);
+    let usable = move || !choices().is_empty();
+    let fill = move || {
+        if on() {
+            (colors().live, colors().live_on)
+        } else {
+            (colors().fill_key, colors().text_primary)
+        }
+    };
+    let word = move || {
+        if on() {
+            strings::STOP_SHARE
+        } else {
+            strings::SHARE_SCREEN
+        }
+    };
+    menu_key()
+        .items(move || menu(state))
+        .disabled(move || !usable())
+        .accessibility_label(move || Some(SharedString::from(word().get())))
+        .test_id("share")
+        .opacity(move || if usable() { 1.0 } else { l.disabled })
+        .on_select(move |id: &SharedString| match chosen(state, id) {
+            Some(Choice::Share(c)) => choose(state, c),
+            Some(Choice::Fps(f)) => {
+                core(|c| c.set_share_fps(f));
+            }
+            Some(Choice::Bitrate(b)) => {
+                core(|c| c.set_share_bitrate(b));
+            }
+            Some(Choice::Sound) => {
+                let on = untracked(|| state.live.share_sound());
+                core(|c| c.set_share_sound(!on));
+            }
+            None => {}
+        })
+        .child(key(fill, [icon("broadcast", l.icon_call)]))
+}
+
+fn mic(state: State) -> impl IntoElement {
+    let l = &PHONE;
+    let sound_off = move || state.live.sound_off();
+    let button = move || state.live.voice_status().mic;
+    let muted = move || button() == MicButton::Toggle { muted: true };
+    let problem = move || matches!(button(), MicButton::Error(_));
+    let off = move || button() != MicButton::Toggle { muted: false } || sound_off();
+    let by_key = move || state.live.settings.with(|s| shows_talk_button(s.as_ref()));
+    let held = move || state.live.talk.with(|t| t.held);
+    let hold = |down| {
+        core(|c| c.talk(down));
+    };
+    // The press in flight, by count, so only its own timer starts talking;
+    // whether it talks now; and whether it talked, so its press does not
+    // also mute. A screen reader's activation is a press alone: a tap.
+    let press = Rc::new(Cell::new(0u64));
+    let holding = Rc::new(Cell::new(false));
+    let talked = Rc::new(Cell::new(false));
+    // The app leaving the front or the key going ends the press, and its
+    // timer with it, so nothing talks without a finger on the key.
+    let release = {
+        let (press, holding) = (press.clone(), holding.clone());
+        move || {
+            press.set(press.get() + 1);
+            holding.set(false);
+            hold(false);
+        }
+    };
+    effect({
+        let release = release.clone();
+        move || {
+            if lifecycle() != Lifecycle::Active {
+                release();
+            }
+        }
+    });
+    cleanup(release);
+    let tap = move || {
+        if core(|c| c.press_mic(untracked(button))) == Some(true) {
+            state.show_side(Side::Me(Some(Setting::Voice)));
+        }
+    };
+    let down = {
+        let (press, holding, talked) = (press.clone(), holding.clone(), talked.clone());
+        move || {
+            talked.set(false);
+            if !untracked(by_key) || untracked(off) {
+                return;
+            }
+            let n = press.get() + 1;
+            press.set(n);
+            let (press, holding, talked) = (press.clone(), holding.clone(), talked.clone());
+            outlive(async move {
+                timer(Duration::from_millis(PHONE.ptt_hold as u64)).await;
+                if press.get() == n {
+                    talked.set(true);
+                    holding.set(true);
+                    hold(true);
+                }
+            });
+        }
+    };
+    let up = {
+        let press = press.clone();
+        move || {
+            press.set(press.get() + 1);
+            if holding.replace(false) {
+                hold(false);
+            }
+        }
+    };
+    let pressed = move || {
+        if !talked.replace(false) {
+            tap();
+        }
+    };
+    let talks = move || by_key() && !off();
+    let faces = ["alert", "mic-off", "mic"].map(|name| {
+        let shown = move || {
+            name == if problem() {
+                "alert"
+            } else if muted() || sound_off() {
+                "mic-off"
+            } else {
+                "mic"
+            }
+        };
+        when(shown, move || icon(name, l.icon_call))
+    });
+    key(
+        move || {
+            if off() {
+                (colors().danger, colors().danger_on)
+            } else if state.live.sending() {
+                (colors().accent, colors().accent_on)
+            } else {
+                (colors().fill_key, colors().text_primary)
+            }
+        },
+        faces,
+    )
+    .role(AccessibilityRole::Button)
+    .label(move || {
+        if talks() {
+            strings::HOLD_TO_TALK
+        } else {
+            button().label()
+        }
+        .get()
+    })
+    // In 按键说话 the key says whether it talks; else whether it mutes.
+    .accessibility_state(move || AccessibilityState {
+        pressed: match button() {
+            _ if talks() => Some(if held() {
+                Checked::True
+            } else {
+                Checked::False
+            }),
+            MicButton::Toggle { muted: true } => Some(Checked::True),
+            MicButton::Toggle { muted: false } => Some(Checked::False),
+            MicButton::Error(_) => None,
+        },
+        ..AccessibilityState::default()
+    })
+    .test_id("mic")
+    .on_press_down(down)
+    .on_press_up(up)
+    .on_press(pressed)
+}
+
+/// 关闭声音 and 打开声音: sound off also mutes, and sound on brings the
+/// mic back as it was.
+fn sound(state: State) -> impl IntoElement {
+    let l = &PHONE;
+    let off = move || state.live.sound_off();
+    let faces = [("headphones-off", true), ("headphones", false)]
+        .map(|(name, when_off)| when(move || off() == when_off, move || icon(name, l.icon_call)));
+    key(
+        move || {
+            if off() {
+                (colors().danger, colors().danger_on)
+            } else {
+                (colors().fill_key, colors().text_primary)
+            }
+        },
+        faces,
+    )
+    .role(AccessibilityRole::Button)
+    .label(move || {
+        if off() {
+            strings::SOUND_ON
+        } else {
+            strings::SOUND_OFF
+        }
+        .get()
+    })
+    .accessibility_state(move || howl_ui::widgets::a11y_pressed(off()))
+    .test_id("sound")
+    .on_press(move || {
+        let off = untracked(off);
+        core(|c| c.set_sound_off(!off));
+    })
+}
+
+/// 离开: the call ends and the channel tree shows, where the server says
+/// 已离开.
+fn leave(state: State) -> impl IntoElement {
+    let l = &PHONE;
+    key(
+        move || (colors().danger_soft, colors().danger),
+        [icon("log-out", l.icon_call)],
+    )
+    .role(AccessibilityRole::Button)
+    .label(strings::LEAVE)
+    .test_id("leave")
+    .on_press(move || state.leave())
+}
+
+/// One of 直播's choices, which shares where it was pressed. Android asks
+/// for the camera here first; iOS's video asks the system itself.
+pub fn choose(state: State, choice: PhoneShare) {
+    let asked = state.live.phone_asked();
+    if choice != PhoneShare::Camera {
+        return state.live.phone_share(choice, asked);
+    }
+    outlive(async move {
+        if crate::platform::camera_allowed().await {
+            state.live.phone_share(choice, asked);
+        } else {
+            state.live.pick_failed(ShareProblem::NoCamera);
+        }
+    });
+}
