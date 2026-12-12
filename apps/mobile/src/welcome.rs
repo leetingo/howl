@@ -13,7 +13,7 @@ use howl_ui::strings;
 use howl_ui::task::owned;
 use howl_ui::theme::{self, PHONE, SPACE_2, SPACE_10, colors, field};
 
-use crate::look::{bar_key, label, styled};
+use crate::look::{bar_key, label, picture_key, styled};
 use crate::parts::{self, Confirm, Surface, card, item, present_confirm, text_key, toggle};
 use crate::state::State;
 
@@ -44,12 +44,24 @@ pub fn page(state: State) -> impl IntoElement {
     effect(move || {
         let height = keyboard_height();
         if last_height.replace(height) != height && !reduce_motion() && keyboard_duration() > 0.0 {
-            animate_layout(LayoutAnimation::all(LayoutTransition::new(
-                LayoutCurve::Keyboard,
-                keyboard_duration(),
-            )));
+            let slide = LayoutTransition::new(LayoutCurve::Keyboard, keyboard_duration());
+            // Fading out the landscape button can leave UIKit waiting for an animation to finish.
+            animate_layout(if split() {
+                LayoutAnimation {
+                    update: Some(slide),
+                    create: None,
+                    delete: None,
+                }
+            } else {
+                LayoutAnimation::all(slide)
+            });
         }
     });
+    let hide_keyboard = |key: View| {
+        key.label(strings::HIDE_KEYBOARD)
+            .test_id("hide-keyboard")
+            .on_press(dismiss_keyboard)
+    };
     let form = view()
         .w_full()
         .max_w(px(theme::ringed(theme::WELCOME_WIDTH, theme::SPACE_12)))
@@ -60,15 +72,15 @@ pub fn page(state: State) -> impl IntoElement {
             move || welcome.heading(Layout::Phone),
         ))
         .child(welcome.form(Layout::Phone, muted, join))
-        .child(when(typing, move || {
-            bar_key("chevron-down")
-                .absolute()
-                .bottom_0()
-                .right(px(theme::SPACE_12))
-                .label(strings::HIDE_KEYBOARD)
-                .test_id("hide-keyboard")
-                .on_press(dismiss_keyboard)
-        }));
+        .child(when(
+            move || typing() && !split(),
+            move || {
+                hide_keyboard(bar_key("chevron-down"))
+                    .absolute()
+                    .bottom_0()
+                    .right(px(theme::SPACE_12))
+            },
+        ));
     let panel = view()
         .items_center()
         .justify_center()
@@ -108,11 +120,32 @@ pub fn page(state: State) -> impl IntoElement {
         .bg(move || colors().surface_window)
         .test_id("welcome")
         .child(when(split, move || {
-            welcome
-                .artwork()
-                .pl_safe_area()
-                .pt_safe_area()
-                .pb(move || px(bottom()))
+            // A landscape keyboard can leave only two fields visible in the scroll view.
+            view()
+                .relative()
+                .flex_1()
+                .child(welcome.artwork().pl_safe_area().pt_safe_area().pb(move || {
+                    let key = if typing() {
+                        PHONE.touch + theme::SPACE_6
+                    } else {
+                        0.0
+                    };
+                    px(bottom() + key)
+                }))
+                .child(when(typing, move || {
+                    view()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .pl_safe_area()
+                        .bottom(move || px(bottom() + theme::SPACE_6))
+                        .items_center()
+                        .child(hide_keyboard(picture_key(
+                            "chevron-down",
+                            PHONE.touch,
+                            PHONE.icon_bar,
+                        )))
+                }))
         }))
         .child(
             view()

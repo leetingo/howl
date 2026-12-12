@@ -3204,11 +3204,15 @@ fn first_launch_keeps_edits_across_rotation_and_a_small_keyboard_viewport() {
             .unwrap();
         app.wait_id("id:hide-keyboard");
         let (_, top, _, height) = place(&app, "id:hello");
-        assert!(height > 0.0 && top + height <= 165.0);
+        let (x, y, w, h) = place(&app, "id:hide-keyboard");
+        assert!(height > 0.0 && top + height <= y);
+        assert!(x >= left && x + w <= form && y + h <= 165.0);
+        assert_eq!(app.count("id:hide-keyboard"), 1);
         app.set_viewport(size(px(375.0), px(667.0))).unwrap();
         app.set_environment("portrait keyboard", |e| e.keyboard_height = px(300.0))
             .unwrap();
         app.wait_gone("id:welcome-art");
+        assert_eq!(app.count("id:hide-keyboard"), 1);
         assert_eq!(app.screen().input_text("id:name").unwrap(), Some("小满"));
         assert_eq!(
             app.screen().input_text("id:invite").unwrap(),
