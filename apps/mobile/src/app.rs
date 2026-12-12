@@ -19,9 +19,11 @@ pub fn App() -> impl IntoElement {
         return window().id("main").content(newer_data);
     };
     let has = move |page: Page| move || state.route.get().pages().contains(&page);
+    let launch = howl_ui::onboarding::launch(howl_ui::onboarding::Layout::Phone);
     window().id("main").content(move || {
         view()
             .flex_1()
+            .relative()
             .bg(move || colors().surface_rail)
             .text_color(move || colors().text_primary)
             .child(when(
@@ -56,6 +58,7 @@ pub fn App() -> impl IntoElement {
                                     })
                                 })),
                         )
+                        .child(settings::tour(state))
                         .child(home::notes(state))
                         .child(sheets::sheets(state))
                         .child(when(
@@ -64,6 +67,7 @@ pub fn App() -> impl IntoElement {
                         ))
                 },
             ))
+            .child(launch())
     })
 }
 

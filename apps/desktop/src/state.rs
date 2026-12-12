@@ -6,7 +6,7 @@ use howl_ui::drafts::Place;
 use howl_ui::images;
 use howl_ui::inbox::NoteTarget;
 use howl_ui::live::{Live, Shell, core};
-use howl_ui::onboarding::JoinDraft;
+use howl_ui::onboarding::{Guide, JoinDraft};
 use howl_ui::scene::{self, Mark, Phase, TalkLine, TalkSettings};
 use howl_ui::share::{self, Asked, ShareChoices, Watch};
 use howl_ui::theme;
@@ -30,6 +30,7 @@ pub enum Page {
 #[derive(Clone, Copy)]
 pub struct State {
     pub live: Live,
+    pub guide: Guide,
     /// The user opened the chat panel at the card's right; the app keeps
     /// it across launches. It shows only over a room: `Shell::chat_shown`.
     pub chat_open: Signal<bool>,
@@ -164,8 +165,10 @@ impl State {
         window_open: bool,
         dir: std::path::PathBuf,
     ) -> State {
+        let live = Live::default();
         State {
-            live: Live::default(),
+            live,
+            guide: Guide::new(&dir, live),
             chat_open,
             inbox_open: signal(false),
             watch_asked: signal(None),

@@ -24,11 +24,11 @@ pub fn page(state: State) -> impl IntoElement {
 }
 
 fn welcome(state: State) -> View {
-    let welcome = Welcome::new(state.live, state.lobby);
+    let welcome = Welcome::new(state.live, state.lobby, state.guide);
     let muted = switch(
         strings::JOIN_MUTED,
         move || welcome.muted(),
-        Welcome::set_muted,
+        move |v| welcome.set_muted(v),
     );
     view()
         .relative()
@@ -44,19 +44,24 @@ fn welcome(state: State) -> View {
                 .pt(px(theme::RAIL_TOP))
                 .pb(px(theme::SPACE_16))
                 .child(
-                    scroll().flex_1().child(
-                        view().flex_grow(1.0).justify_center().items_center().child(
-                            view()
-                                .w(px(theme::WELCOME_WIDTH))
-                                .gap(px(theme::SPACE_16))
-                                .child(welcome.heading(Layout::Desktop))
-                                .child(
-                                    welcome
-                                        .form(Layout::Desktop, muted, move || lobby::join(state)),
-                                ),
+                    scroll()
+                        .flex_1()
+                        .map(move |scroll| state.guide.follow(scroll))
+                        .child(
+                            view().flex_grow(1.0).justify_center().items_center().child(
+                                view()
+                                    .w(px(theme::WELCOME_WIDTH))
+                                    .gap(px(theme::SPACE_16))
+                                    .child(welcome.heading(Layout::Desktop))
+                                    .child(
+                                        welcome.form(Layout::Desktop, muted, move || {
+                                            lobby::join(state)
+                                        }),
+                                    ),
+                            ),
                         ),
-                    ),
                 ),
         )
         .child(dock::welcome_tools(state))
+        .child(welcome.tour(Layout::Desktop))
 }

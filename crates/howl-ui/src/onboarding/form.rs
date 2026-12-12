@@ -7,7 +7,7 @@ use nsh_core::{
     SubmitBehavior,
 };
 
-use super::Welcome;
+use super::{Target, Welcome};
 use crate::core::FieldProblem;
 use crate::invite::Named;
 use crate::language::Word;
@@ -75,11 +75,8 @@ impl Welcome {
         mute_switch: impl IntoElement,
         join: impl Fn() + Copy + 'static,
     ) -> View {
-        let editing = signal(false);
-        let preview = move || !editing.get() && self.invited();
-        let name = element_ref();
-        let address = element_ref();
-        let key = element_ref();
+        let preview = move || self.editing.get() != Some(Target::Invite) && self.invited();
+        let [name, address, key] = self.inputs;
         let submit = move || {
             if self.waiting() {
                 return;
@@ -95,17 +92,35 @@ impl Welcome {
             }
         };
         let phone = layout == Layout::Phone;
-        let input = move |at| {
+        let offer_mute =
+            move || self.guide.welcome() && self.ready() && !self.mute_seen.get() && !self.muted();
+        let input = move |at, target| {
             self.input(layout, at)
+                .on_focus(move || self.editing.set(Some(target)))
+                .on_blur(move || {
+                    if self.editing.get_untracked() == Some(target) {
+                        self.editing.set(None);
+                    }
+                    if target == Target::Name {
+                        self.composing.set(false);
+                    }
+                })
                 .submit_behavior(SubmitBehavior::Submit)
                 .return_key_type(move || {
-                    if self.ready() {
+                    if self.ready() && !offer_mute() {
                         ReturnKeyType::Go
                     } else {
                         ReturnKeyType::Next
                     }
                 })
-                .on_submit(move |_: &str| submit())
+                .on_submit(move |_: &str| {
+                    if offer_mute() {
+                        self.end_edit();
+                        dismiss_keyboard();
+                    } else {
+                        submit();
+                    }
+                })
         };
 
         view()
@@ -116,8 +131,9 @@ impl Welcome {
                     self.problem.get() == Some(FieldProblem::BadName)
                 })
                 .test_id("name-row")
+                .map(self.guide.anchor(Target::Name))
                 .child(
-                    input(name)
+                    input(name, Target::Name)
                         .value(move || self.name())
                         .placeholder(strings::DISPLAY_NAME)
                         .label(strings::NAME)
@@ -125,7 +141,6 @@ impl Welcome {
                         .on_composition_change(move |event: &Composition| {
                             self.composing.set(event.composing)
                         })
-                        .on_blur(move || self.composing.set(false))
                         .on_change(move |s: &str| self.fields.name.set(Some(s.to_owned()))),
                 ),
             )
@@ -137,8 +152,9 @@ impl Welcome {
                     )
                 })
                 .test_id("address-row")
+                .map(self.guide.anchor(Target::Invite))
                 .child(
-                    input(address)
+                    input(address, Target::Invite)
                         // The native control also supplies the value spoken by screen readers.
                         .value(move || {
                             if preview() {
@@ -157,8 +173,6 @@ impl Welcome {
                         })
                         .test_id(if phone { "invite" } else { "address" })
                         .select_text_on_focus(move || self.invited())
-                        .on_focus(move || editing.set(true))
-                        .on_blur(move || editing.set(false))
                         .on_change(move |s: &str| self.fields.set_address(s.to_owned())),
                 )
                 .child(
@@ -167,7 +181,7 @@ impl Welcome {
                         .disabled(move || self.waiting())
                         .test_id("paste")
                         .on_press(move || {
-                            address.blur();
+                            self.end_edit();
                             self.paste();
                         }),
                 ),
@@ -179,8 +193,9 @@ impl Welcome {
                         self.problem.get() == Some(FieldProblem::BadKey)
                     })
                     .test_id("key-row")
+                    .map(self.guide.anchor(Target::Key))
                     .child(
-                        input(key)
+                        input(key, Target::Key)
                             .value(move || self.fields.key.get())
                             .auto_capitalize(AutoCapitalize::None)
                             .placeholder(strings::SERVER_KEY)
@@ -196,6 +211,8 @@ impl Welcome {
                     .flex_row()
                     .items_center()
                     .px(px(theme::SPACE_3))
+                    .test_id("mute-row")
+                    .map(self.guide.anchor(Target::Mute))
                     .min_h(px(if phone {
                         PHONE.touch
                     } else {
@@ -210,7 +227,7 @@ impl Welcome {
                             .gap(px(theme::SPACE_5))
                             .accessibility_elements_hidden(true)
                             .focusable(false)
-                            .on_press(move || Self::set_muted(!self.muted()))
+                            .on_press(move || self.set_muted(!self.muted()))
                             .child(dynamic(move || {
                                 glyph(if self.muted() { "mic-off" } else { "mic" })
                             }))
@@ -224,6 +241,7 @@ impl Welcome {
             )
             .child(
                 self.join_button(layout)
+                    .map(self.guide.anchor(Target::Join))
                     .mt(px(theme::SPACE_2))
                     .on_press(submit),
             )
@@ -233,6 +251,17 @@ impl Welcome {
                     .test_id("invite-help")
                     .on_press(help),
             )
+    }
+
+    pub(super) fn end_edit(self) {
+        let index = match self.editing.get_untracked() {
+            Some(Target::Name) => 0,
+            Some(Target::Invite) => 1,
+            Some(Target::Key) => 2,
+            _ => return,
+        };
+        self.inputs[index].blur();
+        self.editing.set(None);
     }
 
     fn input(self, layout: Layout, at: ElementRef) -> Input {

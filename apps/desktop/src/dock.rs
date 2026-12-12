@@ -174,6 +174,7 @@ fn capsule(state: State) -> impl IntoElement {
                         .label(move || strings::spoken(&[&name(), strings::SETTINGS.get()]))
                         .tooltip(tip(strings::SETTINGS))
                         .test_id("settings")
+                        .map(state.guide.anchor(howl_ui::onboarding::Target::Dock))
                         .on_press(move || state.open_settings())
                         .child(
                             text(name)

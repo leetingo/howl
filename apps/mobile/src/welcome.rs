@@ -19,7 +19,7 @@ use crate::state::State;
 
 pub fn page(state: State) -> impl IntoElement {
     let fields = JoinDraft::default();
-    let welcome = Welcome::new(state.live, fields);
+    let welcome = Welcome::new(state.live, fields, state.guide);
     take_opened(state, move |link| fields.set_address(link));
     let join = move || {
         if let Some(Err(problem)) = fields.with_card(|card| state.join_card(None, card)) {
@@ -29,7 +29,7 @@ pub fn page(state: State) -> impl IntoElement {
     let muted = toggle(
         strings::JOIN_MUTED,
         move || welcome.muted(),
-        Welcome::set_muted,
+        move |v| welcome.set_muted(v),
     );
     let bottom = move || safe_area().bottom.0.max(keyboard_height().0);
     let available = move || window().height.0 - bottom();
@@ -118,6 +118,7 @@ pub fn page(state: State) -> impl IntoElement {
         .flex_1()
         .flex_row()
         .bg(move || colors().surface_window)
+        .relative()
         .test_id("welcome")
         .child(when(split, move || {
             // A landscape keyboard can leave only two fields visible in the scroll view.
@@ -165,9 +166,11 @@ pub fn page(state: State) -> impl IntoElement {
                         .keyboard_taps(KeyboardTaps::Handled)
                         .keyboard_dismiss_mode(KeyboardDismissMode::OnDrag)
                         .test_id("welcome-scroll")
+                        .map(move |scroll| state.guide.follow(scroll))
                         .child(content),
                 ),
         )
+        .child(welcome.tour(Layout::Phone))
 }
 
 /// The sheet that adds a server, with 加入 in its header.

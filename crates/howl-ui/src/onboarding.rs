@@ -2,6 +2,7 @@
 
 mod art;
 mod form;
+mod guide;
 
 use nsh_core::prelude::*;
 
@@ -12,7 +13,9 @@ use crate::live::{Live, core};
 use crate::strings;
 use crate::task::owned;
 
+pub use art::launch;
 pub use form::Layout;
+pub use guide::{Guide, Target};
 
 /// The desktop keeps drafts in the window so closing it to the tray loses no input.
 #[derive(Clone, Copy)]
@@ -65,13 +68,17 @@ impl JoinDraft {
 pub struct Welcome {
     live: Live,
     fields: JoinDraft,
+    guide: Guide,
+    mute_seen: Signal<bool>,
+    editing: Signal<Option<Target>>,
+    inputs: [ElementRef; 3],
     composing: Signal<bool>,
     problem: Memo<Option<FieldProblem>>,
     target: Memo<Option<Named>>,
 }
 
 impl Welcome {
-    pub fn new(live: Live, fields: JoinDraft) -> Self {
+    pub fn new(live: Live, fields: JoinDraft, guide: Guide) -> Self {
         let target = computed(move || fields.addr.with(|s| invite::from_fields(s, "").ok()));
         let composing = signal(false);
         let problem = computed(move || {
@@ -103,6 +110,10 @@ impl Welcome {
         Self {
             live,
             fields,
+            guide,
+            mute_seen: signal(false),
+            editing: signal(None),
+            inputs: std::array::from_fn(|_| element_ref()),
             composing,
             problem,
             target,
@@ -115,7 +126,8 @@ impl Welcome {
             .with(|s| s.as_ref().is_some_and(|s| s.muted))
     }
 
-    pub fn set_muted(muted: bool) {
+    pub fn set_muted(self, muted: bool) {
+        self.mute_seen.set(true);
         core(|c| c.set_muted(muted));
     }
 

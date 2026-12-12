@@ -22,7 +22,7 @@ mod view;
 pub use audio::Voice;
 #[cfg(feature = "cli")]
 pub use audio::VoiceControl;
-pub use client::{Chime, Client, Media};
+pub use client::{Chime, Client, IDENTITY_FILE, Media};
 pub use howl_audio::trigger;
 pub use howl_audio::{CallNotice, set_call_notice};
 // Keys as people read and type them, the rules a front end checks
@@ -56,7 +56,7 @@ pub use video::{CanShare, DeviceVideo, Shows, Video};
 #[cfg(any(test, feature = "testing"))]
 pub mod harness;
 #[cfg(feature = "testing")]
-pub use client::{IDENTITY_FILE, KeySink, TalkKeys};
+pub use client::{KeySink, TalkKeys};
 #[cfg(any(feature = "testing", feature = "cli"))]
 pub use howl_audio::SAMPLE_RATE;
 #[cfg(feature = "testing")]

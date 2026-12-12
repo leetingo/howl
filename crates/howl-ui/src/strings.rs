@@ -138,6 +138,46 @@ words! {
     WELCOME_ADDRESS: "邀请链接或服务器地址", "Invite link or address";
     DISPLAY_NAME: "朋友怎么称呼你？", "What should we call you?";
     JOIN_MUTED: "加入时闭麦", "Join muted";
+    GUIDE_NAME: "先取个名字", "Pick a name";
+    GUIDE_NAME_DETAIL: "队友在语音频道里会看到这个名字。", "This is how your teammates will see you.";
+    GUIDE_INVITE: "粘贴朋友的邀请", "Paste your invite";
+    GUIDE_INVITE_DETAIL: "点「粘贴」，也可以直接输入服务器地址。", "Select Paste or type a server address.";
+    GUIDE_KEY: "核对服务器密钥", "Check the server key";
+    GUIDE_KEY_DETAIL: "请向发邀请的朋友确认密钥。", "Ask your friend to confirm the key.";
+    GUIDE_MUTE: "想先听听？", "Want to listen first?";
+    GUIDE_MUTE_DETAIL: "打开「加入时闭麦」，准备好再开口。", "Turn on Join muted. Unmute when you’re ready.";
+    GUIDE_KEEP_MIC: "保持开麦", "Keep mic on";
+    GUIDE_JOIN: "加入语音频道", "Join voice chat";
+    GUIDE_MUTED: "你已闭麦。点「加入」就能听到队友了。", "Your mic is muted. Select Join to hear your team.";
+    GUIDE_LIVE: "你选择了开麦加入。", "You’ll join with your mic on.";
+    SKIP_GUIDE: "跳过引导", "Skip guide";
+    GUIDE_CONTINUE: "下一步", "Continue";
+    GUIDE_NEXT: "下一项", "Next";
+    GUIDE_SETTINGS: "点名字，打开设置", "Click your name";
+    GUIDE_ME: "点头像，打开设置", "Tap your picture";
+    GUIDE_SETTINGS_ENTRY: "已经加入了！来看看语音和通知怎么调。", "You’re in! Let’s set up voice and notifications.";
+    GUIDE_OPEN_VOICE: "先点「语音」", "Tap Voice";
+    GUIDE_VOICE_ENTRY: "这里可以选发言方式，调整降噪。", "Choose how to talk and adjust noise suppression here.";
+    GUIDE_VOICE_TITLE: "选择发言方式", "Choose how to talk";
+    GUIDE_VOICE: "说话时自动开麦，或设一个键按住说话。",
+        "Use voice activity or set a push-to-talk key.";
+    GUIDE_PHONE_VOICE: "说话时自动开麦，或在通话中按住说话。",
+        "Use voice activity or hold to talk during calls.";
+    GUIDE_PERMISSION_TITLE: "允许使用麦克风", "Allow microphone access";
+    GUIDE_PERMISSION: "想说话时，在系统设置中允许 Howl 使用麦克风。只想听就点「下一项」。",
+        "Allow microphone access in system settings to speak. To listen only, tap Next.";
+    GUIDE_NOTIFICATIONS: "消息通知和通话提示音可以单独开关。",
+        "Set message notifications and call sounds separately.";
+    GUIDE_LOOK: "选一个喜欢的主题，或跟随系统切换明暗。",
+        "Pick a theme or match your system’s light and dark modes.";
+    GUIDE_IDENTITY: "可以为每个服务器单独设置名字和头像。",
+        "Edit your name or choose a different name and picture for each server.";
+    GUIDE_GENERAL: "切换语言、检查更新，或调整后台运行设置。",
+        "Change the language, check for updates or choose when Howl runs in the background.";
+    GUIDE_LANGUAGE: "选择中文、英文，或跟随系统语言。",
+        "Choose Chinese, English or your system language.";
+    GUIDE_UPDATE: "在这里查看当前版本，检查有没有新版本。",
+        "Find your version here and check for updates.";
     INVITE_HELP: "没有邀请链接？", "Need an invite?";
     ASK_FOR_INVITE: "请向服务器成员索取邀请链接。如果服务器允许凭地址加入，你也可以直接输入服务器地址。",
         "Ask a server member for an invite link. If the server is open, you can enter its address instead.";

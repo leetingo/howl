@@ -20,6 +20,7 @@ use howl_ui::inbox::NoteTarget;
 use howl_ui::language::Word;
 use howl_ui::live::{self, Live, Shell, core};
 use howl_ui::media::Voice;
+use howl_ui::onboarding::Guide;
 use howl_ui::scene::{self, Phase};
 use howl_ui::share::{self, Watch};
 use howl_ui::task::outlive;
@@ -265,6 +266,7 @@ impl Route {
 #[derive(Clone, Copy)]
 pub struct State {
     pub live: Live,
+    pub guide: Guide,
     pub sheet: Signal<Option<Sheet>>,
     /// The pages over the root. A room page shows the channel tapped,
     /// then follows `scene::destination`, and closes when this user
@@ -359,8 +361,10 @@ impl State {
     }
 
     fn with_dir(dir: PathBuf) -> State {
+        let live = Live::default();
         State {
-            live: Live::default(),
+            live,
+            guide: Guide::new(&dir, live),
             sheet: signal(None),
             route: signal(Route::Root(None)),
             chat_asked: signal(None),
@@ -412,6 +416,9 @@ impl State {
 
     /// `page` went back, by the system's back or the user's swipe.
     pub fn back_from(&self, page: Page) {
+        if page == Page::Me && self.route.get_untracked().top() == page {
+            self.guide.leave_settings();
+        }
         self.reroute(|r| r.back_from(page));
     }
 

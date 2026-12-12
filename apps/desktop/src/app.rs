@@ -9,6 +9,7 @@ use howl_ui::invite::Invite;
 use howl_ui::language;
 use howl_ui::live::{self, NotStarted, core, end_core};
 use howl_ui::media;
+use howl_ui::onboarding::{Layout, Target};
 use howl_ui::strings;
 use howl_ui::theme::{self, colors};
 use nsh_core::desktop::{QuitMode, TitleBarOptions, TitleBarStyle, WindowAttributes};
@@ -177,6 +178,7 @@ pub fn App() -> impl IntoElement {
         .title(strings::APP_NAME)
         .default_size(size(px(theme::WINDOW_WIDTH), px(theme::WINDOW_HEIGHT)))
         .attributes(attributes);
+    let launch = howl_ui::onboarding::launch(Layout::Desktop);
     match started {
         Some(state) => window
             .open(state.window_open)
@@ -186,7 +188,7 @@ pub fn App() -> impl IntoElement {
                     state.main_focused.set(false);
                 }
             })
-            .content(move || main(state)),
+            .content(move || main(state).child(launch())),
         None => window.content(newer_data),
     }
 }
@@ -216,7 +218,7 @@ fn newer_data() -> impl IntoElement {
 }
 
 /// Settings and notifications stay available before the first server joins.
-fn main(state: State) -> impl IntoElement {
+fn main(state: State) -> View {
     let window = crate::state::hold_window(state.window);
     effect(move || {
         let focused = window.state().is_some_and(|s| s.focused);
@@ -238,6 +240,31 @@ fn main(state: State) -> impl IntoElement {
             )
             .otherwise(move || servers(state)),
         )
+        .child(when(
+            move || {
+                state.guide.settings()
+                    && state.live.phase().connected()
+                    && !state.settings_open.get()
+                    && !state.inbox_open.get()
+                    && state.live.viewed().is_none()
+            },
+            move || {
+                state
+                    .guide
+                    .tour(Layout::Desktop, [((), Target::Dock)], || Some(()), |_| {})
+            },
+        ))
+        .child(when(
+            move || state.guide.settings() && state.settings_open.get(),
+            || {
+                view()
+                    .absolute()
+                    .inset_0()
+                    .bg(move || colors().guide_veil)
+                    .pointer_events(PointerEvents::None)
+                    .accessibility_elements_hidden(true)
+            },
+        ))
         .child(crate::settings::settings(state))
         .child(crate::server_settings::dialog(state))
         .child(crate::invites::dialog(state))

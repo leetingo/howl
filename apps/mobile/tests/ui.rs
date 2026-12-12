@@ -141,8 +141,7 @@ fn open_settings(app: &mut Headless) {
     app.wait_for_within("id:page-me", WAIT).unwrap();
 }
 
-/// Opens 我, then the page its row `row` opens: me-identity, me-voice,
-/// me-notifications, me-look or me-language.
+/// Opens the setting at `row` through 我.
 fn open_setting(app: &mut Headless, row: &str) {
     open_settings(app);
     app.press(&format!("id:{row}")).unwrap();
@@ -411,6 +410,15 @@ fn place(app: &Headless, selector: &str) -> (f32, f32, f32, f32) {
         .expect(selector)
         .bounds;
     (b.origin.x.0, b.origin.y.0, b.size.width.0, b.size.height.0)
+}
+
+fn points_to(app: &Headless, selector: &str) {
+    let (x, y, _, _) = place(app, "id:guide-cursor");
+    let (left, top, w, h) = place(app, selector);
+    assert!(
+        (left..left + w).contains(&x) && (top..top + h).contains(&y),
+        "{selector}: ({x}, {y}) outside ({left}, {top}, {w}, {h})"
+    );
 }
 
 /// A photo as the system's picker gives it: a small real PNG.
@@ -3189,6 +3197,125 @@ fn language(os: Os) {
 }
 
 #[test]
+fn the_launch_mark_does_not_block_the_form_or_repeat_on_resume() {
+    both_os(|os, dir| {
+        let mut config = engine(os, &dir.join("me"), Device::default());
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::now());
+        let mut app = Headless::start(config).unwrap();
+        app.wait_id("id:launch");
+        app.tick(160);
+        assert_eq!(app.count("id:launch"), 1);
+        app.type_text("id:name", "小满").unwrap();
+        assert_eq!(app.screen().input_text("id:name").unwrap(), Some("小满"));
+        app.tick(320);
+        assert_eq!(app.count("id:launch"), 0);
+        app.wait_id("id:name");
+        app.set_environment("background", |e| e.lifecycle = Lifecycle::Background)
+            .unwrap();
+        app.set_environment("resume", |e| e.lifecycle = Lifecycle::Active)
+            .unwrap();
+        assert_eq!(app.count("id:launch"), 0);
+    });
+}
+
+#[test]
+fn first_launch_tour_follows_the_real_settings_and_stops_after_done() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let dir = dir.join("me");
+        let mut app = enter(os, &dir, &link);
+        app.wait_id("id:guide-veil");
+        let screen = if os == Os::Ios {
+            (390.0, 844.0)
+        } else {
+            (412.0, 915.0)
+        };
+        let veil = (0.0, 0.0, screen.0, screen.1);
+        assert_eq!(place(&app, "id:guide-veil"), veil);
+        points_to(&app, "id:dock-me");
+        app.tap("id:dock-me");
+        app.wait_id("id:me-voice");
+        if os == Os::Ios {
+            let (screen, ..) = page_top(&app, "id:page-me", IOS_BAR);
+            report_ios_bar(&mut app, screen);
+        }
+        assert_eq!(app.count("id:guide-cursor"), 1);
+        points_to(&app, "id:me-voice");
+        app.tap("id:me-voice");
+        for page in [
+            "voice",
+            "notifications",
+            "look",
+            "identity",
+            "language",
+            "update",
+        ] {
+            let selector = format!("id:page-me-{page}");
+            app.wait_id(&selector);
+            if os == Os::Ios {
+                let (screen, ..) = page_top(&app, &selector, IOS_BAR);
+                report_ios_bar(&mut app, screen);
+            }
+            assert_eq!(place(&app, "id:guide-veil"), veil);
+            assert_eq!(app.count("id:guide-cursor"), 1, "{os:?}: {page}");
+            if page == "voice" {
+                points_to(&app, "role:radio[语音激活]");
+                app.tap("role:switch[降噪]");
+                until(&mut app, "the switch responds during the tour", |a| {
+                    named(a, "降噪").and_then(|n| n.checked) == Some(Checked::False)
+                });
+            } else if page == "notifications" {
+                points_to(&app, "role:switch[消息通知]");
+            }
+            app.tap("id:guide-next");
+        }
+        app.wait_gone("id:guide-veil");
+        app.wait_gone("id:guide-cursor");
+        app.wait_gone("id:page-me-update");
+        app.wait_gone("id:page-me");
+        app.wait_id("id:dock-me");
+        drop(app);
+        let mut returning = start(os, &dir);
+        returning.wait_id("id:dock-me");
+        open_setting(&mut returning, "me-voice");
+        assert_eq!(returning.count("id:guide-cursor"), 0);
+        assert_eq!(returning.count("id:guide-veil"), 0);
+        assert_eq!(
+            named(&returning, "降噪").unwrap().checked,
+            Some(Checked::False)
+        );
+    });
+}
+
+#[test]
+fn first_launch_can_skip_without_changing_the_invite_or_the_microphone() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let mut config = engine(os, &dir.join("me"), Device::default());
+        config.environment.reduce_motion = true;
+        let mut app = Headless::start_with_link(config, &link).unwrap();
+        app.wait_id("id:guide-cursor");
+        assert_eq!(app.count("id:launch"), 0);
+        app.type_text("id:name", "小满").unwrap();
+        points_to(&app, "id:name-row");
+        app.submit("id:name").unwrap();
+        points_to(&app, "id:mute-row");
+        app.tap("role:button[保持开麦]");
+        points_to(&app, "id:join");
+        app.tap("id:guide-skip");
+        app.wait_gone("id:guide-cursor");
+        assert!(shows_destination(&app, &link));
+        assert_eq!(
+            named(&app, "加入时闭麦").unwrap().checked,
+            Some(Checked::False)
+        );
+        app.tap("id:join");
+        app.wait_id("text:大厅");
+        assert_eq!(app.count("id:guide-veil"), 0);
+    });
+}
+
+#[test]
 fn first_launch_keeps_edits_across_rotation_and_a_small_keyboard_viewport() {
     both_os(|os, dir| {
         let mut app = start(os, &dir.join("me"));
@@ -5263,6 +5390,8 @@ fn a_denied_microphone_shows_why_and_the_room_plays_on() {
             has(a, AccessibilityRole::Switch, "降噪")
                 && has(a, AccessibilityRole::Button, "打开系统设置")
         });
+        app.wait_id("id:guide-cursor");
+        points_to(&app, "role:button[打开系统设置]");
         app.clear_commands();
         app.tap("role:button[打开系统设置]");
         until(&mut app, "the system's settings", |a| {
@@ -5276,6 +5405,8 @@ fn a_denied_microphone_shows_why_and_the_room_plays_on() {
         until(&mut app, "the reason gone", |a| {
             named(a, "未允许使用麦克风").is_none() && named(a, "打开系统设置").is_none()
         });
+        app.wait_id("id:guide-cursor");
+        assert_eq!(app.count("id:guide-cursor"), 1);
     });
 }
 
