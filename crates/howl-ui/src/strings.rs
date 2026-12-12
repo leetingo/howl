@@ -151,6 +151,7 @@ words! {
     GUIDE_MUTED: "你已闭麦。点「加入」就能听到队友了。", "Your mic is muted. Select Join to hear your team.";
     GUIDE_LIVE: "你选择了开麦加入。", "You’ll join with your mic on.";
     SKIP_GUIDE: "跳过引导", "Skip guide";
+    SKIP: "跳过", "Skip";
     GUIDE_CONTINUE: "下一步", "Continue";
     GUIDE_NEXT: "下一项", "Next";
     GUIDE_SETTINGS: "点名字，打开设置", "Click your name";

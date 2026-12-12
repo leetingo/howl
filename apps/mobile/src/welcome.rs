@@ -77,7 +77,11 @@ pub fn page(state: State) -> impl IntoElement {
             }
         })
         .pt(move || {
-            px(if typing() || compact() {
+            px(if typing() && !split() {
+                // Leave room for both the focused field and the guide above a tall keyboard.
+                let spare = available() - safe_area().top.0 - PHONE.welcome_field - PHONE.touch;
+                theme::half(spare).clamp(0.0, theme::SPACE_8)
+            } else if typing() || compact() {
                 theme::SPACE_8
             } else {
                 theme::SPACE_16

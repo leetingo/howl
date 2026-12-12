@@ -314,7 +314,7 @@ impl Welcome {
                 timer(Duration::from_millis(theme::DURATION_TYPING as u64)).await;
                 if let Some(m) = at.measure().await {
                     self.guide.next_tip.set(Some((
-                        m.page.x.0 + m.frame.size.width.0 * 0.75,
+                        m.page.x.0 + m.frame.size.width.0 - theme::SPACE_6,
                         m.page.y.0 + m.frame.size.height.0 * 0.60,
                     )));
                 }

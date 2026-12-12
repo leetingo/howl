@@ -25,6 +25,7 @@ struct Caption {
     width: f32,
     compact: bool,
     position: Position,
+    row_skip: bool,
 }
 
 enum Position {
@@ -52,6 +53,7 @@ impl Frame {
                 x: (side + safe.left.0 - width) * 0.5,
                 width,
                 compact: true,
+                row_skip: false,
                 position: Position::Inline((start + end - PHONE.touch) * 0.5),
             };
         }
@@ -80,16 +82,29 @@ impl Frame {
         } else {
             Position::Below(bottom + gap)
         };
-        let w = self.screen.width.0 - safe.right.0;
-        let width = theme::WELCOME_WIDTH.min((w - safe.left.0 - margin * 2.0).max(0.0));
-        let x = ((left + right - width) * 0.5)
-            .min(w - margin - width)
-            .max(safe.left.0 + margin);
+        let row_skip =
+            matches!(position, Position::Inline(_)) && keyboard > 0.0 && self.side_width.is_none();
+        let (x, width) = if row_skip {
+            // Leave the end of the form clear for Paste and the keyboard button.
+            let x = safe.left.0 + theme::SPACE_4;
+            (
+                x,
+                (right - PHONE.touch * 2.0 - x).clamp(0.0, theme::WELCOME_WIDTH),
+            )
+        } else {
+            let w = self.screen.width.0 - safe.right.0;
+            let width = theme::WELCOME_WIDTH.min((w - safe.left.0 - margin * 2.0).max(0.0));
+            let x = ((left + right - width) * 0.5)
+                .min(w - margin - width)
+                .max(safe.left.0 + margin);
+            (x, width)
+        };
         Caption {
             x,
             width,
             compact,
             position,
+            row_skip,
         }
     }
 
@@ -338,6 +353,7 @@ fn instruction(
         width,
         compact,
         position,
+        row_skip,
     } = frame.caption();
     let (index, count) = step.progress;
     let welcome = !guide.settings();
@@ -345,6 +361,11 @@ fn instruction(
         frame.side_width.is_some() || frame.edges()[1] >= safe.top.0 + PHONE.touch - theme::SPACE_2;
     let skip_left = frame.side_width.is_some() || (!show_skip_top && keyboard_height().0 > 0.0);
     let inline = matches!(position, Position::Inline(_));
+    let skip = move || {
+        action(strings::SKIP_GUIDE, row_skip)
+            .test_id("guide-skip")
+            .on_press(move || guide.finish())
+    };
     let caption = view()
         .absolute()
         .left(px(x))
@@ -363,6 +384,7 @@ fn instruction(
         .when(!inline, |v| {
             v.bind_translate_y(&words.interpolate(&[0.0, 1.0], &[theme::SPACE_4, 0.0]))
         })
+        .when(row_skip, |v| v.child(skip()))
         .when(!compact && index > 0, |v| {
             v.child(
                 view()
@@ -420,7 +442,7 @@ fn instruction(
         })
         .when_some(step.action, |v, word| {
             v.child(
-                action(word, true)
+                action(word, row_skip)
                     .mt(px(if compact { 0.0 } else { theme::SPACE_5 }))
                     .test_id("guide-next")
                     .when(
@@ -435,35 +457,40 @@ fn instruction(
         .inset_0()
         .pointer_events(PointerEvents::BoxNone)
         .child(caption)
-        .child(
-            action(strings::SKIP_GUIDE, false)
-                .absolute()
-                .when(skip_left, |v| v.left(px(safe.left.0 + theme::SPACE_8)))
-                .when(!skip_left, |v| v.right(px(safe.right.0 + theme::SPACE_8)))
-                .when(show_skip_top, |v| {
-                    v.top(px(safe.top.0
-                        + if welcome && !phone {
-                            theme::TOOLBAR_HEIGHT + theme::SPACE_4
-                        } else if !phone {
-                            theme::SPACE_6
-                        } else {
-                            0.0
-                        }))
-                })
-                .when(!show_skip_top, |v| v.bottom(px(h - low + theme::SPACE_4)))
-                .test_id("guide-skip")
-                .on_press(move || guide.finish()),
-        )
+        .when(!row_skip, |v| {
+            v.child(
+                skip()
+                    .absolute()
+                    .when(skip_left, |v| v.left(px(safe.left.0 + theme::SPACE_8)))
+                    .when(!skip_left, |v| v.right(px(safe.right.0 + theme::SPACE_8)))
+                    .when(show_skip_top, |v| {
+                        v.top(px(safe.top.0
+                            + if welcome && !phone {
+                                theme::TOOLBAR_HEIGHT + theme::SPACE_4
+                            } else if !phone {
+                                theme::SPACE_6
+                            } else {
+                                0.0
+                            }))
+                    })
+                    .when(!show_skip_top, |v| v.bottom(px(h - low + theme::SPACE_4))),
+            )
+        })
 }
 
-fn action(word: Word, primary: bool) -> View {
+fn action(word: Word, row_skip: bool) -> View {
+    let primary = word != strings::SKIP_GUIDE;
+    let padding = match (primary, row_skip) {
+        (true, false) => theme::SPACE_12,
+        (false, false) => theme::SPACE_8,
+        (true, true) => theme::SPACE_5,
+        (false, true) => theme::SPACE_4,
+    };
     view()
+        .flex_none()
+        .min_w(px(PHONE.touch))
         .min_h(px(PHONE.touch))
-        .px(px(if primary {
-            theme::SPACE_12
-        } else {
-            theme::SPACE_8
-        }))
+        .px(px(padding))
         .rounded_full()
         .items_center()
         .justify_center()
@@ -478,17 +505,21 @@ fn action(word: Word, primary: bool) -> View {
         .role(AccessibilityRole::Button)
         .label(word)
         .child(
-            text(word)
-                .text_size(px(PHONE.body))
-                .font_weight(weight(PHONE.semibold))
-                .text_color(move || {
-                    if primary {
-                        colors().guide_veil
-                    } else {
-                        colors().welcome_cream
-                    }
-                })
-                .accessibility_elements_hidden(true),
+            text(if row_skip && !primary {
+                strings::SKIP
+            } else {
+                word
+            })
+            .text_size(px(PHONE.body))
+            .font_weight(weight(PHONE.semibold))
+            .text_color(move || {
+                if primary {
+                    colors().guide_veil
+                } else {
+                    colors().welcome_cream
+                }
+            })
+            .accessibility_elements_hidden(true),
         )
 }
 
@@ -499,10 +530,12 @@ fn cursor(
     layout: Layout,
 ) -> View {
     let at = move || {
-        guide
-            .next_tip
-            .get()
-            .unwrap_or_else(|| frame().tip(target(), layout))
+        if let Some((x, y)) = guide.next_tip.get() {
+            let low = frame().screen.height.0 - safe_area().bottom.0.max(keyboard_height().0);
+            (x, y.min(low - theme::GUIDE_CURSOR))
+        } else {
+            frame().tip(target(), layout)
+        }
     };
     let dx = animated_value(0.0);
     let dy = animated_value(0.0);

@@ -3374,27 +3374,36 @@ fn first_launch_keyboard_keeps_guide_buttons_clear_of_the_form_controls() {
         let mut app = Headless::start(config).unwrap();
         app.wait_id("id:name");
         app.type_text("id:name", "小满").unwrap();
-        for (width, height, keyboard, inset) in [
-            (667.0, 375.0, 210.0, 0.0),
-            (568.0, 320.0, 178.0, 0.0),
-            (480.0, 320.0, 178.0, 0.0),
-            (630.0, 360.0, 210.0, 12.0),
-            (640.0, 360.0, 210.0, 0.0),
-            (812.0, 375.0, 210.0, 0.0),
-            (375.0, 667.0, 300.0, 20.0),
+        for (width, height, keyboard, inset, right) in [
+            (667.0, 375.0, 210.0, 0.0, 0.0),
+            (568.0, 320.0, 178.0, 0.0, 0.0),
+            (568.0, 320.0, 184.0, 24.0, 48.0),
+            (480.0, 320.0, 178.0, 0.0, 0.0),
+            (480.0, 320.0, 184.0, 24.0, 48.0),
+            (630.0, 360.0, 210.0, 12.0, 0.0),
+            (640.0, 360.0, 210.0, 0.0, 0.0),
+            (812.0, 375.0, 210.0, 0.0, 44.0),
+            (375.0, 667.0, 300.0, 20.0, 0.0),
         ] {
             app.set_viewport(size(px(width), px(height))).unwrap();
             app.set_environment("software keyboard", |e| {
                 e.safe_area.top = px(inset);
+                e.safe_area.right = px(right);
                 e.keyboard_height = px(keyboard);
             })
             .unwrap();
             app.wait_id("id:guide-next");
+            let skip = if os == Os::Ios {
+                "Skip guide"
+            } else {
+                "跳过引导"
+            };
+            assert!(named(&app, skip).is_some());
             let buttons = ["id:guide-skip", "id:guide-next", "id:hide-keyboard"];
             for (i, button) in buttons.iter().enumerate() {
                 let (x, y, w, h) = place(&app, button);
                 assert!(
-                    x >= 0.0 && x + w <= width && y >= inset && y + h <= height - keyboard,
+                    x >= 0.0 && x + w <= width - right && y >= inset && y + h <= height - keyboard,
                     "{width} {button} outside keyboard viewport: {x}, {y}, {w}, {h}"
                 );
                 let others = buttons[i + 1..]
