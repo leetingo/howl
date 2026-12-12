@@ -15,6 +15,8 @@ use crate::strings;
 use crate::task::owned;
 use crate::theme;
 
+const PENDING: &str = "onboarding-pending";
+
 #[derive(Clone, Copy, PartialEq)]
 enum Stage {
     Welcome,
@@ -61,9 +63,9 @@ pub struct Guide {
 }
 
 impl Guide {
-    /// Check before the core creates the identity. Leaving the last server must not restart the tour.
+    /// Only a pending tour can resume on an existing profile.
     pub fn new(dir: &Path, live: Live) -> Self {
-        let first = !dir.join(howl_client::IDENTITY_FILE).exists();
+        let first = !dir.join(howl_client::IDENTITY_FILE).exists() || dir.join(PENDING).is_file();
         let guide = Self {
             stage: signal(if first { Stage::Welcome } else { Stage::Done }),
             needs_mic: computed(move || live.voice_settings().allow_mic),
@@ -80,6 +82,20 @@ impl Guide {
             });
         }
         guide
+    }
+
+    /// Wait for the core to open the profile before writing to its directory.
+    pub fn started(self, dir: &Path) {
+        if self.stage.get_untracked() == Stage::Done {
+            return;
+        }
+        let pending = dir.join(PENDING);
+        let _ = std::fs::File::create_new(&pending);
+        effect(move || {
+            if self.stage.get() == Stage::Done {
+                let _ = std::fs::remove_file(&pending);
+            }
+        });
     }
 
     pub(super) fn welcome(self) -> bool {

@@ -123,11 +123,11 @@ fn face(state: State) -> impl IntoElement {
         .p(px(theme::DOCK_RING))
         .rounded_full()
         .bg(move || colors().surface_rail)
-        // The name beside it opens the same, as a stop and an element of
-        // its own.
+        // The adjacent name is the keyboard and accessibility target.
         .focusable(false)
         .accessibility_elements_hidden(true)
-        .on_press(move || state.open_settings_at(Page::Identity))
+        .test_id("dock-avatar")
+        .on_press(move || state.open_profile(Page::Identity))
         .child(avatar(face, theme::DOCK_AVATAR, speaking))
 }
 

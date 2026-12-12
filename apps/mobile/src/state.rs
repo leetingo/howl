@@ -191,6 +191,13 @@ impl Route {
         self.pages().last().copied().unwrap_or(Page::Root)
     }
 
+    fn has_me(self) -> bool {
+        matches!(
+            self,
+            Route::Root(Some(Side::Me(_))) | Route::Room(_, Some(Over::Side(Side::Me(_))))
+        )
+    }
+
     pub fn room(self) -> Option<RoomPage> {
         match self {
             Route::Room(room, _) => Some(room),
@@ -406,6 +413,9 @@ impl State {
         let next = to(now);
         batch(|| {
             if next != now {
+                if now.has_me() && !next.has_me() {
+                    self.guide.leave_settings();
+                }
                 self.route.set(next);
             }
             if now.room().is_some() && next.room().is_none() {
@@ -416,9 +426,6 @@ impl State {
 
     /// `page` went back, by the system's back or the user's swipe.
     pub fn back_from(&self, page: Page) {
-        if page == Page::Me && self.route.get_untracked().top() == page {
-            self.guide.leave_settings();
-        }
         self.reroute(|r| r.back_from(page));
     }
 
@@ -499,8 +506,7 @@ impl State {
         });
         batch(|| {
             self.sheet.set(None);
-            self.route
-                .set(page.map_or(Route::Root(None), |p| Route::Room(p, None)));
+            self.reroute(|_| page.map_or(Route::Root(None), |p| Route::Room(p, None)));
             self.chat_asked
                 .set((target == NoteTarget::Chat).then_some(page).flatten());
         });
@@ -542,13 +548,7 @@ impl State {
         batch(|| {
             self.live.picked.set(Some(server.key));
             self.sheet.set(None);
-            self.route.set(Route::Room(
-                RoomPage {
-                    server: server.key,
-                    channel,
-                },
-                None,
-            ));
+            self.show_room(server.key, channel);
         });
     }
 
@@ -586,8 +586,7 @@ impl State {
     /// Opens the page of `channel` on `server`, where a move asked for
     /// goes: the core then names it as `Room::going` until it lands.
     pub fn show_room(&self, server: ServerKey, channel: ChannelId) {
-        self.route
-            .set(Route::Room(RoomPage { server, channel }, None));
+        self.reroute(|_| Route::Room(RoomPage { server, channel }, None));
     }
 
     /// 离开 on the room page: the call on its server ends and the channel
@@ -732,7 +731,7 @@ pub fn start() -> Option<State> {
     howl_ui::theme::start_pick(&config.dir);
     howl_ui::language::start_pick(&config.dir);
     match live::start(state, &config.dir, media, video) {
-        Ok(()) => {}
+        Ok(()) => state.guide.started(&config.dir),
         Err(live::NotStarted::NewerData) => return None,
         Err(live::NotStarted::Io(e)) => panic!("the app's data directory is writable: {e}"),
     }
@@ -865,13 +864,15 @@ fn settle(state: State) {
             && !elsewhere
             && gone(page.channel)
         {
-            state.route.set(Route::Room(
-                RoomPage {
-                    channel: mine,
-                    ..page
-                },
-                over,
-            ));
+            state.reroute(|_| {
+                Route::Room(
+                    RoomPage {
+                        channel: mine,
+                        ..page
+                    },
+                    over,
+                )
+            });
         }
         if !in_view {
             state.back_from(Page::Watch);

@@ -204,16 +204,6 @@ impl State {
         }
     }
 
-    /// Shows settings, or brings them to the front; the core lists the
-    /// devices anew for them.
-    pub fn open_settings(&self) {
-        core(|c| c.open_settings());
-        match self.settings_window.get() {
-            Some(window) if self.settings_open.get_untracked() => window.focus(),
-            _ => self.settings_open.set(true),
-        }
-    }
-
     /// 提示音 and 消息通知 as the core keeps them; off until it says.
     pub fn switches(&self) -> (bool, bool) {
         self.live

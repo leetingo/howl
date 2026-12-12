@@ -119,7 +119,7 @@ fn start() -> Option<State> {
     let audio_media: Box<dyn Media> = config.media.unwrap_or_else(|| Box::new(()));
     let video = config.video.unwrap_or_else(|| Arc::new(()));
     match live::start(state, &config.dir, audio_media, video) {
-        Ok(()) => {}
+        Ok(()) => state.guide.started(&config.dir),
         Err(NotStarted::NewerData) => return None,
         Err(NotStarted::Io(e)) => panic!("the client's directory is writable: {e}"),
     }

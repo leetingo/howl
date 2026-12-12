@@ -3,8 +3,8 @@ use std::cell::Cell;
 use nsh_core::element::{Composition, ElementRef, ImageSrc, Input};
 use nsh_core::prelude::*;
 use nsh_core::{
-    AlertDialogRequest, DialogButton, LayoutAnimation, LayoutCurve, LayoutTransition, LiveRegion,
-    SubmitBehavior,
+    AccessibilityValue, AlertDialogRequest, DialogButton, LayoutAnimation, LayoutCurve,
+    LayoutTransition, LiveRegion, SubmitBehavior,
 };
 
 use super::{Target, Welcome};
@@ -21,6 +21,12 @@ pub enum Layout {
 }
 
 impl Layout {
+    pub fn side_width(self, size: Size<Points>) -> Option<f32> {
+        let w = size.width.0;
+        (self == Self::Phone && w > size.height.0 && w >= PHONE.welcome_split)
+            .then(|| (w * 0.5).min(w - theme::WELCOME_WIDTH))
+    }
+
     fn field_height(self) -> f32 {
         match self {
             Self::Desktop => theme::WELCOME_FIELD,
@@ -75,7 +81,6 @@ impl Welcome {
         mute_switch: impl IntoElement,
         join: impl Fn() + Copy + 'static,
     ) -> View {
-        let preview = move || self.editing.get() != Some(Target::Invite) && self.invited();
         let [name, address, key] = self.inputs;
         let submit = move || {
             if self.waiting() {
@@ -153,28 +158,7 @@ impl Welcome {
                 })
                 .test_id("address-row")
                 .map(self.guide.anchor(Target::Invite))
-                .child(
-                    input(address, Target::Invite)
-                        // The native control also supplies the value spoken by screen readers.
-                        .value(move || {
-                            if preview() {
-                                self.destination()
-                            } else {
-                                self.fields.addr.get()
-                            }
-                        })
-                        .auto_capitalize(AutoCapitalize::None)
-                        .keyboard_type(KeyboardType::Url)
-                        .placeholder(strings::WELCOME_ADDRESS)
-                        .label(if phone {
-                            strings::ADDRESS
-                        } else {
-                            strings::SERVER_ADDRESS
-                        })
-                        .test_id(if phone { "invite" } else { "address" })
-                        .select_text_on_focus(move || self.invited())
-                        .on_change(move |s: &str| self.fields.set_address(s.to_owned())),
-                )
+                .child(self.address_field(layout, input(address, Target::Invite), address))
                 .child(
                     text_button(strings::PASTE, layout)
                         .bg(move || colors().surface_window)
@@ -275,6 +259,63 @@ impl Welcome {
             .role(AccessibilityRole::Textbox)
             .readonly(move || self.waiting())
             .element_ref(&at)
+    }
+
+    fn address_field(self, layout: Layout, input: Input, at: ElementRef) -> View {
+        let phone = layout == Layout::Phone;
+        let label = if phone {
+            strings::ADDRESS
+        } else {
+            strings::SERVER_ADDRESS
+        };
+        let preview = move || self.editing.get() != Some(Target::Invite) && self.invited();
+        // Replacing the editor's value after focus clears the native selection.
+        let editor = input
+            .value(move || self.fields.addr.get())
+            .auto_capitalize(AutoCapitalize::None)
+            .keyboard_type(KeyboardType::Url)
+            .placeholder(strings::WELCOME_ADDRESS)
+            .label(label)
+            .test_id(if phone { "invite" } else { "address" })
+            .select_text_on_focus(move || self.invited())
+            .on_change(move |s: &str| self.fields.set_address(s.to_owned()));
+        view()
+            .relative()
+            .flex_1()
+            .min_w(px(0.0))
+            .h(px(layout.field_height() - theme::SPACE_2))
+            // Expose only the destination to screen readers until the user edits the link.
+            .child(
+                view()
+                    .flex_1()
+                    .accessibility_elements_hidden(preview)
+                    .child(editor),
+            )
+            .child(when(preview, move || {
+                view()
+                    .absolute()
+                    .inset_0()
+                    .justify_center()
+                    .bg(move || colors().surface_input)
+                    .role(AccessibilityRole::Button)
+                    .label(label)
+                    .accessibility_value(move || {
+                        Some(AccessibilityValue {
+                            text: Some(self.destination().into()),
+                            ..AccessibilityValue::default()
+                        })
+                    })
+                    .test_id("invite-preview")
+                    .disabled(move || self.waiting())
+                    .on_press(move || at.focus())
+                    .child(
+                        text(move || self.destination())
+                            .truncate()
+                            .text_size(px(layout.body()))
+                            .text_color(move || colors().text_primary)
+                            .accessibility_elements_hidden(true),
+                    )
+            }))
     }
 
     fn destination(self) -> String {

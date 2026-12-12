@@ -447,7 +447,7 @@ fn enter(os: Os, dir: &std::path::Path, link: &str) -> Headless {
 
 fn shows_destination(app: &Headless, link: &str) -> bool {
     let addr = Invite::parse(link).unwrap().addr;
-    app.screen().input_text("id:invite").unwrap() == Some(addr.as_str())
+    app.screen().shows(&addr) && app.screen().input_text("id:invite").unwrap() == Some(link)
 }
 
 /// Joins the server of `link` from the first-launch screen as 林舟.
@@ -2671,7 +2671,28 @@ fn a_launch_link_fills_the_first_launch_screen() {
         until(&mut app, "the launch link in the field", |a| {
             shows_destination(a, &hangzhou)
         });
+        assert!(
+            nodes(&app)
+                .iter()
+                .all(|n| n.value.as_deref() != Some(hangzhou.as_str()))
+        );
+        app.tap("id:invite-preview");
+        app.wait_gone("id:invite-preview");
+        app.type_text("id:invite", "voice.example.org").unwrap();
+        assert_eq!(
+            app.screen().input_text("id:invite").unwrap(),
+            Some("voice.example.org")
+        );
+        app.wait_id("id:key");
+        app.open_with_url(&hangzhou).unwrap();
         app.type_text("id:name", "林舟").unwrap();
+        until(&mut app, "the invite preview returns", |a| {
+            shows_destination(a, &hangzhou)
+        });
+        app.tap("id:guide-next");
+        points_to(&app, "id:mute-row");
+        let (_, y, _, h) = place(&app, "id:guide-next");
+        assert!(y + h <= place(&app, "id:name-row").1);
         app.tap("role:button[加入]");
         until(&mut app, "the room", |a| named(a, "大厅").is_some());
     }
@@ -3288,6 +3309,32 @@ fn first_launch_tour_follows_the_real_settings_and_stops_after_done() {
 }
 
 #[test]
+fn first_launch_notification_leaves_the_settings_tour() {
+    both_os(|os, dir| {
+        let (link, key) = server("杭州");
+        let dir = dir.join("me");
+        let mut app = enter(os, &dir, &link);
+        open_setting(&mut app, "me-voice");
+        app.wait_id("id:guide-next");
+        app.back().unwrap();
+        app.wait_id("id:page-me");
+        app.wait_gone("id:page-me-voice");
+        points_to(&app, "id:me-voice");
+        app.tap("id:me-notifications");
+        app.wait_id("id:guide-next");
+        press_note(&mut app, &note_id(key, support::id_of(0)));
+        app.wait_id("id:message");
+        to_channels(&mut app);
+        app.wait_id("id:dock-me");
+        assert_eq!(app.count("id:guide-veil"), 0);
+        drop(app);
+        let mut back = start(os, &dir);
+        back.wait_id("text:大厅");
+        assert_eq!(back.count("id:guide-cursor"), 0);
+    });
+}
+
+#[test]
 fn first_launch_can_skip_without_changing_the_invite_or_the_microphone() {
     both_os(|os, dir| {
         let (link, _) = server("杭州");
@@ -3312,6 +3359,59 @@ fn first_launch_can_skip_without_changing_the_invite_or_the_microphone() {
         app.tap("id:join");
         app.wait_id("text:大厅");
         assert_eq!(app.count("id:guide-veil"), 0);
+    });
+}
+
+#[test]
+fn first_launch_keyboard_keeps_guide_buttons_clear_of_the_form_controls() {
+    both_os(|os, dir| {
+        let device = Device {
+            language: if os == Os::Ios { "en-US" } else { "zh-Hans-CN" },
+            ..Device::default()
+        };
+        let mut config = engine(os, &dir.join("me"), device);
+        config.environment.reduce_motion = true;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_id("id:name");
+        app.type_text("id:name", "小满").unwrap();
+        for (width, height, keyboard, inset) in [
+            (667.0, 375.0, 210.0, 0.0),
+            (568.0, 320.0, 178.0, 0.0),
+            (480.0, 320.0, 178.0, 0.0),
+            (630.0, 360.0, 210.0, 12.0),
+            (640.0, 360.0, 210.0, 0.0),
+            (812.0, 375.0, 210.0, 0.0),
+            (375.0, 667.0, 300.0, 20.0),
+        ] {
+            app.set_viewport(size(px(width), px(height))).unwrap();
+            app.set_environment("software keyboard", |e| {
+                e.safe_area.top = px(inset);
+                e.keyboard_height = px(keyboard);
+            })
+            .unwrap();
+            app.wait_id("id:guide-next");
+            let buttons = ["id:guide-skip", "id:guide-next", "id:hide-keyboard"];
+            for (i, button) in buttons.iter().enumerate() {
+                let (x, y, w, h) = place(&app, button);
+                assert!(
+                    x >= 0.0 && x + w <= width && y >= inset && y + h <= height - keyboard,
+                    "{width} {button} outside keyboard viewport: {x}, {y}, {w}, {h}"
+                );
+                let others = buttons[i + 1..]
+                    .iter()
+                    .copied()
+                    .chain(["id:paste", "id:name-row"]);
+                for id in others {
+                    let (left, top, cw, ch) = place(&app, id);
+                    assert!(
+                        x + w <= left || x >= left + cw || y + h <= top || y >= top + ch,
+                        "{width} {button} overlaps {id}: {:?} {:?}",
+                        place(&app, button),
+                        place(&app, id)
+                    );
+                }
+            }
+        }
     });
 }
 

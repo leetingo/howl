@@ -34,34 +34,25 @@ pub fn page(state: State) -> impl IntoElement {
     let bottom = move || safe_area().bottom.0.max(keyboard_height().0);
     let available = move || window().height.0 - bottom();
     let typing = || keyboard_height().0 > 0.0;
-    let split = || {
-        let size = window();
-        size.width > size.height && size.width.0 >= PHONE.welcome_split
-    };
+    let side_width = || Layout::Phone.side_width(window());
+    let split = move || side_width().is_some();
     let compact = move || available() - safe_area().top.0 < PHONE.welcome_compact;
     let stacked = move || !split() && !compact();
     let last_height = Cell::new(untracked(keyboard_height));
     effect(move || {
         let height = keyboard_height();
         if last_height.replace(height) != height && !reduce_motion() && keyboard_duration() > 0.0 {
-            let slide = LayoutTransition::new(LayoutCurve::Keyboard, keyboard_duration());
-            // Fading out the landscape button can leave UIKit waiting for an animation to finish.
-            animate_layout(if split() {
-                LayoutAnimation {
-                    update: Some(slide),
-                    create: None,
-                    delete: None,
-                }
-            } else {
-                LayoutAnimation::all(slide)
+            // Fading out controls during a keyboard transition can leave UIKit waiting for completion.
+            animate_layout(LayoutAnimation {
+                update: Some(LayoutTransition::new(
+                    LayoutCurve::Keyboard,
+                    keyboard_duration(),
+                )),
+                create: None,
+                delete: None,
             });
         }
     });
-    let hide_keyboard = |key: View| {
-        key.label(strings::HIDE_KEYBOARD)
-            .test_id("hide-keyboard")
-            .on_press(dismiss_keyboard)
-    };
     let form = view()
         .w_full()
         .max_w(px(theme::ringed(theme::WELCOME_WIDTH, theme::SPACE_12)))
@@ -71,16 +62,7 @@ pub fn page(state: State) -> impl IntoElement {
             move || !typing() && !compact(),
             move || welcome.heading(Layout::Phone),
         ))
-        .child(welcome.form(Layout::Phone, muted, join))
-        .child(when(
-            move || typing() && !split(),
-            move || {
-                hide_keyboard(bar_key("chevron-down"))
-                    .absolute()
-                    .bottom_0()
-                    .right(px(theme::SPACE_12))
-            },
-        ));
+        .child(welcome.form(Layout::Phone, muted, join));
     let panel = view()
         .items_center()
         .justify_center()
@@ -121,10 +103,8 @@ pub fn page(state: State) -> impl IntoElement {
         .relative()
         .test_id("welcome")
         .child(when(split, move || {
-            // A landscape keyboard can leave only two fields visible in the scroll view.
             view()
-                .relative()
-                .flex_1()
+                .w(move || px(side_width().unwrap_or_default()))
                 .child(welcome.artwork().pl_safe_area().pt_safe_area().pb(move || {
                     let key = if typing() {
                         PHONE.touch + theme::SPACE_6
@@ -133,33 +113,20 @@ pub fn page(state: State) -> impl IntoElement {
                     };
                     px(bottom() + key)
                 }))
-                .child(when(typing, move || {
-                    view()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .pl_safe_area()
-                        .bottom(move || px(bottom() + theme::SPACE_6))
-                        .items_center()
-                        .child(hide_keyboard(picture_key(
-                            "chevron-down",
-                            PHONE.touch,
-                            PHONE.icon_bar,
-                        )))
-                }))
         }))
         .child(
             view()
                 .flex_1()
-                .min_w(move || {
-                    if split() {
-                        px(theme::WELCOME_WIDTH)
-                    } else {
-                        px(0.0)
-                    }
-                })
                 .pb(move || px(bottom()))
                 .pr_safe_area()
+                .mr(move || {
+                    let size = window();
+                    px(if typing() && !split() && size.width > size.height {
+                        PHONE.touch
+                    } else {
+                        0.0
+                    })
+                })
                 .child(
                     scroll()
                         .flex_1()
@@ -171,6 +138,25 @@ pub fn page(state: State) -> impl IntoElement {
                 ),
         )
         .child(welcome.tour(Layout::Phone))
+        // The form can scroll below the keyboard. Its dismiss button must stay in view.
+        .child(dynamic(move || {
+            typing().then(|| {
+                let safe = safe_area();
+                let key = if let Some(width) = side_width() {
+                    picture_key("chevron-down", PHONE.touch, PHONE.icon_bar)
+                        .left(px(theme::half(width + safe.left.0 - PHONE.touch)))
+                } else {
+                    bar_key("chevron-down")
+                        .bg(move || colors().surface_window)
+                        .right(px(safe.right.0 + theme::SPACE_12))
+                };
+                key.absolute()
+                    .bottom(px(bottom() + theme::SPACE_6))
+                    .label(strings::HIDE_KEYBOARD)
+                    .test_id("hide-keyboard")
+                    .on_press(dismiss_keyboard)
+            })
+        }))
 }
 
 /// The sheet that adds a server, with 加入 in its header.

@@ -88,6 +88,10 @@ fn first_launch_checks_the_form_and_joins_muted_on_enter() {
     app.wait_id("id:guide-cursor");
     assert_eq!(place(&app, "id:guide-veil"), place(&app, "id:welcome"));
     points_to(&app, "id:name-row");
+    app.press("id:settings").unwrap();
+    app.press("role:tab[通用]").unwrap();
+    app.wait_id("role:header[通用]");
+    app.press_window_close("settings").unwrap();
 
     app.type_text("id:name", "林舟").unwrap();
     app.wait_id("id:guide-next");
@@ -113,11 +117,9 @@ fn first_launch_checks_the_form_and_joins_muted_on_enter() {
     app.set_clipboard(Some(invite.link()));
     app.press("id:paste").unwrap();
     app.wait_id("text:语音频道 · 大厅");
-    assert_eq!(
-        app.screen().input_text("id:address").unwrap(),
-        Some(addr.to_string().as_str())
-    );
-    app.type_text("id:address", "").unwrap();
+    assert!(app.screen().shows(&addr.to_string()));
+    app.press("id:invite-preview").unwrap();
+    assert_eq!(app.count("id:invite-preview"), 0);
     assert_eq!(
         app.screen().input_text("id:address").unwrap(),
         Some(invite.link().as_str())
@@ -133,6 +135,8 @@ fn first_launch_checks_the_form_and_joins_muted_on_enter() {
     app.type_text("id:name", "林舟").unwrap();
     app.press("id:guide-next").unwrap();
     points_to(&app, "id:mute-row");
+    let (_, y, _, h) = place(&app, "id:guide-next");
+    assert!(y + h <= place(&app, "id:name-row").1);
     app.press("role:switch[加入时闭麦]").unwrap();
     until(&mut app, "muted before joining", |a| {
         named(a, "加入时闭麦").is_some_and(|n| n.checked == Some(Checked::True))
@@ -157,6 +161,53 @@ fn first_launch_checks_the_form_and_joins_muted_on_enter() {
     assert_eq!(app.count("role:header[通用]"), 0);
     assert_eq!(app.count("id:guide-cursor"), 0);
     assert!(app.named("取消闭麦").is_some());
+}
+
+#[test]
+fn first_launch_resumes_and_the_avatar_starts_at_voice_once() {
+    let dirs = tempfile::tempdir().unwrap();
+    let config = || crate::support::first_launch(dirs.path().join("me"));
+    let mut app = start(config());
+    app.wait_id("id:guide-cursor");
+    drop(app);
+
+    let (addr, key) = server();
+    let link = Invite {
+        addr: addr.to_string(),
+        key,
+        token: Some(crate::support::invite(addr)),
+        channel: None,
+    }
+    .link();
+    let mut app = crate::support::drive::start_with_link(config(), &link);
+    app.wait_id("id:guide-cursor");
+    app.type_text("id:name", "林舟").unwrap();
+    app.press("id:join").unwrap();
+    app.wait_id("id:dock-avatar");
+    app.wait_id("text:大厅");
+    drop(app);
+
+    let mut app = start(config());
+    app.wait_id("id:dock-avatar");
+    app.wait_id("id:guide-veil");
+    points_to(&app, "id:own");
+    app.press("id:dock-avatar").unwrap();
+    app.wait_id("role:header[语音]");
+    app.press("id:guide-next").unwrap();
+    app.wait_id("role:header[通知]");
+    app.press("role:tab[外观]").unwrap();
+    app.press("id:settings").unwrap();
+    app.wait_id("role:header[外观]");
+    app.press_window_close("settings").unwrap();
+    app.press("id:dock-avatar").unwrap();
+    app.wait_id("role:header[身份]");
+    assert_eq!(app.count("id:guide-veil"), 0);
+    drop(app);
+
+    let mut app = start(config());
+    app.wait_id("id:dock-avatar");
+    app.wait_id("text:大厅");
+    assert_eq!(app.count("id:guide-cursor"), 0);
 }
 
 #[test]

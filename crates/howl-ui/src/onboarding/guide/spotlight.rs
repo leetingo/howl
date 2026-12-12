@@ -16,50 +16,80 @@ use crate::theme::{self, PHONE, colors, weight};
 struct Frame {
     screen: Size<Points>,
     focus: Bounds<Points>,
+    form_top: Option<Points>,
+    side_width: Option<f32>,
 }
 
 struct Caption {
     x: f32,
     width: f32,
-    above: bool,
     compact: bool,
-    gap: f32,
-    top: f32,
-    bottom: f32,
+    position: Position,
+}
+
+enum Position {
+    Above(f32),
+    Below(f32),
+    Inline(f32),
 }
 
 impl Frame {
     fn caption(self) -> Caption {
         let safe = safe_area();
-        let w = self.screen.width.0;
-        let low = self.screen.height.0 - safe.bottom.0.max(keyboard_height().0);
+        let keyboard = keyboard_height().0;
+        let low = self.screen.height.0 - safe.bottom.0.max(keyboard);
         let margin = theme::SPACE_12;
         let [left, top, right, bottom] = self.edges();
-        let above = top - safe.top.0 >= low - bottom;
-        let room = if above {
-            top - safe.top.0
-        } else {
-            low - bottom
-        };
+        // The artwork has one free row between Skip and the keyboard button.
+        let start = safe.top.0 + PHONE.touch;
+        let end = low - PHONE.touch - theme::SPACE_6;
+        if let Some(side) = self.side_width
+            && keyboard > 0.0
+            && end - start >= PHONE.touch
+        {
+            let width = theme::WELCOME_WIDTH.min((side - safe.left.0 - margin * 2.0).max(0.0));
+            return Caption {
+                x: (side + safe.left.0 - width) * 0.5,
+                width,
+                compact: true,
+                position: Position::Inline((start + end - PHONE.touch) * 0.5),
+            };
+        }
+
+        // Keep the microphone choice clear of the editable invite above it.
+        let top = self.form_top.map_or(top, |y| y.0 - theme::SPACE_3);
+        let before = top - safe.top.0;
+        let after = low - bottom;
+        let above = before >= after || (self.form_top.is_some() && before >= PHONE.touch * 2.0);
+        let room = if above { before } else { after };
         let compact = room < PHONE.touch * 4.0;
-        let width = theme::WELCOME_WIDTH.min((w - margin * 2.0).max(0.0));
-        let x = ((left + right - width) * 0.5)
-            .max(margin)
-            .min(w - margin - width);
         let gap = if compact {
             theme::SPACE_6
         } else {
             theme::SPACE_16
         };
-
+        let position = if room < PHONE.touch * 2.0 {
+            let y = if above {
+                top - gap - PHONE.touch
+            } else {
+                bottom + gap
+            };
+            Position::Inline(y.clamp(safe.top.0, (low - PHONE.touch).max(safe.top.0)))
+        } else if above {
+            Position::Above(top - gap)
+        } else {
+            Position::Below(bottom + gap)
+        };
+        let w = self.screen.width.0 - safe.right.0;
+        let width = theme::WELCOME_WIDTH.min((w - safe.left.0 - margin * 2.0).max(0.0));
+        let x = ((left + right - width) * 0.5)
+            .min(w - margin - width)
+            .max(safe.left.0 + margin);
         Caption {
             x,
             width,
-            above,
             compact,
-            gap,
-            top,
-            bottom,
+            position,
         }
     }
 
@@ -118,10 +148,24 @@ pub(super) fn layer(
                 let screen = screen.get();
                 let Some(s) = step.get() else { return };
                 let Some(at) = guide.at(s.target) else { return };
+                let name = (s.target == Target::Mute)
+                    .then(|| guide.at(Target::Name))
+                    .flatten();
+                let side_width = if guide.welcome() {
+                    layout.side_width(screen)
+                } else {
+                    None
+                };
                 keyboard_height();
                 safe_area();
                 owned(async move {
-                    if let Some(m) = at.measure().await
+                    let row = at.measure();
+                    let form_top = if let Some(name) = name {
+                        name.measure().await.map(|m| m.page.y)
+                    } else {
+                        None
+                    };
+                    if let Some(m) = row.await
                         && m.frame.size.width.0 > 0.0
                         && screen.width.0 > 0.0
                     {
@@ -130,6 +174,8 @@ pub(super) fn layer(
                             Frame {
                                 screen,
                                 focus: Bounds::new(m.page, m.frame.size),
+                                form_top,
+                                side_width,
                             },
                         )));
                     }
@@ -247,7 +293,11 @@ fn veil(
         };
         let center = Point::new(
             px(c.x + c.width * 0.5),
-            px(if c.above { c.top - d } else { c.bottom + d }),
+            px(match c.position {
+                Position::Above(y) => y - d,
+                Position::Below(y) => y + d,
+                Position::Inline(y) => y + PHONE.touch * 0.5,
+            }),
         );
         let shade = colors().guide_veil;
         let gradient =
@@ -286,29 +336,33 @@ fn instruction(
     let Caption {
         x,
         width,
-        above,
         compact,
-        gap,
-        top,
-        bottom,
+        position,
     } = frame.caption();
     let (index, count) = step.progress;
     let welcome = !guide.settings();
-    let show_skip_top = top >= safe.top.0 + PHONE.touch - theme::SPACE_2;
-    let skip_left = !show_skip_top && keyboard_height().0 > 0.0 && frame.screen.width.0 < h;
+    let show_skip_top =
+        frame.side_width.is_some() || frame.edges()[1] >= safe.top.0 + PHONE.touch - theme::SPACE_2;
+    let skip_left = frame.side_width.is_some() || (!show_skip_top && keyboard_height().0 > 0.0);
+    let inline = matches!(position, Position::Inline(_));
     let caption = view()
         .absolute()
         .left(px(x))
         .w(px(width))
-        .when(above, |v| v.bottom(px(h - top + gap)))
-        .when(!above, |v| v.top(px(bottom + gap)))
+        .map(|v| match position {
+            Position::Above(y) => v.bottom(px(h - y)),
+            Position::Below(y) => v.top(px(y)),
+            Position::Inline(y) => v.flex_row().justify_center().top(px(y)).h(px(PHONE.touch)),
+        })
         .gap(px(theme::SPACE_4))
         .items_center()
         .text_center()
         .pointer_events(PointerEvents::BoxNone)
         .test_id("guide-caption")
         .bind_opacity(&words)
-        .bind_translate_y(&words.interpolate(&[0.0, 1.0], &[theme::SPACE_4, 0.0]))
+        .when(!inline, |v| {
+            v.bind_translate_y(&words.interpolate(&[0.0, 1.0], &[theme::SPACE_4, 0.0]))
+        })
         .when(!compact && index > 0, |v| {
             v.child(
                 view()
@@ -338,6 +392,7 @@ fn instruction(
         })
         .child(
             text(step.title)
+                .when(inline, |t| t.truncate().flex_shrink(1.0))
                 .text_size(px(if compact {
                     PHONE.row_title
                 } else {

@@ -59,11 +59,23 @@ impl Page {
 }
 
 impl State {
-    /// Shows settings on `page`: 语音设置… opens 语音, and
-    /// this user's name 身份.
+    pub fn open_settings(&self) {
+        self.open_profile(self.settings_page.get_untracked());
+    }
+
+    pub fn open_profile(&self, usual: Page) {
+        // Only the first guided entry overrides the remembered tab or the avatar shortcut.
+        let tour = self.guide.settings() && !self.settings_open.get_untracked();
+        self.open_settings_at(if tour { Page::Voice } else { usual });
+    }
+
     pub fn open_settings_at(&self, page: Page) {
         show(*self, self.settings_page, page);
-        self.open_settings();
+        core(|c| c.open_settings());
+        match self.settings_window.get() {
+            Some(window) if self.settings_open.get_untracked() => window.focus(),
+            _ => self.settings_open.set(true),
+        }
     }
 }
 
