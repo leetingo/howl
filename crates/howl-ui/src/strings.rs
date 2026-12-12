@@ -131,6 +131,17 @@ words! {
     /// After the admin's name, in the channel the admin moved this user to.
     MOVED_YOU: "将你移至此频道", "moved you to this channel";
 
+    WELCOME: "欢迎来到 Howl", "Welcome to Howl";
+    WELCOME_VOICE: "和朋友语音聊天、发消息、共享屏幕。", "Talk, chat and share your screen with friends.";
+    WELCOME_INVITE: "确认名字，加入朋友的语音频道。", "Check your name before joining voice chat.";
+    HIDE_KEYBOARD: "收起键盘", "Hide keyboard";
+    WELCOME_ADDRESS: "邀请链接或服务器地址", "Invite link or address";
+    DISPLAY_NAME: "朋友怎么称呼你？", "What should we call you?";
+    JOIN_MUTED: "加入时闭麦", "Join muted";
+    INVITE_HELP: "没有邀请链接？", "Need an invite?";
+    ASK_FOR_INVITE: "请向服务器成员索取邀请链接。如果服务器允许凭地址加入，你也可以直接输入服务器地址。",
+        "Ask a server member for an invite link. If the server is open, you can enter its address instead.";
+    NO_PASTE: "剪贴板中没有文字", "No text on the clipboard";
     // This user's card outside a room.
     NAME: "名字", "Name";
     SERVER_ADDRESS: "邀请链接或服务器地址", "Invite link or server address";
@@ -701,6 +712,7 @@ formatters! {
     refused_client_too_old(need: impl std::fmt::Display => "0.3.0") => "需要 Howl {need} 或更新", "Needs Howl {need} or later";
     /// The server is older than any build this one talks to.
     refused_server_too_old(server: impl std::fmt::Display => "0.1.0") => "服务器版本 {server} 过旧", "Server version {server} is too old";
+    invite_channel(channel: &str => "Lobby") => "语音频道 · {channel}", "Voice channel · {channel}";
     /// Where this device reaches a saved server, in the server menu.
     server_address(addr: &str => "10.0.0.2:7878") => "地址 {addr}", "Address {addr}";
     /// The server's build, as its hello told it: the server menu's last item

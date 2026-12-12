@@ -1,88 +1,73 @@
-//! The first launch, inside the main window: this user's card with the
-//! name, the server's address and key under it, and 加入; the rail's +
-//! says this card is open. A name the server refuses leaves the card with
-//! one line saying why.
+//! A first invite stays editable until the user joins.
 
-use std::time::Duration;
-
-use crate::support::drive::{WAIT, named, nodes, place, stage_middle, start, until};
+use crate::support::drive::{named, place, start, until};
 use crate::support::server;
 use howl_desktop::Invite;
-use nsh_core::prelude::AccessibilityRole;
+use nsh_core::Checked;
 
-/// Drives `flows::FIRST_LAUNCH`.
 #[test]
-fn first_launch_joins_from_the_card_and_a_refusal_says_why() {
+fn first_launch_checks_the_form_and_joins_muted_on_enter() {
     crate::support::drives(&[howl_ui::flows::FIRST_LAUNCH]);
     let (addr, key) = server();
     let dirs = tempfile::tempdir().unwrap();
     let mut app = start(crate::support::first_launch(dirs.path().join("me")));
     app.wait_id("role:button[加入]");
-    // The column's title and the rail offer to add a server; the title
-    // is a heading, with no menu to open.
-    app.wait_for_within("role:header[添加服务器]", WAIT)
-        .unwrap();
-    app.wait_id("id:add");
-    assert!(!nodes(&app).iter().any(|n| n.name.contains("服务器菜单")));
-    // The card that adds a server is open: + says so, and pressing it
-    // keeps what the card holds.
-    let plus = nodes(&app)
-        .into_iter()
-        .find(|n| n.role == Some(AccessibilityRole::Button) && n.name == "添加服务器");
-    assert!(plus.is_some_and(|n| n.selected), "+ is selected");
-    app.type_text("id:address", "h").unwrap();
-    app.press("id:add").unwrap();
-    app.wait(Duration::from_millis(100)).unwrap();
-    assert_eq!(app.screen().input_text("id:address").unwrap(), Some("h"));
-    app.clear("id:address").unwrap();
-    // The fields and 加入 hang under the card, in the middle of the
-    // stage. No call bar while not in a call.
-    for field in ["id:address", "id:join"] {
-        let (x, _, w, _) = place(&app, field);
-        assert_eq!(x + w / 2.0, stage_middle(&app), "{field}");
+    app.wait_id("role:header[欢迎来到 Howl]");
+    for absent in ["id:add", "id:call", "id:key", "id:voice-line"] {
+        assert_eq!(app.count(absent), 0, "{absent}");
     }
-    assert!(app.screen().layout("id:call").unwrap().is_none());
+    let (left, _, width, _) = place(&app, "id:welcome-art");
+    assert!(width > 0.0);
+    assert!(place(&app, "id:name-row").0 > left + width);
+    assert!(app.named("加入").unwrap().disabled);
 
-    // A key that is no key does nothing but say so.
-    app.type_text("id:address", &addr.to_string()).unwrap();
-    app.type_text("id:key", "abc").unwrap();
     app.type_text("id:name", "林舟").unwrap();
-    app.press("role:button[加入]").unwrap();
+    app.submit("id:name").unwrap();
+    app.type_text("id:address", &addr.to_string()).unwrap();
+    app.wait_id("id:key");
+    assert!(!app.named("加入").unwrap().disabled);
+    app.type_text("id:key", "abc").unwrap();
     app.wait_id("text:密钥无效");
+    assert!(app.named("加入").unwrap().disabled);
+    app.clear("id:address").unwrap();
+    app.type_text("id:address", "voice.example.org").unwrap();
+    assert_eq!(app.screen().input_text("id:key").unwrap(), Some(""));
 
-    // An invite link in the first field needs no key. A name of 33
-    // characters, which the core would refuse, is not saved, nor is the
-    // server.
     let invite = Invite {
         addr: addr.to_string(),
         key,
         token: Some(crate::support::invite(addr)),
-        channel: None,
+        channel: Some("大厅".into()),
     };
-    app.clear("id:address").unwrap();
-    app.type_text("id:address", &invite.link()).unwrap();
+    app.set_clipboard(Some(invite.link()));
+    app.press("id:paste").unwrap();
+    app.wait_id("text:语音频道 · 大厅");
+    assert_eq!(
+        app.screen().input_text("id:address").unwrap(),
+        Some(addr.to_string().as_str())
+    );
+    app.type_text("id:address", "").unwrap();
+    assert_eq!(
+        app.screen().input_text("id:address").unwrap(),
+        Some(invite.link().as_str())
+    );
+    assert_eq!(app.count("id:key"), 0);
     app.clear("id:name").unwrap();
     app.type_text("id:name", &"长".repeat(33)).unwrap();
-    app.press("role:button[加入]").unwrap();
     app.wait_id("text:名字不可用");
-    assert!(
-        app.screen().layout("id:address").unwrap().is_some(),
-        "nothing is saved"
-    );
-    // A saved server would go by its host, then by its name.
-    let host = addr.ip().to_string();
-    let texts = app.screen().texts();
-    assert!(!texts.contains(&host.as_str()) && !texts.contains(&"杭州"));
-    // Editing clears the line.
+    assert!(app.named("加入").unwrap().disabled);
+    assert_eq!(app.count("id:add"), 0);
     app.clear("id:name").unwrap();
-    assert!(named(&app, "名字不可用").is_none());
-
-    // A good name joins the room; the card gives way to it. Enter in a
-    // field joins as 加入 does.
+    assert!(app.named("名字不可用").is_none());
     app.type_text("id:name", "林舟").unwrap();
-    app.submit("id:address").unwrap();
-    until(&mut app, "the room", |a| {
-        named(a, "大厅").is_some() && named(a, "离开").is_some()
+    app.press("role:switch[加入时闭麦]").unwrap();
+    until(&mut app, "muted before joining", |a| {
+        named(a, "加入时闭麦").is_some_and(|n| n.checked == Some(Checked::True))
     });
-    assert!(named(&app, "名字不可用").is_none());
+    app.submit("id:address").unwrap();
+    until(&mut app, "in the room with the microphone muted", |a| {
+        named(a, "大厅").is_some() && named(a, "取消闭麦").is_some()
+    });
+    assert_eq!(app.count("id:welcome"), 0);
+    assert_eq!(app.count("id:add"), 1);
 }

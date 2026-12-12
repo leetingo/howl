@@ -32,19 +32,69 @@ pub fn dock(state: State) -> View {
         .test_id("own")
         .child(capsule(state))
         .child(face(state))
-        .child(when(
-            move || state.inbox_open.get(),
-            move || {
-                overlay()
-                    .anchor_content(&at)
-                    .placement(Placement::Top)
-                    .align(Align::Start)
-                    .offset(px(theme::SPACE_6))
-                    .on_press_outside(move |_: &Point<Points>| state.inbox_open.set(false))
-                    .on_cancel(move || state.inbox_open.set(false))
-                    .child(inbox::popover(state))
-            },
-        ))
+        .child(notes(state, at, Placement::Top, Align::Start))
+}
+
+/// The first window has no call or server to show. Keep settings and notes within reach.
+pub fn welcome_tools(state: State) -> View {
+    let at = element_ref();
+    view()
+        .absolute()
+        .top(px(theme::SPACE_8))
+        .right(px(theme::SPACE_10))
+        .flex_row()
+        .items_center()
+        .gap(px(theme::SPACE_4))
+        .test_id("own")
+        .element_ref(&at)
+        .child(bell(state))
+        .child(
+            view()
+                .h(px(theme::HEADER_KEY))
+                .min_w(px(theme::HEADER_KEY))
+                .items_center()
+                .justify_center()
+                .flex_row()
+                .gap(px(theme::SPACE_4))
+                .px(px(theme::SPACE_4))
+                .rounded_full()
+                .hover(move |s| s.bg(colors().fill_pressed))
+                .role(AccessibilityRole::Button)
+                .label(move || strings::spoken(&[&shown_name(state), strings::SETTINGS.get()]))
+                .tooltip(tip(strings::SETTINGS))
+                .test_id("settings")
+                .on_press(move || state.open_settings())
+                .child(when(
+                    move || !state.own_name().is_empty(),
+                    move || {
+                        avatar(
+                            move || state.my_face(None, &state.own_name()),
+                            theme::AVATAR_SELF,
+                            || false,
+                        )
+                    },
+                ))
+                .child(icon("settings", theme::ICON_TOOL, move || {
+                    colors().text_secondary
+                })),
+        )
+        .child(notes(state, at, Placement::Bottom, Align::End))
+}
+
+fn notes(state: State, at: ElementRef, place: Placement, align: Align) -> impl IntoElement {
+    when(
+        move || state.inbox_open.get(),
+        move || {
+            overlay()
+                .anchor_content(&at)
+                .placement(place)
+                .align(align)
+                .offset(px(theme::SPACE_6))
+                .on_press_outside(move |_: &Point<Points>| state.inbox_open.set(false))
+                .on_cancel(move || state.inbox_open.set(false))
+                .child(inbox::popover(state))
+        },
+    )
 }
 
 /// The name shown: the call's server's, else the card's; 名字 before

@@ -25,6 +25,7 @@ pub mod language;
 pub mod live;
 pub mod media;
 pub mod notify;
+pub mod onboarding;
 pub mod scene;
 pub mod share;
 pub mod stats;

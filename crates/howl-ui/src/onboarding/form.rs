@@ -1,0 +1,427 @@
+use std::cell::Cell;
+
+use nsh_core::element::{Composition, ElementRef, ImageSrc, Input};
+use nsh_core::prelude::*;
+use nsh_core::{
+    AlertDialogRequest, DialogButton, LayoutAnimation, LayoutCurve, LayoutTransition, LiveRegion,
+    SubmitBehavior,
+};
+
+use super::Welcome;
+use crate::core::FieldProblem;
+use crate::invite::Named;
+use crate::language::Word;
+use crate::theme::{self, PHONE, colors, weight};
+use crate::{icons, strings};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    Desktop,
+    Phone,
+}
+
+impl Layout {
+    fn field_height(self) -> f32 {
+        match self {
+            Self::Desktop => theme::WELCOME_FIELD,
+            Self::Phone => PHONE.welcome_field,
+        }
+    }
+
+    fn body(self) -> f32 {
+        match self {
+            Self::Desktop => theme::FONT_PANE_TITLE.size,
+            Self::Phone => PHONE.row_title,
+        }
+    }
+}
+
+impl Welcome {
+    pub fn heading(self, layout: Layout) -> View {
+        let phone = layout == Layout::Phone;
+        let title = theme::FONT_WELCOME;
+        let group = view()
+            .gap(px(theme::SPACE_3))
+            .child(
+                text(strings::WELCOME)
+                    .text_size(px(if phone { PHONE.brand } else { title.size }))
+                    .letter_spacing(px(title.tracking))
+                    .font_weight(FontWeight(title.weight))
+                    .text_color(move || colors().text_primary)
+                    .role(AccessibilityRole::Header),
+            )
+            .child(
+                text(move || {
+                    if self.invited() {
+                        strings::WELCOME_INVITE.get()
+                    } else {
+                        strings::WELCOME_VOICE.get()
+                    }
+                })
+                .text_size(px(PHONE.body))
+                .text_color(move || colors().text_secondary)
+                .role(AccessibilityRole::Text),
+            );
+        if phone {
+            group.items_center().text_center()
+        } else {
+            group
+        }
+    }
+
+    pub fn form(
+        self,
+        layout: Layout,
+        mute_switch: impl IntoElement,
+        join: impl Fn() + Copy + 'static,
+    ) -> View {
+        let editing = signal(false);
+        let preview = move || !editing.get() && self.invited();
+        let name = element_ref();
+        let address = element_ref();
+        let key = element_ref();
+        let submit = move || {
+            if self.waiting() {
+                return;
+            }
+            match self.problem.get_untracked() {
+                Some(FieldProblem::NeedName | FieldProblem::BadName) => name.focus(),
+                Some(FieldProblem::BadKey) => key.focus(),
+                Some(_) => address.focus(),
+                None => {
+                    dismiss_keyboard();
+                    join();
+                }
+            }
+        };
+        let phone = layout == Layout::Phone;
+        let input = move |at| {
+            self.input(layout, at)
+                .submit_behavior(SubmitBehavior::Submit)
+                .return_key_type(move || {
+                    if self.ready() {
+                        ReturnKeyType::Go
+                    } else {
+                        ReturnKeyType::Next
+                    }
+                })
+                .on_submit(move |_: &str| submit())
+        };
+
+        view()
+            .test_id("welcome-form")
+            .gap(px(theme::SPACE_6))
+            .child(
+                field(layout, "user", move || {
+                    self.problem.get() == Some(FieldProblem::BadName)
+                })
+                .test_id("name-row")
+                .child(
+                    input(name)
+                        .value(move || self.name())
+                        .placeholder(strings::DISPLAY_NAME)
+                        .label(strings::NAME)
+                        .test_id("name")
+                        .on_composition_change(move |event: &Composition| {
+                            self.composing.set(event.composing)
+                        })
+                        .on_blur(move || self.composing.set(false))
+                        .on_change(move |s: &str| self.fields.name.set(Some(s.to_owned()))),
+                ),
+            )
+            .child(
+                field(layout, "server", move || {
+                    matches!(
+                        self.problem.get(),
+                        Some(FieldProblem::BadAddress | FieldProblem::BadLink)
+                    )
+                })
+                .test_id("address-row")
+                .child(
+                    input(address)
+                        // The native control also supplies the value spoken by screen readers.
+                        .value(move || {
+                            if preview() {
+                                self.destination()
+                            } else {
+                                self.fields.addr.get()
+                            }
+                        })
+                        .auto_capitalize(AutoCapitalize::None)
+                        .keyboard_type(KeyboardType::Url)
+                        .placeholder(strings::WELCOME_ADDRESS)
+                        .label(if phone {
+                            strings::ADDRESS
+                        } else {
+                            strings::SERVER_ADDRESS
+                        })
+                        .test_id(if phone { "invite" } else { "address" })
+                        .select_text_on_focus(move || self.invited())
+                        .on_focus(move || editing.set(true))
+                        .on_blur(move || editing.set(false))
+                        .on_change(move |s: &str| self.fields.set_address(s.to_owned())),
+                )
+                .child(
+                    text_button(strings::PASTE, layout)
+                        .bg(move || colors().surface_window)
+                        .disabled(move || self.waiting())
+                        .test_id("paste")
+                        .on_press(move || {
+                            address.blur();
+                            self.paste();
+                        }),
+                ),
+            )
+            .child(when(
+                move || self.entering_address(),
+                move || {
+                    field(layout, "shield", move || {
+                        self.problem.get() == Some(FieldProblem::BadKey)
+                    })
+                    .test_id("key-row")
+                    .child(
+                        input(key)
+                            .value(move || self.fields.key.get())
+                            .auto_capitalize(AutoCapitalize::None)
+                            .placeholder(strings::SERVER_KEY)
+                            .label(strings::SERVER_KEY)
+                            .test_id("key")
+                            .on_change(move |s: &str| self.fields.key.set(s.to_owned())),
+                    )
+                },
+            ))
+            .child(self.feedback())
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .px(px(theme::SPACE_3))
+                    .min_h(px(if phone {
+                        PHONE.touch
+                    } else {
+                        theme::CONTROL_SIZE
+                    }))
+                    .gap(px(theme::SPACE_5))
+                    .child(
+                        view()
+                            .flex_row()
+                            .flex_1()
+                            .items_center()
+                            .gap(px(theme::SPACE_5))
+                            .accessibility_elements_hidden(true)
+                            .focusable(false)
+                            .on_press(move || Self::set_muted(!self.muted()))
+                            .child(dynamic(move || {
+                                glyph(if self.muted() { "mic-off" } else { "mic" })
+                            }))
+                            .child(
+                                text(strings::JOIN_MUTED)
+                                    .text_size(px(layout.body()))
+                                    .text_color(move || colors().text_body),
+                            ),
+                    )
+                    .child(mute_switch),
+            )
+            .child(
+                self.join_button(layout)
+                    .mt(px(theme::SPACE_2))
+                    .on_press(submit),
+            )
+            .child(
+                text_button(strings::INVITE_HELP, layout)
+                    .self_center()
+                    .test_id("invite-help")
+                    .on_press(help),
+            )
+    }
+
+    fn input(self, layout: Layout, at: ElementRef) -> Input {
+        theme::field()
+            .flex_1()
+            .min_w(px(0.0))
+            .h(px(layout.field_height() - theme::SPACE_2))
+            .text_size(px(layout.body()))
+            .text_color(move || colors().text_primary)
+            .auto_correct(false)
+            .role(AccessibilityRole::Textbox)
+            .readonly(move || self.waiting())
+            .element_ref(&at)
+    }
+
+    fn destination(self) -> String {
+        self.target.with(|target| {
+            let Some(Named::Invite(invite)) = target else {
+                return String::new();
+            };
+            invite
+                .addr
+                .strip_suffix(&format!(":{}", howl_client::DEFAULT_PORT))
+                .unwrap_or(&invite.addr)
+                .to_owned()
+        })
+    }
+
+    fn feedback(self) -> impl IntoElement {
+        let line = computed(move || {
+            if let Some(problem) = self.error() {
+                return Some(problem.get().to_owned());
+            }
+            self.target.with(|t| match t {
+                Some(Named::Invite(i)) => i.channel.as_deref().map(strings::invite_channel),
+                _ => None,
+            })
+        });
+        let visible = move || line.with(Option::is_some);
+        let shown = Cell::new(untracked(visible));
+        effect(move || {
+            let show = visible();
+            if shown.replace(show) != show && !reduce_motion() {
+                animate_layout(LayoutAnimation::all(LayoutTransition::new(
+                    LayoutCurve::EaseOut,
+                    theme::DURATION_PANEL,
+                )));
+            }
+        });
+        when(visible, move || {
+            text(move || line.get().unwrap_or_default())
+                .text_size(px(PHONE.footnote))
+                .text_color(move || {
+                    if self.error().is_some() {
+                        colors().danger
+                    } else {
+                        colors().text_secondary
+                    }
+                })
+                .px(px(theme::SPACE_4))
+                .truncate()
+                .role(AccessibilityRole::Text)
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .test_id("reason")
+        })
+    }
+
+    fn join_button(self, layout: Layout) -> View {
+        let word = move || {
+            if self.waiting() {
+                strings::CONNECTING.get()
+            } else {
+                strings::JOIN.get()
+            }
+        };
+        view()
+            .h(px(layout.field_height()))
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(move || {
+                if self.ready() || self.waiting() {
+                    colors().button_primary_bg
+                } else {
+                    colors().welcome_idle
+                }
+            })
+            .transition_colors()
+            .duration(theme::DURATION_FAST)
+            .active(move |s| s.opacity(PHONE.pressed_opacity))
+            .role(AccessibilityRole::Button)
+            .label(word)
+            .disabled(move || !self.ready())
+            .test_id("join")
+            .child(
+                text(word)
+                    .text_size(px(layout.body()))
+                    .font_weight(weight(PHONE.semibold))
+                    .text_color(move || {
+                        if self.ready() || self.waiting() {
+                            colors().button_primary_text
+                        } else {
+                            colors().welcome_focus
+                        }
+                    })
+                    .accessibility_elements_hidden(true),
+            )
+    }
+}
+
+fn field(layout: Layout, symbol: &'static str, invalid: impl Fn() -> bool + 'static) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(theme::SPACE_5))
+        .h(px(layout.field_height()))
+        .pl(px(theme::SPACE_7))
+        .pr(px(theme::SPACE_4))
+        .bg(move || colors().surface_input)
+        .rounded(px(theme::RADIUS_MEMBER_CARD))
+        .border(px(theme::SPACE_HAIRLINE))
+        .border_color(move || {
+            if invalid() {
+                colors().danger
+            } else {
+                colors().clear
+            }
+        })
+        .focus_within(|s| s.border_color(colors().welcome_focus))
+        .child(glyph(symbol))
+}
+
+fn glyph(symbol: &'static str) -> impl IntoElement {
+    svg(ImageSrc::svg_markup(icons::svg(symbol).unwrap()))
+        .w(px(theme::ICON_LG))
+        .h(px(theme::ICON_LG))
+        .text_color(move || colors().text_secondary)
+        .flex_none()
+        .accessibility_elements_hidden(true)
+}
+
+fn text_button(word: Word, layout: Layout) -> View {
+    let height = if layout == Layout::Phone {
+        theme::ROW_FORM
+    } else {
+        theme::CONTROL_SIZE
+    };
+    let extra = px((PHONE.touch - height) * 0.5);
+    view()
+        .min_w(px(PHONE.touch))
+        .h(px(height))
+        .rounded_full()
+        .px(px(theme::SPACE_6))
+        .hit_slop(EdgeInsets {
+            top: extra,
+            bottom: extra,
+            ..Default::default()
+        })
+        .items_center()
+        .justify_center()
+        .hover(move |s| s.bg(colors().fill_key))
+        .active(move |s| s.opacity(PHONE.pressed_opacity))
+        .role(AccessibilityRole::Button)
+        .label(word)
+        .child(
+            text(word)
+                .text_size(px(if layout == Layout::Phone {
+                    PHONE.emphasis
+                } else {
+                    theme::FONT_BODY.size
+                }))
+                .font_weight(weight(PHONE.semibold))
+                .text_color(move || colors().welcome_focus)
+                .accessibility_elements_hidden(true),
+        )
+}
+
+fn help() {
+    drop(nsh_core::element::dialog(AlertDialogRequest {
+        id: 0,
+        title: Some(strings::INVITE_HELP.get().to_owned()),
+        message: Some(strings::ASK_FOR_INVITE.get().to_owned()),
+        buttons: vec![DialogButton {
+            text: strings::CLOSE.get().to_owned(),
+            style: Default::default(),
+        }],
+        cancelable: true,
+        sheet: false,
+        input: None,
+    }));
+}

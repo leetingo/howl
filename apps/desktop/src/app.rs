@@ -19,7 +19,7 @@ use nsh_core::prelude::*;
 use crate::layer::{Layer, on};
 use crate::parts::{Typeset, fluent};
 use crate::state::State;
-use crate::{chat, column, dock, kept, rail, stage, tray, volume};
+use crate::{chat, column, dock, kept, rail, stage, tray, volume, welcome};
 
 /// Where the client keeps its files, the name to set, a server to add at
 /// start, and optional media: `None` runs silent `()` so tests never open real
@@ -215,10 +215,7 @@ fn newer_data() -> impl IntoElement {
         )
 }
 
-/// From the left: the server rail on the window's base, then one card
-/// with the channel column, the stage and, while open, the chat panel.
-/// The dock floats over the rail and the column's foot. Tab reaches them
-/// in that order; each is on its layer (`layer.rs`).
+/// Settings and notifications stay available before the first server joins.
 fn main(state: State) -> impl IntoElement {
     let window = crate::state::hold_window(state.window);
     effect(move || {
@@ -234,6 +231,25 @@ fn main(state: State) -> impl IntoElement {
         .relative()
         .bg(move || colors().surface_rail)
         .text_color(move || colors().text_primary)
+        .child(
+            when(
+                move || state.live.servers.with(Vec::is_empty),
+                move || welcome::page(state),
+            )
+            .otherwise(move || servers(state)),
+        )
+        .child(crate::settings::settings(state))
+        .child(crate::server_settings::dialog(state))
+        .child(crate::invites::dialog(state))
+        .child(crate::share::own_window(state))
+        .child(crate::picker::picker(state))
+}
+
+fn servers(state: State) -> View {
+    view()
+        .flex_1()
+        .flex_row()
+        .relative()
         .child(on(
             rail::rail(state, SYSTEM_TITLE_BAR.get().is_some()),
             Layer::Base,
@@ -245,11 +261,6 @@ fn main(state: State) -> impl IntoElement {
             move || state.live.viewed().is_some(),
             move || on(crate::viewer::viewer(state), Layer::Cover),
         ))
-        .child(crate::settings::settings(state))
-        .child(crate::server_settings::dialog(state))
-        .child(crate::invites::dialog(state))
-        .child(crate::share::own_window(state))
-        .child(crate::picker::picker(state))
 }
 
 /// The card on the base: inset and rounded on macOS; on Windows, under

@@ -7,7 +7,7 @@
 //! to record it. `HOWL_APPEARANCE=light|dark|warm` picks the appearance.
 //! AppKit runs one app per process, so each flow runs in a process of its
 //! own: the first launch, a call, then the settings window's pages.
-//! The states saved: first, inbox-empty (no note yet), room (the chat
+//! The states saved: first, first-muted, inbox-empty (no note yet), room (the chat
 //! closed), chat, watch, on-top (the share's own window, 总在最前
 //! pressed), live (我的直播 open), notice, audio, inbox, away
 //! (another server joined in view, the call still 杭州's), back (the voice
@@ -730,15 +730,25 @@ mod macos {
         app()
     }
 
-    /// The first launch: this user's card asks for a server.
     #[component]
     fn First() -> impl IntoElement {
         spawn(async {
-            until("the card that adds a server", |t| {
+            until("the welcome form", |t| {
                 has(t, "AXButton", "加入") && has(t, "AXTextField", "邀请链接或服务器地址")
             })
             .await;
             shot("first").await;
+            assert!(on_main(|| click("加入时闭麦")).await);
+            until("join muted", |t| {
+                t.iter().any(|e| e.label == "加入时闭麦" && e.value == "1")
+            })
+            .await;
+            shot("first-muted").await;
+            assert!(on_main(|| press("加入时闭麦")).await);
+            until("unmuted", |t| {
+                t.iter().any(|e| e.label == "加入时闭麦" && e.value == "0")
+            })
+            .await;
             // No note yet: the notes offer no 全部已读.
             assert!(on_main(|| press("bell")).await, "AXPress on 通知");
             until("the empty notes", |t| t.iter().any(|e| e.id == "inbox")).await;

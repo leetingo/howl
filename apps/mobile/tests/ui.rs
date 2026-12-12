@@ -437,15 +437,18 @@ fn enter(os: Os, dir: &std::path::Path, link: &str) -> Headless {
     app
 }
 
+fn shows_destination(app: &Headless, link: &str) -> bool {
+    let addr = Invite::parse(link).unwrap().addr;
+    app.screen().input_text("id:invite").unwrap() == Some(addr.as_str())
+}
+
 /// Joins the server of `link` from the first-launch screen as 林舟.
 fn welcome(app: &mut Headless, link: &str) {
     app.wait_for_within("role:button[加入]", WAIT).unwrap();
     app.type_text("id:name", "林舟").unwrap();
     app.set_clipboard(Some(link.to_owned()));
     app.press("role:button[粘贴]").unwrap();
-    until(app, "the link pasted", |a| {
-        a.screen().input_text("id:invite").unwrap() == Some(link)
-    });
+    until(app, "the link pasted", |a| shows_destination(a, link));
     app.press("role:button[加入]").unwrap();
     until(app, "the room", |a| named(a, "大厅").is_some());
 }
@@ -625,7 +628,7 @@ fn flows(os: Os) -> Vec<&'static str> {
     app.set_clipboard(Some(hangzhou.clone()));
     app.tap("role:button[粘贴]");
     until(&mut app, "the link pasted", |a| {
-        a.screen().input_text("id:invite").unwrap() == Some(hangzhou.as_str())
+        shows_destination(a, &hangzhou)
     });
     app.tap("role:button[加入]");
     until(&mut app, "the room", |a| {
@@ -2649,8 +2652,7 @@ fn a_link_back_within_the_grace_keeps_server_settings_and_the_name_typed() {
     }
 }
 
-/// The link that launches the app goes in the first-launch screen's
-/// field; 加入 joins with it.
+/// A launch invite previews its server and waits for 加入.
 #[test]
 fn a_launch_link_fills_the_first_launch_screen() {
     let _one = lock_app();
@@ -2659,7 +2661,7 @@ fn a_launch_link_fills_the_first_launch_screen() {
         let (hangzhou, _) = server("杭州");
         let mut app = start_with_link(os, &dir.path().join(format!("{os:?}")), &hangzhou);
         until(&mut app, "the launch link in the field", |a| {
-            a.screen().input_text("id:invite").unwrap() == Some(hangzhou.as_str())
+            shows_destination(a, &hangzhou)
         });
         app.type_text("id:name", "林舟").unwrap();
         app.tap("role:button[加入]");
@@ -2872,9 +2874,7 @@ fn first_connection_reads_connecting_while_dialing() {
     app.type_text("id:name", "林舟").unwrap();
     app.set_clipboard(Some(link.clone()));
     app.tap("role:button[粘贴]");
-    until(&mut app, "link pasted", |a| {
-        a.screen().input_text("id:invite").unwrap() == Some(link.as_str())
-    });
+    until(&mut app, "link pasted", |a| shows_destination(a, &link));
     app.tap("role:button[加入]");
     // Before it answers, the server goes by its host.
     let row = format!("{}，正在连接", addr.ip());
@@ -3150,9 +3150,7 @@ fn language(os: Os) {
     app.type_text("id:name", "林舟").unwrap();
     app.set_clipboard(Some(link.clone()));
     app.tap("role:button[Paste]");
-    until(&mut app, "the link pasted", |a| {
-        a.screen().input_text("id:invite").unwrap() == Some(link.as_str())
-    });
+    until(&mut app, "the link pasted", |a| shows_destination(a, &link));
     app.tap("role:button[Join]");
     until(&mut app, "the room", |a| named(a, "大厅").is_some());
     assert_eq!(chinese_shown(&app), Vec::<String>::new(), "{os:?}: room");
@@ -3188,6 +3186,91 @@ fn language(os: Os) {
         named(a, "Language").is_some()
     });
     assert_eq!(chinese_shown(&app), Vec::<String>::new(), "{os:?}: back");
+}
+
+#[test]
+fn first_launch_keeps_edits_across_rotation_and_a_small_keyboard_viewport() {
+    both_os(|os, dir| {
+        let mut app = start(os, &dir.join("me"));
+        app.wait_id("id:welcome-art");
+        app.type_text("id:name", "小满").unwrap();
+        app.type_text("id:invite", "voice.example.org").unwrap();
+        app.wait_id("id:key");
+        app.set_viewport(size(px(667.0), px(375.0))).unwrap();
+        let (left, _, width, _) = place(&app, "id:welcome-art");
+        let (form, _, _, _) = place(&app, "id:welcome-form");
+        assert!(width > 0.0 && left + width <= form);
+        app.set_environment("landscape keyboard", |e| e.keyboard_height = px(210.0))
+            .unwrap();
+        app.wait_id("id:hide-keyboard");
+        let (_, top, _, height) = place(&app, "id:hello");
+        assert!(height > 0.0 && top + height <= 165.0);
+        app.set_viewport(size(px(375.0), px(667.0))).unwrap();
+        app.set_environment("portrait keyboard", |e| e.keyboard_height = px(300.0))
+            .unwrap();
+        app.wait_gone("id:welcome-art");
+        assert_eq!(app.screen().input_text("id:name").unwrap(), Some("小满"));
+        assert_eq!(
+            app.screen().input_text("id:invite").unwrap(),
+            Some("voice.example.org")
+        );
+        app.set_environment("keyboard dismissed", |e| e.keyboard_height = px(0.0))
+            .unwrap();
+        app.wait_id("id:welcome-art");
+        assert_eq!(app.count("id:key"), 1);
+    });
+}
+
+#[test]
+fn first_launch_keeps_the_invite_and_joins_muted_above_the_keyboard() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let mut app = start(os, &dir.join("me"));
+        app.wait_id("id:welcome-art");
+        app.tap("id:paste");
+        app.wait_id("text:剪贴板中没有文字");
+        app.type_text("id:invite", "voice.example.org").unwrap();
+        app.wait_id("id:key");
+        app.type_text("id:key", "abc").unwrap();
+        app.wait_id("text:密钥无效");
+        app.open_with_url(&link).unwrap();
+        app.type_text("id:name", "").unwrap();
+        until(&mut app, "the invite without its key", |a| {
+            shows_destination(a, &link) && !a.screen().shows("密钥无效")
+        });
+        assert_eq!(app.count("id:key"), 0);
+        app.type_text("id:invite", "").unwrap();
+        assert_eq!(
+            app.screen().input_text("id:invite").unwrap(),
+            Some(link.as_str())
+        );
+        app.type_text("id:name", "林舟").unwrap();
+        assert!(!named(&app, "加入").unwrap().disabled);
+        app.compose("id:name", "mi\u{2006}a").unwrap();
+        assert!(named(&app, "加入").unwrap().disabled);
+        assert!(!app.screen().shows("名字不可用"));
+        app.compose("id:name", "").unwrap();
+        assert!(!named(&app, "加入").unwrap().disabled);
+        app.set_environment("keyboard", |e| e.keyboard_height = px(330.0))
+            .unwrap();
+        app.wait_id("id:hide-keyboard");
+        assert!(place(&app, "id:welcome-art").3 > 0.0);
+        let (_, top, _, height) = place(&app, "id:join");
+        let (_, y, _, viewport) = place(&app, "id:welcome-scroll");
+        assert!(
+            top + height <= y + viewport,
+            "{os:?}: the keyboard covers Join"
+        );
+        app.tap("role:switch[加入时闭麦]");
+        until(&mut app, "mute selected", |a| {
+            named(a, "加入时闭麦").and_then(|n| n.checked) == Some(Checked::True)
+        });
+        app.tap("id:join");
+        until(&mut app, "muted on entry", |a| {
+            named(a, "大厅").is_some() && named(a, "林舟（你），已闭麦").is_some()
+        });
+        app.wait_gone("id:welcome");
+    });
 }
 
 /// The first-launch form takes only a name and a link the core accepts,
@@ -4958,9 +5041,7 @@ fn touch_targets_cover_volume_slider_switch_and_paste() {
         app.type_text("id:name", "林舟").unwrap();
         app.set_clipboard(Some(link.clone()));
         app.tap("role:button[粘贴]");
-        until(&mut app, "link pasted", |a| {
-            a.screen().input_text("id:invite").unwrap() == Some(link.as_str())
-        });
+        until(&mut app, "link pasted", |a| shows_destination(a, &link));
         app.tap("role:button[加入]");
         until(&mut app, "老许 visible", |a| named(a, "老许").is_some());
         app.tap("role:button[老许]");

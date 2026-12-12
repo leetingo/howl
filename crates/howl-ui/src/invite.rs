@@ -132,11 +132,8 @@ pub enum Named {
     Address(String),
 }
 
-/// The welcome card's two fields: an invite link in the first, or a
-/// server's address there and, if the user has it, its key in the second.
-/// An address may leave out the port, which is then `DEFAULT_PORT`. Both
-/// ways take only an address `Invite::parse` reads, so every saved
-/// server's link reads back.
+/// An invitation includes its own key. A plain address can use a separate key.
+/// Both paths use `DEFAULT_PORT` when the address omits the port.
 pub fn from_fields(addr: &str, key: &str) -> Result<Named, FieldProblem> {
     let addr = addr.trim();
     if addr.starts_with("howl://") {

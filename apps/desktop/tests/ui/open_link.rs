@@ -1,6 +1,5 @@
-//! A `howl:` link opened outside the app, at its launch and while it shows
-//! a server, opens the card that adds a server with the link in its field;
-//! 加入 joins with it.
+//! The welcome page previews the destination of a launch invite.
+//! Later invites open the form that adds a server.
 
 use crate::support::drive::{named, start_with_link, until};
 use crate::support::server;
@@ -20,14 +19,15 @@ fn link() -> String {
 
 /// Drives `flows::OPEN_LINK`.
 #[test]
-fn a_link_opened_outside_fills_the_card_that_adds_a_server() {
+fn an_external_link_waits_for_join_on_both_forms() {
     crate::support::drives(&[howl_ui::flows::OPEN_LINK]);
     let first = link();
     let dirs = tempfile::tempdir().unwrap();
     let config = crate::support::first_launch(dirs.path().join("me"));
     let mut app = start_with_link(config, &first);
-    until(&mut app, "the launch link in the card", |a| {
-        a.screen().input_text("id:address").unwrap() == Some(first.as_str())
+    let addr = Invite::parse(&first).unwrap().addr;
+    until(&mut app, "the launch link destination", |a| {
+        a.screen().input_text("id:address").unwrap() == Some(addr.as_str())
     });
     app.type_text("id:name", "林舟").unwrap();
     app.press("role:button[加入]").unwrap();
