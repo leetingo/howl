@@ -219,7 +219,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::callback::Feed;
+    use crate::callback::{Echo, Feed};
     use crate::duplex::{DROP_WAIT, Duplex};
     use crate::turn::TESTS;
     use crate::{Boundary, lock};
@@ -825,7 +825,7 @@ mod tests {
                     Ok(FakePlatform::new(
                         || Ok(FakeLook::all()),
                         move |i, o, shared| {
-                            *lock(&feed_slot) = Some(Feed::new(shared, 4));
+                            *lock(&feed_slot) = Some(Feed::new(shared, 4, Echo::Platform));
                             let gone = gone.clone();
                             Ok(FakeUnit::with_drop(i, o, move || {
                                 let _ = gone.send(());
@@ -979,7 +979,7 @@ mod tests {
                     || Ok(FakeLook::all()),
                     move |i, o, shared| {
                         if let Some(tx) = lock(&feed_tx).take() {
-                            let _ = tx.send(Feed::new(shared, 4));
+                            let _ = tx.send(Feed::new(shared, 4, Echo::Platform));
                         }
                         let gone_tx = lock(&gone_tx).take().unwrap();
                         Ok(FakeUnit::with_drop(i, o, move || {

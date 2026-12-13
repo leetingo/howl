@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::*};
 use std::thread;
 
-use crate::Boundary;
+use crate::{Boundary, Canceller};
 
 /// Gate states. A period enters only from OPEN, and nothing leaves CLOSED.
 const OPEN: u8 = 0;
@@ -62,25 +62,50 @@ impl Shared {
     }
 }
 
-/// One unit's way into the callback: the Duplex's Shared, and a microphone
-/// buffer, allocated before the unit starts, that a period touches only
-/// inside the gate of that Shared.
-pub(crate) struct Feed {
-    shared: Arc<Shared>,
-    input: UnsafeCell<Box<[f32]>>,
+/// Who removes the speaker's echo from a unit's microphone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Echo {
+    /// The platform's voice processing, before the samples reach the
+    /// callback.
+    Platform,
+    /// A `Canceller` of the unit's own, between the microphone and the
+    /// callback, fed what the callback plays.
+    Software,
 }
 
-// SAFETY: a period touches `input` only inside the gate of `shared`.
+/// One unit's way into the callback: the Duplex's Shared, and what a period
+/// touches only inside the gate of that Shared, allocated before the unit
+/// starts.
+pub(crate) struct Feed {
+    shared: Arc<Shared>,
+    capture: UnsafeCell<Capture>,
+}
+
+struct Capture {
+    input: Box<[f32]>,
+    /// One per unit, so a new device starts with a canceller that has
+    /// learned nothing, built off the audio thread.
+    canceller: Option<Box<Canceller>>,
+    /// The capture boundary's epoch at the last period.
+    epoch: u64,
+}
+
+// SAFETY: a period touches `capture` only inside the gate of `shared`.
 unsafe impl Sync for Feed {}
 
 impl Feed {
     /// A new unit's microphone does not follow what the last one captured,
     /// so this crosses the capture boundary before the unit's first period.
-    pub(crate) fn new(shared: &Arc<Shared>, frames: usize) -> Self {
+    pub(crate) fn new(shared: &Arc<Shared>, frames: usize, echo: Echo) -> Self {
         shared.boundary.cross();
+        let canceller = (echo == Echo::Software).then(|| Box::new(Canceller::new()));
         Self {
             shared: Arc::clone(shared),
-            input: UnsafeCell::new(vec![0.0; frames].into()),
+            capture: UnsafeCell::new(Capture {
+                input: vec![0.0; frames].into(),
+                canceller,
+                epoch: shared.boundary.epoch(),
+            }),
         }
     }
 
@@ -96,19 +121,37 @@ impl Feed {
         }
         // SAFETY: this call holds the gate, so nothing else touches the
         // cells until it reopens.
-        let (input, callback) =
-            unsafe { (&mut *self.input.get(), &mut *self.shared.callback.get()) };
+        let (capture, callback) =
+            unsafe { (&mut *self.capture.get(), &mut *self.shared.callback.get()) };
         let mut next = OPEN;
+        let Capture {
+            input,
+            canceller,
+            epoch: last,
+        } = capture;
         if let (Some(input), Some(callback)) = (input.get_mut(..output.len()), callback) {
             // After a panic, the callback's state or the microphone may be
             // broken, so the gate stays closed. A panic that left it
             // IN_CALL would keep `close` waiting forever.
             let epoch = self.shared.boundary.epoch();
             let result = panic::catch_unwind(AssertUnwindSafe(|| {
-                if !pull(input, epoch) {
+                let heard = pull(input, epoch);
+                if !heard {
                     input.fill(0.0);
                 }
-                callback(input, output)
+                // A failed microphone gives silence: the canceller would
+                // add what it still holds, and noise of its own.
+                let mut canceller = canceller.as_mut().filter(|_| heard);
+                if let Some(canceller) = &mut canceller {
+                    if mem::replace(last, epoch) != epoch {
+                        canceller.cross();
+                    }
+                    canceller.capture(input);
+                }
+                callback(input, output);
+                if let Some(canceller) = canceller {
+                    canceller.render(output);
+                }
             }));
             if let Err(payload) = result {
                 // Dropping the payload could panic outside the catch.
@@ -123,10 +166,11 @@ impl Feed {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     use std::time::Duration;
 
     use super::*;
+    use crate::canceller::CHUNK;
 
     const FRAMES: usize = 4;
 
@@ -134,7 +178,124 @@ mod tests {
         Feed::new(
             &Arc::new(Shared::new(Boundary::default(), callback)),
             FRAMES,
+            Echo::Platform,
         )
+    }
+
+    /// Runs a Feed with `echo` over a microphone of noise in periods of
+    /// varied length, crossing the capture boundary before period
+    /// `cross_at`. The callback plays a tone. Returns what the callback
+    /// got, and what it played.
+    fn echo_run(echo: Echo, cross_at: Option<usize>) -> (Vec<f32>, Vec<f32>) {
+        use std::sync::Mutex;
+        let got = Arc::new(Mutex::new((Vec::new(), Vec::new())));
+        let mine = Arc::clone(&got);
+        let mut phase = 0.0_f32;
+        let boundary = Boundary::default();
+        let shared = Arc::new(Shared::new(boundary.clone(), move |input, output| {
+            for sample in output.iter_mut() {
+                phase += 0.05;
+                *sample = 0.3 * phase.sin();
+            }
+            let mut got = mine.lock().unwrap();
+            got.0.extend_from_slice(input);
+            got.1.extend_from_slice(output);
+        }));
+        let feed = Feed::new(&shared, 1024, echo);
+        let mic = microphone();
+        let mut at = 0;
+        for (i, len) in PERIODS.iter().cycle().enumerate() {
+            let Some(span) = mic.get(at..at + len) else {
+                break;
+            };
+            if cross_at == Some(i) {
+                boundary.cross();
+            }
+            feed.run(&mut vec![0.0; *len], |input, _| {
+                input.copy_from_slice(span);
+                true
+            });
+            at += len;
+        }
+        got.lock().unwrap().clone()
+    }
+
+    const PERIODS: [usize; 6] = [441, 512, 480, 1024, 256, 1];
+
+    /// Two seconds of noise, the same each run.
+    fn microphone() -> Vec<f32> {
+        let mut state = 0x9e37_79b9_u32;
+        (0..96_000)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                0.1 * (state as f32 / u32::MAX as f32 - 0.5)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_platform_path_hands_the_microphone_on_untouched() {
+        let (input, _) = echo_run(Echo::Platform, None);
+        let mic = microphone();
+        assert_eq!(input, mic[..input.len()]);
+    }
+
+    /// Each microphone sample goes through the canceller once and in order,
+    /// and so does each sample played: a canceller fed the same streams
+    /// once gives the same.
+    #[test]
+    fn the_software_path_cancels_each_sample_once() {
+        let (input, output) = echo_run(Echo::Software, None);
+        let mut mic = microphone();
+        mic.truncate(input.len());
+        let mut canceller = Canceller::new();
+        let mut at = 0;
+        for len in PERIODS.iter().cycle() {
+            if at >= mic.len() {
+                break;
+            }
+            let end = (at + len).min(mic.len());
+            canceller.capture(&mut mic[at..end]);
+            canceller.render(&output[at..end]);
+            at = end;
+        }
+        assert_ne!(input, microphone()[..input.len()], "nothing cancelled");
+        assert_eq!(input, mic);
+    }
+
+    #[test]
+    fn nothing_captured_before_a_crossing_reaches_the_callback_after_it() {
+        let (input, _) = echo_run(Echo::Software, Some(20));
+        let start: usize = PERIODS.iter().cycle().take(20).sum();
+        assert!(input[start..start + CHUNK].iter().all(|&s| s == 0.0));
+        assert!(input[start + CHUNK..].iter().any(|&s| s != 0.0));
+    }
+
+    #[test]
+    fn a_failed_mic_reads_as_silence_with_the_canceller_too() {
+        let quiet = Arc::new(AtomicBool::new(true));
+        let seen = Arc::clone(&quiet);
+        let shared = Arc::new(Shared::new(Boundary::default(), move |input, output| {
+            output.fill(0.1);
+            seen.fetch_and(input.iter().all(|&s| s == 0.0), SeqCst);
+        }));
+        let feed = Feed::new(&shared, 480, Echo::Software);
+        for span in microphone().as_chunks::<480>().0 {
+            feed.run(&mut [0.0; 480], |input, _| {
+                input.copy_from_slice(span);
+                true
+            });
+        }
+        quiet.store(true, SeqCst);
+        for _ in 0..100 {
+            feed.run(&mut [0.0; 480], |input, _| {
+                input.fill(0.5);
+                false
+            });
+        }
+        assert!(quiet.load(SeqCst));
     }
 
     #[test]
@@ -142,8 +303,8 @@ mod tests {
         let boundary = Boundary::default();
         let shared = Arc::new(Shared::new(boundary.clone(), |_, _| {}));
         let before = boundary.epoch();
-        let _first = Feed::new(&shared, FRAMES);
-        let second = Feed::new(&shared, FRAMES);
+        let _first = Feed::new(&shared, FRAMES, Echo::Platform);
+        let second = Feed::new(&shared, FRAMES, Echo::Platform);
         assert_eq!(boundary.epoch(), before + 2);
         // Each period's read gets the epoch as it is then.
         boundary.cross();

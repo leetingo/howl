@@ -17,7 +17,7 @@ use ndk_sys as ffi;
 
 use crate::android_routes::{self, Listing, Steer};
 use crate::backlog::Backlog;
-use crate::callback::{Feed, Shared};
+use crate::callback::{Echo, Feed, Shared};
 use crate::control::{Backend, Control, Emit, ReportState, Wait};
 use crate::permission::Permission;
 use crate::turn::Turn;
@@ -549,6 +549,20 @@ impl AndroidBridge {
         })
     }
 
+    /// Whether the system has an echo canceller, by
+    /// AcousticEchoCanceler.isAvailable.
+    fn has_echo_canceller(&self) -> Option<bool> {
+        self.with_env(|env| {
+            env.call_static_method(
+                "android/media/audiofx/AcousticEchoCanceler",
+                "isAvailable",
+                "()Z",
+                &[],
+            )?
+            .z()
+        })
+    }
+
     fn start_service(&self) -> bool {
         self.call_static(
             &self.call_service,
@@ -757,6 +771,23 @@ fn voice_setters() -> [Option<Setter>; 4] {
             // SAFETY: the NDK's AAudio.h declares each of them so.
             Some(unsafe { mem::transmute::<*mut c_void, Setter>(setter.as_ptr()) })
         })
+    })
+}
+
+/// Who removes the echo, the same for every stream the process opens:
+/// Android, which applies its echo canceller to a VOICE_COMMUNICATION
+/// microphone where it has one, or else Howl. Before Android 9 the voice
+/// setters are missing, so no stream is for voice. Never both, which would
+/// damage the voice. Outside an app, as in CLI tests, it counts on Android.
+fn echo() -> Echo {
+    static ECHO: OnceLock<Echo> = OnceLock::new();
+    *ECHO.get_or_init(|| {
+        let [_, preset, ..] = voice_setters();
+        let platform = android_bridge().and_then(AndroidBridge::has_echo_canceller);
+        match (preset, platform) {
+            (None, _) | (_, Some(false)) => Echo::Software,
+            _ => Echo::Platform,
+        }
     })
 }
 
@@ -973,7 +1004,7 @@ impl Streams {
         // twice gave one in 20 s.
         let period = Period {
             mic: mic_stream.as_ref().map(|mic| mic.0),
-            feed: Feed::new(shared, MAX_PERIOD),
+            feed: Feed::new(shared, MAX_PERIOD, echo()),
             health: Arc::clone(health),
             chunk: vec![0.0; CHUNK].into(),
             reads: mic_capacity / CHUNK + 1,
@@ -1269,7 +1300,7 @@ mod tests {
     fn idle_period(shared: &Arc<Shared>) -> Box<Period> {
         Box::new(Period {
             mic: None,
-            feed: Feed::new(shared, MAX_PERIOD),
+            feed: Feed::new(shared, MAX_PERIOD, Echo::Platform),
             health: health(),
             chunk: Box::new([]),
             reads: 0,

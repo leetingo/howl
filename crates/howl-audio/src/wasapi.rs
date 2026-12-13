@@ -30,7 +30,7 @@ use windows::core::{BSTR, HSTRING, PCWSTR, w};
 use windows_core::implement;
 
 use crate::backlog::Backlog;
-use crate::callback::{Feed, Shared};
+use crate::callback::{Echo, Feed, Shared};
 use crate::control::{Backend, Control, Emit};
 use crate::follow::{Follower, Plan, Platform, RETRY};
 use crate::{Choice, Device, DeviceError, DeviceName, Direction, SAMPLE_RATE};
@@ -602,7 +602,7 @@ impl Streams {
             let streams = Self {
                 mic: Mic::open(&mic_device, &speaker_device, frames, period)?,
                 mic_failed: false,
-                feed: Feed::new(shared, frames as usize),
+                feed: Feed::new(shared, frames as usize, Echo::Platform),
                 frames,
                 speaker,
                 render,
