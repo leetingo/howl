@@ -25,17 +25,10 @@ use crate::look::{floating, icon, ios, reach, styled};
 use crate::parts::menu_key;
 use crate::state::{Panel, Setting, Side, State};
 
-/// Moves the panel to `to`. After a press it slides as the platform's
-/// sheets do, with no bounce: iOS's sheet curve, Material 3's emphasized
-/// decelerate. After a drag it springs with the drag's slight bounce.
-fn slide(state: State, at: ElementRef, to: Panel, dragged: bool) {
+// A press follows the platform sheet curve. A drag keeps the release spring.
+fn panel_transition(dragged: bool) -> LayoutTransition {
     let l = &PHONE;
-    haptic(Haptic::Selection);
-    if reduce_motion() {
-        state.panel.set(to);
-        return;
-    }
-    let transition = if dragged {
+    if dragged {
         LayoutTransition::spring(gesture::release_spring(0.0, false))
     } else if ios() {
         LayoutTransition::new(LayoutCurve::bezier(0.32, 0.72, 0.0, 1.0), l.panel_slide)
@@ -44,9 +37,7 @@ fn slide(state: State, at: ElementRef, to: Panel, dragged: bool) {
             LayoutCurve::bezier(0.05, 0.7, 0.1, 1.0),
             l.material_panel_slide,
         )
-    };
-    at.animate_layout(transition);
-    state.panel.set(to);
+    }
 }
 
 pub fn bar(state: State) -> impl IntoElement {
@@ -57,10 +48,12 @@ pub fn bar(state: State) -> impl IntoElement {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Pull {
+enum BarPhase {
     Idle,
     Dragging,
     Released(f32),
+    Sliding(f32),
+    Restoring,
 }
 
 // A keyboard or the end of a call can remove the bar mid-gesture.
@@ -70,8 +63,43 @@ fn visible_bar(state: State) -> View {
     let open = move || state.panel.get() != Panel::Down;
     let at = element_ref();
     let travel = computed(move || l.panel_top + crate::voice::height(state));
-    let pull = signal(Pull::Idle);
-    let panel = motion::Presence::while_open(move || open() || pull.get() != Pull::Idle);
+    // A second tap reverses the slide with the same duration. It still
+    // needs its own wait before the bottom clip can come off.
+    let phase = signal_with(BarPhase::Idle, SignalEquals::Never);
+    let panel = motion::Presence::while_open(move || {
+        open() || matches!(phase.get(), BarPhase::Dragging | BarPhase::Released(_))
+    });
+    let slide = move |to, dragged| {
+        haptic(Haptic::Selection);
+        if reduce_motion() {
+            phase.set(BarPhase::Restoring);
+        } else {
+            let transition = panel_transition(dragged);
+            phase.set(BarPhase::Sliding(transition.run_ms()));
+            at.animate_layout(transition);
+        }
+        state.panel.set(to);
+    };
+    // The layout transition has no completion callback. A new gesture
+    // cancels this effect's wait for the current transition.
+    effect(move || match phase.get() {
+        BarPhase::Sliding(ms) => {
+            owned(async move {
+                next_frame().await;
+                timer(Duration::from_secs_f32(ms / 1000.0)).await;
+                phase.set(BarPhase::Restoring);
+            });
+        }
+        BarPhase::Restoring => {
+            // UIKit can remove a parent's clip before resizing its glass.
+            // Commit the resting bounds first, then reveal the shadow.
+            owned(async move {
+                next_frame().await;
+                phase.set(BarPhase::Idle);
+            });
+        }
+        _ => {}
+    });
     // The drag moves `lift` natively: the bar follows the finger toward
     // the other state as far as the panel reaches, and the other way, or
     // further, with resistance.
@@ -103,40 +131,37 @@ fn visible_bar(state: State) -> View {
         if e.cancelled || !gesture::commits(toward, speed, l.panel_pull) {
             let end = gesture::release(&lift, 0.0, e.velocity_y);
             owned(async move {
-                if end.await {
-                    pull.set(Pull::Idle);
+                if end.await && phase.get_untracked() == BarPhase::Dragging {
+                    phase.set(BarPhase::Restoring);
                 }
             });
             return;
         }
         let (min, max) = untracked(range);
-        // Match both surfaces to the released height before starting the spring.
-        // Keeping the drag height for one more frame exposes glass below the bar.
-        pull.set(Pull::Released(gesture::banded(dy, min, max)));
+        // Transfer the native translation to layout without moving the handle.
+        phase.set(BarPhase::Released(gesture::banded(dy, min, max)));
         lift.set(0.0);
         let to = if opened { Panel::Down } else { Panel::Open };
         owned(async move {
             next_frame().await;
-            if matches!(pull.get_untracked(), Pull::Released(_)) {
-                slide(state, at, to, true);
-                pull.set(Pull::Idle);
+            if matches!(phase.get_untracked(), BarPhase::Released(_)) {
+                slide(to, true);
             }
         });
     };
     let radius = styled(l.call_bar_radius, l.material_call_bar_radius);
     let height = move || {
         let rest = crate::dock::call_bar() + if open() { travel.get() } else { 0.0 };
-        px(match pull.get() {
-            Pull::Released(offset) => (rest - offset).max(0.0),
+        px(match phase.get() {
+            BarPhase::Released(offset) => (rest - offset).max(0.0),
             _ => rest,
         })
     };
-    let surface = move || {
-        if pull.get() == Pull::Dragging {
-            px(crate::dock::call_bar() + travel.get())
-        } else {
-            height()
-        }
+    // UIKit resizes its glass before the content reaches its new frame.
+    // Keep a continuous backdrop under the outgoing controls.
+    let surface = move || match phase.get() {
+        BarPhase::Idle | BarPhase::Restoring => height(),
+        _ => px(crate::dock::call_bar() + travel.get()).max(height()),
     };
     let content = view()
         .absolute()
@@ -146,7 +171,7 @@ fn visible_bar(state: State) -> View {
         .h(surface)
         .rounded(px(radius))
         .overflow_hidden()
-        .child(handle(state, at))
+        .child(handle(state, move |to| slide(to, false)))
         .child(
             view()
                 .flex_none()
@@ -190,12 +215,13 @@ fn visible_bar(state: State) -> View {
         .top(px(0.0))
         .rounded_b(px(radius))
         .style_with(move |s| {
-            if pull.get() == Pull::Dragging {
-                s.overflow_hidden()
-            } else {
+            if phase.get() == BarPhase::Idle {
                 s
+            } else {
+                s.overflow_hidden()
             }
         })
+        .test_id("call-clip")
         .pointer_events(PointerEvents::BoxNone)
         .child(
             view()
@@ -211,7 +237,7 @@ fn visible_bar(state: State) -> View {
                 .pan_activation(PanActivation::default())
                 .pan_values(None, Some(&lift))
                 .bind_translate_y(&shown)
-                .on_pan_start(move |_: &PanEvent| pull.set(Pull::Dragging))
+                .on_pan_start(move |_: &PanEvent| phase.set(BarPhase::Dragging))
                 .on_pan_end(pulled)
                 .child(floating(
                     view()
@@ -229,7 +255,7 @@ fn visible_bar(state: State) -> View {
 }
 
 /// The grab handle: a tap shows or hides the audio settings.
-fn handle(state: State, at: ElementRef) -> impl IntoElement {
+fn handle(state: State, slide: impl Fn(Panel) + 'static) -> impl IntoElement {
     let l = &PHONE;
     let open = move || state.panel.get() != Panel::Down;
     view()
@@ -255,7 +281,7 @@ fn handle(state: State, at: ElementRef) -> impl IntoElement {
             } else {
                 Panel::Open
             };
-            slide(state, at, to, false);
+            slide(to);
         })
         .child(
             view()

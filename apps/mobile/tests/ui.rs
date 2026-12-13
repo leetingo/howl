@@ -6188,6 +6188,54 @@ fn hiding_the_bar_during_a_pull_discards_the_drag() {
 }
 
 #[test]
+fn reversing_a_tap_keeps_the_glass_clipped_until_the_new_slide_ends() {
+    use howl_ui::theme::PHONE;
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let mut config = engine(os, &dir.join("me"), Device::default());
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::now());
+        let mut app = Headless::start(config).unwrap();
+        welcome(&mut app, &link);
+        open_my_channel(&mut app);
+        let closed = place(&app, "id:call").3;
+        let handle = app.screen().id("id:call-handle").unwrap();
+        let press = |app: &Headless| {
+            app.engine().control().dispatch_event(
+                handle,
+                nsh_core::EventKind::Press,
+                nsh_core::EventPayload::None,
+            );
+        };
+        let ms = if os == Os::Ios {
+            PHONE.panel_slide
+        } else {
+            PHONE.material_panel_slide
+        } as u64;
+        press(&app);
+        app.tick(ms / 2);
+        let full = place(&app, "id:call").3;
+        assert!(full > closed, "{os:?}");
+        press(&app);
+        // The first transition has ended, but the reverse is still in flight.
+        app.tick(ms * 3 / 4);
+        assert_eq!(place(&app, "id:call").3, closed, "{os:?}");
+        assert_eq!(place(&app, "id:call-surface").3, full, "{os:?}");
+        assert!(bar_clipped(&app), "{os:?}");
+        app.tick(ms / 2);
+        assert_eq!(place(&app, "id:call-surface").3, closed, "{os:?}");
+        assert!(!bar_clipped(&app), "{os:?}");
+    });
+}
+
+fn bar_clipped(app: &Headless) -> bool {
+    let clip = app.screen().id("id:call-clip").unwrap();
+    app.screen()
+        .layout_nodes()
+        .iter()
+        .any(|n| n.id == clip && n.clips)
+}
+
+#[test]
 fn a_pull_on_the_call_bar_opens_and_closes_its_panel() {
     both_os(|os, dir| {
         let (link, _) = server("杭州");
@@ -6207,40 +6255,58 @@ fn a_pull_on_the_call_bar_opens_and_closes_its_panel() {
 }
 
 fn release_bar(app: &mut Headless, dy: f32) {
+    let clip = app.screen().id("id:call-clip").unwrap();
+    let (_, top, _, height) = place(app, "id:call-clip");
+    let (_, y, _, h) = place(app, "id:call");
+    assert_eq!(top + height, y + h);
     app.drag_and_hold(
         "id:call-handle",
         point(px(0.), px(dy)),
         DragOptions::default(),
     )
     .unwrap();
+    assert!(bar_clipped(app));
     let bar = app.screen().id("id:call").unwrap();
     let glass = app.screen().id("id:call-surface").unwrap();
-    let start = place(app, "id:call").3;
-    let mut heights = (start, place(app, "id:call-surface").3);
+    let full = place(app, "id:call-surface").3;
+    let mut geometry = (h, full, true);
     let frames = Arc::new(Mutex::new(Vec::new()));
     let sampled = frames.clone();
     app.observe(move |_, batch| {
-        let before = heights;
+        let before = geometry;
         for item in &batch.items {
-            if let nsh_core::MountItem::Frame { id, frame } = item {
-                if *id == bar {
-                    heights.0 = frame.size.height.0;
-                } else if *id == glass {
-                    heights.1 = frame.size.height.0;
+            match item {
+                nsh_core::MountItem::Frame { id, frame } if *id == bar => {
+                    geometry.0 = frame.size.height.0;
                 }
+                nsh_core::MountItem::Frame { id, frame } if *id == glass => {
+                    geometry.1 = frame.size.height.0;
+                }
+                nsh_core::MountItem::ViewStyle { id, style } if *id == clip => {
+                    geometry.2 = style.overflow_hidden;
+                }
+                _ => {}
             }
         }
-        if heights != before {
-            sampled.lock().unwrap().push(heights);
+        if geometry != before {
+            sampled.lock().unwrap().push(geometry);
         }
     });
     app.drop_held().unwrap();
-    app.settle();
+    until(app, "the resting shadow returns", |a| !bar_clipped(a));
     let frames = frames.lock().unwrap();
-    // The spring must start with matching edges. Final bounds alone miss a leaking surface.
-    assert!(frames.len() >= 2, "{frames:?}");
+    // UIKit sizes the backdrop before the outgoing controls finish moving.
+    // The release and spring both need the full surface behind a fixed clip.
+    let (&(h, glass, clip), clipped) = frames.split_last().unwrap();
+    assert_eq!((glass, clip), (h, false), "{frames:?}");
+    let (&restored, moving) = clipped.split_last().unwrap();
+    assert_eq!(restored, (h, h, true), "{frames:?}");
+    let moving = if h == full { clipped } else { moving };
+    assert!(moving.len() >= 2, "{frames:?}");
     assert!(
-        frames.iter().all(|&(h, surface)| h == surface && h >= 0.),
+        moving
+            .iter()
+            .all(|&(h, surface, clip)| clip && surface >= full && h >= 0.),
         "{frames:?}"
     );
 }
