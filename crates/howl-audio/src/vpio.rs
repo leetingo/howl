@@ -32,7 +32,7 @@ use objc2_core_audio_types::{
     kAudioFormatLinearPCM,
 };
 
-use crate::callback::{Feed, Shared};
+use crate::callback::{Echo, Feed, Shared};
 use crate::{DeviceError, SAMPLE_RATE};
 
 /// VPIO's speaker side is bus 0 and its microphone side bus 1.
@@ -130,7 +130,7 @@ impl Unit {
             started: Instant::now(),
             heard: AtomicU64::new(0),
             frames,
-            feed: Feed::new(shared, frames),
+            feed: Feed::new(shared, frames, Echo::Platform),
         };
         Self {
             io: NonNull::from(Box::leak(Box::new(io))),

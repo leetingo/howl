@@ -17,7 +17,7 @@ use ndk_sys as ffi;
 
 use crate::android_routes::{self, Listing, Steer};
 use crate::backlog::Backlog;
-use crate::callback::{Feed, Shared};
+use crate::callback::{Echo, Feed, Shared};
 use crate::control::{Backend, Control, Emit, ReportState, Wait};
 use crate::permission::Permission;
 use crate::turn::Turn;
@@ -549,6 +549,20 @@ impl AndroidBridge {
         })
     }
 
+    /// Whether the system has an echo canceller, by
+    /// AcousticEchoCanceler.isAvailable.
+    fn has_echo_canceller(&self) -> Option<bool> {
+        self.with_env(|env| {
+            env.call_static_method(
+                "android/media/audiofx/AcousticEchoCanceler",
+                "isAvailable",
+                "()Z",
+                &[],
+            )?
+            .z()
+        })
+    }
+
     fn start_service(&self) -> bool {
         self.call_static(
             &self.call_service,
@@ -758,6 +772,31 @@ fn voice_setters() -> [Option<Setter>; 4] {
             Some(unsafe { mem::transmute::<*mut c_void, Setter>(setter.as_ptr()) })
         })
     })
+}
+
+/// Who removes the echo: Howl's `Canceller` before Android 9 (API 28),
+/// where the voice setters are missing and so no stream is for voice, or
+/// where AcousticEchoCanceler.isAvailable reports that the device has no
+/// echo canceller. Else Android's, which it applies to a VOICE_COMMUNICATION
+/// microphone. Never both, which would damage the voice. This is what the
+/// device can do, not what one stream or route does, so the process keeps
+/// the first definite answer. A failed query, or no app as in CLI tests,
+/// counts on Android for that open and asks again at the next.
+fn echo() -> Echo {
+    static ECHO: OnceLock<Echo> = OnceLock::new();
+    if let Some(&echo) = ECHO.get() {
+        return echo;
+    }
+    let [_, preset, ..] = voice_setters();
+    let known = match preset {
+        None => Some(false),
+        Some(_) => android_bridge().and_then(AndroidBridge::has_echo_canceller),
+    };
+    match known {
+        Some(true) => *ECHO.get_or_init(|| Echo::Platform),
+        Some(false) => *ECHO.get_or_init(|| Echo::Software),
+        None => Echo::Platform,
+    }
 }
 
 /// Whether the user lets the app record, by its Context on every Android
@@ -973,7 +1012,7 @@ impl Streams {
         // twice gave one in 20 s.
         let period = Period {
             mic: mic_stream.as_ref().map(|mic| mic.0),
-            feed: Feed::new(shared, MAX_PERIOD),
+            feed: Feed::new(shared, MAX_PERIOD, echo()),
             health: Arc::clone(health),
             chunk: vec![0.0; CHUNK].into(),
             reads: mic_capacity / CHUNK + 1,
@@ -1269,7 +1308,7 @@ mod tests {
     fn idle_period(shared: &Arc<Shared>) -> Box<Period> {
         Box::new(Period {
             mic: None,
-            feed: Feed::new(shared, MAX_PERIOD),
+            feed: Feed::new(shared, MAX_PERIOD, Echo::Platform),
             health: health(),
             chunk: Box::new([]),
             reads: 0,

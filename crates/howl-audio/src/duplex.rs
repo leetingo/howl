@@ -17,9 +17,11 @@ pub const HAS_DEVICES: bool = true;
 /// well within it; an iPhone's microphone took up to 10 s.
 pub(crate) const DROP_WAIT: Duration = Duration::from_secs(2);
 
-/// Microphone and speaker through the platform's voice processing, which
-/// removes the speaker's echo from the microphone. A thread of the Duplex
-/// follows the Choice and reports what it finds as events.
+/// Microphone and speaker, with the speaker's echo removed from the
+/// microphone: by the platform's voice processing where it has it, else by
+/// a `Canceller` between the microphone and `callback`, which learns from
+/// all that `callback` plays. A thread of the Duplex follows the Choice and
+/// reports what it finds as events.
 ///
 /// # macOS
 ///
@@ -29,12 +31,14 @@ pub(crate) const DROP_WAIT: Duration = Duration::from_secs(2);
 ///
 /// # Windows
 ///
-/// WASAPI shared mode with the communications category. When a device
-/// comes or goes, or a default communications device changes, the Duplex
-/// opens streams on the new devices and keeps the callback. Streams whose
-/// speaker or microphone stops working are replaced too, at most once a
-/// second; until then a failed microphone gives silence and the speaker
-/// plays on.
+/// WASAPI shared mode outside the communications category, where Windows
+/// 10 and 11 add no echo canceller of their own (Unverified), with the
+/// microphone in raw mode where the device offers it, and a `Canceller`
+/// always. When a device comes or goes, or a default communications device
+/// changes, the Duplex opens streams on the new devices and keeps the
+/// callback. Streams whose speaker or microphone stops working are replaced
+/// too, at most once a second; until then a failed microphone gives
+/// silence and the speaker plays on.
 ///
 /// # iOS
 ///
@@ -62,7 +66,8 @@ pub(crate) const DROP_WAIT: Duration = Duration::from_secs(2);
 /// # Android
 ///
 /// Two AAudio streams for voice communication, so Android applies the echo
-/// canceller and noise suppressor it configures for calls. The speaker's
+/// canceller and noise suppressor it configures for calls, where it has
+/// them. The speaker's
 /// callback paces both. When a stream disconnects, such as when a headset
 /// comes or goes, the Duplex opens both again and keeps the callback.
 ///
@@ -77,8 +82,11 @@ pub(crate) const DROP_WAIT: Duration = Duration::from_secs(2);
 /// opens. The audio mode is the app's to set through AudioManager.
 ///
 /// The voice communication settings need Android 9 (API 28). On Android 8
-/// the streams open without them, so without the platform's echo canceller
-/// (Unverified).
+/// the streams open without them, so without the platform's echo
+/// canceller. There, and on a device whose AcousticEchoCanceler.isAvailable
+/// reports none, a `Canceller` removes the echo. isAvailable tells what the
+/// device can do, not whether a stream or route has the canceller on, so
+/// the process asks once and keeps the answer across routes and calls.
 pub struct Duplex {
     control: Arc<Control>,
     shared: Arc<Shared>,
@@ -94,7 +102,8 @@ impl Duplex {
     ///
     /// `callback` then runs on a real-time audio thread until the Duplex
     /// drops: it gets microphone samples and fills as many speaker samples,
-    /// 48 kHz mono. The length can change between calls.
+    /// 48 kHz mono. The length can change between calls. Where a
+    /// `Canceller` runs, the microphone samples come 19 ms late.
     /// Samples it leaves unwritten play as silence. A switch silences it
     /// until the old audio has gone and the new one runs: on macOS about
     /// 1 s between built-in devices, 1.1 to 1.6 s to or from an iPhone's

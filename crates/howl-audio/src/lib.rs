@@ -11,6 +11,7 @@ mod android_routes;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
 #[allow(unsafe_code)]
 mod callback;
+mod canceller;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
 mod control;
 mod cue;
@@ -33,6 +34,7 @@ mod opus;
 mod permission;
 pub mod trigger;
 
+pub use canceller::Canceller;
 pub use cue::Cue;
 pub use denoise::Denoiser;
 pub use device::{Choice, Device, DeviceError, DeviceEvent, DeviceKind, DeviceName, Direction};
