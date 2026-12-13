@@ -10,9 +10,7 @@ use std::time::{Duration, Instant};
 
 use howl_audio::{Canceller, FRAME, Media, Port, SAMPLE_RATE, media};
 
-/// What the canceller delays the microphone by: a 10 ms chunk to fill, and
-/// 430 samples inside AEC3.
-const DELAY: usize = 910;
+const DELAY: usize = Canceller::DELAY;
 
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
@@ -253,9 +251,11 @@ fn echo_falls_and_the_near_end_stays_at_150_ms() {
 }
 
 /// Sonora frees a 260-byte buffer of its comfort noise generator once,
-/// 1000 blocks of 4 ms in, and touches the heap at no other time.
+/// after 1000 blocks of 4 ms in which the microphone did not clip, and
+/// touches the heap at no other time. These talkers never clip, so the free
+/// comes 4 s in.
 #[test]
-fn the_canceller_never_allocates_and_frees_only_once_in_its_first_4_s() {
+fn the_canceller_never_allocates_and_frees_only_once_4_s_in() {
     let far = talker(110.0, 10.0, 3);
     let near = talker(190.0, 10.0, 4);
     let run = run(&far, &near, &room(0.09), &PERIODS);
@@ -265,8 +265,10 @@ fn the_canceller_never_allocates_and_frees_only_once_in_its_first_4_s() {
         .filter(|(_, c)| c.frees > 0)
         .map(|&(at, _)| at)
         .collect();
-    assert!(frees.len() <= 1, "frees at {frees:?}");
-    assert!(frees.iter().all(|&at| at < seconds(4.5)), "{frees:?}");
+    assert!(
+        matches!(frees[..], [at] if (seconds(3.9)..seconds(4.2)).contains(&at)),
+        "frees at {frees:?}"
+    );
 }
 
 /// Noise into the microphone, with nothing played: it comes out `DELAY`

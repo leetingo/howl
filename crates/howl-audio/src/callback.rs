@@ -171,7 +171,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::canceller::CHUNK;
+    use crate::canceller::{BLANK, CHUNK};
 
     const FRAMES: usize = 4;
 
@@ -266,12 +266,98 @@ mod tests {
         assert_eq!(input, mic);
     }
 
+    /// The microphone keeps hearing noise across the crossing: the silence
+    /// ends, and what it captured after the crossing goes on.
     #[test]
-    fn nothing_captured_before_a_crossing_reaches_the_callback_after_it() {
+    fn a_crossing_silences_the_canceller_for_its_blank_alone() {
         let (input, _) = echo_run(Echo::Software, Some(20));
         let start: usize = PERIODS.iter().cycle().take(20).sum();
-        assert!(input[start..start + CHUNK].iter().all(|&s| s == 0.0));
-        assert!(input[start + CHUNK..].iter().any(|&s| s != 0.0));
+        assert!(input[start..start + BLANK].iter().all(|&s| s == 0.0));
+        let next = &input[start + BLANK..start + BLANK + CHUNK];
+        assert!(next.iter().all(|&s| s != 0.0));
+    }
+
+    /// The talk key goes down after periods of `period` samples in which
+    /// the microphone heard a 1 kHz tone, or silence when not `voiced`, and
+    /// hears silence from then on. The Feed runs the canceller in front of
+    /// a Media. Returns what the callback got from the press on, and the
+    /// frames the Port sent, decoded.
+    fn press(voiced: bool, period: usize) -> (Vec<f32>, Vec<f32>) {
+        use std::f32::consts::PI;
+        use std::sync::Mutex;
+
+        use crate::{Decoder, FRAME, SAMPLE_RATE};
+        let (mut media, mut port) = crate::media().unwrap();
+        let talk = port.talk();
+        talk.set(Some(false));
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let mine = Arc::clone(&got);
+        let shared = Arc::new(Shared::new(port.boundary(), move |input, output| {
+            mine.lock().unwrap().extend_from_slice(input);
+            media.process(input, output);
+        }));
+        let feed = Feed::new(&shared, 1024, Echo::Software);
+        let mut decoder = Decoder::new().unwrap();
+        let (mut sent, mut start) = (Vec::new(), 0);
+        let pressed = 2 * SAMPLE_RATE as usize / period;
+        for i in 0..pressed + 30 {
+            if i == pressed {
+                talk.set(Some(true));
+                start = got.lock().unwrap().len();
+            }
+            feed.run(&mut vec![0.0; period], |input, _| {
+                for (j, sample) in input.iter_mut().enumerate() {
+                    let t = (i * period + j) as f32 / SAMPLE_RATE as f32;
+                    let tone = 0.1 * (2.0 * PI * 1000.0 * t).sin();
+                    *sample = if voiced && i < pressed { tone } else { 0.0 };
+                }
+                true
+            });
+            port.collect(|_, packet| {
+                let mut frame = [0.0; FRAME];
+                decoder.decode(packet, &mut frame).unwrap();
+                sent.extend_from_slice(&frame);
+            });
+        }
+        let input = got.lock().unwrap().split_off(start);
+        (input, sent)
+    }
+
+    fn rms(samples: &[f32]) -> f32 {
+        (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
+    }
+
+    /// Nothing the microphone captured before a press goes out after it,
+    /// whether the press falls on a chunk's edge (480) or inside one (441):
+    /// against a run that heard silence all along, what the callback gets
+    /// and what the Port sends stay within 3 dB, or under -120 dBFS.
+    #[test]
+    fn nothing_captured_before_a_press_goes_out_after_it() {
+        use crate::FRAME;
+        let floor = |quiet: &[f32]| 2_f32.sqrt() * rms(quiet) + 1e-6;
+        for period in [480, 441] {
+            let (input, sent) = press(true, period);
+            let (quiet_input, quiet_sent) = press(false, period);
+            assert_eq!(input[..BLANK], quiet_input[..BLANK], "period {period}");
+            let windows = input.chunks(48).zip(quiet_input.chunks(48));
+            for (i, (window, quiet)) in windows.enumerate() {
+                let (got, floor) = (rms(window), floor(quiet));
+                assert!(
+                    got <= floor,
+                    "period {period}, window {i}: {got:e} > {floor:e}"
+                );
+            }
+            assert_eq!(sent.len(), quiet_sent.len());
+            assert!(sent.len() >= 10 * FRAME, "{} frames", sent.len() / FRAME);
+            for (i, (frame, quiet)) in sent.chunks(FRAME).zip(quiet_sent.chunks(FRAME)).enumerate()
+            {
+                let (got, floor) = (rms(frame), floor(quiet));
+                assert!(
+                    got <= floor,
+                    "period {period}, frame {i}: {got:e} > {floor:e}"
+                );
+            }
+        }
     }
 
     #[test]
