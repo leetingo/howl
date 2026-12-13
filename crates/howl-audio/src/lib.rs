@@ -32,6 +32,7 @@ mod opus;
 #[cfg(any(target_os = "ios", target_os = "android", test))]
 mod permission;
 pub mod trigger;
+mod vad;
 
 pub use cue::Cue;
 pub use denoise::Denoiser;
@@ -44,6 +45,7 @@ pub use jitter::{JitterBuffer, Pace, Playout, SHARE_HOLD};
 pub use media::{Boundary, CUE_LATE, MAX_GAIN, Media, Mute, Port, TalkSwitch, media};
 pub use network::{NetworkWatch, watch_network};
 pub use opus::{DEFAULT_BITRATE, Decoder, Encoder, MAX_PACKET, OpusError, SHARE_BITRATE};
+pub use vad::Vad;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
