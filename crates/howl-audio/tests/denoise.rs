@@ -9,7 +9,6 @@ const RATE: f32 = SAMPLE_RATE as f32;
 // The rules under test, written out so that changing one fails a test.
 const OPEN: f32 = 0.5;
 const VERIFY: f32 = 0.10;
-const CONFIRM: usize = 2;
 const PRE_ROLL: usize = 4;
 const HANGOVER: usize = 15;
 /// Frames in which the network ran before a fresh Denoiser reports.
@@ -350,40 +349,35 @@ fn gate_rules() {
     let quiet = |n| vec![QUIET; n];
     let on = |n| vec![SPEECH; n];
     let h = HANGOVER;
-    let cases: [(&str, Vec<Heard>, Vec<usize>); 12] = [
+    let cases: [(&str, Vec<Heard>, Vec<usize>); 11] = [
         ("closed on silence", quiet(40), vec![]),
         (
-            "one speech frame is not enough",
-            [quiet(3), on(1), quiet(30)].concat(),
-            vec![],
-        ),
-        (
-            "speech frames apart do not add up",
-            [on(1), quiet(1), on(1), quiet(1), on(1), quiet(30)].concat(),
-            vec![],
-        ),
-        (
-            "CONFIRM speech frames open it: PRE_ROLL frames before, HANGOVER after",
-            [quiet(10), on(CONFIRM), quiet(h + 5)].concat(),
-            (10 + CONFIRM - 1 - PRE_ROLL..10 + CONFIRM + h).collect(),
+            "one verified speech frame opens it: PRE_ROLL frames before, HANGOVER after",
+            [quiet(10), on(1), quiet(h + 5)].concat(),
+            (10 - PRE_ROLL..11 + h).collect(),
         ),
         (
             "a talk at the start has less to send before it",
-            [on(CONFIRM), quiet(h + 5)].concat(),
-            (0..CONFIRM + h).collect(),
+            [on(1), quiet(h + 5)].concat(),
+            (0..1 + h).collect(),
         ),
         (
             "a speech frame in the hangover's last frame restarts it",
-            [quiet(10), on(CONFIRM), quiet(h), on(1), quiet(h + 5)].concat(),
-            (10 + CONFIRM - 1 - PRE_ROLL..10 + CONFIRM + 2 * h + 1).collect(),
+            [quiet(10), on(1), quiet(h), on(1), quiet(h + 5)].concat(),
+            (10 - PRE_ROLL..12 + 2 * h).collect(),
         ),
         (
             "frames already sent are not sent again",
-            [on(CONFIRM), quiet(h + 1), on(CONFIRM), quiet(h + 5)].concat(),
-            (0..2 * CONFIRM + 2 * h + 1).collect(),
+            [on(1), quiet(h + 1), on(1), quiet(h + 5)].concat(),
+            (0..3 + 2 * h).collect(),
         ),
         (
-            "speech Silero does not verify keeps counting: the first verified frame opens it",
+            "speech Silero does not verify does not open it",
+            vec![UNVERIFIED; 40],
+            vec![],
+        ),
+        (
+            "the first verified speech frame opens it",
             [quiet(10), vec![UNVERIFIED; 5], on(1), quiet(h + 5)].concat(),
             (15 - PRE_ROLL..16 + h).collect(),
         ),
@@ -394,18 +388,18 @@ fn gate_rules() {
         ),
         (
             "a verified frame after the speech ended does not open it",
-            [vec![UNVERIFIED; CONFIRM], vec![ONLY_VERIFIED; 1], quiet(30)].concat(),
+            [UNVERIFIED, ONLY_VERIFIED, ONLY_VERIFIED, QUIET].repeat(10),
             vec![],
         ),
         (
             "speech Silero does not verify does not hold it open",
-            [quiet(10), on(CONFIRM), vec![UNVERIFIED; h + 5]].concat(),
-            (10 + CONFIRM - 1 - PRE_ROLL..10 + CONFIRM + h).collect(),
+            [quiet(10), on(1), vec![UNVERIFIED; h + 5]].concat(),
+            (10 - PRE_ROLL..11 + h).collect(),
         ),
         (
             "Silero alone does not hold it open",
-            [quiet(10), on(CONFIRM), vec![ONLY_VERIFIED; h + 5]].concat(),
-            (10 + CONFIRM - 1 - PRE_ROLL..10 + CONFIRM + h).collect(),
+            [quiet(10), on(1), vec![ONLY_VERIFIED; h + 5]].concat(),
+            (10 - PRE_ROLL..11 + h).collect(),
         ),
     ];
     for (name, input, want) in cases {
@@ -413,9 +407,9 @@ fn gate_rules() {
     }
 }
 
-/// The gate sends what the voice study's replay.py sends, frame by frame,
-/// on the study's RNNoise ratings and Silero scores of real speech, noise
-/// and echo. GATE_TRACES names what `gate-traces.py` writes:
+/// The gate sends what the reference rule in `gate-traces.py` sends, frame
+/// by frame, on the voice study's RNNoise ratings and Silero scores of real
+/// speech, noise and echo. GATE_TRACES names what `gate-traces.py` writes:
 /// `cargo test -p howl-audio --test denoise -- --ignored the_gate_matches`.
 #[test]
 #[ignore]
@@ -439,12 +433,12 @@ fn the_gate_matches_the_study_replay() {
         traces += 1;
         frames += want.len();
     }
-    println!("{traces} traces, {frames} frames: every frame as replay.py sends it");
+    println!("{traces} traces, {frames} frames: every frame as the reference rule sends it");
     assert_eq!(traces, 202);
 }
 
-/// After `close`, a word sends nothing held from before it, and a speech
-/// frame before it does not count toward opening.
+/// After `close`, a word sends nothing held from before it, and the
+/// hangover ends.
 #[test]
 fn a_closed_gate_starts_over() {
     let (mut g, mut held) = (Gate::new(), PreRoll::new());
@@ -452,12 +446,11 @@ fn a_closed_gate_starts_over() {
     for i in 0..PRE_ROLL {
         held.take(i, g.step(QUIET), |i| sent.push(i));
     }
-    held.take(PRE_ROLL, g.step(SPEECH), |i| sent.push(i));
     g.close();
     held.clear();
     held.take(100, g.step(SPEECH), |i| sent.push(i));
-    assert_eq!(sent, [], "one speech frame after the close is not enough");
-    held.take(101, g.step(SPEECH), |i| sent.push(i));
+    assert_eq!(sent, [100], "a frame held before the close went out");
+    held.take(101, g.step(QUIET), |i| sent.push(i));
     assert_eq!(sent, [100, 101]);
     g.close();
     held.clear();

@@ -4,8 +4,12 @@
 /// nothing while nobody speaks, so receivers see who speaks from which
 /// packets arrive. The frames it has not sent yet wait in a `PreRoll`.
 ///
-/// It opens on a verified frame that ends a run of `CONFIRM` or more frames
-/// the `Threshold` hears as speech. It first sends the up to
+/// It opens on one frame that the `Threshold` hears as speech and Silero
+/// verifies. Silero's check rejects most noise that RNNoise rates as
+/// speech, so a run of speech frames would cost words and stop little more.
+/// Words at 0 dB missed or cut by 40 ms or more at the start, and noise
+/// frames sent at -32 dBFS: 19 and 4.82 % on 1 frame, 27 and 4.55 % on a run
+/// of 2, 38 and 3.91 % on a run of 3. It first sends the up to
 /// `PRE_ROLL` unsent frames held before the opening frame, so the start of
 /// the word goes out too. Those leave together, each with its own sequence
 /// number. A receiver's jitter buffer counts them as late arrivals and
@@ -17,17 +21,19 @@
 /// MLCommons Spoken Words, one speaker each, in a stream, clean and at 10
 /// and 0 dB SNR. Noise: 12 ESC-50 classes, 300 s at -32 and at -44 dBFS.
 /// Echo: far-end speech alone through WebRTC AEC3. Each frame that goes
-/// out counts, pre-roll and hangover included. With RNNoise alone, -32
-/// dBFS noise sent 31.37 % of its frames; with the constants below, 4.55 %.
+/// out counts, pre-roll and hangover included. With RNNoise alone on 2
+/// frames in a row, -32 dBFS noise sent 31.37 % of its frames; with this
+/// rule and the constants below, 4.82 %.
 #[derive(Clone, Copy, Debug)]
 pub struct Gate(State);
 
 #[derive(Clone, Copy, Debug)]
 enum State {
-    /// `voiced` frames in a row were heard as speech, at most `CONFIRM`.
-    Closed { voiced: u32 },
+    Closed,
     /// Quiet frames the gate still sends before it closes.
-    Open { hang: u32 },
+    Open {
+        hang: u32,
+    },
 }
 
 /// What happens to one frame.
@@ -47,22 +53,18 @@ const OPEN: f32 = 0.5;
 /// Silero's score that verifies speech. RNNoise also rates coughs, keys
 /// and machines as speech; Silero tells them apart better but starts later
 /// on a word. Missed words of 320 at 0 dB, noise frames sent at -32 dBFS,
-/// and echo frames sent: 4, 31.37 % and 40.78 % with no check; 4, 5.21 %
-/// and 22.74 % at 0.05; 5, 4.55 % and 18.53 % at 0.10; 6, 3.38 % and
-/// 15.93 % at 0.20. Clean words missed: 2 of 320 at 0.10, none with no
+/// and echo frames sent: 1, 36.37 % and 43.49 % with no check; 3, 5.49 %
+/// and 23.55 % at 0.05; 3, 4.82 % and 19.05 % at 0.10; 5, 3.43 % and
+/// 16.01 % at 0.20. Clean words missed: 2 of 320 at 0.10, none with no
 /// check.
 const VERIFY: f32 = 0.10;
-/// Words at 0 dB missed or cut by 40 ms or more at the start, and noise
-/// frames sent at -32 dBFS: 19 and 4.82 % with 1; 27 and 4.55 % with 2; 38 and
-/// 3.91 % with 3.
-const CONFIRM: u32 = 2;
-/// Words at 0 dB missed or cut by 40 ms or more at the start: 54, 39, 27,
-/// 20 and 17 with 2 to 6 frames; noise sent at -32 dBFS stays within 4.29 to
-/// 4.79 %. Each frame more delays the receiver a frame.
+/// Words at 0 dB missed or cut by 40 ms or more at the start: 42, 32, 19,
+/// 16 and 13 with 2 to 6 frames; noise sent at -32 dBFS stays within 4.55 to
+/// 5.06 %. Each frame more delays the receiver a frame.
 const PRE_ROLL: usize = 4;
 /// 300 ms of frames. Bridging pauses keeps a sentence in one talk, and every
 /// new talk costs a pre-roll's worth of delay. Noise frames sent at -32
-/// dBFS: 3.85, 4.55 and 5.18 % with 10, 15 and 20.
+/// dBFS: 4.09, 4.82 and 5.47 % with 10, 15 and 20.
 const HANGOVER: u32 = 15;
 
 /// What the `Threshold` makes of one frame.
@@ -82,7 +84,7 @@ impl Default for Gate {
 
 impl Gate {
     pub const fn new() -> Self {
-        Self(State::Closed { voiced: 0 })
+        Self(State::Closed)
     }
 
     /// Takes what the threshold heard of the next frame. Open, only
@@ -93,27 +95,19 @@ impl Gate {
                 (State::Open { hang: HANGOVER }, Step::Pass)
             }
             State::Open { hang } if hang > 0 => (State::Open { hang: hang - 1 }, Step::Pass),
-            State::Open { .. } => (State::Closed { voiced: 0 }, Step::Hold),
-            State::Closed { voiced } => {
-                let voiced = if heard.speech {
-                    (voiced + 1).min(CONFIRM)
-                } else {
-                    0
-                };
-                match voiced == CONFIRM && heard.verified {
-                    true => (State::Open { hang: HANGOVER }, Step::Open),
-                    false => (State::Closed { voiced }, Step::Hold),
-                }
+            State::Open { .. } => (State::Closed, Step::Hold),
+            State::Closed if heard.speech && heard.verified => {
+                (State::Open { hang: HANGOVER }, Step::Open)
             }
+            State::Closed => (State::Closed, Step::Hold),
         };
         self.0 = state;
         step
     }
 
-    /// Closes, so a voiced frame before this call does not count toward
-    /// opening.
+    /// Closes, and so ends the hangover.
     pub fn close(&mut self) {
-        self.0 = State::Closed { voiced: 0 };
+        self.0 = State::Closed;
     }
 }
 
