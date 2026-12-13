@@ -1,29 +1,30 @@
 /// Decides per frame whether the microphone sends, from how likely the
-/// frame holds speech, as `Denoiser::process` rates it, and how loud the
-/// speech is. A client sends nothing while nobody speaks, so receivers see
-/// who speaks from which packets arrive. The frames it has not sent yet
-/// wait in a `PreRoll`.
+/// frame holds speech, as RNNoise (`Denoiser::process`) and Silero
+/// (`Vad::process`) rate it, and how loud the speech is. A client sends
+/// nothing while nobody speaks, so receivers see who speaks from which
+/// packets arrive. The frames it has not sent yet wait in a `PreRoll`.
 ///
-/// It opens on `CONFIRM` frames in a row that the `Threshold` hears, and
-/// first sends the up to `PRE_ROLL` unsent frames held before the opening
-/// frame (the `CONFIRM - 1` prior confirming frames plus up to
-/// `PRE_ROLL - (CONFIRM - 1)` = 3 frames before them), so the start of the
-/// word goes out too. Those leave together, each with its own sequence
+/// It opens on a verified frame that ends a run of `CONFIRM` or more frames
+/// the `Threshold` hears as speech. It first sends the up to
+/// `PRE_ROLL` unsent frames held before the opening frame, so the start of
+/// the word goes out too. Those leave together, each with its own sequence
 /// number. A receiver's jitter buffer counts them as late arrivals and
 /// raises its target delay: in a run of JitterBuffer, frames 20 or more
 /// into a talk played `PRE_ROLL` frames later than with no pre-roll.
 ///
-/// The constants come from a sweep over noise and speech. Noise: white and
-/// pink, -70 to -10 dBFS, 50 seeds each, 5 s from a fresh state and after
-/// 1 s of digital silence, 1400 runs. Speech: 78 macOS TTS phrases in
-/// English and Mandarin and 10 synthetic words, each after 1 s of silence,
-/// clean and with pink or white noise 30, 20, 10 and 0 dB under it.
+/// The constants come from replaying both scores of real recordings,
+/// frame by frame, through this rule. Speech: 320 Mandarin words from
+/// MLCommons Spoken Words, one speaker each, in a stream, clean and at 10
+/// and 0 dB SNR. Noise: 12 ESC-50 classes, 300 s at -32 and at -44 dBFS.
+/// Echo: far-end speech alone through WebRTC AEC3. Each frame that goes
+/// out counts, pre-roll and hangover included. With RNNoise alone, -32
+/// dBFS noise sent 31.37 % of its frames; with the constants below, 4.55 %.
 #[derive(Clone, Copy, Debug)]
 pub struct Gate(State);
 
 #[derive(Clone, Copy, Debug)]
 enum State {
-    /// `voiced` frames in a row were heard.
+    /// `voiced` frames in a row were heard as speech, at most `CONFIRM`.
     Closed { voiced: u32 },
     /// Quiet frames the gate still sends before it closes.
     Open { hang: u32 },
@@ -43,22 +44,35 @@ pub enum Step {
 /// RNNoise's rating is near 0 or 1 on most frames, so a sensitivity on it
 /// would change little: the user's threshold is a level.
 const OPEN: f32 = 0.5;
-/// Noise runs in `measure`'s sweep that opened the gate: 180 with 1 frame,
-/// some at -50 dBFS; 86 with 2, all at -30 dBFS or louder; 42 with 3, which
-/// cut more off word starts with the same pre-roll. Other seeds open it
-/// with 2 on quieter pink noise: of 200 runs of 5 s with seeds 1 to 200,
-/// 4 at -50 dBFS and 10 at -40 dBFS, for up to 73 frames. White noise at
-/// -50 dBFS opened it in none.
+/// Silero's score that verifies speech. RNNoise also rates coughs, keys
+/// and machines as speech; Silero tells them apart better but starts later
+/// on a word. Missed words of 320 at 0 dB, noise frames sent at -32 dBFS,
+/// and echo frames sent: 4, 31.37 % and 40.78 % with no check; 4, 5.21 %
+/// and 22.74 % at 0.05; 5, 4.55 % and 18.53 % at 0.10; 6, 3.38 % and
+/// 15.93 % at 0.20. Clean words missed: 2 of 320 at 0.10, none with no
+/// check.
+const VERIFY: f32 = 0.10;
+/// Words at 0 dB missed or cut by 40 ms or more at the start, and noise
+/// frames sent at -32 dBFS: 19 and 4.82 % with 1; 27 and 4.55 % with 2; 38 and
+/// 3.91 % with 3.
 const CONFIRM: u32 = 2;
-/// Speech lost at a word's start, at most, with noise 30, 20 and 10 dB
-/// under it: 20, 20 and 40 ms with 4 frames; 60, 60 and 80 ms with 2. None
-/// on clean speech, the first word after silence included. The `measure`
-/// test, on single phrases in pink noise, gets 20, 20 and 80 ms with 4.
+/// Words at 0 dB missed or cut by 40 ms or more at the start: 54, 39, 27,
+/// 20 and 17 with 2 to 6 frames; noise sent at -32 dBFS stays within 4.29 to
+/// 4.79 %. Each frame more delays the receiver a frame.
 const PRE_ROLL: usize = 4;
 /// 300 ms of frames. Bridging pauses keeps a sentence in one talk, and every
-/// new talk costs a pre-roll's worth of delay. On the sweep's speech at
-/// 10 dB SNR or better, no frame within a phrase was dropped.
+/// new talk costs a pre-roll's worth of delay. Noise frames sent at -32
+/// dBFS: 3.85, 4.55 and 5.18 % with 10, 15 and 20.
 const HANGOVER: u32 = 15;
+
+/// What the `Threshold` makes of one frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Heard {
+    /// RNNoise rates it as speech, at the user's level or louder.
+    pub speech: bool,
+    /// Silero's latest score verifies speech.
+    pub verified: bool,
+}
 
 impl Default for Gate {
     fn default() -> Self {
@@ -71,18 +85,21 @@ impl Gate {
         Self(State::Closed { voiced: 0 })
     }
 
-    /// Takes whether the threshold heard the next frame.
-    pub fn step(&mut self, heard: bool) -> Step {
+    /// Takes what the threshold heard of the next frame. Open, only
+    /// verified speech holds it open.
+    pub fn step(&mut self, heard: Heard) -> Step {
         let (state, step) = match self.0 {
-            State::Open { .. } if heard => (State::Open { hang: HANGOVER }, Step::Pass),
+            State::Open { .. } if heard.speech && heard.verified => {
+                (State::Open { hang: HANGOVER }, Step::Pass)
+            }
             State::Open { hang } if hang > 0 => (State::Open { hang: hang - 1 }, Step::Pass),
             State::Open { .. } => (State::Closed { voiced: 0 }, Step::Hold),
-            State::Closed { voiced } if heard && voiced + 1 >= CONFIRM => {
-                (State::Open { hang: HANGOVER }, Step::Open)
-            }
             State::Closed { voiced } => {
-                let voiced = if heard { voiced + 1 } else { 0 };
-                (State::Closed { voiced }, Step::Hold)
+                let voiced = if heard.speech { (voiced + 1).min(CONFIRM) } else { 0 };
+                match voiced == CONFIRM && heard.verified {
+                    true => (State::Open { hang: HANGOVER }, Step::Open),
+                    false => (State::Closed { voiced }, Step::Hold),
+                }
             }
         };
         self.0 = state;
@@ -147,7 +164,8 @@ impl<T> PreRoll<T> {
 /// quieter than this reads as this.
 pub const LEVEL_FLOOR: i8 = -60;
 
-/// How loud speech must be for the gate to hear it.
+/// How loud speech must be for the gate to hear it. Both verify it with
+/// Silero.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Threshold {
     /// Any speech that RNNoise rates as speech.
@@ -168,14 +186,17 @@ impl Threshold {
         }
     }
 
-    /// Whether a frame rated `voice` whose denoised level is `level` dBFS
-    /// counts as speech.
-    pub fn hears(self, voice: f32, level: f32) -> bool {
-        voice >= OPEN
-            && match self {
-                Threshold::Auto => true,
-                Threshold::Level(db) => level >= f32::from(db),
-            }
+    /// What the gate hears of a frame that RNNoise rates `rnnoise`, Silero
+    /// last scored `silero`, and whose denoised level is `level` dBFS.
+    pub fn hears(self, rnnoise: f32, silero: f32, level: f32) -> Heard {
+        let loud = match self {
+            Threshold::Auto => true,
+            Threshold::Level(db) => level >= f32::from(db),
+        };
+        Heard {
+            speech: rnnoise >= OPEN && loud,
+            verified: silero >= VERIFY,
+        }
     }
 }
 

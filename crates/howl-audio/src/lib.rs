@@ -39,7 +39,7 @@ pub use denoise::Denoiser;
 pub use device::{Choice, Device, DeviceError, DeviceEvent, DeviceKind, DeviceName, Direction};
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
 pub use duplex::{Duplex, HAS_DEVICES};
-pub use gate::{Gate, LEVEL_FLOOR, MicLevel, PreRoll, Step, Threshold};
+pub use gate::{Gate, Heard, LEVEL_FLOOR, MicLevel, PreRoll, Step, Threshold};
 use jitter::Window;
 pub use jitter::{JitterBuffer, Pace, Playout, SHARE_HOLD};
 pub use media::{Boundary, CUE_LATE, MAX_GAIN, Media, Mute, Port, TalkSwitch, media};

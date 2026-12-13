@@ -3,7 +3,7 @@
 //! `process` call runs under a counting allocator and must not touch the heap.
 
 mod common;
-use common::{Counting, Rng, counting, counts, distortion, encode, level, sine};
+use common::{Counting, Rng, counting, counts, distortion, encode, level, sine, voice};
 
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -11,7 +11,7 @@ use std::{iter, thread};
 
 use howl_audio::{
     CUE_LATE, Cue, Decoder, Denoiser, Encoder, FRAME, Gate, MAX_GAIN, MAX_PACKET, Media, MicLevel,
-    Mixer, Port, PreRoll, SAMPLE_RATE, Threshold, media,
+    Mixer, Port, PreRoll, SAMPLE_RATE, Threshold, Vad, media,
 };
 
 #[global_allocator]
@@ -989,12 +989,13 @@ fn denoised(input: &[f32]) -> (Vec<f32>, Vec<f32>) {
 /// on.
 #[test]
 fn the_gate_rates_the_capture_and_frames_go_denoised_only_when_asked() {
-    let talk = [vec![0.0; 10 * FRAME], sine(440.0, 0.5, 1)].concat();
+    let talk = [vec![0.0; 10 * FRAME], voice(1.0, &[(0.0, 1.0)])].concat();
     let (clean, rated) = denoised(&talk);
     let (mut gate, mut held) = (Gate::new(), PreRoll::new());
     let mut gated = Vec::new();
-    for (frame, &voice) in (0..).zip(&rated) {
-        let step = gate.step(Threshold::Auto.hears(voice, f32::NAN));
+    let mut vad = Vad::new();
+    for ((frame, &voice), pcm) in (0..).zip(&rated).zip(talk.as_chunks().0) {
+        let step = gate.step(Threshold::Auto.hears(voice, vad.process(pcm), f32::NAN));
         held.take(frame, step, |frame| gated.push(frame));
     }
     assert!(gated.len() >= 40 && gated[0] >= 6, "{gated:?}");
@@ -1025,11 +1026,18 @@ fn metered(media: &mut Media, port: &mut Port, input: &[f32]) -> (usize, Vec<Mic
     (sent, levels)
 }
 
-/// The tone reads about -9 dBFS. Under a threshold the gate opens and the
-/// meter says so; over it nothing goes and the meter shows the level shut.
+/// The loudest frame of `levels` in dBFS, and whether the gate opened.
+fn loudest(levels: &[MicLevel]) -> (i8, bool) {
+    let db = levels.iter().map(|l| l.db).max().unwrap();
+    (db, levels.iter().any(|l| l.open))
+}
+
+/// The voice peaks at about -17 dBFS a frame. Under a threshold the gate
+/// opens and the meter says so; over it nothing goes and the meter shows
+/// the level shut.
 #[test]
 fn the_gate_opens_over_the_threshold_and_the_meter_shows_level_and_gate() {
-    let tone = sine(440.0, 0.5, 1);
+    let talk = voice(1.0, &[(0.0, 1.0)]);
     for (threshold, opens) in [
         (Threshold::Auto, true),
         (Threshold::Level(-20), true),
@@ -1037,12 +1045,12 @@ fn the_gate_opens_over_the_threshold_and_the_meter_shows_level_and_gate() {
     ] {
         let (mut media, mut port) = media().unwrap();
         port.set_threshold(threshold);
-        let (sent, levels) = metered(&mut media, &mut port, &tone);
-        let last = *levels.last().unwrap();
-        assert!((-12..=-6).contains(&last.db), "{threshold:?}: {last:?}");
-        assert_eq!(last.open, opens, "{threshold:?}");
-        assert_eq!(sent > 40, opens, "{threshold:?}: sent {sent}");
-        assert!(sent == 0 || sent > 40, "{threshold:?}: sent {sent}");
+        let (sent, levels) = metered(&mut media, &mut port, &talk);
+        let (db, open) = loudest(&levels);
+        assert!((-20..=-14).contains(&db), "{threshold:?}: {db}");
+        assert_eq!(open, opens, "{threshold:?}");
+        assert_eq!(sent > 20, opens, "{threshold:?}: sent {sent}");
+        assert!(sent == 0 || sent > 20, "{threshold:?}: sent {sent}");
         assert_eq!(levels[5], MicLevel::default(), "silence reads the floor");
     }
 }
@@ -1051,16 +1059,16 @@ fn the_gate_opens_over_the_threshold_and_the_meter_shows_level_and_gate() {
 /// nothing it hears then is ever sent.
 #[test]
 fn a_muted_mic_reads_only_while_metering_and_sends_nothing() {
-    let tone = sine(440.0, 0.5, 1);
+    let talk = voice(1.0, &[(0.0, 1.0)]);
     let (mut media, mut port) = media().unwrap();
     port.mute().set(true);
-    let (sent, levels) = metered(&mut media, &mut port, &tone);
+    let (sent, levels) = metered(&mut media, &mut port, &talk);
     assert_eq!((sent, *levels.last().unwrap()), (0, MicLevel::default()));
     port.set_metering(true);
-    let (sent, levels) = metered(&mut media, &mut port, &tone);
-    let last = *levels.last().unwrap();
+    let (sent, levels) = metered(&mut media, &mut port, &talk);
     assert_eq!(sent, 0);
-    assert!(last.open && (-12..=-6).contains(&last.db), "{last:?}");
+    let (db, open) = loudest(&levels);
+    assert!(open && (-20..=-14).contains(&db), "{levels:?}");
     port.mute().set(false);
     let (sent, _) = metered(&mut media, &mut port, &[0.0; 20 * FRAME]);
     assert_eq!(sent, 0, "what the meter heard muted stays unsent");
@@ -1760,3 +1768,4 @@ fn a_new_bitrate_applies_from_the_next_frame_without_a_break() {
         "{means:?}"
     );
 }
+

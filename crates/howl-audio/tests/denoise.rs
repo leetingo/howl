@@ -1,14 +1,14 @@
 mod common;
-use common::{Counting, Rng, counting, level};
+use common::{Counting, Rng, counting, level, voice};
 
-use std::f32::consts::PI;
 use std::time::{Duration, Instant};
 
-use howl_audio::{Denoiser, FRAME, Gate, LEVEL_FLOOR, PreRoll, SAMPLE_RATE, Threshold};
+use howl_audio::{Denoiser, FRAME, Gate, Heard, LEVEL_FLOOR, PreRoll, SAMPLE_RATE, Threshold, Vad};
 
 const RATE: f32 = SAMPLE_RATE as f32;
 // The rules under test, written out so that changing one fails a test.
 const OPEN: f32 = 0.5;
+const VERIFY: f32 = 0.10;
 const CONFIRM: usize = 2;
 const PRE_ROLL: usize = 4;
 const HANGOVER: usize = 15;
@@ -58,50 +58,6 @@ fn noise(kind: Noise, dbfs: f32, seconds: f32, seed: u32) -> Vec<f32> {
     out
 }
 
-/// No speech sample ships with the repo, so this synthesizes one: a glottal
-/// buzz around 120 Hz with harmonics falling 6 dB per octave, through the
-/// three formants of a vowel that changes every 200 ms syllable. Words are
-/// the `[start, end)` spans in seconds; the peak is -10 dBFS.
-fn voice(seconds: f32, words: &[(f32, f32)]) -> Vec<f32> {
-    const VOWELS: [[f32; 3]; 4] = [
-        [730.0, 1090.0, 2440.0],
-        [270.0, 2290.0, 3010.0],
-        [300.0, 870.0, 2240.0],
-        [530.0, 1840.0, 2480.0],
-    ];
-    const SYLLABLE: f32 = 0.2;
-    let r = (-PI * 80.0 / RATE).exp();
-    let mut phase = 0.0_f32;
-    let mut formant = [[0.0_f32; 2]; 3];
-    let mut out: Vec<f32> = (0..(seconds * RATE) as usize)
-        .map(|i| {
-            let t = i as f32 / RATE;
-            let f0 = 120.0 + 20.0 * (2.0 * PI * 0.7 * t).sin();
-            phase = (phase + f0 / RATE).fract();
-            let buzz: f32 = (1..)
-                .map(|k| k as f32)
-                .take_while(|k| k * f0 < 4000.0)
-                .map(|k| (2.0 * PI * k * phase).sin() / k)
-                .sum();
-            let vowel = VOWELS[(t / SYLLABLE) as usize % VOWELS.len()];
-            let mut y = 0.0;
-            for (f, mem) in vowel.iter().zip(&mut formant) {
-                let v = buzz + 2.0 * r * (2.0 * PI * f / RATE).cos() * mem[0] - r * r * mem[1];
-                *mem = [v, mem[0]];
-                y += v * (1.0 - r);
-            }
-            let spoken = words.iter().any(|&(a, b)| (a..b).contains(&t));
-            let syllable = (PI * (t / SYLLABLE).fract()).sin().max(0.3);
-            if spoken { y * syllable } else { 0.0 }
-        })
-        .collect();
-    let peak = out.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
-    for s in &mut out {
-        *s *= 10_f32.powf(-10.0 / 20.0) / peak;
-    }
-    out
-}
-
 fn add(a: &[f32], b: &[f32]) -> Vec<f32> {
     a.iter().zip(b).map(|(a, b)| a + b).collect()
 }
@@ -118,27 +74,39 @@ fn run(pcm: &[f32]) -> (Vec<f32>, Vec<f32>) {
     (out, voice)
 }
 
-/// The frames the gate sends with `threshold`, by index, in the order
-/// sent, from each frame's rating and denoised level in dBFS.
-fn gated(threshold: Threshold, rated: impl IntoIterator<Item = (f32, f32)>) -> Vec<usize> {
+/// Each frame's RNNoise rating and Silero score.
+fn scores(pcm: &[f32]) -> Vec<(f32, f32)> {
+    let mut vad = Vad::new();
+    let silero = frames(pcm).map(|f| vad.process(&f));
+    run(pcm).1.into_iter().zip(silero).collect()
+}
+
+/// The frames the gate sends, by index, in the order sent.
+fn sent(heard: impl IntoIterator<Item = Heard>) -> Vec<usize> {
     let (mut g, mut held) = (Gate::new(), PreRoll::new());
     let mut sent = Vec::new();
-    for (i, (voice, level)) in rated.into_iter().enumerate() {
-        held.take(i, g.step(threshold.hears(voice, level)), |i| sent.push(i));
+    for (i, heard) in heard.into_iter().enumerate() {
+        held.take(i, g.step(heard), |i| sent.push(i));
     }
     sent
 }
 
-/// The frames the gate sends at its default, which ignores the level.
-fn gate(voice: &[f32]) -> Vec<usize> {
-    gated(Threshold::Auto, voice.iter().map(|&p| (p, f32::NAN)))
+/// The frames the gate sends with `threshold`, from each frame's RNNoise
+/// rating, Silero score and denoised level in dBFS.
+fn gated(threshold: Threshold, rated: impl IntoIterator<Item = (f32, f32, f32)>) -> Vec<usize> {
+    sent(rated.into_iter().map(|(r, s, l)| threshold.hears(r, s, l)))
 }
 
-/// Each frame's rating and denoised level in dBFS.
-fn rated(pcm: &[f32]) -> Vec<(f32, f32)> {
-    let (clean, voice) = run(pcm);
+/// The frames the gate sends at its default, which ignores the level.
+fn gate(scores: &[(f32, f32)]) -> Vec<usize> {
+    gated(Threshold::Auto, scores.iter().map(|&(r, s)| (r, s, f32::NAN)))
+}
+
+/// Each frame's RNNoise rating, Silero score and denoised level in dBFS.
+fn rated(pcm: &[f32]) -> Vec<(f32, f32, f32)> {
+    let (clean, _) = run(pcm);
     let levels = frames(&clean).map(|f| db(level(&f)));
-    voice.into_iter().zip(levels).collect()
+    scores(pcm).into_iter().zip(levels).map(|((r, s), l)| (r, s, l)).collect()
 }
 
 /// The first word starts in the second half of a frame.
@@ -256,11 +224,10 @@ fn noise_does_not_open_the_gate() {
             for seed in 1..=8 {
                 for lead in [0, 50] {
                     let pcm = [vec![0.0; FRAME * lead], noise(kind, dbfs, 2.0, seed * 7919)];
-                    let (_, voice) = run(&pcm.concat());
-                    let sent = gate(&voice);
+                    let scores = scores(&pcm.concat());
                     assert!(
-                        sent.is_empty(),
-                        "{kind:?} at {dbfs} dBFS, seed {seed}, {lead} silent frames: {voice:?}"
+                        gate(&scores).is_empty(),
+                        "{kind:?} at {dbfs} dBFS, seed {seed}, {lead} silent frames: {scores:?}"
                     );
                 }
             }
@@ -321,13 +288,14 @@ fn rnnoise_allocates_through_rust_and_only_in_new() {
         new.allocs > 0,
         "RNNoise's allocations pass through Rust's allocator"
     );
-    let (mut gate, mut held) = (Gate::new(), PreRoll::new());
+    let (mut gate, mut held, mut vad) = (Gate::new(), PreRoll::new(), Vad::new());
     let (sent, used) = counting(|| {
         let mut sent = 0;
         for f in &input {
+            let silero = vad.process(f);
             let mut f = *f;
             let voice = d.process(&mut f);
-            let heard = Threshold::Level(-50).hears(voice, db(level(&f)));
+            let heard = Threshold::Level(-50).hears(voice, silero, db(level(&f)));
             held.take(f, gate.step(heard), |_| sent += 1);
         }
         sent
@@ -342,26 +310,53 @@ fn rnnoise_allocates_through_rust_and_only_in_new() {
     );
 }
 
+const QUIET: Heard = Heard {
+    speech: false,
+    verified: false,
+};
+const SPEECH: Heard = Heard {
+    speech: true,
+    verified: true,
+};
+const UNVERIFIED: Heard = Heard {
+    speech: true,
+    verified: false,
+};
+const ONLY_VERIFIED: Heard = Heard {
+    speech: false,
+    verified: true,
+};
+
+#[test]
+fn the_threshold_hears_speech_from_rnnoise_and_verifies_it_with_silero() {
+    let auto = Threshold::Auto;
+    assert_eq!(auto.hears(OPEN, VERIFY, f32::NAN), SPEECH);
+    assert_eq!(auto.hears(OPEN - 1e-6, VERIFY, f32::NAN), ONLY_VERIFIED);
+    assert_eq!(auto.hears(OPEN, VERIFY - 1e-6, f32::NAN), UNVERIFIED);
+    // The level applies to RNNoise's speech alone.
+    assert_eq!(Threshold::Level(-30).hears(1.0, 1.0, -30.0), SPEECH);
+    assert_eq!(Threshold::Level(-30).hears(1.0, 1.0, -30.5), ONLY_VERIFIED);
+}
+
 #[test]
 fn gate_rules() {
-    let quiet = |n| vec![0.0; n];
-    let on = |n| vec![OPEN; n];
+    let quiet = |n| vec![QUIET; n];
+    let on = |n| vec![SPEECH; n];
     let h = HANGOVER;
-    let cases: [(&str, Vec<f32>, Vec<usize>); 8] = [
+    let cases: [(&str, Vec<Heard>, Vec<usize>); 12] = [
         ("closed on silence", quiet(40), vec![]),
-        ("under OPEN stays closed", vec![OPEN - 1e-6; 40], vec![]),
         (
-            "one voiced frame is not enough",
+            "one speech frame is not enough",
             [quiet(3), on(1), quiet(30)].concat(),
             vec![],
         ),
         (
-            "voiced frames apart do not add up",
+            "speech frames apart do not add up",
             [on(1), quiet(1), on(1), quiet(1), on(1), quiet(30)].concat(),
             vec![],
         ),
         (
-            "CONFIRM voiced frames open it: PRE_ROLL frames before, HANGOVER after",
+            "CONFIRM speech frames open it: PRE_ROLL frames before, HANGOVER after",
             [quiet(10), on(CONFIRM), quiet(h + 5)].concat(),
             (10 + CONFIRM - 1 - PRE_ROLL..10 + CONFIRM + h).collect(),
         ),
@@ -371,7 +366,7 @@ fn gate_rules() {
             (0..CONFIRM + h).collect(),
         ),
         (
-            "a voiced frame in the hangover's last frame restarts it",
+            "a speech frame in the hangover's last frame restarts it",
             [quiet(10), on(CONFIRM), quiet(h), on(1), quiet(h + 5)].concat(),
             (10 + CONFIRM - 1 - PRE_ROLL..10 + CONFIRM + 2 * h + 1).collect(),
         ),
@@ -380,38 +375,92 @@ fn gate_rules() {
             [on(CONFIRM), quiet(h + 1), on(CONFIRM), quiet(h + 5)].concat(),
             (0..2 * CONFIRM + 2 * h + 1).collect(),
         ),
+        (
+            "speech Silero does not verify keeps counting: the first verified frame opens it",
+            [quiet(10), vec![UNVERIFIED; 5], on(1), quiet(h + 5)].concat(),
+            (15 - PRE_ROLL..16 + h).collect(),
+        ),
+        (
+            "Silero alone does not open it",
+            vec![ONLY_VERIFIED; 40],
+            vec![],
+        ),
+        (
+            "a verified frame after the speech ended does not open it",
+            [vec![UNVERIFIED; CONFIRM], vec![ONLY_VERIFIED; 1], quiet(30)].concat(),
+            vec![],
+        ),
+        (
+            "speech Silero does not verify does not hold it open",
+            [quiet(10), on(CONFIRM), vec![UNVERIFIED; h + 5]].concat(),
+            (10 + CONFIRM - 1 - PRE_ROLL..10 + CONFIRM + h).collect(),
+        ),
+        (
+            "Silero alone does not hold it open",
+            [quiet(10), on(CONFIRM), vec![ONLY_VERIFIED; h + 5]].concat(),
+            (10 + CONFIRM - 1 - PRE_ROLL..10 + CONFIRM + h).collect(),
+        ),
     ];
     for (name, input, want) in cases {
-        assert_eq!(gate(&input), want, "{name}");
+        assert_eq!(sent(input), want, "{name}");
     }
 }
 
-/// After `close`, a word sends nothing held from before it, and a voiced
+/// The gate sends what the voice study's replay.py sends, frame by frame,
+/// on the study's RNNoise ratings and Silero scores of real speech, noise
+/// and echo. GATE_TRACES names what `gate-traces.py` writes:
+/// `cargo test -p howl-audio --test denoise -- --ignored the_gate_matches`.
+#[test]
+#[ignore]
+fn the_gate_matches_the_study_replay() {
+    let path = std::env::var("GATE_TRACES").expect("GATE_TRACES names a file");
+    let text = std::fs::read_to_string(path).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let (mut traces, mut frames) = (0, 0);
+    for trace in lines.chunks_exact(4) {
+        let numbers = |line: &str| -> Vec<f32> { line.split(' ').map(|n| n.parse().unwrap()).collect() };
+        let (rnnoise, silero) = (numbers(trace[1]), numbers(trace[2]));
+        let want: Vec<i64> = trace[3].split(' ').map(|n| n.parse().unwrap()).collect();
+        let (mut g, mut held) = (Gate::new(), PreRoll::new());
+        let mut got = vec![-1; want.len()];
+        for (i, (&r, &s)) in rnnoise.iter().zip(&silero).enumerate() {
+            let step = g.step(Threshold::Auto.hears(r, s, f32::NAN));
+            held.take(i, step, |j| got[j] = i as i64);
+        }
+        assert_eq!(got, want, "{}", trace[0]);
+        traces += 1;
+        frames += want.len();
+    }
+    println!("{traces} traces, {frames} frames: every frame as replay.py sends it");
+    assert_eq!(traces, 202);
+}
+
+/// After `close`, a word sends nothing held from before it, and a speech
 /// frame before it does not count toward opening.
 #[test]
 fn a_closed_gate_starts_over() {
     let (mut g, mut held) = (Gate::new(), PreRoll::new());
     let mut sent = Vec::new();
     for i in 0..PRE_ROLL {
-        held.take(i, g.step(false), |i| sent.push(i));
+        held.take(i, g.step(QUIET), |i| sent.push(i));
     }
-    held.take(PRE_ROLL, g.step(true), |i| sent.push(i));
+    held.take(PRE_ROLL, g.step(SPEECH), |i| sent.push(i));
     g.close();
     held.clear();
-    held.take(100, g.step(true), |i| sent.push(i));
-    assert_eq!(sent, [], "one voiced frame after the close is not enough");
-    held.take(101, g.step(true), |i| sent.push(i));
+    held.take(100, g.step(SPEECH), |i| sent.push(i));
+    assert_eq!(sent, [], "one speech frame after the close is not enough");
+    held.take(101, g.step(SPEECH), |i| sent.push(i));
     assert_eq!(sent, [100, 101]);
     g.close();
     held.clear();
-    held.take(200, g.step(false), |i| sent.push(i));
+    held.take(200, g.step(QUIET), |i| sent.push(i));
     assert_eq!(sent, [100, 101], "a close also ends the hangover");
 }
 
 /// For each word: frames lost from its start, and frames sent after its
 /// end. Output frame `i + 1` carries input frame `i`.
-fn gate_latency(voice: &[f32], words: &[(f32, f32)]) -> Vec<(usize, usize)> {
-    latency(&gate(voice), words)
+fn gate_latency(scores: &[(f32, f32)], words: &[(f32, f32)]) -> Vec<(usize, usize)> {
+    latency(&gate(scores), words)
 }
 
 /// For each word: frames lost from its start, and frames sent after its
@@ -433,16 +482,16 @@ fn latency(sent: &[usize], words: &[(f32, f32)]) -> Vec<(usize, usize)> {
 #[test]
 fn gate_sends_whole_words_not_pauses() {
     let pcm = add(&voice(6.0, &WORDS), &noise(Noise::Pink, -40.0, 6.0, 9));
-    let (_, voice) = run(&pcm);
-    for (lost, after) in gate_latency(&voice, &WORDS) {
+    let scores = scores(&pcm);
+    for (lost, after) in gate_latency(&scores, &WORDS) {
         assert_eq!(lost, 0, "frames lost at a word's start");
         assert!(
             (HANGOVER - 1..=HANGOVER + TAIL).contains(&after),
             "sent {after} frames after a word"
         );
     }
-    let sent = gate(&voice).len();
-    let spoken = (0..voice.len()).filter(|i| spoken(*i)).count();
+    let sent = gate(&scores).len();
+    let spoken = (0..scores.len()).filter(|i| spoken(*i)).count();
     assert!(
         sent <= spoken + WORDS.len() * (PRE_ROLL + HANGOVER + TAIL),
         "sent {sent} frames for {spoken} spoken"
@@ -558,7 +607,7 @@ fn measure() {
                 for lead in [0, 50] {
                     let pcm = [vec![0.0; FRAME * lead], noise(kind, dbfs, 5.0, seed * 7919)];
                     runs += 1;
-                    if !gate(&run(&pcm.concat()).1).is_empty() {
+                    if !gate(&scores(&pcm.concat())).is_empty() {
                         opened.push((kind, dbfs));
                     }
                 }
@@ -595,10 +644,9 @@ fn measure() {
     );
     for snr in [30.0, 20.0, 10.0, 0.0] {
         let noisy = add(&clean, &noise(Noise::Pink, db(level(&clean)) - snr, 5.0, 9));
-        let (_, voice) = run(&noisy);
         println!(
             "synthetic voice, pink noise {snr} dB under it: (frames lost at the start, sent after) {:?}",
-            gate_latency(&voice, &WORDS),
+            gate_latency(&scores(&noisy), &WORDS),
         );
     }
 
@@ -637,7 +685,7 @@ fn measure() {
                 ),
                 false => clean.clone(),
             };
-            let sent = gate(&run(&pcm).1);
+            let sent = gate(&scores(&pcm));
             lost.push(speech.take_while(|i| !sent.contains(&(i + 1))).count() * 20);
         }
         lost.sort();
@@ -690,7 +738,7 @@ fn a_level_threshold_keeps_a_quieter_voice_out() {
 fn a_level_threshold_above_the_voice_keeps_it_shut_and_noise_stays_out_at_any() {
     let pcm = add(&voice(6.0, &WORDS), &noise(Noise::Pink, -40.0, 6.0, 9));
     let frames = rated(&pcm);
-    let loudest = frames.iter().fold(f32::MIN, |m, &(_, l)| m.max(l));
+    let loudest = frames.iter().fold(f32::MIN, |m, &(_, _, l)| m.max(l));
     assert!(
         !gated(
             Threshold::Level(loudest.floor() as i8 - 1),

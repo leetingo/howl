@@ -17,6 +17,17 @@ fn sine(frames: usize) -> Vec<f32> {
         .collect()
 }
 
+/// The first `frames` frames, of 100, of howl-audio's Silero fixture: real
+/// speech, which the voice gate opens on where a tone does not hold it
+/// open.
+fn speech(frames: usize) -> Vec<f32> {
+    let pcm = include_bytes!("../../../howl-audio/silero/fixture.pcm");
+    let samples = pcm.as_chunks::<2>().0.iter().take(frames * FRAME);
+    let speech: Vec<f32> = samples.map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0).collect();
+    assert_eq!(speech.len(), frames * FRAME, "the fixture holds 100 frames");
+    speech
+}
+
 fn noise(frames: usize) -> Vec<f32> {
     let mut x = 0x1234_5678_u32;
     (0..frames * FRAME)
@@ -252,7 +263,7 @@ fn voice_collect_deliver_and_set_gain_work_through_device_callbacks() {
         voice.collect(&mut |f, p| sent.push((f, p.to_vec())));
     }
     assert!(sent.is_empty(), "silence must not send");
-    for chunk in sine(20).as_chunks::<FRAME>().0 {
+    for chunk in speech(20).as_chunks::<FRAME>().0 {
         rig.process(chunk, &mut out);
         voice.collect(&mut |f, p| sent.push((f, p.to_vec())));
     }
@@ -307,7 +318,7 @@ fn local_and_remote_speaking_expire_after_hold_on_wall_clock() {
 
     voice.set_mic(true);
     let mut out = [0.0; FRAME];
-    for chunk in sine(10).as_chunks::<FRAME>().0 {
+    for chunk in speech(10).as_chunks::<FRAME>().0 {
         rig.process(chunk, &mut out);
         voice.collect(&mut |_, _| {});
     }
@@ -476,7 +487,7 @@ fn mute_and_unmute_between_polls_reports_local_speaking_again() {
 
     voice.set_mic(true);
     let mut out = [0.0; FRAME];
-    for chunk in sine(10).as_chunks::<FRAME>().0 {
+    for chunk in speech(10).as_chunks::<FRAME>().0 {
         rig.process(chunk, &mut out);
         voice.collect(&mut |_, _| {});
     }
@@ -487,7 +498,7 @@ fn mute_and_unmute_between_polls_reports_local_speaking_again() {
     // Mute and immediately unmute before the next speaking() poll.
     voice.set_mic(false);
     voice.set_mic(true);
-    for chunk in sine(10).as_chunks::<FRAME>().0 {
+    for chunk in speech(10).as_chunks::<FRAME>().0 {
         rig.process(chunk, &mut out);
         voice.collect(&mut |_, _| {});
     }
@@ -596,17 +607,19 @@ fn switching_to_the_key_drops_the_gate_pre_roll_and_the_queue_at_once() {
     voice.set_mic(true);
     let mut out = [0.0; FRAME];
     let mut sent: Vec<u32> = Vec::new();
+    let talk = speech(6);
+    let mut talk = talk.as_chunks::<FRAME>().0.iter();
     // Frame 0: the gate holds it, waiting for a second.
-    media.process(&sine(1), &mut out);
+    media.process(talk.next().unwrap(), &mut out);
     voice.collect(&mut |f, _| sent.push(f));
     assert!(sent.is_empty());
     // Frame 1 waits in the queue.
-    media.process(&sine(1), &mut out);
+    media.process(talk.next().unwrap(), &mut out);
     voice.set_talk(Some(false));
     voice.collect(&mut |f, _| sent.push(f));
     assert!(sent.is_empty(), "the key is up: {sent:?}");
     voice.set_talk(None);
-    for chunk in sine(4).as_chunks::<FRAME>().0 {
+    for chunk in talk {
         media.process(chunk, &mut out);
         voice.collect(&mut |f, _| sent.push(f));
     }
@@ -633,11 +646,11 @@ fn reset_capture_drops_unconfirmed_gate_frames_across_uplink_change() {
 
     voice.set_mic(true);
     let mut out = [0.0; FRAME];
-    // Feed 1 frame of loud tone (held unconfirmed in Gate pre-roll) + half frame.
-    let tone = sine(4);
-    rig.process(&tone[..FRAME], &mut out);
+    // Feed 1 frame of speech (held unconfirmed in Gate pre-roll) + half frame.
+    let talk = speech(4);
+    rig.process(&talk[..FRAME], &mut out);
     voice.collect(&mut |_, _| {});
-    rig.process(&tone[..FRAME / 2], &mut [0.0; FRAME / 2]);
+    rig.process(&talk[..FRAME / 2], &mut [0.0; FRAME / 2]);
 
     // Uplink change crosses the capture boundary, which the platform's
     // backlog reads too.
@@ -646,7 +659,7 @@ fn reset_capture_drops_unconfirmed_gate_frames_across_uplink_change() {
     // Now speak on the new uplink: every packet sent must have a frame
     // number strictly after the reset (no old uplink frames).
     let mut sent = Vec::new();
-    for chunk in sine(10).as_chunks::<FRAME>().0 {
+    for chunk in speech(10).as_chunks::<FRAME>().0 {
         rig.process(chunk, &mut out);
         voice.collect(&mut |f, p| sent.push((f, p.to_vec())));
     }
@@ -1045,7 +1058,7 @@ fn voice_denoises_by_default_and_toggles_off() {
         voice.set_mic(true);
         let input: Vec<f32> = noise(80)
             .into_iter()
-            .zip(sine(80))
+            .zip(speech(80))
             .map(|(n, s)| n + s)
             .collect();
         let tail = noise(10);
