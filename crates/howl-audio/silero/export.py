@@ -94,6 +94,9 @@ def score(model, pcm):
     session = ort.InferenceSession(model, providers=["CPUExecutionProvider"],
                                    sess_options=options)
     taps = sig.firwin(61, 1 / 3, window=("kaiser", 5.0)).astype(np.float32)
+    # As vad.rs does: a sample that is not finite is silence, and the rest
+    # stay within full scale.
+    pcm = np.clip(np.nan_to_num(pcm, nan=0.0, posinf=0.0, neginf=0.0), -1, 1)
     z = sig.lfilter(taps, [1.0], pcm)[::3].astype(np.float32)
     context = np.zeros((1, 576), np.float32)
     state = np.zeros((2, 1, 128), np.float32)

@@ -1032,25 +1032,28 @@ fn loudest(levels: &[MicLevel]) -> (i8, bool) {
     (db, levels.iter().any(|l| l.open))
 }
 
-/// The voice peaks at about -17 dBFS a frame. Under a threshold the gate
-/// opens and the meter says so; over it nothing goes and the meter shows
-/// the level shut.
+/// The 1 s voice, 50 frames, peaks at about -17 dBFS a frame. On Auto the
+/// gate sends it all and is open at its end. At -20 dBFS it sends only the
+/// louder part and has shut by the end. Over the peak nothing goes. The
+/// meter shows the level and whether the gate is open.
 #[test]
 fn the_gate_opens_over_the_threshold_and_the_meter_shows_level_and_gate() {
     let talk = voice(1.0, &[(0.0, 1.0)]);
-    for (threshold, opens) in [
-        (Threshold::Auto, true),
-        (Threshold::Level(-20), true),
-        (Threshold::Level(-3), false),
+    // Measured: Auto 53 frames, -20 dBFS 34.
+    for (threshold, sends, open_at_end) in [
+        (Threshold::Auto, 45..=60, true),
+        (Threshold::Level(-20), 25..=42, false),
+        (Threshold::Level(-3), 0..=0, false),
     ] {
         let (mut media, mut port) = media().unwrap();
         port.set_threshold(threshold);
         let (sent, levels) = metered(&mut media, &mut port, &talk);
         let (db, open) = loudest(&levels);
         assert!((-20..=-14).contains(&db), "{threshold:?}: {db}");
-        assert_eq!(open, opens, "{threshold:?}");
-        assert_eq!(sent > 20, opens, "{threshold:?}: sent {sent}");
-        assert!(sent == 0 || sent > 20, "{threshold:?}: sent {sent}");
+        assert!(sends.contains(&sent), "{threshold:?}: sent {sent}");
+        assert_eq!(open, sent > 0, "{threshold:?}");
+        let end = levels.last().unwrap().open;
+        assert_eq!(end, open_at_end, "{threshold:?}");
         assert_eq!(levels[5], MicLevel::default(), "silence reads the floor");
     }
 }

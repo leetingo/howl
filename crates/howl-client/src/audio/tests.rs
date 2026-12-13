@@ -584,8 +584,8 @@ fn the_talk_key_sends_quiet_frames_and_drops_the_gate_pre_roll() {
         }
         sent
     };
-    // One frame of speech: the gate holds it, waiting for a second.
-    assert!(frames(&mut voice, &sine(1)).is_empty());
+    // Silero has no full window after one frame, so the gate holds it.
+    assert!(frames(&mut voice, &speech(1)).is_empty());
     voice.set_talk(Some(false));
     assert!(frames(&mut voice, &sine(3)).is_empty(), "the key is up");
     voice.set_talk(Some(true));
@@ -611,7 +611,7 @@ fn switching_to_the_key_drops_the_gate_pre_roll_and_the_queue_at_once() {
     let mut sent: Vec<u32> = Vec::new();
     let talk = speech(6);
     let mut talk = talk.as_chunks::<FRAME>().0.iter();
-    // Frame 0: the gate holds it, waiting for a second.
+    // Frame 0: Silero has no full window yet, so the gate holds it.
     media.process(talk.next().unwrap(), &mut out);
     voice.collect(&mut |f, _| sent.push(f));
     assert!(sent.is_empty());
@@ -629,10 +629,10 @@ fn switching_to_the_key_drops_the_gate_pre_roll_and_the_queue_at_once() {
     assert!(sent.iter().all(|&f| f >= 2), "{sent:?}");
 }
 
-/// `reset_capture` (used on uplink change) drops unconfirmed gate frames so
-/// nothing captured on the old uplink leaks onto the new one (item 2).
+/// `reset_capture` (used on uplink change) drops the frames the gate holds
+/// so nothing captured on the old uplink leaks onto the new one (item 2).
 #[test]
-fn reset_capture_drops_unconfirmed_gate_frames_across_uplink_change() {
+fn reset_capture_drops_held_gate_frames_across_uplink_change() {
     let (mut voice, rig) = FakeRig::build(
         Box::new(|| Ok((vec![], vec![]))),
         Overrides::default(),
@@ -648,7 +648,7 @@ fn reset_capture_drops_unconfirmed_gate_frames_across_uplink_change() {
 
     voice.set_mic(true);
     let mut out = [0.0; FRAME];
-    // Feed 1 frame of speech (held unconfirmed in Gate pre-roll) + half frame.
+    // Feed 1 frame of speech (held in the gate's pre-roll) + half frame.
     let talk = speech(4);
     rig.process(&talk[..FRAME], &mut out);
     voice.collect(&mut |_, _| {});

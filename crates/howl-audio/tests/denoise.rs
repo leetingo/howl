@@ -423,6 +423,9 @@ fn the_gate_matches_the_study_replay() {
             |line: &str| -> Vec<f32> { line.split(' ').map(|n| n.parse().unwrap()).collect() };
         let (rnnoise, silero) = (numbers(trace[1]), numbers(trace[2]));
         let want: Vec<i64> = trace[3].split(' ').map(|n| n.parse().unwrap()).collect();
+        // zip stops at the shorter list, so a missing score would go unchecked.
+        assert_eq!(rnnoise.len(), want.len(), "{}", trace[0]);
+        assert_eq!(silero.len(), want.len(), "{}", trace[0]);
         let (mut g, mut held) = (Gate::new(), PreRoll::new());
         let mut got = vec![-1; want.len()];
         for (i, (&r, &s)) in rnnoise.iter().zip(&silero).enumerate() {
@@ -570,8 +573,11 @@ fn denoiser_reset_allocates_nothing_and_clears_history() {
     );
 }
 
-/// Prints the numbers the constants rest on. Run it in release:
-/// `cargo test --release -p howl-audio --test denoise -- --ignored --nocapture`.
+/// Prints the cost per frame and what the gate does with synthetic noise and
+/// speech. Synthetic input cannot reproduce the study numbers in gate.rs:
+/// those come from `the_gate_matches_the_study_replay`'s traces. Run it in
+/// release:
+/// `cargo test --release -p howl-audio --test denoise -- --ignored --exact measure --nocapture`.
 /// SPEECH may name a folder of 48 kHz mono float WAVs, one phrase each, as
 /// macOS makes with `say -o x.wav --file-format=WAVE --data-format=LEF32@48000 "..."`.
 #[test]

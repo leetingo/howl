@@ -1,8 +1,9 @@
 /// Decides per frame whether the microphone sends, from how likely the
 /// frame holds speech, as RNNoise (`Denoiser::process`) and Silero
-/// (`Vad::process`) rate it, and how loud the speech is. A client sends
-/// nothing while nobody speaks, so receivers see who speaks from which
-/// packets arrive. The frames it has not sent yet wait in a `PreRoll`.
+/// (`Vad::process`) rate it, and how loud the speech is. Receivers see who
+/// speaks from which packets arrive. Noise that both models take for
+/// speech, such as a cough, still opens it while nobody speaks. The frames
+/// it has not sent yet wait in a `PreRoll`.
 ///
 /// It opens on one frame that the `Threshold` hears as speech and Silero
 /// verifies. Silero's check rejects most noise that RNNoise rates as
@@ -166,7 +167,8 @@ pub const LEVEL_FLOOR: i8 = -60;
 /// Silero.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Threshold {
-    /// Any speech that RNNoise rates as speech.
+    /// Speech at any level: RNNoise rates it as speech and Silero
+    /// verifies it.
     #[default]
     Auto,
     /// Speech at this level or louder, in whole dBFS of the denoised

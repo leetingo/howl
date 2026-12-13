@@ -32,9 +32,13 @@ fn scores(pcm: &[f32]) -> Vec<f32> {
         .collect()
 }
 
-/// The largest difference, and the frame it is at.
+/// The largest difference, and the frame it is at. Every score must be in
+/// 0 to 1, as the fold below would pass over a NaN.
 fn worst(ours: &[f32], reference: &[f32]) -> (f32, usize) {
     assert_eq!(ours.len(), reference.len());
+    for (i, s) in ours.iter().chain(reference).enumerate() {
+        assert!((0.0..=1.0).contains(s), "score {s} at {i}");
+    }
     ours.iter()
         .zip(reference)
         .map(|(a, b)| (a - b).abs())

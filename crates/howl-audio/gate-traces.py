@@ -18,6 +18,8 @@ import replay  # noqa: E402
 
 def decide(record, threshold, pre, tail, confirm):
     rn, sil = record["rn"], record["sil"]
+    # zip stops at the shorter list, so a missing score would go unchecked.
+    assert len(rn) == len(sil), record["name"]
     sent = [-1] * len(rn)
     evidence = 0
     remaining = -1
