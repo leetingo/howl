@@ -582,9 +582,11 @@ impl Streams {
         // SAFETY: the client is initialized, and its buffer is written whole
         // and released before start, as silence.
         unsafe {
-            // By default Windows lowers other apps' sound while a
-            // communications stream plays; a game's sound should stay as
-            // loud as it was. Before build 20348 there is no way to opt out.
+            // Windows counts a stream on a communications device as a
+            // communications stream, whatever its category, and by default
+            // lowers other apps' sound while one plays; a game's sound
+            // should stay as loud as it was. Before build 20348 there is no
+            // way to opt out.
             if let Ok(ducking) = speaker.GetService::<IAudioClientDuckingControl>() {
                 let _ = ducking.SetDuckingOptionsForCurrentStream(
                     AUDIO_DUCKING_OPTIONS_DO_NOT_DUCK_OTHER_STREAMS,
@@ -766,8 +768,9 @@ impl Drop for Mic {
 /// every Windows runs a `Canceller`, and two cancellers in a row damage the
 /// voice. Unverified: outside that category, and in raw mode, Windows and
 /// the driver add no echo canceller or other effects. `options` holds on
-/// devices that take them, and the default mode on the rest. A `buffer` of
-/// 0 lets Windows size it, as event-driven streams require.
+/// devices that take them and start with them; the rest get a new client in
+/// the default mode, since a client initializes once. A `buffer` of 0 lets
+/// Windows size it, as event-driven streams require.
 fn client(
     device: &IMMDevice,
     buffer: i64,
@@ -784,25 +787,30 @@ fn client(
     if event.is_some() {
         flags |= AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
     }
-    // SAFETY: COM is initialized on this thread, and every pointer passed
-    // outlives its call. The client signals `event` until it is released,
-    // so the caller keeps the event open longer than the client.
-    unsafe {
-        let client: IAudioClient2 = device.Activate(CLSCTX_ALL, None).map_err(at("Activate"))?;
-        if client.SetClientProperties(&properties(options)).is_err() {
+    let open = |options| -> Result<IAudioClient2, DeviceError> {
+        // SAFETY: COM is initialized on this thread, and every pointer passed
+        // outlives its call. The client signals `event` until it is released,
+        // so the caller keeps the event open longer than the client.
+        unsafe {
+            let client: IAudioClient2 =
+                device.Activate(CLSCTX_ALL, None).map_err(at("Activate"))?;
             client
-                .SetClientProperties(&properties(AUDCLNT_STREAMOPTIONS_NONE))
+                .SetClientProperties(&properties(options))
                 .map_err(at("SetClientProperties"))?;
-        }
-        client
-            .Initialize(AUDCLNT_SHAREMODE_SHARED, flags, buffer, 0, &MONO, None)
-            .map_err(at("Initialize"))?;
-        if let Some(event) = event {
             client
-                .SetEventHandle(event.0)
-                .map_err(at("SetEventHandle"))?;
+                .Initialize(AUDCLNT_SHAREMODE_SHARED, flags, buffer, 0, &MONO, None)
+                .map_err(at("Initialize"))?;
+            if let Some(event) = event {
+                client
+                    .SetEventHandle(event.0)
+                    .map_err(at("SetEventHandle"))?;
+            }
+            Ok(client)
         }
-        Ok(client)
+    };
+    match open(options) {
+        Err(_) if options != AUDCLNT_STREAMOPTIONS_NONE => open(AUDCLNT_STREAMOPTIONS_NONE),
+        opened => opened,
     }
 }
 
@@ -1074,6 +1082,47 @@ mod tests {
         }
     }
 
+    /// Windows takes raw and match-format mode together for some
+    /// microphones on which a mono stream then cannot start, such as a
+    /// DualSense controller's: such a microphone still opens, in the
+    /// default mode.
+    #[test]
+    #[ignore = "needs audio hardware"]
+    fn a_microphone_opens_in_the_default_mode_when_its_mode_fails_to_start() {
+        use windows::Win32::Media::Audio::AUDCLNT_STREAMOPTIONS_MATCH_FORMAT;
+        let _com = Com::init().unwrap();
+        let enumerator = enumerator().unwrap();
+        let mode = AUDCLNT_STREAMOPTIONS_RAW | AUDCLNT_STREAMOPTIONS_MATCH_FORMAT;
+        for mic in devices(Direction::Input).unwrap() {
+            // SAFETY: COM is initialized on this thread, and every pointer
+            // passed outlives its call.
+            let device = unsafe { enumerator.GetDevice(&HSTRING::from(&*mic.uid)) }.unwrap();
+            // SAFETY: as above.
+            let (set, opened) = unsafe {
+                let client: IAudioClient2 = device.Activate(CLSCTX_ALL, None).unwrap();
+                let properties = AudioClientProperties {
+                    cbSize: size_of::<AudioClientProperties>() as u32,
+                    bIsOffload: false.into(),
+                    eCategory: AudioCategory_Other,
+                    Options: mode,
+                };
+                let set = client.SetClientProperties(&properties);
+                let flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM;
+                let opened = set.is_ok().then(|| {
+                    client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, MIC_BUFFER, 0, &MONO, None)
+                });
+                (set, opened)
+            };
+            let fell_back = client(&device, MIC_BUFFER, None, mode);
+            println!(
+                "{:?}: match format {set:?}, open {opened:?}; client {:?}",
+                mic.name,
+                fell_back.as_ref().map(|_| ())
+            );
+            assert!(fell_back.is_ok());
+        }
+    }
+
     /// 2 s of silence, then 16 s of a voice: a buzz around 120 Hz through
     /// two formants, in syllables of 250 ms and pauses of 500 ms.
     fn voice() -> Vec<f32> {
@@ -1156,8 +1205,7 @@ mod tests {
         }
         drop(duplex);
         let (raw, mut clean) = mem::take(&mut *heard.lock().unwrap());
-        // The Canceller's own delay: 480 samples to fill a chunk, 430 in AEC3.
-        clean.drain(..910);
+        clean.drain(..Canceller::DELAY);
         clean.resize(len, 0.0);
         (raw, clean)
     }
