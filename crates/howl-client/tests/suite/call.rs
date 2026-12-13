@@ -145,20 +145,27 @@ impl Video for ToneVideo {
     }
 }
 
+/// Sample `t` of speech the voice gate opens on and stays open for: frames
+/// 1 to 48 of howl-audio's Silero fixture, which Silero scores 0.87 or more,
+/// looped at twice their level. A tone opens the gate only briefly.
+fn speech(t: usize) -> f32 {
+    let pcm = include_bytes!("../../../howl-audio/silero/fixture.pcm");
+    let at = 2 * (FRAME + t % (48 * FRAME));
+    2.0 * f32::from(i16::from_le_bytes([pcm[at], pcm[at + 1]])) / 32768.0
+}
+
 /// Runs the phones' callbacks in real time for `periods`, the first one
-/// saying a 440 Hz tone and the others silence, and returns the loudest
-/// sample each one played.
+/// saying `speech` and the others silence, and returns the loudest sample
+/// each one played.
 fn talk(phones: &mut [Phone], periods: usize, clock: &mut usize) -> Vec<f32> {
     let mut loudest = vec![0.0f32; phones.len()];
     let silence = [0.0; PERIOD];
     for _ in 0..periods {
-        let tone: Vec<f32> = (*clock..*clock + PERIOD)
-            .map(|t| 0.5 * (TAU * 440.0 * t as f32 / SAMPLE_RATE as f32).sin())
-            .collect();
+        let said: Vec<f32> = (*clock..*clock + PERIOD).map(speech).collect();
         *clock += PERIOD;
         for (i, phone) in phones.iter_mut().enumerate() {
             let mut out = [0.0; PERIOD];
-            let input = if i == 0 { &tone[..] } else { &silence };
+            let input = if i == 0 { &said[..] } else { &silence };
             phone.media.process(input, &mut out);
             let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
             loudest[i] = loudest[i].max(peak);
@@ -168,7 +175,7 @@ fn talk(phones: &mut [Phone], periods: usize, clock: &mut usize) -> Vec<f32> {
     loudest
 }
 
-/// Talks until the listener hears the tone, for at most 10 s.
+/// Talks until the listener hears it, for at most 10 s.
 fn until_heard(phones: &mut [Phone], clock: &mut usize) -> bool {
     (0..100).any(|_| talk(phones, 10, clock)[1] > 0.25)
 }

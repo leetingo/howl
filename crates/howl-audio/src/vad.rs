@@ -89,7 +89,8 @@ impl Vad {
         let mut x = [0.0_f32; TAPS - 1 + FRAME];
         x[..TAPS - 1].copy_from_slice(&self.history);
         for (to, s) in x[TAPS - 1..].iter_mut().zip(frame) {
-            // One NaN or infinity would stay in the network's state.
+            // One NaN or infinity would stay in the network's state, and so
+            // would a sample loud enough to overflow the STFT's squares.
             *to = if s.is_finite() {
                 s.clamp(-1.0, 1.0)
             } else {
