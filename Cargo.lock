@@ -1199,7 +1199,7 @@ dependencies = [
 
 [[package]]
 name = "howl-audio"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cc",
  "jni 0.21.1",
@@ -1224,7 +1224,7 @@ dependencies = [
 
 [[package]]
 name = "howl-checks"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cargo_metadata",
  "proc-macro2",
@@ -1234,7 +1234,7 @@ dependencies = [
 
 [[package]]
 name = "howl-client"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "howl-audio",
  "howl-client",
@@ -1252,7 +1252,7 @@ dependencies = [
 
 [[package]]
 name = "howl-desktop"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "block2",
  "howl-client",
@@ -1273,7 +1273,7 @@ dependencies = [
 
 [[package]]
 name = "howl-mobile"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "block2",
  "howl-client",
@@ -1298,7 +1298,7 @@ dependencies = [
 
 [[package]]
 name = "howl-proto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "chacha20poly1305",
@@ -1325,7 +1325,7 @@ dependencies = [
 
 [[package]]
 name = "howl-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "allocation-counter",
  "howl-proto",
@@ -1337,7 +1337,7 @@ dependencies = [
 
 [[package]]
 name = "howl-ui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "howl-client",
  "howl-ui",
@@ -1351,7 +1351,7 @@ dependencies = [
 
 [[package]]
 name = "howl-video"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "block2",
  "dispatch2",
@@ -1382,7 +1382,7 @@ dependencies = [
 
 [[package]]
 name = "howl-wire-derive"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "proc-macro2",
  "quote",
