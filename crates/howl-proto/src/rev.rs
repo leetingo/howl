@@ -79,15 +79,26 @@ const fn number(digits: &str) -> u16 {
 /// Every release, oldest first: its version, wire revision and date. The
 /// version bump PR of each release adds its entry; the window test and the
 /// lock file read it.
-pub const RELEASES: &[Release] = &[Release {
-    version: Version {
-        major: 0,
-        minor: 1,
-        patch: 0,
+pub const RELEASES: &[Release] = &[
+    Release {
+        version: Version {
+            major: 0,
+            minor: 1,
+            patch: 0,
+        },
+        rev: 1,
+        date: (2026, 12, 11),
     },
-    rev: 1,
-    date: (2026, 12, 11),
-}];
+    Release {
+        version: Version {
+            major: 0,
+            minor: 1,
+            patch: 1,
+        },
+        rev: 1,
+        date: (2026, 12, 13),
+    },
+];
 
 #[derive(Clone, Copy, Debug)]
 pub struct Release {
