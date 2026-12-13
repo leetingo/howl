@@ -1,6 +1,9 @@
 mod common;
 use common::{Counting, counting};
 
+use std::hint::black_box;
+use std::time::{Duration, Instant};
+
 use howl_audio::{FRAME, Vad};
 
 #[global_allocator]
@@ -116,4 +119,62 @@ fn matches_onnx_runtime_on_recordings() {
     println!("{} recordings, {frames} frames, max diff {most:.2e}", paths.len());
     assert!(!paths.is_empty());
     assert!(most <= TOLERANCE, "{most}");
+}
+
+/// Multiply-adds per network run: the STFT, four convolutions, the LSTM
+/// and the output, as vad.rs computes them.
+const MACS: usize = 258 * 256 * 4 + 128 * 387 * 4 + 64 * 384 * 2 + 64 * 192 + 128 * 192 + 512 * 256 + 128;
+
+/// The same multiply-adds as one dot product over 16 KiB that stays in L1:
+/// the compute ceiling for the code the network runs.
+fn l1_dot(a: &[f32], b: &[f32]) -> f32 {
+    let mut sums = [0.0_f32; 16];
+    for _ in 0..MACS / a.len() {
+        for (a, b) in a.as_chunks::<16>().0.iter().zip(b.as_chunks::<16>().0) {
+            for ((sum, a), b) in sums.iter_mut().zip(a).zip(b) {
+                *sum += a * b;
+            }
+        }
+    }
+    sums.iter().sum()
+}
+
+fn percentile(times: &mut [Duration], p: usize) -> Duration {
+    times.sort();
+    times[(times.len() - 1) * p / 100]
+}
+
+/// Prints what `process` costs per 20 ms frame. Run it in release:
+/// `cargo test --release -p howl-audio --test vad -- --ignored cost --nocapture`.
+#[test]
+#[ignore]
+fn cost() {
+    let (pcm, _) = fixture();
+    let frames = pcm.as_chunks::<FRAME>().0;
+    let mut vad = Vad::new();
+    let (mut all, mut ran, mut idle) = (Vec::new(), Vec::new(), Vec::new());
+    for n in 0..20_000 {
+        let frame = &frames[n % frames.len()];
+        let start = Instant::now();
+        black_box(vad.process(black_box(frame)));
+        let took = start.elapsed();
+        all.push(took);
+        // A window of 512 samples at 16 kHz completes in this frame of 320.
+        match (n + 1) * 320 / 512 > n * 320 / 512 {
+            true => ran.push(took),
+            false => idle.push(took),
+        }
+    }
+    let p = |t: &mut Vec<Duration>| (percentile(t, 50), percentile(t, 99), t.len());
+    println!("per frame: P50, P99, frames {:?}", p(&mut all));
+    println!("frames with a network run {:?}", p(&mut ran));
+    println!("frames without {:?}", p(&mut idle));
+    let (a, b) = (vec![0.5_f32; 2048], vec![0.25_f32; 2048]);
+    let mut ceiling = Vec::new();
+    for _ in 0..2000 {
+        let start = Instant::now();
+        black_box(l1_dot(black_box(&a), black_box(&b)));
+        ceiling.push(start.elapsed());
+    }
+    println!("{MACS} multiply-adds in L1, as one run's: P50 {:?}", percentile(&mut ceiling, 50));
 }
