@@ -34,3 +34,8 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.snow]
 opt-level = 3
+
+# The audio callback runs Silero VAD, which unoptimized took 5.1 ms per
+# 20 ms frame on an Apple M5 Pro: too slow for a debug build of the app.
+[profile.dev.package.howl-audio]
+opt-level = 3
