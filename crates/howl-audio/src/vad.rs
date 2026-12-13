@@ -23,12 +23,8 @@ const HIDDEN: usize = 128;
 const GATES: usize = 4 * HIDDEN;
 /// Encoder layers as (inputs, outputs, stride); each has 3 taps, a
 /// padding of 1 and a ReLU.
-const CONVS: [(usize, usize, usize); 4] = [
-    (BINS, 128, 1),
-    (128, 64, 2),
-    (64, 64, 2),
-    (64, HIDDEN, 1),
-];
+const CONVS: [(usize, usize, usize); 4] =
+    [(BINS, 128, 1), (128, 64, 2), (64, 64, 2), (64, HIDDEN, 1)];
 const KERNEL: usize = 3;
 
 /// The 16 kHz branch of Silero VAD v6.3 as `silero/export.py` writes it.
@@ -94,7 +90,11 @@ impl Vad {
         x[..TAPS - 1].copy_from_slice(&self.history);
         for (to, s) in x[TAPS - 1..].iter_mut().zip(frame) {
             // One NaN or infinity would stay in the network's state.
-            *to = if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 };
+            *to = if s.is_finite() {
+                s.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
         }
         self.history.copy_from_slice(&x[FRAME..]);
         for at in (0..FRAME).step_by(RATIO) {
@@ -127,8 +127,8 @@ fn taps() -> [f32; TAPS] {
             true => 1.0,
             false => (PI * cutoff * m).sin() / (PI * cutoff * m),
         };
-        let window = bessel_i0(KAISER_BETA * (1.0 - (m / half).powi(2)).sqrt())
-            / bessel_i0(KAISER_BETA);
+        let window =
+            bessel_i0(KAISER_BETA * (1.0 - (m / half).powi(2)).sqrt()) / bessel_i0(KAISER_BETA);
         cutoff * sinc * window
     });
     let gain: f64 = h.iter().sum();
@@ -179,9 +179,16 @@ impl Conv {
         let row = self.inputs * KERNEL;
         let mut column = [0.0_f32; BINS * KERNEL];
         for t in 0..out {
-            for (i, taps) in column[..row].as_chunks_mut::<KERNEL>().0.iter_mut().enumerate() {
+            for (i, taps) in column[..row]
+                .as_chunks_mut::<KERNEL>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
                 for (k, tap) in taps.iter_mut().enumerate() {
-                    let at = (self.stride * t + k).checked_sub(1).filter(|&at| at < steps);
+                    let at = (self.stride * t + k)
+                        .checked_sub(1)
+                        .filter(|&at| at < steps);
                     *tap = at.map_or(0.0, |at| x[i * steps + at]);
                 }
             }
@@ -213,7 +220,11 @@ impl Net {
         let mut take = |n: usize| -> Box<[f32]> {
             let (head, rest) = bytes.split_at(4 * n);
             bytes = rest;
-            head.as_chunks().0.iter().map(|b| f32::from_le_bytes(*b)).collect()
+            head.as_chunks()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
+                .collect()
         };
         let stft = take(2 * BINS * FFT);
         let encoder = CONVS.map(|(inputs, outputs, stride)| Conv {
@@ -225,11 +236,20 @@ impl Net {
         let (input, hidden) = (take(GATES * HIDDEN), take(GATES * HIDDEN));
         let (input_bias, hidden_bias) = (take(GATES), take(GATES));
         let lstm = (0..GATES)
-            .flat_map(|g| [&input[g * HIDDEN..][..HIDDEN], &hidden[g * HIDDEN..][..HIDDEN]])
+            .flat_map(|g| {
+                [
+                    &input[g * HIDDEN..][..HIDDEN],
+                    &hidden[g * HIDDEN..][..HIDDEN],
+                ]
+            })
             .flatten()
             .copied()
             .collect();
-        let lstm_bias = input_bias.iter().zip(&hidden_bias).map(|(a, b)| a + b).collect();
+        let lstm_bias = input_bias
+            .iter()
+            .zip(&hidden_bias)
+            .map(|(a, b)| a + b)
+            .collect();
         Self {
             stft,
             encoder,
@@ -241,7 +261,12 @@ impl Net {
     }
 
     /// Rates `input` and steps the LSTM state.
-    fn run(&self, input: &[f32; INPUT], hidden: &mut [f32; HIDDEN], cell: &mut [f32; HIDDEN]) -> f32 {
+    fn run(
+        &self,
+        input: &[f32; INPUT],
+        hidden: &mut [f32; HIDDEN],
+        cell: &mut [f32; HIDDEN],
+    ) -> f32 {
         let mut padded = [0.0_f32; INPUT + CONTEXT];
         padded[..INPUT].copy_from_slice(input);
         for (i, s) in padded[INPUT..].iter_mut().enumerate() {
@@ -259,7 +284,11 @@ impl Net {
         let mut b = [0.0_f32; BINS * STEPS];
         let mut steps = STEPS;
         for (i, conv) in self.encoder.iter().enumerate() {
-            let (x, y) = if i % 2 == 0 { (&a, &mut b) } else { (&b, &mut a) };
+            let (x, y) = if i % 2 == 0 {
+                (&a, &mut b)
+            } else {
+                (&b, &mut a)
+            };
             steps = conv.run(x, steps, y);
         }
         // Four layers: the last wrote `a`, one step of HIDDEN channels.
@@ -269,7 +298,12 @@ impl Net {
         // Input, forget, cell and output gates.
         let mut gates = [[0.0_f32; HIDDEN]; 4];
         let rows = self.lstm.as_chunks::<{ 2 * HIDDEN }>().0;
-        for ((gate, row), bias) in gates.as_flattened_mut().iter_mut().zip(rows).zip(&self.lstm_bias) {
+        for ((gate, row), bias) in gates
+            .as_flattened_mut()
+            .iter_mut()
+            .zip(rows)
+            .zip(&self.lstm_bias)
+        {
             *gate = bias + dot(row, &x);
         }
         let [i, f, g, o] = &gates;

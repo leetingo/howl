@@ -23,7 +23,9 @@ fn sine(frames: usize) -> Vec<f32> {
 fn speech(frames: usize) -> Vec<f32> {
     let pcm = include_bytes!("../../../howl-audio/silero/fixture.pcm");
     let samples = pcm.as_chunks::<2>().0.iter().take(frames * FRAME);
-    let speech: Vec<f32> = samples.map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0).collect();
+    let speech: Vec<f32> = samples
+        .map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0)
+        .collect();
     assert_eq!(speech.len(), frames * FRAME, "the fixture holds 100 frames");
     speech
 }

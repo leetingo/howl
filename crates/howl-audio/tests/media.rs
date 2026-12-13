@@ -1768,4 +1768,3 @@ fn a_new_bitrate_applies_from_the_next_frame_without_a_break() {
         "{means:?}"
     );
 }
-

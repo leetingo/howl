@@ -95,7 +95,11 @@ impl Gate {
             State::Open { hang } if hang > 0 => (State::Open { hang: hang - 1 }, Step::Pass),
             State::Open { .. } => (State::Closed { voiced: 0 }, Step::Hold),
             State::Closed { voiced } => {
-                let voiced = if heard.speech { (voiced + 1).min(CONFIRM) } else { 0 };
+                let voiced = if heard.speech {
+                    (voiced + 1).min(CONFIRM)
+                } else {
+                    0
+                };
                 match voiced == CONFIRM && heard.verified {
                     true => (State::Open { hang: HANGOVER }, Step::Open),
                     false => (State::Closed { voiced }, Step::Hold),

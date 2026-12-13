@@ -99,14 +99,21 @@ fn gated(threshold: Threshold, rated: impl IntoIterator<Item = (f32, f32, f32)>)
 
 /// The frames the gate sends at its default, which ignores the level.
 fn gate(scores: &[(f32, f32)]) -> Vec<usize> {
-    gated(Threshold::Auto, scores.iter().map(|&(r, s)| (r, s, f32::NAN)))
+    gated(
+        Threshold::Auto,
+        scores.iter().map(|&(r, s)| (r, s, f32::NAN)),
+    )
 }
 
 /// Each frame's RNNoise rating, Silero score and denoised level in dBFS.
 fn rated(pcm: &[f32]) -> Vec<(f32, f32, f32)> {
     let (clean, _) = run(pcm);
     let levels = frames(&clean).map(|f| db(level(&f)));
-    scores(pcm).into_iter().zip(levels).map(|((r, s), l)| (r, s, l)).collect()
+    scores(pcm)
+        .into_iter()
+        .zip(levels)
+        .map(|((r, s), l)| (r, s, l))
+        .collect()
 }
 
 /// The first word starts in the second half of a frame.
@@ -417,8 +424,9 @@ fn the_gate_matches_the_study_replay() {
     let text = std::fs::read_to_string(path).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     let (mut traces, mut frames) = (0, 0);
-    for trace in lines.chunks_exact(4) {
-        let numbers = |line: &str| -> Vec<f32> { line.split(' ').map(|n| n.parse().unwrap()).collect() };
+    for trace in lines.as_chunks::<4>().0 {
+        let numbers =
+            |line: &str| -> Vec<f32> { line.split(' ').map(|n| n.parse().unwrap()).collect() };
         let (rnnoise, silero) = (numbers(trace[1]), numbers(trace[2]));
         let want: Vec<i64> = trace[3].split(' ').map(|n| n.parse().unwrap()).collect();
         let (mut g, mut held) = (Gate::new(), PreRoll::new());

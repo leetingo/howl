@@ -14,13 +14,22 @@ static ALLOCATOR: Counting = Counting;
 const TOLERANCE: f32 = 1e-3;
 
 fn floats(bytes: &[u8]) -> Vec<f32> {
-    bytes.as_chunks().0.iter().map(|b| f32::from_le_bytes(*b)).collect()
+    bytes
+        .as_chunks()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect()
 }
 
 /// Each 20 ms frame's score.
 fn scores(pcm: &[f32]) -> Vec<f32> {
     let mut vad = Vad::new();
-    pcm.as_chunks::<FRAME>().0.iter().map(|f| vad.process(f)).collect()
+    pcm.as_chunks::<FRAME>()
+        .0
+        .iter()
+        .map(|f| vad.process(f))
+        .collect()
 }
 
 /// The largest difference, and the frame it is at.
@@ -36,7 +45,9 @@ fn worst(ours: &[f32], reference: &[f32]) -> (f32, usize) {
 /// `silero/export.py fixture`: 2 s of speech, a pause and a word's start.
 fn fixture() -> (Vec<f32>, Vec<f32>) {
     let pcm = include_bytes!("../silero/fixture.pcm").as_chunks().0.iter();
-    let pcm = pcm.map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0).collect();
+    let pcm = pcm
+        .map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0)
+        .collect();
     (pcm, floats(include_bytes!("../silero/fixture.scores")))
 }
 
@@ -59,14 +70,22 @@ fn reset_forgets_all_audio_without_the_heap() {
     let (ours, used) = counting(|| {
         frames[..37].iter().for_each(|f| _ = vad.process(f));
         vad.reset();
-        frames.iter().map(|f| vad.process(f)).collect::<Vec<_>>().len()
+        frames
+            .iter()
+            .map(|f| vad.process(f))
+            .collect::<Vec<_>>()
+            .len()
     });
     // The one allocation is the Vec of scores.
     assert_eq!(used.allocs, 1);
     let mut again = Vad::new();
     let mut fresh = frames.iter().map(|f| again.process(f));
     vad.reset();
-    assert!(frames.iter().all(|f| vad.process(f) == fresh.next().unwrap()));
+    assert!(
+        frames
+            .iter()
+            .all(|f| vad.process(f) == fresh.next().unwrap())
+    );
     assert_eq!(ours, frames.len());
 }
 
@@ -112,18 +131,26 @@ fn matches_onnx_runtime_on_recordings() {
         let pcm = floats(&std::fs::read(path).unwrap());
         let reference = floats(&std::fs::read(path.with_extension("ref")).unwrap());
         let (diff, at) = worst(&scores(&pcm), &reference);
-        println!("{}: {} frames, max diff {diff:.2e} at frame {at}", path.display(), reference.len());
+        println!(
+            "{}: {} frames, max diff {diff:.2e} at frame {at}",
+            path.display(),
+            reference.len()
+        );
         most = most.max(diff);
         frames += reference.len();
     }
-    println!("{} recordings, {frames} frames, max diff {most:.2e}", paths.len());
+    println!(
+        "{} recordings, {frames} frames, max diff {most:.2e}",
+        paths.len()
+    );
     assert!(!paths.is_empty());
     assert!(most <= TOLERANCE, "{most}");
 }
 
 /// Multiply-adds per network run: the STFT, four convolutions, the LSTM
 /// and the output, as vad.rs computes them.
-const MACS: usize = 258 * 256 * 4 + 128 * 387 * 4 + 64 * 384 * 2 + 64 * 192 + 128 * 192 + 512 * 256 + 128;
+const MACS: usize =
+    258 * 256 * 4 + 128 * 387 * 4 + 64 * 384 * 2 + 64 * 192 + 128 * 192 + 512 * 256 + 128;
 
 /// The same multiply-adds as one dot product over 16 KiB that stays in L1:
 /// the compute ceiling for the code the network runs.
@@ -176,5 +203,8 @@ fn cost() {
         black_box(l1_dot(black_box(&a), black_box(&b)));
         ceiling.push(start.elapsed());
     }
-    println!("{MACS} multiply-adds in L1, as one run's: P50 {:?}", percentile(&mut ceiling, 50));
+    println!(
+        "{MACS} multiply-adds in L1, as one run's: P50 {:?}",
+        percentile(&mut ceiling, 50)
+    );
 }
