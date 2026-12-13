@@ -8,7 +8,7 @@
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust_edition-2024-9b4a29?logo=rust" alt="Rust 2024 edition"></a>&nbsp;<a href="LICENSE"><img src="https://img.shields.io/github/license/leetingo/howl?color=3768b2" alt="MIT license"></a>
 </p>
 <p align="center">
-  <a href="https://github.com/leetingo/howl/releases/latest">Download</a> · <a href="#self-hosting-howl-server">Host a server</a> · <a href="README_zh.md">简体中文</a>
+  <a href="https://github.com/leetingo/howl/releases/latest">Download</a> · <a href="#self-hosting-howl-server">Self-host</a> · <a href="README_zh.md">简体中文</a>
 </p>
 
 ## Features
