@@ -90,6 +90,51 @@ pub fn sine(hz: f32, amplitude: f32, seconds: usize) -> Vec<f32> {
         .collect()
 }
 
+/// Synthetic speech that both RNNoise and Silero rate as speech: a glottal
+/// buzz around 120 Hz with harmonics falling 6 dB per octave, through the
+/// three formants of a vowel that changes every 200 ms syllable. Words are the `[start, end)` spans in
+/// seconds; the peak is -10 dBFS.
+pub fn voice(seconds: f32, words: &[(f32, f32)]) -> Vec<f32> {
+    const VOWELS: [[f32; 3]; 4] = [
+        [730.0, 1090.0, 2440.0],
+        [270.0, 2290.0, 3010.0],
+        [300.0, 870.0, 2240.0],
+        [530.0, 1840.0, 2480.0],
+    ];
+    const SYLLABLE: f32 = 0.2;
+    const RATE: f32 = SAMPLE_RATE as f32;
+    let r = (-PI * 80.0 / RATE).exp();
+    let mut phase = 0.0_f32;
+    let mut formant = [[0.0_f32; 2]; 3];
+    let mut out: Vec<f32> = (0..(seconds * RATE) as usize)
+        .map(|i| {
+            let t = i as f32 / RATE;
+            let f0 = 120.0 + 20.0 * (2.0 * PI * 0.7 * t).sin();
+            phase = (phase + f0 / RATE).fract();
+            let buzz: f32 = (1..)
+                .map(|k| k as f32)
+                .take_while(|k| k * f0 < 4000.0)
+                .map(|k| (2.0 * PI * k * phase).sin() / k)
+                .sum();
+            let vowel = VOWELS[(t / SYLLABLE) as usize % VOWELS.len()];
+            let mut y = 0.0;
+            for (f, mem) in vowel.iter().zip(&mut formant) {
+                let v = buzz + 2.0 * r * (2.0 * PI * f / RATE).cos() * mem[0] - r * r * mem[1];
+                *mem = [v, mem[0]];
+                y += v * (1.0 - r);
+            }
+            let spoken = words.iter().any(|&(a, b)| (a..b).contains(&t));
+            let syllable = (PI * (t / SYLLABLE).fract()).sin().max(0.3);
+            if spoken { y * syllable } else { 0.0 }
+        })
+        .collect();
+    let peak = out.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+    for s in &mut out {
+        *s *= 10_f32.powf(-10.0 / 20.0) / peak;
+    }
+    out
+}
+
 /// Opus packets of `input`, one per frame.
 pub fn encode(input: &[f32]) -> Vec<Vec<u8>> {
     let mut encoder = Encoder::new(DEFAULT_BITRATE).unwrap();

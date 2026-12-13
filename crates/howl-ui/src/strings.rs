@@ -568,7 +568,7 @@ words! {
     VOICE_ACTIVITY: "语音激活", "Voice activity";
     /// How loud speech must be for 语音激活 to send: a mark on the meter.
     VOICE_THRESHOLD: "激活阈值", "Activation level";
-    /// RNNoise alone decides, at any level.
+    /// Speech at any level that RNNoise hears and Silero verifies.
     THRESHOLD_AUTO: "自动", "Auto";
     PUSH_TO_TALK: "按键说话", "Push to talk";
     TALK_KEY: "说话按键", "Talk key";

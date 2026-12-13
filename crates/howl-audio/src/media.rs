@@ -9,10 +9,10 @@ use std::{array, iter, mem};
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::gate::{LEVEL_FLOOR, MicLevel, PreRoll, Step, Threshold, level};
+use crate::gate::{Heard, LEVEL_FLOOR, MicLevel, PreRoll, Step, Threshold, level};
 use crate::{
     Cue, DEFAULT_BITRATE, Denoiser, Encoder, FRAME, Gate, MAX_PACKET, Mixer, OpusError, Pace,
-    SAMPLE_RATE, Track,
+    SAMPLE_RATE, Track, Vad,
 };
 
 /// Longer than a Track keeps a stream without packets, so a track is never
@@ -186,6 +186,7 @@ pub fn media() -> Result<(Media, Port), OpusError> {
         encoder: Encoder::new(DEFAULT_BITRATE)?,
         bitrate: DEFAULT_BITRATE as u32,
         denoiser: Denoiser::new(),
+        vad: Vad::new(),
         captured: [0.0; FRAME],
         filled: 0,
         skipped_samples: 0,
@@ -233,6 +234,7 @@ pub struct Media {
     /// The bitrate `encoder` runs at.
     bitrate: u32,
     denoiser: Denoiser,
+    vad: Vad,
     captured: [f32; FRAME],
     filled: usize,
     /// Remainder samples skipped while muted or stalled, so `frame` advances
@@ -467,6 +469,7 @@ impl Media {
         self.captured.fill(0.0);
         self.encoder.reset();
         self.denoiser.reset();
+        self.vad.reset();
         self.gate.close();
         // A release before a boundary is no reason to send after it.
         self.key_down = false;
@@ -487,12 +490,14 @@ impl Media {
         // Rated also when the frame goes out as captured: the rating decides
         // whether it goes out at all.
         let voice = self.denoiser.process(&mut clean);
+        // On the captured frame, as the gate's constants were measured.
+        let silero = self.vad.process(&self.captured);
         let level = level(&clean);
         let threshold = match self.shared.threshold.load(Relaxed) {
             AUTO => Threshold::Auto,
             db => Threshold::Level(db),
         };
-        let talk = self.talk(threshold.hears(voice, level));
+        let talk = self.talk(threshold.hears(voice, silero, level));
         self.show(level, talk);
         if !sending {
             self.frame = self.frame.wrapping_add(1);
@@ -541,7 +546,7 @@ impl Media {
 
     /// Only a real release starts the tail: a press ends it, and switching
     /// to the key, or a boundary, starts none.
-    fn talk(&mut self, heard: bool) -> Talk {
+    fn talk(&mut self, heard: Heard) -> Talk {
         match self.shared.talk.load(Acquire) {
             KEY_DOWN => {
                 self.gate.close();
@@ -622,7 +627,7 @@ impl TalkSwitch {
 
 /// One call's capture boundary, which every layer reads, so nothing
 /// captured before it goes out after it: `Media` drops its half frame and
-/// resets the encoder and denoiser, `Port::collect` drops older packets,
+/// resets the encoder, denoiser and VAD, `Port::collect` drops older packets,
 /// and a Duplex drops the microphone samples it buffered. Mute, an uplink
 /// change, an outbox overflow, a stall, each new device unit, a press of
 /// the talk key and a switch between the voice gate and the key cross it.
