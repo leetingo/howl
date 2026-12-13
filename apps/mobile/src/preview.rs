@@ -46,10 +46,9 @@ pub fn page(state: State) -> impl IntoElement {
                                     || colors().surface_stage,
                                 )),
                         )
-                        .child(when(
-                            move || state.stats.get(),
-                            move || crate::stats::plate(state, move || state.live.send_overlay()),
-                        )),
+                        .child(crate::stats::plate(state, move || {
+                            state.live.send_overlay()
+                        })),
                 )
                 .child(
                     label(strings::PREVIEW_NOTE, l.footnote)

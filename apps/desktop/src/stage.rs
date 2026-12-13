@@ -6,20 +6,26 @@
 //! is a preview the call has not come to. While this user is not on the
 //! server, the stage holds this user's card instead.
 
+mod grid;
+
+use std::cell::Cell;
+
 use howl_ui::core::Member;
-use howl_ui::live::core;
+use howl_ui::live::{Shell, core};
 use howl_ui::media::Shows;
+use howl_ui::motion::{self, Feedback};
 use howl_ui::scene::{self, Mark, Signal};
 use howl_ui::strings;
+use howl_ui::task::owned;
 use howl_ui::theme::{self, colors};
 use nsh_core::Checked;
 use nsh_core::overlay::OverlayAnchor;
 use nsh_core::prelude::*;
-use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition};
 
 use crate::look::{self, header_key};
 use crate::parts::{
-    Typeset, avatar, face_of, fluent, mark_slot, name_line, screen, signal_bars, you_tag,
+    Typeset, face_of, fluent, mark_slot, name_line, screen, signal_bars, sized_avatar,
+    stage_you_tag,
 };
 use crate::state::State;
 use crate::{call, chat, lobby, share, volume};
@@ -129,15 +135,7 @@ fn chat_toggle(state: State) -> impl IntoElement {
             })
         })
         .test_id("chat-toggle")
-        .on_press(move || {
-            let panel = LayoutTransition::new(LayoutCurve::EaseInEaseOut, theme::DURATION_PANEL);
-            animate_layout(LayoutAnimation {
-                create: Some(panel),
-                update: Some(panel),
-                delete: Some(panel),
-            });
-            state.chat_open.update(|o| *o = !*o);
-        })
+        .on_press(move || state.chat_open.update(|o| *o = !*o))
         .child(when(unread, move || {
             view()
                 .absolute()
@@ -155,40 +153,123 @@ fn chat_toggle(state: State) -> impl IntoElement {
 /// The live pictures, then the people, dimmed while the link retries.
 /// The pictures give way to the people as the window gets short.
 fn body(state: State) -> impl IntoElement {
-    let foot = theme::CALL_BAR + theme::CALL_BAR_BOTTOM + theme::SPACE_8;
+    let foot = move || {
+        let controls = if state.call_here() {
+            call::bar_height()
+        } else {
+            join_height() + theme::SPACE_4
+        };
+        px(controls + theme::CALL_BAR_BOTTOM + theme::SPACE_6)
+    };
+    let notes = computed(move || {
+        state
+            .live
+            .room()
+            .map(|r| howl_ui::share::live_notes(&r))
+            .unwrap_or_default()
+    });
     view()
         .flex_1()
         .min_h(px(0.0))
-        .px(px(theme::SPACE_10))
+        .px(px(theme::SPACE_6))
         .pt(px(theme::SPACE_2))
-        .pb(px(foot))
-        .gap(px(theme::SPACE_8))
+        .pb(foot)
+        .gap(px(theme::SPACE_4))
         .opacity(move || theme::dimmed(state.live.phase().dims_room()))
-        .child(share::tiles(state))
-        .child(
-            scroll()
-                .flex_1()
-                .min_h(px(theme::MEMBER_CARD_HEIGHT))
-                .child(cards(state)),
-        )
+        .child(share::tiles(state, notes))
+        .child(cards(state, notes))
 }
 
 /// A card for each person in this user's channel, in the channel tree's
 /// order.
-fn cards(state: State) -> impl IntoElement {
-    let people = move || {
+fn cards(state: State, notes: Memo<Vec<Member>>) -> impl IntoElement {
+    let shape = computed(move || {
+        (
+            Shell::chat_shown(state).is_some(),
+            state.call_here(),
+            state.live.watch().is_some(),
+            share::preview_big(state),
+            notes.with(Vec::len),
+        )
+    });
+    let people = computed(move || {
         state
             .live
             .room()
             .map(|r| scene::stage(&r))
             .unwrap_or_default()
-    };
-    view()
-        .flex_row()
-        .flex_wrap()
-        .gap(px(theme::SPACE_6))
-        .test_id("people")
-        .child(each(people, |m| m.id, move |m, _| card(state, m)))
+    });
+    let viewport = signal(size(px(0.0), px(0.0)));
+    let count = computed(move || people.with(Vec::len));
+    let grid = computed(move || grid::Grid::fit(viewport.get(), count.get()));
+    let at = element_ref();
+    let scroller = element_ref();
+    let offset = stored(px(0.0));
+    let extent = Cell::new(px(0.0));
+    // The host can clamp the offset when the viewport grows, before the
+    // grid catches up. Use an absolute end to avoid subtracting twice.
+    effect(move || {
+        let end = (px(grid.get().height) - viewport.get().height).max(px(0.0));
+        if extent.replace(end) > end {
+            let y = offset.get().clamp(px(0.0), end);
+            scroller.scroll_to(point(px(0.0), y), false);
+        }
+    });
+    motion::arrange_on(move || {
+        let order = people.with(|list| list.iter().map(|m| m.id).collect::<Vec<_>>());
+        (order, shape.get())
+    });
+    let measured = stored(shape.get_untracked());
+    effect(move || {
+        let next = shape.get();
+        if measured.get() != next {
+            // Two invitations can fit in one row without a layout callback.
+            // Expire that change before a later resize reaches the viewport.
+            owned(async move {
+                next_frame().await;
+                measured.replace(next);
+            });
+        }
+    });
+    // Measure the viewport independently of the scrolling content. A large
+    // room must be able to shrink back to a single screen.
+    scroll()
+        .flex_1()
+        .min_h(px(theme::MEMBER_CARD_MIN_HEIGHT))
+        .element_ref(&scroller)
+        .on_scroll(move |e: &ScrollEvent| {
+            offset.replace(e.offset.y);
+        })
+        .on_layout(move |b: &Bounds<Points>| {
+            let next = shape.get_untracked();
+            if measured.replace(next) != next && !reduce_motion() {
+                at.animate_layout(motion::reflow());
+            }
+            viewport.set(b.size);
+        })
+        .test_id("people-viewport")
+        .child(
+            view()
+                .relative()
+                .h(move || px(grid.get().height))
+                .element_ref(&at)
+                .test_id("people")
+                .child(each(
+                    move || people.get(),
+                    |m| m.id,
+                    move |m, index| {
+                        let cell = move || grid.get().cell(index.get());
+                        view()
+                            .absolute()
+                            .style_with(move |s| {
+                                let c = cell();
+                                s.left(px(c.x)).top(px(c.y)).w(px(c.width)).h(px(c.height))
+                            })
+                            .map(|v| motion::enter(v, theme::SPACE_4, 0.94))
+                            .child(card(state, m, cell))
+                    },
+                )),
+        )
 }
 
 /// One person: the avatar in the middle, the name at the bottom left with
@@ -197,7 +278,11 @@ fn cards(state: State) -> impl IntoElement {
 /// popover; a right click their menu. This user's own opens nothing,
 /// but while they share it holds the preview, which a press puts big on
 /// the stage.
-fn card(state: State, m: ReadSignal<Member>) -> impl IntoElement {
+fn card(
+    state: State,
+    m: ReadSignal<Member>,
+    cell: impl Fn() -> grid::Cell + Copy + 'static,
+) -> impl IntoElement {
     let at = element_ref();
     let mark = move || state.mark(&m.get());
     let speaking = move || mark() == Mark::Speaking;
@@ -229,14 +314,29 @@ fn card(state: State, m: ReadSignal<Member>) -> impl IntoElement {
             FontWeight(theme::FONT_BODY.weight)
         }
     };
+    let actionable = move || !mine() || preview();
     view()
-        .relative()
-        .w(px(theme::MEMBER_CARD_WIDTH))
-        .h(px(theme::MEMBER_CARD_HEIGHT))
+        .flex_1()
+        .focus_ring()
+        .style_with(move |s| if actionable() { s.cursor_pointer() } else { s })
+        .hover(move |s| s.opacity(move || if actionable() { 0.94_f32 } else { 1.0 }))
+        .active(move |s| {
+            s.scale(move || {
+                if actionable() {
+                    motion::scale(0.982)
+                } else {
+                    1.0
+                }
+            })
+            .duration(|| motion::duration(theme::DURATION_PRESS))
+        })
         .items_center()
         .justify_center()
         .rounded(px(look::radius_tile()))
-        .bg(move || colors().fill_selected)
+        .bg(move || colors().surface_stage)
+        .bg_radial()
+        .gradient_from(move || colors().avatar_ground(m.with(|m| m.color)))
+        .gradient_to(move || colors().surface_stage)
         .border(px(theme::BORDER_STRONG))
         .border_color(move || {
             if speaking() {
@@ -245,8 +345,9 @@ fn card(state: State, m: ReadSignal<Member>) -> impl IntoElement {
                 colors().clear
             }
         })
-        .transition_colors()
-        .duration(theme::DURATION_FAST)
+        .transition()
+        .duration(|| motion::duration(theme::DURATION_RELEASE))
+        .ease_out()
         .accessible(true)
         .overflow_hidden()
         .role(move || {
@@ -257,14 +358,22 @@ fn card(state: State, m: ReadSignal<Member>) -> impl IntoElement {
             }
         })
         .label(label)
-        .focusable(move || !mine() || preview())
-        .element_ref(&at)
+        .focusable(actionable)
         .test_id("member-card")
-        .on_press(move || {
+        .on_press(move |event: &PressEvent| {
             if untracked(preview) {
                 state.preview_big.set(true);
-            } else if let Some(node) = at.node() {
-                state.open_volume(&m.get(), OverlayAnchor::Node(node));
+            } else if !untracked(mine) {
+                // The whole card can be taller than the space for a menu.
+                // Point to the click, or to the avatar for a keyboard press.
+                let anchor = if event.clicks > 0 {
+                    OverlayAnchor::Point(event.page_position)
+                } else if let Some(node) = at.node() {
+                    OverlayAnchor::Node(node)
+                } else {
+                    return;
+                };
+                state.open_volume(&m.get(), anchor);
             }
         })
         .child(when(preview, move || {
@@ -276,6 +385,7 @@ fn card(state: State, m: ReadSignal<Member>) -> impl IntoElement {
                 .right(px(0.0))
                 .bg(move || colors().surface_media)
                 .test_id("preview")
+                .map(|v| motion::enter(v, 0.0, 0.96))
                 .child(screen(state.live, Shows::Preview))
         }))
         .on_context_menu(move |e: &ContextMenuEvent| {
@@ -284,11 +394,15 @@ fn card(state: State, m: ReadSignal<Member>) -> impl IntoElement {
         .child(when(
             move || !preview(),
             move || {
-                view().mb(px(theme::SPACE_9)).child(avatar(
-                    move || face_of(&m.get()),
-                    theme::AVATAR_CARD,
-                    || false,
-                ))
+                view()
+                    .mb(px(theme::SPACE_6))
+                    .element_ref(&at)
+                    .test_id("stage-avatar")
+                    .child(sized_avatar(
+                        move || face_of(&m.get()),
+                        move || cell().avatar(),
+                        speaking,
+                    ))
             },
         ))
         .child(
@@ -320,11 +434,11 @@ fn card(state: State, m: ReadSignal<Member>) -> impl IntoElement {
                             move || m.get().name,
                             move || m.get().suffix,
                             false,
-                            theme::FONT_BODY,
+                            theme::FONT_MESSAGE_BODY,
                             ink,
                             weight,
                         ))
-                        .child(when(mine, you_tag)),
+                        .child(when(mine, move || stage_you_tag(preview))),
                 ),
         )
         .child(
@@ -336,23 +450,26 @@ fn card(state: State, m: ReadSignal<Member>) -> impl IntoElement {
         )
 }
 
-/// 加入 where the call bar would be: the call comes to the server in
-/// view, to this user's channel there.
-fn join(state: State) -> impl IntoElement {
-    let height = if fluent() {
+fn join_height() -> f32 {
+    if fluent() {
         theme::JOIN_HEIGHT_FLUENT
     } else {
         theme::JOIN_HEIGHT
-    };
+    }
+}
+
+/// Joining moves the call to the server in view.
+fn join(state: State) -> impl IntoElement {
     let key = view()
-        .h(px(height))
+        .h(px(join_height()))
         .px(px(theme::SPACE_14))
         .items_center()
         .justify_center()
-        .bg(move || colors().accent)
+        .bg(move || colors().action)
         .role(AccessibilityRole::Button)
         .label(strings::JOIN)
         .test_id("join")
+        .key_feedback()
         .on_press(move || {
             if let Some(server) = state.server_untracked() {
                 core(|c| c.take_call(&server));
@@ -361,7 +478,7 @@ fn join(state: State) -> impl IntoElement {
         .child(
             text(strings::JOIN)
                 .font(theme::FONT_BODY_STRONG)
-                .text_color(move || colors().accent_on)
+                .text_color(move || colors().action_on)
                 .accessibility_elements_hidden(true),
         );
     let key = if fluent() {
@@ -376,5 +493,6 @@ fn join(state: State) -> impl IntoElement {
         .bottom(px(theme::CALL_BAR_BOTTOM + theme::SPACE_4))
         .items_center()
         .pointer_events(PointerEvents::BoxNone)
+        .map(|v| motion::enter(v, theme::SPACE_6, 0.95))
         .child(key)
 }

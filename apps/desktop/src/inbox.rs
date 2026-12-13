@@ -7,6 +7,7 @@ use howl_ui::core::{ServerKey, ShareId};
 use howl_ui::drafts::Place;
 use howl_ui::inbox::{Entry, NoteTarget, What};
 use howl_ui::language::Word;
+use howl_ui::motion::Feedback;
 use howl_ui::scene;
 use howl_ui::theme::{self, colors};
 use howl_ui::widgets::a11y_disabled;
@@ -17,7 +18,7 @@ use crate::look::{self, floating};
 use crate::parts::{Typeset, avatar, face, fluent, icon};
 use crate::state::State;
 
-pub fn popover(state: State) -> impl IntoElement {
+pub fn popover(state: State) -> View {
     let rows = move || {
         let now = state.live.now.get();
         (state.live.inbox.with(|i| i.grouped(now)).into_iter())
@@ -85,7 +86,7 @@ fn small_key(label: Word) -> View {
         .items_center()
         .gap(px(theme::SPACE_3))
         .bg(move || colors().fill_key)
-        .hover(move |s| s.bg(colors().fill_track))
+        .key_feedback()
         .role(AccessibilityRole::Button)
         .label(label);
     if fluent() {
@@ -169,7 +170,7 @@ fn entry(state: State, id: u64) -> impl IntoElement {
         .flex_row()
         .items_start()
         .gap(px(theme::SPACE_5))
-        .hover(move |s| s.bg(colors().fill_pressed))
+        .row_feedback()
         .role(AccessibilityRole::Button)
         .label(move || {
             e().map(|e| state.live.servers.with(|all| e.spoken(all)))

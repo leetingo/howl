@@ -8,7 +8,7 @@ use howl_ui::theme::{PHONE, SPACE_3, colors};
 use nsh_base::MenuButtonItem;
 use nsh_core::prelude::*;
 
-use crate::look::{icon, label};
+use crate::look::{icon, ios, label, styled};
 use crate::parts::{menu_key, toggle};
 use crate::state::State;
 
@@ -34,15 +34,30 @@ pub fn page(state: State) -> impl IntoElement {
         .child(device_row(state, false))
 }
 
+fn row_height() -> f32 {
+    styled(PHONE.item, PHONE.material_item)
+}
+
+pub fn height(state: State) -> f32 {
+    let settings = state.live.voice_settings();
+    let devices = [settings.input, settings.output]
+        .into_iter()
+        .filter(|d| !matches!(d, DeviceControl::Hidden))
+        .count();
+    (devices + 1) as f32 * row_height()
+}
+
 fn row() -> View {
     view()
-        .h(px(PHONE.row))
+        .h(px(row_height()))
         .px(px(PHONE.page))
         .flex_row()
         .items_center()
         .gap(px(SPACE_3))
-        .border_t(px(PHONE.hairline))
-        .border_color(move || colors().line)
+        .when(ios(), |v| {
+            v.border_t(px(PHONE.hairline))
+                .border_color(|| colors().line)
+        })
 }
 
 /// One side's device (input when `input`): its name and the device in

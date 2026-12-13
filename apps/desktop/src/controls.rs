@@ -1,10 +1,7 @@
-//! The v0.1.2 controls the desktop windows draw with (docs/ui-mac.md 4.11
-//! to 4.23): the popover's chrome, a dialog's footer, the rows of a
-//! settings page and of a popover's action list, the segmented control,
-//! the switch, the slider, the text field, the buttons, the section
-//! header and the banner.
+//! Shared desktop controls for dialogs, settings and menus.
 
 use howl_ui::language::Word;
+use howl_ui::motion::{self, Feedback};
 use howl_ui::theme::{self, box_shadow, colors, shadows};
 use howl_ui::widgets::{a11y_checked, a11y_selected};
 use nsh_base::{SliderValue, slider as base_slider};
@@ -12,10 +9,9 @@ use nsh_core::element::desktop::{MenuItem, popup_menu};
 use nsh_core::prelude::*;
 use nsh_core::{AccessibilityValue, LiveRegion};
 
-use crate::parts::{Typeset, icon};
+use crate::look;
+use crate::parts::{Typeset, fluent, icon};
 
-/// A popover's card (4.11): the popover surface, its border and the e3
-/// shadow. The caller sets its padding.
 pub fn popover(width: f32) -> View {
     view()
         .w(px(width))
@@ -28,8 +24,6 @@ pub fn popover(width: f32) -> View {
         .text_color(move || colors().text_primary)
 }
 
-/// A dialog's footer (4.11): its buttons at the right, the primary one
-/// last, under a separator.
 pub fn footer() -> View {
     view()
         .flex_row()
@@ -42,25 +36,22 @@ pub fn footer() -> View {
         .border_color(move || colors().line)
 }
 
-/// The buttons of 4.20; a window has one primary button at most.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Button {
     Primary,
     Secondary,
     Destructive,
-    /// No fill: 恢复 0 dB.
     Text,
 }
 
 pub fn button(kind: Button, label: Word) -> View {
-    // The fill, then the ink.
     let look = move || {
         let c = colors();
         match kind {
-            Button::Primary => (c.button_primary_bg, c.button_primary_text),
+            Button::Primary => (c.action, c.action_on),
             Button::Secondary => (c.fill_key, c.text_primary),
             Button::Destructive => (c.danger_soft, c.danger),
-            Button::Text => (c.clear, c.text_secondary),
+            Button::Text => (c.clear, c.action),
         }
     };
     let (font, pad, height) = match kind {
@@ -75,7 +66,12 @@ pub fn button(kind: Button, label: Word) -> View {
         .flex_none()
         .items_center()
         .justify_center()
-        .rounded(px(theme::RADIUS_CONTROL))
+        .rounded(px(if fluent() {
+            theme::RADIUS_FLUENT_ROW
+        } else {
+            height / 2.0
+        }))
+        .key_feedback()
         .bg(move || look().0)
         .role(AccessibilityRole::Button)
         .label(label)
@@ -89,8 +85,6 @@ pub fn button(kind: Button, label: Word) -> View {
         )
 }
 
-/// A row of a settings page (4.15, 4.19): what it sets on the left, its
-/// control at the right.
 pub fn setting_row(label: impl IntoReactive<SharedString>, control: impl IntoElement) -> View {
     view()
         .flex_row()
@@ -107,7 +101,6 @@ pub fn setting_row(label: impl IntoReactive<SharedString>, control: impl IntoEle
         .child(control)
 }
 
-/// The line between two rows of a group, in line with their text.
 pub fn separator() -> View {
     view()
         .h(px(theme::SPACE_HAIRLINE))
@@ -117,8 +110,6 @@ pub fn separator() -> View {
         .accessibility_elements_hidden(true)
 }
 
-/// The title of a group of rows (4.23); the first under a page's title
-/// sits closer to it.
 pub fn section_header(title: impl IntoReactive<SharedString>, first: bool) -> View {
     let top = if first {
         theme::SPACE_3
@@ -138,8 +129,6 @@ pub fn section_header(title: impl IntoReactive<SharedString>, first: bool) -> Vi
         )
 }
 
-/// A message about the page (4.23); `error` draws it in the destructive
-/// tint, which only errors take. A screen reader hears it as it shows.
 pub fn banner(line: impl IntoReactive<SharedString> + Clone, error: bool) -> View {
     let fill = move || {
         if error {
@@ -178,8 +167,66 @@ pub fn banner(line: impl IntoReactive<SharedString> + Clone, error: bool) -> Vie
         )
 }
 
-/// The segmented control (4.13): one choice of a few, `on` the one set; a
-/// press on another calls `choose` with it.
+pub fn page<T: Copy + PartialEq + 'static>(
+    current: impl Fn() -> T + 'static,
+    order: &'static [T],
+    draw: impl Fn(T) -> AnyElement + 'static,
+) -> impl IntoElement {
+    let selected = computed(current);
+    let previous = std::cell::Cell::new(None);
+    dynamic(move || {
+        let tab = selected.get();
+        let index = order.iter().position(|p| *p == tab).unwrap_or_default();
+        let content = view().child(draw(tab));
+        match previous.replace(Some(index)) {
+            Some(last) if last != index => {
+                let offset = if index > last {
+                    theme::SPACE_7
+                } else {
+                    -theme::SPACE_7
+                };
+                motion::enter(content, offset, 1.0)
+            }
+            _ => content,
+        }
+    })
+}
+
+pub fn tab_highlight<T: Copy + PartialEq + 'static>(
+    targets: &[(T, ElementRef)],
+    current: impl Fn() -> T + 'static,
+) -> View {
+    let targets = targets.to_vec();
+    motion::indicator(move || {
+        let selected = current();
+        targets
+            .iter()
+            .find(|(p, _)| *p == selected)
+            .map(|(_, at)| *at)
+    })
+}
+
+pub fn tabs<T: Copy + PartialEq + 'static, const N: usize>(
+    all: [T; N],
+    current: impl Fn() -> T + Copy + 'static,
+    allowed: impl Fn(T) -> bool + Copy + 'static,
+    draw: impl Fn(T) -> View + Copy + 'static,
+) -> View {
+    let items = all.map(|p| (p, element_ref()));
+    view()
+        .gap(px(theme::SPACE_1))
+        .role(AccessibilityRole::Tablist)
+        .child(
+            tab_highlight(&items, current)
+                .test_id("tab-highlight")
+                .left(px(0.0))
+                .right(px(0.0))
+                .rounded(px(look::radius_row()))
+                .bg(|| colors().fill_selected),
+        )
+        .children(items.map(|(p, at)| when(move || allowed(p), move || draw(p).element_ref(&at))))
+}
+
 pub fn segmented<T: Copy + PartialEq + 'static>(
     label: Word,
     all: impl IntoIterator<Item = T>,
@@ -187,6 +234,12 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
     on: impl Fn() -> T + Copy + 'static,
     choose: impl Fn(T) + Copy + 'static,
 ) -> View {
+    let items: Vec<_> = all.into_iter().map(|t| (t, element_ref())).collect();
+    let radius = if fluent() {
+        theme::RADIUS_FLUENT_KEY
+    } else {
+        theme::HIT_MIN / 2.0
+    };
     view()
         .flex_row()
         .flex_none()
@@ -194,7 +247,7 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
         .gap(px(theme::SPACE_1))
         .h(px(theme::HIT_MIN))
         .p(px(theme::SPACE_1))
-        .rounded(px(theme::RADIUS_LARGE_CONTROL))
+        .rounded(px(radius))
         .bg(move || colors().fill_key)
         .role(AccessibilityRole::Radiogroup)
         .label(label)
@@ -204,27 +257,24 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
                 ..AccessibilityValue::default()
             })
         })
-        .children(all.into_iter().map(move |t| {
+        .child(
+            tab_highlight(&items, on)
+                .test_id("segment-highlight")
+                .top(px(theme::SPACE_1))
+                .bottom(px(theme::SPACE_1))
+                .rounded(px(radius - theme::SPACE_1))
+                .bg(|| colors().fill_thumb)
+                .style_with(|s| s.shadow(box_shadow(shadows().shadow_e1))),
+        )
+        .children(items.into_iter().map(move |(t, at)| {
             let shown = move || on() == t;
             view()
+                .element_ref(&at)
                 .h_full()
                 .px(px(theme::SPACE_7))
                 .justify_center()
-                .rounded(px(theme::RADIUS_ROW))
-                .bg(move || {
-                    if shown() {
-                        colors().fill_thumb
-                    } else {
-                        colors().clear
-                    }
-                })
-                .style_with(move |s| {
-                    if shown() {
-                        s.shadow(box_shadow(shadows().shadow_e1))
-                    } else {
-                        s
-                    }
-                })
+                .rounded(px(radius - theme::SPACE_1))
+                .key_feedback()
                 .role(AccessibilityRole::Radio)
                 .label(name(t))
                 .accessibility_state(move || a11y_checked(shown()))
@@ -252,47 +302,90 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
         }))
 }
 
-/// The switch (4.15), its track in the neutral ink while on: the accent
-/// means speaking only.
 pub fn switch(
     label: impl IntoReactive<SharedString>,
     on: impl Fn() -> bool + Copy + 'static,
     set: impl Fn(bool) + 'static,
 ) -> View {
+    let windows = fluent();
+    let (width, height, knob) = if windows {
+        (
+            theme::SWITCH_WIDTH_FLUENT,
+            theme::SWITCH_HEIGHT_FLUENT,
+            theme::KNOB_FLUENT,
+        )
+    } else {
+        (theme::SWITCH_WIDTH, theme::SWITCH_HEIGHT, theme::KNOB)
+    };
     view()
-        .w(px(theme::SWITCH_WIDTH))
-        .h(px(theme::SWITCH_HEIGHT))
-        .p(px(theme::SPACE_1))
+        .w(px(width))
+        .h(px(height))
         .flex_none()
         .flex_row()
-        .justify_start()
+        .items_center()
+        .pl(px(theme::half(height - knob)))
         .rounded_full()
+        .group()
+        .focus_ring()
+        .cursor_pointer()
         .bg(move || {
             if on() {
-                colors().text_secondary
+                colors().action
+            } else if windows {
+                colors().fill_pressed
             } else {
                 colors().fill_track
             }
         })
-        .style_with(move |s| if on() { s.justify_end() } else { s })
+        .map(move |v| {
+            if windows {
+                v.ring(px(theme::SPACE_HAIRLINE)).ring_color(move || {
+                    if on() {
+                        colors().clear
+                    } else {
+                        colors().text_secondary
+                    }
+                })
+            } else {
+                v
+            }
+        })
         .transition_colors()
-        .duration(theme::DURATION_FAST)
+        .duration(|| motion::duration(theme::DURATION_RELEASE))
         .role(AccessibilityRole::Switch)
         .label(label)
         .accessibility_state(move || a11y_checked(on()))
         .on_press(move || set(!on()))
         .child(
             view()
-                .w(px(theme::KNOB))
-                .h(px(theme::KNOB))
+                .size(px(knob))
                 .rounded_full()
-                .bg(move || colors().knob)
-                .style_with(move |s| s.shadow(box_shadow(shadows().shadow_e1))),
+                .pointer_events(PointerEvents::None)
+                .bg(move || {
+                    if !windows {
+                        colors().knob
+                    } else if on() {
+                        colors().action_on
+                    } else {
+                        colors().text_secondary
+                    }
+                })
+                .style_with(move |s| {
+                    if windows {
+                        s
+                    } else {
+                        s.shadow(box_shadow(shadows().shadow_e1))
+                    }
+                })
+                .translate_x(move || px(if on() { width - height } else { 0.0 }))
+                .transition()
+                .duration(|| motion::duration(theme::DURATION_RELEASE))
+                .ease_bezier(0.2, 0.85, 0.24, 1.0)
+                .group_hover(|s| s.scale(|| motion::scale(1.055)))
+                .group_active(|s| s.scale(|| motion::scale(1.12))),
         )
 }
 
-/// The slider (4.16) from `low` to `high` in `step`s: its fill in the
-/// neutral ink, as a level is not a voice.
 pub fn slider(
     label: impl Fn() -> String + 'static,
     (low, high, step): (f64, f64, f64),
@@ -309,12 +402,12 @@ pub fn slider(
         // No class sheet is loaded, so every part is styled here.
         .track_style(|s| s.h(px(theme::SLIDER)).justify_center())
         .indicator_style(|s| s.h(px(theme::TRACK)).rounded_full().bg(colors().fill_track))
-        .range_style(|s| s.rounded_full().bg(colors().text_primary))
-        .thumb_style(|s| {
-            s.size(px(theme::THUMB))
-                .rounded_full()
-                .bg(colors().knob)
-                .shadow(box_shadow(shadows().shadow_e1))
+        .range_style(|s| s.rounded_full().bg(colors().action))
+        .thumb_style(|s| s.size(px(theme::THUMB)))
+        .render_thumb(|_: &nsh_base::SliderThumbContext| {
+            motion::slider_thumb()
+                .bg(|| colors().knob)
+                .style_with(|s| s.shadow(box_shadow(shadows().shadow_e1)))
         })
         .on_change(move |v: &SliderValue| {
             if let SliderValue::Single(v) = *v {
@@ -323,12 +416,18 @@ pub fn slider(
         })
 }
 
-/// The text field's box (4.19).
-pub trait Field: Styled + Sized {
+pub trait Field: Styled + Interactive {
     fn field(self) -> Self {
         self.h(px(theme::HIT_MIN))
             .px(px(theme::SPACE_5))
-            .rounded(px(theme::RADIUS_CONTROL))
+            .rounded(px(look::radius_row()))
+            .focus(|s| {
+                s.border_color(|| colors().action)
+                    .ring(px(theme::SPACE_HAIRLINE))
+                    .ring_color(|| colors().action)
+            })
+            .transition_colors()
+            .duration(|| motion::duration(theme::DURATION_FAST))
             .bg(move || colors().surface_input)
             .border(px(theme::SPACE_HAIRLINE))
             .border_color(move || colors().line_border)
@@ -337,10 +436,8 @@ pub trait Field: Styled + Sized {
     }
 }
 
-impl<T: Styled> Field for T {}
+impl<T: Styled + Interactive> Field for T {}
 
-/// A row of a popover's action list (4.12): its icon and what it does;
-/// a destructive one in the destructive ink, and last.
 pub fn action_row(icon_name: &'static str, label: Word, destructive: bool) -> View {
     let ink = move || {
         if destructive {
@@ -355,8 +452,8 @@ pub fn action_row(icon_name: &'static str, label: Word, destructive: bool) -> Vi
         .gap(px(theme::SPACE_5))
         .h(px(theme::ROW_MENU))
         .px(px(theme::SPACE_5))
-        .rounded(px(theme::RADIUS_ROW))
-        .hover(move |s| s.bg(colors().fill_key))
+        .rounded(px(look::radius_row()))
+        .row_feedback()
         .role(AccessibilityRole::Button)
         .label(label)
         .focusable(true)
@@ -407,14 +504,8 @@ pub fn nav_tab(
         .gap(px(theme::SPACE_5))
         .h(px(height))
         .px(px(theme::SPACE_5))
-        .rounded(px(theme::RADIUS_ROW))
-        .bg(move || {
-            if on() {
-                colors().fill_selected
-            } else {
-                colors().clear
-            }
-        })
+        .rounded(px(look::radius_row()))
+        .row_feedback()
         .role(AccessibilityRole::Tab)
         .label(label)
         .accessibility_state(move || a11y_selected(on()))

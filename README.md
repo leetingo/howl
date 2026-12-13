@@ -1,8 +1,15 @@
-English | [简体中文](README_zh.md)
-
-# Howl
-
-Self-hosted voice, chat, and screen-sharing app written in Rust.
+<p align="center">
+  <img src="docs/howl-icon.png" width="112" height="112" alt="Howl">
+</p>
+<h1 align="center">Howl</h1>
+<p align="center">Self-hosted voice calls, chat, and screen sharing.</p>
+<p align="center">
+  <a href="https://github.com/leetingo/howl/releases/latest"><img src="https://img.shields.io/github/v/release/leetingo/howl?logo=github&amp;color=e84c0b" alt="Latest release"></a>&nbsp;<a href="https://github.com/leetingo/howl/releases"><img src="https://img.shields.io/github/downloads/leetingo/howl/total?label=total%20downloads&amp;color=167d71" alt="Total downloads"></a>
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust_edition-2024-9b4a29?logo=rust" alt="Rust 2024 edition"></a>&nbsp;<a href="LICENSE"><img src="https://img.shields.io/github/license/leetingo/howl?color=3768b2" alt="MIT license"></a>
+</p>
+<p align="center">
+  <a href="https://github.com/leetingo/howl/releases/latest">Download</a> · <a href="#self-hosting-howl-server">Self-host</a> · <a href="README_zh.md">简体中文</a>
+</p>
 
 ## Features
 
@@ -39,31 +46,38 @@ See [docs/architecture.md](docs/architecture.md) for the layering rules and wire
 
 ## Self-Hosting `howl-server`
 
-Build and run the server on a host with TCP + UDP port `7878` open:
+Allow TCP and UDP traffic on port `7878`. Replace `voice.example.com` with your server's public hostname or IP address.
 
 ```sh
 cargo build --release -p howl-server
 ./target/release/howl-server \
   --listen 0.0.0.0:7878 \
-  --address <public-host-or-ip>:7878 \
+  --address voice.example.com:7878 \
   --key howl-server.key \
   --db howl-server.db
 ```
 
-Key flags:
+The server prints a single-use admin invite on first start. Open it in Howl to become the first admin.
 
-- `--open on` — Allow anyone with the server address to join without an invite (defaults to invite-only `off`; prints a one-time admin invite on first start).
-- `--admin-invite` — Print a new admin invite if all admins lost access.
-- `--channel <NAME>` — Configure initial channels (repeatable; defaults to `Lobby`).
-- `--blob-quota <MiB>` — Storage cap for images and files (default `4096` MiB).
-- `--relay-mbps <Mbps>` — Aggregate server media relay bandwidth cap (default `50` Mbit/s).
+| Server option | Effect |
+| --- | --- |
+| `--open on` | Anyone with the server address can join. New servers require an invite by default. |
+| `--admin-invite` | Use this option if all admins lose access. The server replaces the previous startup invite. |
+| `--channel <NAME>` | The server starts with this channel. Repeat the option for more channels. The default is `Lobby`. |
+| `--blob-quota <MiB>` | The server limits storage for images and files. The default is 4096 MiB. |
+| `--relay-mbps <Mbps>` | The server limits total media relay bandwidth. The default is 50 Mbit/s. |
 
-Back up the live SQLite database cleanly before upgrading, or check/install a signed Linux release:
+Back up the live database before upgrading. Keep `howl-server.key` with the backup.
 
 ```sh
-./howl-server backup --db howl-server.db howl-server.db.bak
-./howl-server update --check
-./howl-server update
+./target/release/howl-server backup --db howl-server.db howl-server.db.bak
+```
+
+On Linux, check for and install a signed update. Restart the server after installation.
+
+```sh
+./target/release/howl-server update --check
+./target/release/howl-server update
 ```
 
 ## Building from Source
@@ -77,8 +91,9 @@ cargo test --workspace
 # Run desktop client
 cargo run -p howl-desktop
 
-# Build release packages (see header comments in scripts/package.sh for toolchain prerequisites)
-scripts/package.sh [mac] [windows] [android] [ios] [server]
+# Choose one or more targets from mac, windows, android, ios and server.
+# Check scripts/package.sh for requirements. Each run clears target/dist.
+scripts/package.sh ios
 ```
 
 ## License

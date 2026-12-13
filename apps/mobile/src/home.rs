@@ -10,6 +10,7 @@
 use howl_ui::core::{Card, ChannelId, UserId};
 use howl_ui::language::Word;
 use howl_ui::live::{self, core};
+use howl_ui::motion::{self, Feedback, Highlight};
 use howl_ui::scene::{self, Mark, Phase, PhaseAction, full_name, spoken_member};
 use howl_ui::theme::{PHONE, SPACE_4, colors, dimmed, weight};
 use howl_ui::update::AvailableUpdate;
@@ -45,6 +46,7 @@ pub fn page(state: State) -> impl IntoElement {
                         .flex_1()
                         .rounded_tl(px(styled(l.card_radius, l.material_card_radius)))
                         .bg(move || colors().surface_window)
+                        .map(move |v| motion::change(v, move || state.live.server().map(|s| s.key)))
                         .child(card_bar(state))
                         .child(dynamic(move || {
                             state
@@ -155,6 +157,7 @@ fn update_banner(state: State, update: AvailableUpdate) -> View {
         .child(
             view()
                 .flex_1()
+                .row_feedback()
                 .on_press(move || {
                     state.show_side(Side::Me(Some(crate::state::Setting::Update)));
                 })
@@ -165,6 +168,8 @@ fn update_banner(state: State, update: AvailableUpdate) -> View {
                 .role(AccessibilityRole::Button)
                 .label(strings::UPDATE_LATER)
                 .test_id("banner-update-later")
+                .rounded_full()
+                .key_feedback()
                 .on_press(move || state.updater.dismiss_banner())
                 .child(
                     view()
@@ -185,7 +190,7 @@ type Note = (u64, String, bool);
 /// open.
 pub fn notes(state: State) -> impl IntoElement {
     let l = &PHONE;
-    let lines = move || -> Vec<Note> {
+    let lines = computed(move || -> Vec<Note> {
         let Some(server) = state.live.server().map(|s| state.live.shown(s)) else {
             return Vec::new();
         };
@@ -200,7 +205,8 @@ pub fn notes(state: State) -> impl IntoElement {
             .or(server.room.as_ref().and_then(|r| r.share_problem))
             .map(|p| (u64::MAX - 1, share::problem_line(p).get().to_owned(), true));
         room.chain(share).collect()
-    };
+    });
+    motion::arrange_on(move || lines.with(|notes| notes.iter().map(|n| n.0).collect::<Vec<_>>()));
     // The notes only tell: a press passes through to the chat under them.
     view()
         .absolute()
@@ -211,7 +217,7 @@ pub fn notes(state: State) -> impl IntoElement {
         .items_center()
         .gap(px(l.bar_stack_gap))
         .child(each(
-            lines,
+            move || lines.get(),
             |n| n.0,
             move |note, _| {
                 let line = move || note.with(|n| n.1.clone());
@@ -229,6 +235,7 @@ pub fn notes(state: State) -> impl IntoElement {
                 .label(line)
                 .accessibility_live_region(|| LiveRegion::Polite)
                 .test_id("note")
+                .map(|v| motion::enter(v.origin_bottom(), l.banner_y, 0.94))
                 .child(when(
                     move || note.with(|n| n.2),
                     move || {
@@ -260,17 +267,46 @@ fn list(state: State) -> impl IntoElement {
             move || view().flex_1().child(notice(state)),
         ))
         .child(when(shows_room, move || {
+            let current =
+                Highlight::track(move || state.live.room().and_then(|r| scene::destination(&r)));
             scroll().flex_1().child(
                 view()
                     .pt(px(l.tree_top))
                     .px(px(l.card_x))
                     .pb(move || px(crate::dock::room(state, crate::state::Page::Root)))
                     .child(when(retrying, move || notice(state)))
-                    .child(view().opacity(move || dimmed(retrying())).child(each(
-                        channels,
-                        |c| *c,
-                        move |c, _| channel(state, c.get_untracked()),
-                    ))),
+                    .child(
+                        view()
+                            .opacity(move || dimmed(retrying()))
+                            .child(
+                                current
+                                    .marker()
+                                    .left(px(0.0))
+                                    .right(px(0.0))
+                                    .rounded(px(styled(
+                                        l.channel_row_radius,
+                                        l.material_channel_row_radius,
+                                    )))
+                                    .bg(|| styled(colors().fill_selected, colors().fill_mention))
+                                    .test_id("channel-highlight"),
+                            )
+                            .when(ios(), |v| {
+                                v.child(
+                                    current
+                                        .marker()
+                                        .left(px(0.0))
+                                        .my(px(l.channel_row_radius))
+                                        .w(px(l.current_bar))
+                                        .rounded_full()
+                                        .bg(|| colors().accent),
+                                )
+                            })
+                            .child(each(
+                                channels,
+                                |c| *c,
+                                move |c, _| channel(state, c.get_untracked(), current),
+                            )),
+                    ),
             )
         }))
 }
@@ -429,13 +465,13 @@ fn guide() -> impl IntoElement {
         .accessibility_elements_hidden(true)
 }
 
-fn channel(state: State, id: ChannelId) -> impl IntoElement {
+fn channel(state: State, id: ChannelId, current: Highlight<ChannelId>) -> impl IntoElement {
     let channel = move || {
         let room = state.live.server().and_then(|s| s.room)?;
         room.channel(id).cloned()
     };
     let name = move || channel().map(|c| c.name).unwrap_or_default();
-    let mine = move || state.live.room().and_then(|r| scene::destination(&r)) == Some(id);
+    let mine = move || current.is_selected(id);
     let unread = move || {
         let server = state.live.server();
         server.is_some_and(|s| state.live.channel_unread(&s, id))
@@ -474,20 +510,8 @@ fn channel(state: State, id: ChannelId) -> impl IntoElement {
                     l.material_channel_row_radius,
                 )))
                 .overflow_hidden()
-                // The current channel: a filled row with the accent bar on
-                // iOS, Material 3's tonal pill on Android.
-                .bg(move || match (mine(), ios()) {
-                    (false, _) => colors().clear,
-                    (true, true) => colors().fill_selected,
-                    (true, false) => colors().fill_mention,
-                })
-                .active(move |s| {
-                    s.bg(if can_join() {
-                        colors().fill_key
-                    } else {
-                        colors().clear
-                    })
-                })
+                .map(move |v| current.row(v, id))
+                .row_feedback()
                 .disabled(move || !can_join())
                 .role(AccessibilityRole::Button)
                 .label(move || {
@@ -503,18 +527,6 @@ fn channel(state: State, id: ChannelId) -> impl IntoElement {
                     ..AccessibilityState::default()
                 })
                 .on_press(move || state.open_channel(id))
-                .child(when(
-                    move || mine() && ios(),
-                    move || {
-                        view()
-                            .absolute()
-                            .left(px(0.0))
-                            .top(px(0.0))
-                            .bottom(px(0.0))
-                            .w(px(l.current_bar))
-                            .bg(move || colors().accent)
-                    },
-                ))
                 .child(
                     view()
                         .w(px(l.icon_row))
@@ -601,7 +613,11 @@ fn person(state: State, id: UserId) -> impl IntoElement {
         .flex_row()
         .items_center()
         .gap(px(l.icon_text))
-        .active(move |s| s.bg(colors().fill_key))
+        .rounded(px(styled(
+            l.channel_row_radius,
+            l.material_channel_row_radius,
+        )))
+        .row_feedback()
         .role(AccessibilityRole::Button)
         .label(move || {
             let who = member()
@@ -674,6 +690,7 @@ fn live_badge(state: State, id: UserId) -> impl IntoElement {
                 .unwrap_or_default()
         })
         .test_id("live")
+        .key_feedback()
         .on_press(move || {
             if untracked(watchable)
                 && let Some(m) = state.member(id)

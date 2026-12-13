@@ -6,6 +6,7 @@ use howl_ui::feeds::Feed;
 use howl_ui::images::Target;
 use howl_ui::language::{self, Language, Word};
 use howl_ui::live::core;
+use howl_ui::motion::{self, Feedback};
 use howl_ui::notify::{self, Permission, permission_line};
 use howl_ui::onboarding::{Layout, Target as GuideTarget};
 use howl_ui::scene::{self, DeviceControl, DeviceOption, TRANSMITS, TalkProblem};
@@ -138,6 +139,7 @@ fn content(state: State, page: Signal<Page>) -> impl IntoElement {
                 .child(
                     view()
                         .h(px(theme::TOOLBAR_HEIGHT))
+                        .map(move |v| motion::change(v, move || page.get()))
                         .flex_none()
                         .justify_center()
                         .px(px(theme::SPACE_14))
@@ -158,13 +160,17 @@ fn content(state: State, page: Signal<Page>) -> impl IntoElement {
                                 .px(px(theme::SPACE_6))
                                 .pt(px(theme::SPACE_6))
                                 .pb(px(theme::SPACE_10))
-                                .child(dynamic(move || match page.get() {
-                                    Page::General => general(state).into_element(),
-                                    Page::Voice => voice(state).into_element(),
-                                    Page::Notifications => notifications(state).into_element(),
-                                    Page::Look => look(state).into_element(),
-                                    Page::Identity => identity(state).into_element(),
-                                })),
+                                .child(crate::controls::page(
+                                    move || page.get(),
+                                    &Page::ALL,
+                                    move |p| match p {
+                                        Page::General => general(state).into_element(),
+                                        Page::Voice => voice(state).into_element(),
+                                        Page::Notifications => notifications(state).into_element(),
+                                        Page::Look => look(state).into_element(),
+                                        Page::Identity => identity(state).into_element(),
+                                    },
+                                )),
                         ),
                 ),
         )
@@ -193,16 +199,20 @@ fn pages(state: State, page: Signal<Page>) -> impl IntoElement {
         .gap(px(theme::SPACE_1))
         .p(px(theme::SPACE_5))
         .bg(move || colors().surface_sidebar)
-        .role(AccessibilityRole::Tablist)
-        .children(Page::ALL.map(|p| {
-            crate::controls::nav_tab(
-                theme::ROW_MENU,
-                p.icon(),
-                p.label(),
-                move || page.get() == p,
-                move || show(state, page, p),
-            )
-        }))
+        .child(crate::controls::tabs(
+            Page::ALL,
+            move || page.get(),
+            |_| true,
+            move |p| {
+                crate::controls::nav_tab(
+                    theme::ROW_MENU,
+                    p.icon(),
+                    p.label(),
+                    move || page.get() == p,
+                    move || show(state, page, p),
+                )
+            },
+        ))
 }
 
 /// 通用: 开机时启动, as the system has it each time the page shows, and
@@ -406,6 +416,7 @@ fn login_items_url() -> &'static str {
 /// 语音: the devices of each side as a list, then how the mic sends and
 /// what processes it.
 fn voice(state: State) -> impl IntoElement {
+    motion::arrange_on(move || state.talk_settings().transmit);
     view()
         .child(
             view()
@@ -446,6 +457,7 @@ fn voice(state: State) -> impl IntoElement {
                 view()
                     .child(separator())
                     .child(setting_row(strings::TALK_KEY, talk_key(state)))
+                    .map(motion::reveal)
             },
         ))
         .child(dynamic(move || {
@@ -453,7 +465,7 @@ fn voice(state: State) -> impl IntoElement {
         }))
         .child(when(
             move || state.live.voice_settings().gate.is_some(),
-            move || threshold(state),
+            move || motion::reveal(threshold(state)),
         ))
         .child(section_header(strings::SOUND_PROCESSING, false))
         .child(setting_row(
@@ -512,6 +524,8 @@ fn threshold(state: State) -> impl IntoElement {
                 .left(px(0.0))
                 .right(px(0.0))
                 .opacity(move || theme::dimmed(auto()))
+                .transition_opacity()
+                .duration(|| motion::duration(theme::DURATION_FAST))
                 .child(
                     nsh_base::slider()
                         .min(f64::from(LEVEL_FLOOR))
@@ -524,11 +538,9 @@ fn threshold(state: State) -> impl IntoElement {
                         .track_style(|s| s.h(px(theme::SLIDER)).justify_center())
                         .indicator_style(|s| s.h(px(theme::METER)).bg(colors().clear))
                         .range_style(|s| s.bg(colors().clear))
-                        .thumb_style(|s| {
-                            s.w(px(theme::METER_MARK))
-                                .h(px(theme::SLIDER))
-                                .rounded_full()
-                                .bg(colors().text_primary)
+                        .thumb_style(|s| s.w(px(theme::METER_MARK)).h(px(theme::SLIDER)))
+                        .render_thumb(|_: &nsh_base::SliderThumbContext| {
+                            motion::slider_thumb().bg(|| colors().text_primary)
                         })
                         .on_change(move |v: &SliderValue| {
                             if let SliderValue::Single(db) = *v {
@@ -654,6 +666,7 @@ fn device(input: bool, option: DeviceOption) -> impl IntoElement {
                 colors().clear
             }
         })
+        .row_feedback()
         .role(AccessibilityRole::Radio)
         .label(label.clone())
         .accessibility_state(move || AccessibilityState {
@@ -731,6 +744,7 @@ fn key_button(state: State) -> View {
                 colors().clear
             }
         })
+        .key_feedback()
         .role(AccessibilityRole::Button)
         .label(strings::TALK_KEY)
         .test_id("talk-key")
@@ -831,6 +845,7 @@ fn theme_card(a: Appearance) -> impl IntoElement {
         .flex_1()
         .min_w(px(0.0))
         .gap(px(theme::SPACE_4))
+        .tile_feedback()
         .role(AccessibilityRole::Radio)
         .label(a.label())
         .accessibility_state(move || AccessibilityState {
@@ -844,9 +859,12 @@ fn theme_card(a: Appearance) -> impl IntoElement {
                 .p(px(theme::SPACE_2))
                 .rounded(px(theme::RADIUS_WINDOW))
                 .border(px(theme::BORDER_STRONG))
+                .transition()
+                .duration(|| motion::duration(theme::DURATION_RELEASE))
+                .scale(move || if on() { motion::scale(1.025) } else { 1.0 })
                 .border_color(move || {
                     if on() {
-                        colors().text_primary
+                        colors().action
                     } else {
                         colors().clear
                     }

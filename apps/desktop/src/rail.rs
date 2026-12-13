@@ -5,6 +5,7 @@
 use howl_ui::core::{Server, ServerKey};
 use howl_ui::language::Word;
 use howl_ui::live::{self, core};
+use howl_ui::motion::{self, Feedback, Highlight};
 use howl_ui::scene::{self, Phase, Signal};
 use howl_ui::theme::{self, colors};
 use howl_ui::{icons, images, strings};
@@ -22,6 +23,7 @@ use crate::volume;
 /// With the system's title bar, the rail's top holds no window buttons.
 pub fn rail(state: State, system_title_bar: bool) -> View {
     let adding = move || state.adds_server();
+    let highlight = Highlight::track(move || state.live.server().map(|s| s.key));
     let top = if system_title_bar {
         theme::SPACE_4
     } else {
@@ -40,10 +42,23 @@ pub fn rail(state: State, system_title_bar: bool) -> View {
                     .gap(px(theme::SPACE_4))
                     .items_center()
                     .pb(px(theme::COLUMN_FOOT))
+                    .child(when(
+                        move || state.live.server().is_some(),
+                        move || {
+                            highlight
+                                .marker()
+                                .left(px(0.0))
+                                .my(px(theme::half(theme::RAIL_ITEM - theme::RAIL_MARKER_SHOWN)))
+                                .w(px(theme::RAIL_MARKER))
+                                .rounded_full()
+                                .bg(|| colors().text_primary)
+                                .test_id("marker")
+                        },
+                    ))
                     .child(each(
                         move || state.live.servers.get(),
                         |s| s.key,
-                        move |s, _| server_tile(state, s),
+                        move |s, _| server_tile(state, s, highlight),
                     ))
                     .child(add_key(state, adding)),
             ),
@@ -67,6 +82,7 @@ fn add_key(state: State, adding: impl Fn() -> bool + Copy + 'static) -> impl Int
                 colors().fill_selected
             }
         })
+        .key_feedback()
         .hover(move |s| s.bg(colors().fill_key))
         .role(AccessibilityRole::Button)
         .label(strings::ADD_SERVER)
@@ -77,12 +93,9 @@ fn add_key(state: State, adding: impl Fn() -> bool + Copy + 'static) -> impl Int
         .tooltip(tip(strings::ADD_SERVER))
         .test_id("add")
         .on_press(move || state.add_server())
-        .child(icon("plus", theme::ICON_LG, move || colors().accent))
+        .child(icon("plus", theme::ICON_LG, move || colors().action))
 }
 
-/// The mark at the rail's left edge: tall for the server shown, short
-/// while it has a message this user has not read, halfway while the
-/// pointer is over its tile.
 fn marker(height: f32) -> View {
     view()
         .absolute()
@@ -102,22 +115,16 @@ fn marker(height: f32) -> View {
 /// opens the shown server's menu; on another, whose state the window does
 /// not show, only 移除服务器. A server that is not connected shows no
 /// state.
-fn server_tile(state: State, s: ReadSignal<Server>) -> impl IntoElement {
-    let shown = move || {
-        state
-            .live
-            .server()
-            .is_some_and(|v| v.key == s.with(|s| s.key))
-    };
+fn server_tile(
+    state: State,
+    s: ReadSignal<Server>,
+    highlight: Highlight<ServerKey>,
+) -> impl IntoElement {
+    let key = s.with_untracked(|s| s.key);
+    let shown = move || highlight.is_selected(key);
     let online = move || Phase::of(Some(&state.live.shown(s.get()))) == Phase::Online;
     let unread = move || !shown() && state.live.unread(&s.get());
-    let call_here = move || {
-        state
-            .live
-            .call()
-            .is_some_and(|c| c.key == s.with(|s| s.key))
-            && online()
-    };
+    let call_here = move || state.live.call().is_some_and(|c| c.key == key) && online();
     let face = move || s.with(images::server_face);
     let picture = move || face().picture.map(|p| p.to_string_lossy().into_owned());
     let tile = move || colors().avatar(face().color);
@@ -128,9 +135,7 @@ fn server_tile(state: State, s: ReadSignal<Server>) -> impl IntoElement {
         .items_center()
         .justify_center()
         .group()
-        .child(when(shown, || {
-            marker(theme::RAIL_MARKER_SHOWN).test_id("marker")
-        }))
+        .map(move |v| highlight.row(v, key))
         .child(when(unread, || {
             marker(theme::UNREAD_MARKER).test_id("unread")
         }))
@@ -139,6 +144,8 @@ fn server_tile(state: State, s: ReadSignal<Server>) -> impl IntoElement {
             || {
                 marker(theme::RAIL_MARKER_HOVER)
                     .opacity(0.0)
+                    .transition_opacity()
+                    .duration(|| motion::duration(theme::DURATION_FAST))
                     .group_hover(|s| s.opacity(1.0))
             },
         ))
@@ -147,6 +154,8 @@ fn server_tile(state: State, s: ReadSignal<Server>) -> impl IntoElement {
                 .relative()
                 .w(px(theme::RAIL_ICON))
                 .h(px(theme::RAIL_ICON))
+                .rounded_full()
+                .key_feedback()
                 .role(AccessibilityRole::Button)
                 .label(move || s.with(|s| s.label.clone()))
                 .accessibility_value(move || {
@@ -165,7 +174,7 @@ fn server_tile(state: State, s: ReadSignal<Server>) -> impl IntoElement {
                     ..AccessibilityState::default()
                 })
                 .tooltip(tip(move || s.with(|s| s.label.clone())))
-                .on_press(move || state.view(s.with_untracked(|s| s.key)))
+                .on_press(move || state.view(key))
                 .on_context_menu(move |_: &ContextMenuEvent| {
                     if untracked(shown) {
                         server_menu(state, &s.get_untracked());
@@ -188,6 +197,9 @@ fn server_tile(state: State, s: ReadSignal<Server>) -> impl IntoElement {
                             })
                         })
                         .bg(tile)
+                        .transition_all()
+                        .duration(|| motion::duration(theme::DURATION_RELEASE))
+                        .ease_out()
                         .child(
                             text(move || scene::initial(&s.with(|s| s.label.clone())))
                                 .font(theme::FONT_TILE_LETTER)
@@ -217,6 +229,7 @@ fn voice_badge() -> impl IntoElement {
         .p(px(theme::RAIL_BADGE_RING))
         .rounded_full()
         .bg(move || colors().surface_rail)
+        .map(|v| motion::enter(v, 0.0, 0.7))
         .test_id("in-call")
         .accessibility_elements_hidden(true)
         .child(

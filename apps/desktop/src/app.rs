@@ -273,6 +273,9 @@ fn main(state: State) -> View {
 }
 
 fn servers(state: State) -> View {
+    let picture = howl_ui::motion::Presence::new(move || {
+        state.live.viewed().map(|i| howl_ui::images::opened(&i))
+    });
     view()
         .flex_1()
         .flex_row()
@@ -285,8 +288,8 @@ fn servers(state: State) -> View {
         .child(on(dock::dock(state), Layer::Controls))
         .child(volume::popover(state))
         .child(when(
-            move || state.live.viewed().is_some(),
-            move || on(crate::viewer::viewer(state), Layer::Cover),
+            move || picture.mounted(),
+            move || on(crate::viewer::viewer(state, picture), Layer::Cover),
         ))
 }
 
@@ -301,6 +304,7 @@ fn card(state: State) -> View {
         .overflow_hidden()
         .bg(move || colors().surface_window)
         .test_id("card")
+        .map(move |v| howl_ui::motion::change(v, move || state.live.server().map(|s| s.key)))
         .child(column::column(state))
         .child(stage::stage(state))
         .child(chat::panel(state));

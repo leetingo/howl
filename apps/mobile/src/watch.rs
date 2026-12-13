@@ -15,6 +15,7 @@ use howl_ui::core::Transport;
 use howl_ui::images::Face;
 use howl_ui::live::core;
 use howl_ui::media::{Shows, screen_view};
+use howl_ui::motion::{self, Feedback, Presence};
 use howl_ui::share::layer_menu;
 use howl_ui::task::owned;
 use howl_ui::{stats, strings};
@@ -30,15 +31,16 @@ use howl_ui::theme::{DURATION_CONTROLS, PHONE, SPACE_3, colors, weight};
 pub fn page(state: State) -> impl IntoElement {
     // Out of the page made again below, so the keys stay up as it turns.
     let controls = Controls::new(state);
+    let visible = Presence::while_open(move || controls.shown.get());
     // NSH takes a page's orientations once, so the page is made again as
     // fullscreen flips: the core keeps the page and its views in place.
     dynamic(move || {
         let fullscreen = state.fullscreen();
-        untracked(move || made(controls, fullscreen))
+        untracked(move || made(controls, visible, fullscreen))
     })
 }
 
-fn made(controls: Controls, fullscreen: bool) -> impl IntoElement {
+fn made(controls: Controls, visible: Presence<()>, fullscreen: bool) -> impl IntoElement {
     let state = controls.state;
     let title = move || state.live.watch().map(|w| w.title()).unwrap_or_default();
     let l = &PHONE;
@@ -88,17 +90,15 @@ fn made(controls: Controls, fullscreen: bool) -> impl IntoElement {
                             }),
                         )),
                 )
+                .child(crate::stats::plate(state, move || {
+                    let server = state.live.server().map(|s| s.key);
+                    let overlay = server.map(|k| state.live.watch_overlay(k));
+                    overlay.unwrap_or_else(|| stats::watched(None, &Default::default()))
+                }))
                 .child(when(
-                    move || state.stats.get(),
-                    move || {
-                        crate::stats::plate(state, move || {
-                            let server = state.live.server().map(|s| s.key);
-                            let overlay = server.map(|k| state.live.watch_overlay(k));
-                            overlay.unwrap_or_else(|| stats::watched(None, &Default::default()))
-                        })
-                    },
+                    move || visible.mounted(),
+                    move || keys(controls, visible),
                 ))
-                .child(when(move || controls.shown.get(), move || keys(controls)))
                 .children((fullscreen && !ios()).then(|| native(crate::NAV_BAR_HIDDEN))),
         )
 }
@@ -187,12 +187,13 @@ impl Controls {
 
 /// The keys over the picture, on a dimmed picture that lets a tap
 /// through to it, as the Apple TV app lays them out.
-fn keys(controls: Controls) -> impl IntoElement {
+fn keys(controls: Controls, visible: Presence<()>) -> impl IntoElement {
     let l = &PHONE;
     let state = controls.state;
     let watch = move || state.live.watch();
     let live = move || watch().is_none_or(|w| w.behind().is_none());
-    let paused = move || watch().is_some_and(|w| w.paused());
+    let paused = computed(move || watch().is_some_and(|w| w.paused()));
+    let p = visible.progress;
     let step = move |glyph, word: howl_ui::language::Word, id, transport| {
         picture_key(glyph, l.step_key, l.step_icon)
             .label(word)
@@ -200,18 +201,28 @@ fn keys(controls: Controls) -> impl IntoElement {
             .on_press(move || controls.send(transport))
     };
     let play = dynamic(move || {
-        let (glyph, word, transport) = match paused() {
+        let (glyph, word, transport) = match paused.get() {
             true => ("play", strings::PLAY, Transport::Play),
             false => ("pause", strings::PAUSE, Transport::Pause),
         };
-        picture_key(glyph, l.play_key, l.play_icon)
-            .label(word)
-            .test_id("play-pause")
-            .on_press(move || controls.send(transport))
+        view().map(|v| motion::enter(v, 0.0, 0.89)).child(
+            picture_key(glyph, l.play_key, l.play_icon)
+                .label(word)
+                .test_id("play-pause")
+                .on_press(move || controls.send(transport)),
+        )
     });
-    fill(view())
+    visible
+        .fade(fill(view()))
         .test_id("watch-keys")
-        .pointer_events(PointerEvents::BoxNone)
+        .accessibility_elements_hidden(move || !visible.is_open())
+        .pointer_events(move || {
+            if visible.is_open() {
+                PointerEvents::BoxNone
+            } else {
+                PointerEvents::None
+            }
+        })
         .child(
             fill(view())
                 .bg(move || colors().scrim)
@@ -227,6 +238,7 @@ fn keys(controls: Controls) -> impl IntoElement {
                         .flex_row()
                         .items_center()
                         .gap(px(l.transport_gap))
+                        .bind_scale(&p.interpolate(&[0.0, 0.84, 1.0], &[0.78, 1.016, 1.0]))
                         .pointer_events(PointerEvents::BoxNone)
                         .child(step(
                             "back-10",
@@ -254,6 +266,7 @@ fn keys(controls: Controls) -> impl IntoElement {
                 .absolute()
                 .left(move || px(safe_area().left.0 + l.tile_inset))
                 .bottom(move || px(safe_area().bottom.0 + l.tile_inset))
+                .bind_translate_y(&p.interpolate(&[0.0, 1.0], &[l.tile_inset, 0.0]))
                 .child(
                     when(live, || {
                         view().test_id("at-live").child(live_tag(strings::AT_LIVE))
@@ -266,6 +279,7 @@ fn keys(controls: Controls) -> impl IntoElement {
                 .absolute()
                 .right(move || px(safe_area().right.0 + l.tile_inset))
                 .bottom(move || px(safe_area().bottom.0 + l.tile_inset))
+                .bind_translate_y(&p.interpolate(&[0.0, 1.0], &[l.tile_inset, 0.0]))
                 .child(fullscreen_key(controls)),
         )
 }
@@ -318,6 +332,7 @@ fn to_live(controls: Controls) -> impl IntoElement {
         .role(AccessibilityRole::Button)
         .label(spoken)
         .test_id("to-live")
+        .tile_feedback()
         .on_press(move || controls.send(Transport::Live))
         .child(
             label(behind, l.emphasis)
@@ -463,13 +478,15 @@ fn volume_button(state: State) -> impl IntoElement {
     let l = &PHONE;
     let muted = move || state.live.share_volume().muted;
     square(l.hit)
+        .rounded_full()
+        .key_feedback()
         .text_color(move || colors().text_primary)
         .role(AccessibilityRole::Button)
         .label(strings::SHARE_VOLUME)
         .test_id("share-volume")
         .on_press(move || state.sheet.set(Some(Sheet::ShareVolume)))
-        .child(
-            when(muted, move || icon("speaker-off", l.icon))
-                .otherwise(move || icon("speaker", l.icon)),
-        )
+        .child(motion::symbol(
+            move || if muted() { "speaker-off" } else { "speaker" },
+            move |name| icon(name, l.icon),
+        ))
 }

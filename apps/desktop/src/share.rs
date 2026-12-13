@@ -13,6 +13,7 @@ use howl_ui::feeds::Feed;
 use howl_ui::language::Word;
 use howl_ui::live::{Shell, core};
 use howl_ui::media::Shows;
+use howl_ui::motion::{self, Feedback};
 use howl_ui::share::{self, Watch};
 use howl_ui::stats::{self, Overlay};
 use howl_ui::theme::{self, box_shadow, colors, shadows};
@@ -33,12 +34,7 @@ use crate::volume;
 /// this user does not watch, small, with 观看. The large one gets
 /// smaller while the chat is open, and gives way as the window gets
 /// short.
-pub fn tiles(state: State) -> impl IntoElement {
-    let live = move || {
-        (state.live.room())
-            .map(|r| share::live_notes(&r))
-            .unwrap_or_default()
-    };
+pub fn tiles(state: State, live: Memo<Vec<Member>>) -> impl IntoElement {
     let watching = move || state.live.watch().is_some();
     let preview = move || preview_big(state);
     let height = move || {
@@ -48,30 +44,38 @@ pub fn tiles(state: State) -> impl IntoElement {
             theme::LIVE_TILE
         }
     };
-    view()
-        .flex_shrink(1.0)
-        .min_h(px(0.0))
-        .gap(px(theme::SPACE_6))
-        .child(when(
-            move || watching() || preview(),
-            move || {
-                view()
-                    .h(move || px(height()))
-                    .flex_shrink(1.0)
-                    .min_h(px(theme::LIVE_TILE_MIN))
-                    .flex_row()
-                    .gap(px(theme::SPACE_6))
-                    .child(when(watching, move || watched(state)))
-                    .child(when(preview, move || preview_tile(state)))
-            },
-        ))
-        .child(
+    let big = move || watching() || preview();
+    let notes = move || live.with(|m| !m.is_empty());
+    when(
+        move || big() || notes(),
+        move || {
             view()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(theme::SPACE_6))
-                .child(each(live, |m| m.id, move |m, _| small_tile(state, m))),
-        )
+                .flex_shrink(1.0)
+                .min_h(px(0.0))
+                .gap(px(theme::SPACE_4))
+                .child(when(big, move || {
+                    view()
+                        .h(move || px(height()))
+                        .flex_shrink(1.0)
+                        .min_h(px(theme::LIVE_TILE_MIN))
+                        .flex_row()
+                        .gap(px(theme::SPACE_4))
+                        .child(when(watching, move || watched(state)))
+                        .child(when(preview, move || preview_tile(state)))
+                }))
+                .child(when(notes, move || {
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(theme::SPACE_4))
+                        .child(each(
+                            move || live.get(),
+                            |m| m.id,
+                            move |m, _| small_tile(state, m),
+                        ))
+                }))
+        },
+    )
 }
 
 /// The watched share: the picture with LIVE and the title at its bottom
@@ -87,7 +91,7 @@ fn watched(state: State) -> impl IntoElement {
         .rounded(px(look::radius_tile()))
         .bg(move || colors().surface_media)
         .text_color(move || colors().media_text);
-    tile.child(
+    motion::enter(tile.origin_top(), -theme::SPACE_4, 0.95).child(
         when(
             move || state.popped.get(),
             move || popped(state).into_element(),
@@ -155,8 +159,7 @@ fn chip(content: impl IntoElement) -> View {
         .child(content)
 }
 
-/// A share in this user's channel that this user does not watch: a dark
-/// tile with LIVE and whose, and 观看 where this device can show it.
+/// Keep space for people when several shares await a viewer.
 fn small_tile(state: State, m: ReadSignal<Member>) -> impl IntoElement {
     let name = move || {
         let m = m.get();
@@ -165,17 +168,23 @@ fn small_tile(state: State, m: ReadSignal<Member>) -> impl IntoElement {
     let watchable = move || state.live.can_watch(&m.get());
     view()
         .w(px(theme::LIVE_TILE_SMALL))
+        .flex_grow(1.0)
         .h(px(theme::LIVE_TILE_SMALL_HEIGHT))
-        .p(px(theme::SPACE_5))
-        .justify_between()
+        .px(px(theme::SPACE_6))
+        .flex_row()
+        .items_center()
+        .gap(px(theme::SPACE_4))
         .rounded(px(look::radius_tile()))
-        .bg(move || colors().surface_media)
+        .bg(move || colors().surface_stage)
         .accessible(true)
         .role(AccessibilityRole::Group)
         .label(move || m.with(|m| share::shares(&name(), m)))
         .test_id("live-note")
+        .map(|v| motion::enter(v, -theme::SPACE_4, 0.97))
         .child(
             view()
+                .flex_1()
+                .min_w(px(0.0))
                 .flex_row()
                 .items_center()
                 .gap(px(theme::SPACE_3))
@@ -183,18 +192,18 @@ fn small_tile(state: State, m: ReadSignal<Member>) -> impl IntoElement {
                 .child(
                     text(name)
                         .font(theme::FONT_BODY_STRONG)
-                        .text_color(move || colors().media_text)
+                        .text_color(move || colors().text_primary)
                         .one_line()
                         .accessibility_elements_hidden(true),
                 ),
         )
         .child(when(watchable, move || {
             let key = view()
-                .self_start()
                 .h(px(theme::CONTROL_SIZE))
                 .px(px(theme::SPACE_8))
                 .justify_center()
-                .bg(move || colors().button_primary_bg)
+                .bg(move || colors().action)
+                .key_feedback()
                 .role(AccessibilityRole::Button)
                 .label(move || share::badge_label(true, &m.get()))
                 .test_id("watch")
@@ -202,7 +211,7 @@ fn small_tile(state: State, m: ReadSignal<Member>) -> impl IntoElement {
                 .child(
                     text(strings::WATCH)
                         .font(theme::FONT_BODY_STRONG)
-                        .text_color(move || colors().button_primary_text)
+                        .text_color(move || colors().action_on)
                         .accessibility_elements_hidden(true),
                 );
             if fluent() {
@@ -251,7 +260,7 @@ fn picture(state: State, watch: impl Fn() -> Option<Watch> + Copy + 'static) -> 
                     )
             })
         }))
-        .child(when(
+        .child(motion::readout(
             move || state.stats.get() && overlay().is_some(),
             move || {
                 plate(state, move || {
@@ -267,7 +276,7 @@ pub fn previews(state: State) -> bool {
     state.live.room().is_some_and(|r| r.share.is_some())
 }
 
-fn preview_big(state: State) -> bool {
+pub fn preview_big(state: State) -> bool {
     state.preview_big.get() && previews(state)
 }
 
@@ -284,6 +293,7 @@ fn preview_tile(state: State) -> impl IntoElement {
         .bg(move || colors().surface_media)
         .text_color(move || colors().media_text)
         .test_id("preview-big")
+        .map(|v| motion::enter(v.origin_bottom(), theme::SPACE_4, 0.95))
         .child(
             view()
                 .size_full()
@@ -292,7 +302,7 @@ fn preview_tile(state: State) -> impl IntoElement {
                 .label(strings::PREVIEW)
                 .child(screen(state.live, Shows::Preview)),
         )
-        .child(when(
+        .child(motion::readout(
             move || state.stats.get(),
             move || plate(state, move || state.live.send_overlay()),
         ))
@@ -387,8 +397,11 @@ fn stats_key(state: State) {
 /// 统计信息 at a picture's top left: a dark plate with light text in
 /// every theme, a line per number, then the minute's charts. The stats
 /// come while a plate shows and is seen.
-fn plate(state: State, overlay: impl Fn() -> Overlay + Copy + 'static) -> impl IntoElement {
-    state.live.shows(Feed::Stats, seen());
+fn plate(state: State, overlay: impl Fn() -> Overlay + Copy + 'static) -> View {
+    let visible = seen();
+    state
+        .live
+        .shows(Feed::Stats, move || state.stats.get() && visible());
     let lines = move || overlay().lines;
     let charts = move || overlay().charts.to_vec();
     view()
@@ -494,13 +507,14 @@ fn stage_key(
         .justify_center()
         .rounded(px(look::radius_row()))
         .bg(move || colors().fill_on_picture)
+        .key_feedback()
         .role(AccessibilityRole::Button)
         .label(label)
         .tooltip(tip(label))
         .test_id(id)
         .on_press(press)
-        .child(dynamic(move || {
-            icon(name(), theme::ICON_MD, move || colors().media_text)
+        .child(motion::symbol(name, |glyph| {
+            icon(glyph, theme::ICON_MD, || colors().media_text)
         }))
 }
 
@@ -552,6 +566,7 @@ fn popped(state: State) -> impl IntoElement {
                 .gap(px(theme::SPACE_2))
                 .rounded(px(look::radius_row()))
                 .bg(move || colors().fill_selected)
+                .key_feedback()
                 .role(AccessibilityRole::Button)
                 .label(strings::POP_IN)
                 .test_id("pop-in")
@@ -624,12 +639,13 @@ fn window_keys(state: State) -> impl IntoElement {
             .items_center()
             .justify_center()
             .rounded_full()
+            .key_feedback()
             .role(AccessibilityRole::Button)
             .label(label)
             .tooltip(tip(label))
             .test_id(id)
-            .child(dynamic(move || {
-                icon(name(), theme::ICON_TOOL, move || colors().text_control)
+            .child(motion::symbol(name, |glyph| {
+                icon(glyph, theme::ICON_TOOL, || colors().text_control)
             }))
     };
     view()
@@ -689,6 +705,7 @@ fn window_keys(state: State) -> impl IntoElement {
                 .justify_center()
                 .rounded_full()
                 .bg(move || colors().fill_key)
+                .key_feedback()
                 .role(AccessibilityRole::Button)
                 .label(strings::STOP_WATCHING)
                 .tooltip(tip(strings::STOP_WATCHING))

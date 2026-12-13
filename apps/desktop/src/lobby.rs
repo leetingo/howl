@@ -9,9 +9,11 @@ use howl_ui::strings;
 use howl_ui::theme::{self, colors};
 use nsh_core::prelude::*;
 
-use crate::parts::{FieldLook, Typeset, icon};
+use crate::controls::Field;
+use crate::parts::{Typeset, fluent, icon};
 use crate::state::State;
 use crate::volume::ask;
+use howl_ui::motion::Feedback;
 
 /// Whether the card offers 重新信任 instead of 加入: the saved server
 /// shown answers with another key.
@@ -239,8 +241,13 @@ fn join_button(state: State) -> View {
         .h(px(theme::CONTROL_SIZE))
         .justify_center()
         .items_center()
-        .rounded(px(theme::RADIUS_LARGE_CONTROL))
-        .bg(move || colors().button_primary_bg)
+        .rounded(px(if fluent() {
+            theme::RADIUS_FLUENT_ROW
+        } else {
+            theme::CONTROL_SIZE / 2.0
+        }))
+        .key_feedback()
+        .bg(move || colors().action)
         .role(AccessibilityRole::Button)
         .label(move || label().get())
         .test_id("join")
@@ -248,7 +255,7 @@ fn join_button(state: State) -> View {
         .child(
             text(move || label().get())
                 .font(theme::FONT_BODY_STRONG)
-                .text_color(move || colors().button_primary_text),
+                .text_color(move || colors().action_on),
         )
 }
 
@@ -264,8 +271,7 @@ fn field(state: State, value: Signal<String>, label: Word, id: &'static str) -> 
         .label(label)
         .test_id(id)
         .w_full()
-        .field_look()
-        .font(theme::FONT_BODY)
+        .field()
 }
 
 fn name_field(state: State) -> impl IntoElement {
@@ -281,6 +287,5 @@ fn name_field(state: State) -> impl IntoElement {
         .label(strings::NAME)
         .test_id("name")
         .w_full()
-        .field_look()
-        .font(theme::FONT_BODY)
+        .field()
 }

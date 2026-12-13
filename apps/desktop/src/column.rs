@@ -7,6 +7,7 @@ use howl_ui::core::{Channel, ChannelId, Member, Server, ServerKey};
 use howl_ui::invite::FieldProblem;
 use howl_ui::language::Word;
 use howl_ui::live::{confirmed, core};
+use howl_ui::motion::{self, Feedback, Highlight};
 use howl_ui::scene::{self, ChannelAction, Mark};
 use howl_ui::theme::{self, colors};
 use howl_ui::update::AvailableUpdate;
@@ -59,6 +60,8 @@ pub fn delete_channel(server: ServerKey, channel: ChannelId, name: &str) {
 pub fn column(state: State) -> impl IntoElement {
     let dim = move || state.live.phase().dims_room();
     let editing = signal(None::<Editing>);
+    let highlight =
+        Highlight::track(move || state.live.room().and_then(|r| scene::destination(&r)));
     // Another server's channels are not this one's to edit.
     let shown = computed(move || state.live.server().map(|s| s.key));
     effect(move || {
@@ -85,10 +88,19 @@ pub fn column(state: State) -> impl IntoElement {
                     .pb(px(theme::COLUMN_FOOT))
                     .gap(px(theme::SPACE_HAIRLINE))
                     .opacity(move || theme::dimmed(dim()))
+                    .child(
+                        highlight
+                            .marker()
+                            .left(px(theme::SPACE_4))
+                            .right(px(theme::SPACE_4))
+                            .rounded(px(look::radius_row()))
+                            .bg(|| colors().fill_selected)
+                            .test_id("channel-highlight"),
+                    )
                     .child(each(
                         channels(state),
                         |c| c.0,
-                        move |c, _| channel(state, c, editing),
+                        move |c, _| channel(state, c, editing, highlight),
                     ))
                     .child(when(
                         move || editing.get() == Some(Editing::New),
@@ -313,7 +325,7 @@ fn server_title(state: State, s: ReadSignal<Server>) -> impl IntoElement {
                 .items_center()
                 .gap(px(theme::SPACE_2))
                 .rounded(px(look::radius_row()))
-                .hover(move |s| s.bg(colors().fill_pressed))
+                .row_feedback()
                 .accessible(true)
                 .role(AccessibilityRole::Button)
                 .label(move || strings::spoken(&[&title(), strings::SERVER_MENU.get()]))
@@ -348,24 +360,25 @@ fn channel(
     state: State,
     c: ReadSignal<(ChannelId, Channel)>,
     editing: Signal<Option<Editing>>,
+    highlight: Highlight<ChannelId>,
 ) -> impl IntoElement {
-    let id = move || c.with(|c| c.0);
-    let renaming = move || editing.get() == Some(Editing::Name(id()));
+    let id = c.with_untracked(|c| c.0);
+    let renaming = move || editing.get() == Some(Editing::Name(id));
     let name = move || c.with(|c| c.1.name.clone());
     let picture = move || {
         let face = c.with(|c| images::channel_face(&c.1));
         face.picture.map(|p| p.to_string_lossy().into_owned())
     };
-    let current = move || state.live.room().and_then(|r| scene::destination(&r)) == Some(id());
+    let current = move || highlight.is_selected(id);
     let in_call = move || current() && state.call_here();
     let can_join = move || state.live.can_join_channel();
     let unread = move || {
         let server = state.live.server();
-        server.is_some_and(|s| state.live.channel_unread(&s, id()))
+        server.is_some_and(|s| state.live.channel_unread(&s, id))
     };
     let members = move || {
         (state.live.room())
-            .map(|r| scene::people_in(&r, id()))
+            .map(|r| scene::people_in(&r, id))
             .unwrap_or_default()
     };
     let people = move || !members().is_empty();
@@ -396,7 +409,8 @@ fn channel(
             .flex_row()
             .items_center()
             .rounded(px(look::radius_row()))
-            .hover(move |s| s.bg(colors().fill_pressed))
+            .map(move |v| highlight.row(v, id))
+            .row_feedback()
             .disabled(move || !can_join())
             .role(AccessibilityRole::Button)
             .label(name)
@@ -415,23 +429,11 @@ fn channel(
                 let Some(server) = state.live.server() else {
                     return;
                 };
-                core(|c| c.join(&server, id()));
+                core(|c| c.join(&server, id));
             })
             .on_context_menu(move |_: &ContextMenuEvent| {
-                channel_menu(state, untracked(id), untracked(name), editing);
+                channel_menu(state, id, untracked(name), editing);
             })
-            // Over the hover's fill, so this user's channel keeps its own.
-            .child(when(current, || {
-                view()
-                    .absolute()
-                    .top(px(0.0))
-                    .bottom(px(0.0))
-                    .left(px(0.0))
-                    .right(px(0.0))
-                    .rounded(px(look::radius_row()))
-                    .bg(move || colors().fill_selected)
-                    .accessibility_elements_hidden(true)
-            }))
             // The channel's icon, else the speaker.
             .child(
                 view()
@@ -472,15 +474,10 @@ fn channel(
     view()
         .child(
             when(renaming, move || {
-                name_editor(
-                    state,
-                    editing,
-                    Editing::Name(untracked(id)),
-                    untracked(name),
-                )
-                .min_h(px(theme::ROW_CHANNEL))
-                .justify_center()
-                .px(px(theme::SPACE_4))
+                name_editor(state, editing, Editing::Name(id), untracked(name))
+                    .min_h(px(theme::ROW_CHANNEL))
+                    .justify_center()
+                    .px(px(theme::SPACE_4))
             })
             .otherwise(row),
         )
@@ -529,6 +526,7 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
     view()
         .relative()
         .h(px(theme::ROW_MEMBER))
+        .map(|v| motion::enter(v, -theme::SPACE_2, 1.0))
         .child(
             // The guide line under the channel's icon.
             view()
@@ -559,7 +557,28 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
                         colors().clear
                     }
                 })
-                .hover(move |s| s.bg(colors().fill_pressed))
+                .focus_ring()
+                .style_with(move |s| if mine() { s } else { s.cursor_pointer() })
+                .hover(move |s| {
+                    s.bg(move || {
+                        if mine() {
+                            colors().clear
+                        } else {
+                            colors().fill_pressed
+                        }
+                    })
+                })
+                .active(move |s| {
+                    s.bg(move || {
+                        if mine() {
+                            colors().clear
+                        } else {
+                            colors().fill_track
+                        }
+                    })
+                })
+                .transition_colors()
+                .duration(|| motion::duration(theme::DURATION_FAST))
                 .accessible(true)
                 .role(move || {
                     if mine() {

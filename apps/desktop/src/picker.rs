@@ -7,6 +7,7 @@
 use howl_ui::core::{ShareSource, Still};
 use howl_ui::language::Word;
 use howl_ui::live::core;
+use howl_ui::motion::{self, Feedback};
 use howl_ui::share::{self, Asked, ShareChoice, ShareChoices};
 use howl_ui::strings;
 use howl_ui::task::owned;
@@ -197,6 +198,7 @@ fn tile(
         .flex_1()
         .min_w(px(0.0))
         .gap(px(theme::SPACE_3))
+        .tile_feedback()
         .role(AccessibilityRole::Button)
         .label(label.clone())
         .focusable(true)
@@ -211,9 +213,11 @@ fn tile(
                 .p(px(theme::SPACE_1))
                 .rounded(px(theme::RADIUS_LARGE_CONTROL))
                 .border(px(theme::BORDER_STRONG))
+                .transition_colors()
+                .duration(|| motion::duration(theme::DURATION_RELEASE))
                 .border_color(move || {
                     if on.get() {
-                        colors().text_primary
+                        colors().action
                     } else {
                         colors().clear
                     }

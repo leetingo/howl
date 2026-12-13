@@ -14,6 +14,7 @@ use howl_ui::core::{ChannelId, DEFAULT_RELAY_BITRATE, ServerKey, VoiceQuality};
 use howl_ui::images::{self, Target};
 use howl_ui::language::Word;
 use howl_ui::live::{self, core};
+use howl_ui::motion::{self, Feedback};
 use howl_ui::scene::{self, BanRow, ChannelAction, MemberRow, name_tail};
 use howl_ui::theme::{PHONE, SPACE_1, SPACE_2, SPACE_10, SPACE_12, colors};
 use howl_ui::{share, strings};
@@ -23,15 +24,15 @@ use nsh_core::prelude::*;
 use crate::admin;
 use crate::look::{admin_tag, avatar, channel_avatar, icon, label, mark, square};
 use crate::parts::{
-    Deeper, Surface, Tile, bad_image, card, footer, group, item, link, menu_key, page,
-    picture_menu, present, pressed, toggle, word_key,
+    Deeper, SheetHost, Surface, Tile, bad_image, card, footer, group, item, link, menu_key, page,
+    picture_menu, present, toggle, word_key,
 };
 use crate::state::State;
 
 /// The sheet: the main page, and 频道 or 封禁列表 pushed over it. 频道 has
 /// 编辑 at its header's end, which shows 上移 and 下移 on each channel
 /// until 完成.
-pub fn sheet(state: State, server: ServerKey) -> impl IntoElement {
+pub fn sheet(state: State, server: ServerKey, host: SheetHost) -> impl IntoElement {
     let l = &PHONE;
     let deep = signal(None::<Deep>);
     let editing = signal(false);
@@ -64,7 +65,7 @@ pub fn sheet(state: State, server: ServerKey) -> impl IntoElement {
             .on_dismiss(move || open(None))
     };
     present(
-        state,
+        host,
         || strings::SERVER_SETTINGS_TITLE.get().to_owned(),
         l.sheet_server_settings,
         page(
@@ -108,11 +109,11 @@ impl Deep {
 
 /// The sheet of a member who is no admin: every member, offline ones too,
 /// each with their role and whether they are online.
-pub fn members(state: State, server: ServerKey) -> impl IntoElement {
+pub fn members(state: State, server: ServerKey, host: SheetHost) -> impl IntoElement {
     let l = &PHONE;
     let rows = move || state.live.member_rows(server);
     present(
-        state,
+        host,
         || strings::MEMBERS.get().to_owned(),
         l.sheet_server_settings,
         page(
@@ -223,6 +224,7 @@ fn channels(state: State, server: ServerKey, editing: Signal<bool>) -> impl Into
             .map(|r| r.channels.iter().map(|c| c.id).collect::<Vec<_>>())
             .unwrap_or_default()
     };
+    motion::arrange_on(move || (editing.get(), ids()));
     let creates =
         move || shown().is_some_and(|s| scene::channel_menu(&s).contains(&ChannelAction::Create));
     scrolled(
@@ -273,11 +275,13 @@ fn channel_row(
         };
         let can = move || place().is_some();
         square(l.hit)
+            .rounded_full()
+            .key_feedback()
             .role(AccessibilityRole::Button)
             .label(move || strings::spoken(&[word.get(), &name()]))
             .disabled(move || !can())
             .opacity(move || if can() { 1.0 } else { l.disabled })
-            .text_color(move || colors().accent_text)
+            .text_color(|| colors().action)
             .on_press(move || {
                 if let Some((channel, before)) = untracked(place) {
                     core(|c| c.place_channel(server, channel, before));
@@ -299,6 +303,7 @@ fn channel_row(
                     .flex_row()
                     .child(key("chevron-up", strings::MOVE_UP, |at| at.checked_sub(1)))
                     .child(key("chevron-down", strings::MOVE_DOWN, |at| Some(at + 1)))
+                    .map(|v| motion::enter_from(v.origin_right(), l.page, 0.0, 0.92))
             },
         ));
     let choose = move |chosen: &SharedString| {
@@ -362,11 +367,11 @@ fn ask_new_channel(server: ServerKey) {
 fn new_channel(server: ServerKey) -> impl IntoElement {
     let l = &PHONE;
     item(false)
-        .active(pressed)
+        .row_feedback()
         .role(AccessibilityRole::Button)
         .label(strings::NEW_CHANNEL)
         .test_id("new-channel")
-        .text_color(move || colors().accent_text)
+        .text_color(|| colors().action)
         .on_press(move || ask_new_channel(server))
         .child(icon("plus", l.icon_row))
         .child(label(strings::NEW_CHANNEL, l.row_title).flex_1())
@@ -430,8 +435,12 @@ fn ban_row(server: ServerKey, row: ReadSignal<BanRow>, at: ReadSignal<usize>) ->
         )
         .child(
             view()
-                .h(px(l.hit))
+                .min_w(px(l.touch))
+                .h(px(l.touch))
+                .rounded_full()
+                .items_center()
                 .justify_center()
+                .key_feedback()
                 .role(AccessibilityRole::Button)
                 .label(move || strings::spoken(&[strings::UNBAN.get(), &words()]))
                 .on_press(move || {
@@ -440,7 +449,7 @@ fn ban_row(server: ServerKey, row: ReadSignal<BanRow>, at: ReadSignal<usize>) ->
                 })
                 .child(
                     label(strings::UNBAN, l.row_title)
-                        .text_color(move || colors().accent_text)
+                        .text_color(|| colors().action)
                         .accessibility_elements_hidden(true),
                 ),
         )
@@ -665,7 +674,7 @@ fn choice_row(
         })
         .child(
             item(first)
-                .active(pressed)
+                .row_feedback()
                 .label(spoken)
                 .accessibility_elements_hidden(true)
                 .child(label(name, l.row_title).flex_1().truncate())
@@ -706,7 +715,7 @@ fn icon_row(
         // The row keeps the button's words for finding it.
         .child(
             item(first)
-                .active(pressed)
+                .row_feedback()
                 .label(spoken)
                 .accessibility_elements_hidden(true)
                 .child(label(name, l.row_title).flex_1().truncate())
@@ -796,7 +805,7 @@ fn body(
         .px(px(l.item_x))
         .border_t(move || px(if at.get() > 0 { l.hairline } else { 0.0 }))
         .border_color(move || colors().line_strong)
-        .active(move |s| if menu { pressed(s) } else { s })
+        .when(menu, Feedback::row_feedback)
         .child(avatar(face, l.avatar, || false))
         .child(
             view()

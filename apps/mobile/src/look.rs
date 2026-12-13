@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use howl_ui::icons;
 use howl_ui::images::Face;
 use howl_ui::language::Word;
+use howl_ui::motion::{self, Feedback};
 use howl_ui::scene::{self, Mark};
 use howl_ui::theme::{self, PHONE, Palette, box_shadow, colors, shadows};
 use nsh_core::element::StyleRefinement;
@@ -35,8 +36,7 @@ pub fn label(content: impl IntoReactive<SharedString>, size: f32) -> Text {
     text(content).text_size(px(size)).whitespace_nowrap()
 }
 
-/// A stroke icon of the design in the element's text color. NSH draws SF
-/// Symbols only in header items and menus, so the body uses these.
+/// A stroke icon inherits its enclosing control’s current text color.
 pub fn icon(name: &'static str, size: f32) -> impl IntoElement {
     let markup = howl_ui::icons::svg(name).unwrap_or_else(|| unreachable!("no icon {name}"));
     svg(ImageSrc::svg_markup(markup))
@@ -56,7 +56,7 @@ fn liquid_glass() -> bool {
 /// Android.
 pub fn floating(v: View) -> View {
     if !ios() {
-        v.bg(move || colors().fill_thumb)
+        v.bg(move || colors().surface_tonal)
             .style_with(move |s| s.shadow(box_shadow(shadows().shadow_e2)))
     } else if liquid_glass() {
         v.glass_effect(GlassEffect::Regular)
@@ -79,12 +79,8 @@ pub fn color(pick: fn(&Palette) -> Rgba) -> impl Fn() -> JsonValue + Copy + 'sta
     }
 }
 
-/// A capsule of glass that reacts to the finger, as UIKit's glass buttons
-/// do, filling its view, with `glyph`'s SF Symbol on it. NSH's own glass
-/// never reacts to a touch. The glass reacts only to touches that land on
-/// it, so what the view shows over it lets them through. An ancestor that
-/// clips (`overflow_hidden`) cuts off what of its reaction goes past its
-/// view, so none of its ancestors clips.
+/// UIKit needs the touch to reach the glass. Keep labels transparent to
+/// touches and leave room for the glass to expand beyond its bounds.
 fn live_glass() -> NativeView {
     native(crate::GLASS_VIEW)
         .absolute()
@@ -108,21 +104,21 @@ fn with_symbol(
         .prop("tint", color(tint))
 }
 
-/// A pressable floating capsule: glass that reacts to the finger on iOS
-/// 26, `floating` before it and on Android. Its content must let touches
-/// through (`PointerEvents::None`) for the glass to feel them.
+/// Set `PointerEvents::None` on the content so it cannot block the glass.
 pub fn glass_capsule(v: View) -> View {
-    let v = v.rounded_full();
+    let v = if ios() {
+        v.rounded_full()
+    } else {
+        v.rounded(px(PHONE.material_dock_radius))
+    };
     if liquid_glass() {
         v.child(live_glass())
     } else {
-        floating(v)
+        floating(v.tile_feedback())
     }
 }
 
-/// An icon key on a floating surface of its own, a circle `size` across:
-/// glass that reacts to the finger on iOS 26, `floating` before it and
-/// on Android. The caller names it and adds what a press does.
+/// Keep the hit area independent of the platform's corner radius.
 pub fn glass_key(glyph: &'static str, size: f32) -> View {
     let l = &PHONE;
     let key = view()
@@ -140,7 +136,13 @@ pub fn glass_key(glyph: &'static str, size: f32) -> View {
             c.text_primary
         }))
     } else {
-        floating(key).child(icon(glyph, l.icon_bar))
+        floating(key.key_feedback())
+            .when(!ios(), |v| {
+                v.rounded(px(l.material_dock_radius))
+                    .bg(|| colors().action_soft)
+                    .text_color(|| colors().action)
+            })
+            .child(icon(glyph, l.icon_bar))
     }
 }
 
@@ -163,7 +165,8 @@ pub fn picture_key(glyph: &'static str, size: f32, glyph_size: f32) -> View {
             c.text_on_accent
         }))
     } else {
-        key.bg(move || colors().fill_on_picture)
+        key.key_feedback()
+            .bg(move || colors().fill_on_picture)
             .backdrop_blur(px(PHONE.blur))
             .child(icon(glyph, glyph_size))
     }
@@ -187,7 +190,7 @@ pub fn bar_key(glyph: &'static str) -> View {
         .hit_slop(around(l.material_key))
         .text_color(move || colors().text_primary)
         .role(AccessibilityRole::Button)
-        .active(move |s| s.bg(colors().fill_key))
+        .key_feedback()
         .child(icon(glyph, l.icon_bar))
 }
 
@@ -211,6 +214,7 @@ pub fn avatar(
     speaking: impl Fn() -> bool + 'static,
 ) -> impl IntoElement {
     let face = computed(face);
+    let speaking = computed(speaking);
     let pictured = move || face.with(|f| f.picture.is_some());
     view()
         .relative()
@@ -247,9 +251,17 @@ pub fn avatar(
                 .rounded_full()
                 .border(px(PHONE.ring_width))
                 .border_color(move || colors().accent)
-                .opacity(move || if speaking() { 1.0_f32 } else { 0.0 })
-                .transition_opacity()
-                .duration(howl_ui::theme::DURATION_FAST),
+                .opacity(move || if speaking.get() { 1.0_f32 } else { 0.0 })
+                .scale(move || {
+                    if speaking.get() {
+                        1.0
+                    } else {
+                        motion::scale(0.93)
+                    }
+                })
+                .transition()
+                .duration(|| motion::duration(theme::DURATION_FAST))
+                .ease_out(),
         )
 }
 

@@ -678,9 +678,8 @@ pub fn watch_away(servers: &[Server], view: Option<ServerKey>) -> Option<(Server
         .find_map(|s| Some((s.key, watch(s.room.as_ref()?)?)))
 }
 
-/// The shares the chat names under its last message: each one in this
-/// user's channel by another person, but the one this user watches, in
-/// the order every list shows people.
+/// The stage already has a tile for the watched share and a preview
+/// for this user's share. Neither needs an invitation to watch.
 pub fn live_notes(room: &Room) -> Vec<Member> {
     let Some(here) = scene::me(room).map(|m| m.channel) else {
         return Vec::new();

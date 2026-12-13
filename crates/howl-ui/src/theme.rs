@@ -96,8 +96,7 @@ impl Palette {
 }
 
 impl Palette {
-    /// A channel row's speaker: ink on this user's channel, never the
-    /// accent, which means speech only.
+    /// Keep the channel icon distinct from the active call indicator.
     pub fn channel_icon(&self, current: bool) -> Rgba {
         if current {
             self.text_primary
@@ -344,6 +343,22 @@ mod tests {
             let p = theme.palette();
             assert_eq!(p.clear.a, 0.0);
             assert!(p.scrim.a > 0.0 && p.scrim.a < 1.0);
+        }
+    }
+
+    #[test]
+    fn action_text_reads_on_controls_and_form_surfaces() {
+        for theme in [Theme::Light, Theme::Dark, Theme::Warm] {
+            let p = theme.palette();
+            for surface in [
+                p.action_on,
+                p.surface_window,
+                p.surface_stage,
+                p.surface_popover,
+            ] {
+                let ratio = contrast(p.action, surface);
+                assert!(ratio >= 4.5, "{theme:?} action: {ratio:.2}:1");
+            }
         }
     }
 

@@ -3,11 +3,12 @@
 //! the audio settings. Above it, a strip says what goes wrong: the link
 //! on its way or retrying, with 立即重试; the audio device or the talk
 //! key; a share that failed; and 正在观看 while a watch runs elsewhere.
-//! 共享屏幕 starts a share, and during one opens 我的直播.
+//! 共享屏幕 opens the sharing options. A running share opens 我的直播.
 
-use howl_ui::core::{Server, Talk};
+use howl_ui::core::{Server, ServerKey, Talk};
 use howl_ui::language::Word;
 use howl_ui::live::core;
+use howl_ui::motion::{self, Feedback, Presence};
 use howl_ui::scene::{
     self, DeviceControl, MicButton, Phase, PhaseAction, TalkLine, shows_talk_button,
 };
@@ -40,6 +41,14 @@ pub fn bar(state: State) -> impl IntoElement {
     )
 }
 
+pub fn bar_height() -> f32 {
+    if fluent() {
+        theme::CALL_BAR_FLUENT
+    } else {
+        theme::CALL_BAR
+    }
+}
+
 /// The strip, then the bar, centered on the stage's foot; the space
 /// around them lets presses through to the stage.
 fn foot(state: State, s: ReadSignal<Server>) -> impl IntoElement {
@@ -53,12 +62,9 @@ fn foot(state: State, s: ReadSignal<Server>) -> impl IntoElement {
         Phase::Retrying { .. } => Mode::Retrying,
         _ => Mode::Connecting,
     });
+    motion::arrange_on(move || mode.get());
     let shape = view()
-        .h(px(if fluent() {
-            theme::CALL_BAR_FLUENT
-        } else {
-            theme::CALL_BAR
-        }))
+        .h(px(bar_height()))
         .px(px(theme::SPACE_4))
         .flex_row()
         .items_center()
@@ -86,6 +92,7 @@ fn foot(state: State, s: ReadSignal<Server>) -> impl IntoElement {
         .child(problems(state, s))
         .child(
             floating(shape)
+                .map(|v| motion::enter(v, theme::SPACE_6, 0.94))
                 .text_color(move || colors().text_primary)
                 .child(mic_key(state))
                 .child(sound_key(state))
@@ -134,7 +141,7 @@ fn strip_line() -> View {
     } else {
         line.rounded(px(theme::half(theme::HIT_MIN) + theme::SPACE_3))
     };
-    floating(line)
+    motion::enter(floating(line).origin_bottom(), theme::SPACE_4, 0.94)
 }
 
 /// Where the call is: its channel, then the server.
@@ -225,7 +232,7 @@ fn small_key(label: Word, press: impl Fn() + 'static) -> View {
         .justify_center()
         .rounded(px(look::radius_row()))
         .bg(move || colors().fill_selected)
-        .hover(move |s| s.bg(colors().fill_key))
+        .key_feedback()
         .role(AccessibilityRole::Button)
         .label(label)
         .on_press(press)
@@ -242,41 +249,48 @@ fn small_key(label: Word, press: impl Fn() + 'static) -> View {
 /// ended. Then, while the user watches a share on a server out of view,
 /// 正在观看 and whom, which a press goes back to.
 fn problems(state: State, s: ReadSignal<Server>) -> impl IntoElement {
-    let audio = move || {
+    let audio = computed(move || {
         let status = state.live.voice_status();
         status.error.or_else(|| match state.talk_line() {
             Some(TalkLine::Problem(line)) => Some(line),
             _ => None,
         })
-    };
-    let share_line = move || {
+    });
+    let share_line = computed(move || {
         let picker = state.live.pick_problem.get().map(|(why, _)| why);
         let can = state.live.can_share();
         state
             .live
             .servers
             .with(|all| share::share_line(all, Some(&s.get()), can, picker))
-    };
-    let away = move || {
+    });
+    let away = computed(move || {
         let view = state.live.server().map(|v| v.key);
         state.live.servers.with(|all| share::watch_away(all, view))
-    };
+    });
+    motion::arrange_on(move || {
+        (
+            audio.get(),
+            share_line.get(),
+            away.with(|s| s.as_ref().map(|w| w.0)),
+        )
+    });
     view()
         .items_center()
         .gap(px(theme::SPACE_3))
         .pointer_events(PointerEvents::BoxNone)
         .child(dynamic(move || {
-            audio().map(|line| problem(line, "voice-problem"))
+            audio.get().map(|line| problem(line, "voice-problem"))
         }))
         .child(dynamic(move || {
-            share_line().map(|line| problem(line, "share-problem"))
+            share_line.get().map(|line| problem(line, "share-problem"))
         }))
         .child(dynamic(move || {
-            let (server, watch) = away()?;
+            let (server, watch) = away.get()?;
             let line = strings::watching(&watch.name);
             Some(
                 strip_line()
-                    .hover(move |s| s.bg(colors().fill_pressed))
+                    .row_feedback()
                     .role(AccessibilityRole::Button)
                     .label(line.clone())
                     .focusable(true)
@@ -334,11 +348,11 @@ fn key(
         .justify_center()
         .rounded(px(shape))
         .bg(move || fill().0)
+        .key_feedback()
         .role(AccessibilityRole::Button)
         .label(label)
-        .child(dynamic(move || {
-            let ink = fill().1;
-            icon(glyph(), theme::ICON_LG, move || ink)
+        .child(motion::symbol(glyph, move |name| {
+            icon(name, theme::ICON_LG, move || fill().1)
         }))
 }
 
@@ -366,8 +380,7 @@ pub fn mute_key(state: State) {
     });
 }
 
-/// 麦克风: red with the slashed mic while muted; the accent while this
-/// user's voice goes out, as the accent means speech only; else neutral.
+/// Reserve the voice color for speech. An open microphone can be silent.
 /// In the key mode, holding it talks, as the talk key does; muted, a
 /// press unmutes. A broken device makes it red, and a press opens
 /// settings.
@@ -498,6 +511,8 @@ fn sound_key(state: State) -> impl IntoElement {
     })
 }
 
+type LiveMenu = (Option<ServerKey>, OverlayAnchor);
+
 /// 共享屏幕: opens its popover, which starts a share while the call is
 /// online; during one, its icon is in the live color and its name 我的直播.
 fn live_key(state: State, s: ReadSignal<Server>) -> impl IntoElement {
@@ -520,6 +535,14 @@ fn live_key(state: State, s: ReadSignal<Server>) -> impl IntoElement {
         changed.get();
         state.my_live.set(None);
     });
+    let visible = Presence::new(move || {
+        let anchor = state.my_live.get()?;
+        match changed.get() {
+            ShareButton::Stop(key) => Some((Some(key), anchor)),
+            ShareButton::Start => Some((None, anchor)),
+            _ => None,
+        }
+    });
     view()
         .child(
             key(
@@ -535,6 +558,8 @@ fn live_key(state: State, s: ReadSignal<Server>) -> impl IntoElement {
             .accessibility_state(move || AccessibilityState {
                 pressed: Some(if on() { Checked::True } else { Checked::False }),
                 disabled: !button().enabled(),
+                expanded: Some(state.my_live.get().is_some()),
+                has_popup: true,
                 ..AccessibilityState::default()
             })
             .element_ref(&at)
@@ -543,18 +568,16 @@ fn live_key(state: State, s: ReadSignal<Server>) -> impl IntoElement {
                 if untracked(button).enabled()
                     && let Some(node) = at.node()
                 {
-                    state.my_live.set(Some(OverlayAnchor::Node(node)));
+                    state.my_live.update(|menu| {
+                        *menu = menu.is_none().then_some(OverlayAnchor::Node(node));
+                    });
                 }
             }),
         )
         .child(each(
-            move || match (button(), state.my_live.get()) {
-                (ShareButton::Stop(key), Some(_)) => vec![Some(key)],
-                (ShareButton::Start, Some(_)) => vec![None],
-                _ => Vec::new(),
-            },
-            |k| *k,
-            move |k, _| live_popover(state, s, k.get_untracked()),
+            move || visible.get().into_iter().collect::<Vec<_>>(),
+            |(key, _)| *key,
+            move |target, _| live_popover(state, s, target.get_untracked().0, visible),
         ))
 }
 
@@ -566,7 +589,8 @@ fn live_key(state: State, s: ReadSignal<Server>) -> impl IntoElement {
 fn live_popover(
     state: State,
     call: ReadSignal<Server>,
-    sharing: Option<howl_ui::core::ServerKey>,
+    sharing: Option<ServerKey>,
+    visible: Presence<LiveMenu>,
 ) -> impl IntoElement {
     let close = move || state.my_live.set(None);
     let watchers = move || {
@@ -597,6 +621,7 @@ fn live_popover(
             .justify_center()
             .rounded(px(look::radius_row()))
             .bg(move || fill().0)
+            .key_feedback()
             .role(AccessibilityRole::Button)
             .label(label)
             .test_id(id)
@@ -706,7 +731,7 @@ fn live_popover(
         }),
         None => action(
             strings::SHARE,
-            || (colors().button_primary_bg, colors().button_primary_text),
+            || (colors().action, colors().action_on),
             "start-share",
         )
         .on_press(move || {
@@ -714,13 +739,18 @@ fn live_popover(
             state.pick_source(&call.get_untracked());
         }),
     });
-    overlay()
-        .anchor_to(move || state.my_live.get().unwrap_or_default())
-        .placement(Placement::Top)
+    let layer = overlay()
         .offset(px(theme::SPACE_6))
         .on_press_outside(move |_: &Point<Points>| close())
-        .on_cancel(close)
-        .child(card)
+        .on_cancel(close);
+    look::popup(
+        layer,
+        visible,
+        Placement::Top,
+        Align::Center,
+        look::Trigger::Anchor(|(_, anchor)| anchor),
+        card,
+    )
 }
 
 /// A share option as chosen, which opens the menu of its choices.
@@ -738,6 +768,7 @@ fn menu_key(
         .gap(px(theme::SPACE_2))
         .rounded(px(look::radius_row()))
         .bg(move || colors().fill_key)
+        .key_feedback()
         .role(AccessibilityRole::Button)
         .label(move || strings::option_of(title.get(), &label()))
         .focusable(true)
@@ -759,6 +790,7 @@ fn menu_key(
 fn audio_key(state: State, audio_open: Signal<bool>) -> impl IntoElement {
     let open = move || audio_open.get();
     let close = move || audio_open.set(false);
+    let visible = Presence::while_open(open);
     let at = element_ref();
     look::bare_key(|| "chevron-up", || strings::AUDIO_SETTINGS, open)
         .element_ref(&at)
@@ -770,21 +802,29 @@ fn audio_key(state: State, audio_open: Signal<bool>) -> impl IntoElement {
         .tooltip(tip(strings::AUDIO_SETTINGS))
         .test_id("audio")
         .on_press(move || audio_open.update(|o| *o = !*o))
-        .child(when(open, move || {
-            overlay()
-                .anchor_content(&at)
-                .placement(Placement::Top)
-                .align(Align::End)
-                .offset(px(theme::SPACE_8 + theme::SPACE_4))
-                .on_press_outside(move |_: &Point<Points>| close())
-                .on_cancel(close)
-                .child(audio(state, audio_open))
-        }))
+        .child(when(
+            move || visible.mounted(),
+            move || {
+                let layer = overlay()
+                    .anchor_content(&at)
+                    .offset(px(theme::SPACE_8 + theme::SPACE_4))
+                    .on_press_outside(move |_: &Point<Points>| close())
+                    .on_cancel(close);
+                look::popup(
+                    layer,
+                    visible,
+                    Placement::Top,
+                    Align::End,
+                    look::Trigger::Button(at),
+                    audio(state, audio_open),
+                )
+            },
+        ))
 }
 
 /// The audio settings: 降噪, the input and the output devices, each a
 /// pop-up menu, then 语音设置…, which opens the 语音 page.
-fn audio(state: State, audio_open: Signal<bool>) -> impl IntoElement {
+fn audio(state: State, audio_open: Signal<bool>) -> View {
     let voice = move || state.live.voice_settings();
     floating(
         view()
@@ -817,7 +857,7 @@ fn audio(state: State, audio_open: Signal<bool>) -> impl IntoElement {
     }))
     .child(
         audio_row(strings::VOICE_SETTINGS)
-            .hover(move |s| s.bg(colors().fill_pressed))
+            .row_feedback()
             .role(AccessibilityRole::Button)
             .label(strings::VOICE_SETTINGS)
             .test_id("voice-settings")
@@ -901,7 +941,7 @@ fn device_row(input: bool, control: DeviceControl) -> Option<View> {
         .gap(px(theme::SPACE_3))
         .rounded(px(look::radius_row()))
         .bg(move || colors().fill_selected)
-        .hover(move |s| s.bg(colors().fill_key))
+        .key_feedback()
         .role(AccessibilityRole::Button)
         .label(label)
         .accessibility_value({

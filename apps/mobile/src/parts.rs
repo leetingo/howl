@@ -15,11 +15,38 @@ use nsh_core::{
 };
 
 use howl_ui::language::Word;
+use howl_ui::motion::{self, Feedback};
 use howl_ui::strings;
-use howl_ui::theme::{PHONE, Palette, SPACE_2, colors, weight};
+use howl_ui::theme::{self, PHONE, Palette, SPACE_2, colors, weight};
 
 use crate::look::{color, icon, ios, label, reach, square, styled};
-use crate::state::{Side, State};
+use crate::state::{Sheet, Side, State};
+
+#[derive(Clone, Copy)]
+pub struct SheetHost {
+    pub active: Signal<Option<Sheet>>,
+    pub current: Signal<Option<Sheet>>,
+    pub sheet: Sheet,
+}
+
+impl SheetHost {
+    fn open(self) -> bool {
+        self.active.get() == Some(self.sheet)
+    }
+
+    fn close(self) {
+        if self.active.get_untracked() == Some(self.sheet) {
+            self.active.set(None);
+        }
+    }
+
+    fn closed(self) {
+        if self.active.get_untracked().is_none() && self.current.get_untracked() == Some(self.sheet)
+        {
+            self.current.set(None);
+        }
+    }
+}
 
 /// The pages a sheet pushes over its `root`, while `shown`; `up` drops the
 /// top one.
@@ -33,17 +60,17 @@ pub struct Deeper {
 /// close key at its end and `deeper` pushed over it. `height` is where it
 /// rests, from the design; it also opens to the full height.
 pub fn present(
-    state: State,
+    host: SheetHost,
     name: impl Fn() -> String + Copy + 'static,
     height: f32,
     root: NavPage,
     deeper: Option<Deeper>,
 ) -> impl IntoElement {
-    let close = move || state.sheet.set(None);
+    let close = move || host.close();
     let root = root
         .header_right(close_key(close))
         .header_right_system_item(HeaderSystemItem::Close);
-    sheet(state, name, height, root, deeper)
+    sheet(host, name, height, root, deeper)
 }
 
 /// The key that ends a sheet's task, dimmed until `ready`.
@@ -58,7 +85,7 @@ pub struct Confirm<R, P> {
 /// close key at the header's start and `confirm` at its end, which iOS
 /// draws as the system's prominent Done.
 pub fn present_confirm(
-    state: State,
+    host: SheetHost,
     name: impl Fn() -> String + Copy + 'static,
     height: f32,
     root: NavPage,
@@ -71,7 +98,7 @@ pub fn present_confirm(
         ready,
         press,
     } = confirm;
-    let close = move || state.sheet.set(None);
+    let close = move || host.close();
     let key = text_key(move || word)
         .test_id(id)
         .opacity(move || if ready() { 1.0_f32 } else { l.disabled })
@@ -90,18 +117,18 @@ pub fn present_confirm(
                     .on_press(press),
             ]
         });
-    sheet(state, name, height, root, None)
+    sheet(host, name, height, root, None)
 }
 
 fn sheet(
-    state: State,
+    host: SheetHost,
     name: impl Fn() -> String + Copy + 'static,
     height: f32,
     root: NavPage,
     deeper: Option<Deeper>,
 ) -> impl IntoElement {
     let l = &PHONE;
-    let close = move || state.sheet.set(None);
+    let close = move || host.close();
     let (back, pages) = match deeper {
         Some(d) => (Some((d.shown, d.up)), d.pages),
         None => (None, Vec::new()),
@@ -117,27 +144,28 @@ fn sheet(
             .child(stack)
             .into_element()
     } else {
-        // Material 3's modal bottom sheet: it rests at the design's height,
-        // its handle and a drag take it to the full height, and a swipe
-        // down, the scrim, back, or the close button close it.
+        let expanded = signal(false);
+        // Keep the system's adjustable control larger than the visible grip.
         let grabber = move |s: StyleRefinement| {
-            s.w(px(l.grabber_width))
-                .h(px(l.grabber_height))
-                .mt(px(l.grabber_top))
+            s.absolute()
+                .top(px(0.0))
+                .size(px(l.touch))
                 .self_center()
-                .rounded_full()
-                .bg(colors().fill_handle)
+                .z_index(1)
         };
         nsh_base::sheet()
-            .open(Some(true))
-            // Android hands back to the sheet, not to the stack in it: back
-            // goes up a page, and closes the sheet only from its root.
+            .open(move || Some(host.open()))
+            // A quick dismissal can interrupt the entrance before on_open.
+            // In that case the host unmounts the body without firing on_close.
+            .child(dynamic(move || cleanup(move || host.closed())))
+            // On Android the sheet receives Back before its nested stack.
             .on_open_change(move |e: &nsh_base::SheetEvent| match (e, &back) {
                 (
                     nsh_base::SheetEvent::OpenChange(false, nsh_base::OpenChangeReason::Cancel),
                     Some((shown, up)),
                 ) if shown() => up(),
-                _ => close(),
+                (nsh_base::SheetEvent::OpenChange(false, _), _) => close(),
+                _ => {}
             })
             .close_on_swipe(true)
             // The design's height is what the sheet shows: the system's
@@ -152,17 +180,47 @@ fn sheet(
             .grabber(true)
             .grabber_style(grabber)
             .grabber_accessibility_label(strings::SHEET_HEIGHT)
+            .on_detent_change(move |detent: &SheetDetent| {
+                expanded.set(*detent == SheetDetent::Large);
+            })
             .accessibility_label(move || Some(SharedString::from(name())))
             .backdrop_style(move |s| s.bg(colors().scrim))
             .popup_style(move |s| s.rounded_t(px(l.radius_sheet)).overflow_hidden())
-            // The body carries the color, so a theme picked in the sheet
-            // repaints it at once; it is the forms' fill under the handle.
             .child(
                 view()
                     .flex_1()
-                    .pt(px(l.sheet_handle_room))
+                    .pointer_events(move || {
+                        if host.open() {
+                            PointerEvents::Auto
+                        } else {
+                            PointerEvents::None
+                        }
+                    })
+                    .accessibility_elements_hidden(move || !host.open())
                     .pb_safe_area()
+                    .rounded_t(px(l.radius_sheet))
+                    .overflow_hidden()
                     .bg(move || colors().surface_stage)
+                    .child(
+                        view()
+                            .w(px(l.grabber_width))
+                            .h(px(l.grabber_height))
+                            .my(px(l.grabber_margin))
+                            .self_center()
+                            .rounded_full()
+                            .bg(|| colors().fill_handle)
+                            .pointer_events(PointerEvents::None)
+                            .scale_x(move || {
+                                if expanded.get() {
+                                    motion::scale(0.8)
+                                } else {
+                                    1.0
+                                }
+                            })
+                            .transition_transform()
+                            .duration(|| motion::duration(theme::DURATION_RELEASE))
+                            .ease_out(),
+                    )
                     .child(stack),
             )
             .into_element()
@@ -250,49 +308,37 @@ pub fn word_key(
     })
 }
 
-/// The sheet's ×, which Android's header draws: a 30 pt circle on the key
-/// fill in a 44 pt tap. iOS draws the system's close item, which presses it.
 fn close_key(close: impl Fn() + 'static) -> impl IntoElement {
     let l = &PHONE;
-    square(l.hit)
+    square(styled(l.hit, l.touch))
+        .rounded_full()
+        .key_feedback()
         .role(AccessibilityRole::Button)
         .label(strings::CLOSE)
         .on_press(close)
-        .child(
-            view()
-                .w(px(l.sheet_close))
-                .h(px(l.sheet_close))
-                .rounded_full()
-                .items_center()
-                .justify_center()
-                .bg(move || colors().fill_key)
-                .text_color(move || colors().text_secondary)
-                .child(icon("x", l.chevron)),
-        )
+        .text_color(|| colors().text_primary)
+        .child(icon("x", l.icon_bar))
 }
 
-/// A key that is its word in the accent, 44 pt tall and touched 48 pt
-/// tall: the system's plain bar and row buttons. The caller adds what a
-/// press does.
 pub fn text_key(word: impl Fn() -> Word + Copy + 'static) -> View {
     let l = &PHONE;
     view()
         .h(px(l.hit))
         .hit_slop(reach(l.hit))
-        .px(px(SPACE_2))
+        .px(px(styled(SPACE_2, l.row_gap)))
         .justify_center()
+        .rounded_full()
+        .key_feedback()
         .role(AccessibilityRole::Button)
         .label(move || word().get())
         .child(
             label(move || word().get(), l.row_title)
                 .font_weight(weight(l.semibold))
-                .text_color(move || colors().accent_text)
+                .text_color(move || colors().action)
                 .accessibility_elements_hidden(true),
         )
 }
 
-/// The one primary button of a screen: a capsule as wide as its place,
-/// on the neutral primary fill. The caller adds what a press does.
 pub fn primary(word: impl Fn() -> Word + Copy + 'static) -> View {
     let l = &PHONE;
     view()
@@ -301,14 +347,14 @@ pub fn primary(word: impl Fn() -> Word + Copy + 'static) -> View {
         .rounded_full()
         .items_center()
         .justify_center()
-        .bg(move || colors().button_primary_bg)
-        .active(move |s| s.opacity(l.pressed_opacity))
+        .bg(|| colors().action)
+        .tile_feedback()
         .role(AccessibilityRole::Button)
         .label(move || word().get())
         .child(
             label(move || word().get(), l.button_large)
                 .font_weight(weight(l.semibold))
-                .text_color(move || colors().button_primary_text)
+                .text_color(move || colors().action_on)
                 .accessibility_elements_hidden(true),
         )
 }
@@ -331,8 +377,6 @@ pub fn bad_image(state: State) -> impl IntoElement {
     )
 }
 
-/// A group of rows under its section header: iOS's inset grouped card,
-/// Material 3's full-width rows under an accent header.
 pub fn group(heading: Word, rows: impl IntoElement) -> impl IntoElement {
     let l = &PHONE;
     view()
@@ -342,7 +386,7 @@ pub fn group(heading: Word, rows: impl IntoElement) -> impl IntoElement {
                 .px(px(styled(l.group_heading_x, l.page)))
                 .pt(px(l.section_top))
                 .pb(px(l.section_bottom))
-                .text_color(move || styled(colors().text_tertiary, colors().accent_text))
+                .text_color(move || styled(colors().text_tertiary, colors().action))
                 .role(AccessibilityRole::Header),
         )
         .child(card(rows))
@@ -417,22 +461,26 @@ pub fn MenuKey(props: MenuKeyProps, cx: Scope<MenuKeyEvent>) -> impl IntoElement
     } else {
         MENU_BUTTON_COMPONENT
     };
-    view().disabled(props.disabled).child(props.children).child(
-        native(menu)
-            .absolute()
-            .inset_0()
-            .prop("items", move || items.with(|items| menu_json(items)))
-            .prop("title", text(props.title))
-            .prop("disabled", move || JsonValue::Bool(props.disabled.get()))
-            .prop("accessibilityLabel", text(props.accessibility_label))
-            .on_native_event(move |event: &NativeEvent| {
-                if &*event.name == "select"
-                    && let Some(id) = event.data.as_str()
-                {
-                    cx.emit(MenuKeyEvent::Select(SharedString::from(id.to_owned())));
-                }
-            }),
-    )
+    view()
+        .disabled(props.disabled)
+        .key_feedback()
+        .child(props.children)
+        .child(
+            native(menu)
+                .absolute()
+                .inset_0()
+                .prop("items", move || items.with(|items| menu_json(items)))
+                .prop("title", text(props.title))
+                .prop("disabled", move || JsonValue::Bool(props.disabled.get()))
+                .prop("accessibilityLabel", text(props.accessibility_label))
+                .on_native_event(move |event: &NativeEvent| {
+                    if &*event.name == "select"
+                        && let Some(id) = event.data.as_str()
+                    {
+                        cx.emit(MenuKeyEvent::Select(SharedString::from(id.to_owned())));
+                    }
+                }),
+        )
 }
 
 /// The items as both platforms' menus read them: `[{ id, label, icon?,
@@ -494,12 +542,15 @@ fn row(first: bool, inset: f32) -> View {
     let l = &PHONE;
     view()
         .relative()
-        .min_h(px(l.item))
+        .min_h(px(styled(l.item, l.material_item)))
+        .focus_within(|s| s.bg(|| colors().fill_pressed))
+        .transition_colors()
+        .duration(|| motion::duration(theme::DURATION_FAST))
         .flex_row()
         .items_center()
         .gap(px(l.row_gap))
         .px(px(l.page))
-        .when(!first, |v| {
+        .when(!first && ios(), |v| {
             v.child(
                 view()
                     .absolute()
@@ -512,17 +563,13 @@ fn row(first: bool, inset: f32) -> View {
         })
 }
 
-/// What a row that opens a page shows at its start: `glyph` in white on
-/// a rounded square of `fill`, as iOS Settings marks its rows.
+/// Only the iOS settings rows need a colored background for the glyph.
 #[derive(Clone, Copy)]
 pub struct Tile {
     pub glyph: &'static str,
     pub fill: fn(&Palette) -> Rgba,
 }
 
-/// A row that opens a page, as iOS Settings lists them: the tile, the
-/// title, what is set now if `value` says, and the chevron. The caller
-/// adds what a press does.
 pub fn link(
     first: bool,
     tile: Tile,
@@ -531,7 +578,7 @@ pub fn link(
 ) -> View {
     let l = &PHONE;
     row(first, l.page + l.icon_tile + l.icon_tile_gap)
-        .active(pressed)
+        .row_feedback()
         .role(AccessibilityRole::Button)
         .label(title)
         .accessibility_value(move || {
@@ -540,20 +587,20 @@ pub fn link(
                 ..AccessibilityValue::default()
             })
         })
-        .child(
-            view()
-                .w(px(l.icon_tile))
-                .h(px(l.icon_tile))
-                .flex_none()
+        .child(if ios() {
+            square(l.icon_tile)
                 .mr(px(l.icon_tile_gap - l.row_gap))
                 .rounded(px(l.icon_tile_radius))
                 .border_curve(BorderCurve::Continuous)
-                .items_center()
-                .justify_center()
                 .bg(move || (tile.fill)(&colors()))
-                .text_color(move || colors().text_on_accent)
-                .child(icon(tile.glyph, l.icon_tile_glyph)),
-        )
+                .text_color(|| colors().text_on_accent)
+                .child(icon(tile.glyph, l.icon_tile_glyph))
+        } else {
+            square(l.icon_back)
+                .mr(px(l.page - l.row_gap))
+                .text_color(|| colors().text_secondary)
+                .child(icon(tile.glyph, l.icon_back))
+        })
         .child(
             label(title, l.row_title)
                 .flex_1()
@@ -566,21 +613,55 @@ pub fn link(
                     .accessibility_elements_hidden(true)
             })
         }))
-        .child(
-            view()
-                .text_color(move || colors().text_tertiary)
-                .child(icon("chevron-right", l.chevron)),
-        )
+        .when(ios(), |v| {
+            v.child(
+                view()
+                    .text_color(|| colors().text_tertiary)
+                    .child(icon("chevron-right", l.chevron)),
+            )
+        })
 }
 
-/// How a row that does something shows a press.
-pub fn pressed(s: StyleRefinement) -> StyleRefinement {
-    s.bg(colors().fill_key)
+pub fn slider_thumb(s: StyleRefinement) -> StyleRefinement {
+    s.h(px(styled(PHONE.slider, PHONE.material_slider)))
 }
 
-/// One choice of a few, as iOS Settings lists them: a row per choice and
-/// a checkmark on the one `on`; a press on another calls `choose` with it.
-/// `first`: the rows start their group.
+fn check(on: impl Fn() -> bool + Copy + 'static) -> View {
+    let l = &PHONE;
+    let mark = view()
+        .opacity(move || if on() { 1.0_f32 } else { 0.0 })
+        .scale(move || if on() { 1.0 } else { motion::scale(0.4) })
+        .transition()
+        .duration(|| motion::duration(theme::DURATION_RELEASE))
+        .ease_bezier(0.18, 0.85, 0.25, 1.0)
+        .accessibility_elements_hidden(true);
+    if ios() {
+        mark.text_color(|| colors().action)
+            .child(icon("check", l.icon))
+    } else {
+        view()
+            .size(px(l.radio))
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .border(px(theme::BORDER_STRONG))
+            .border_color(move || {
+                if on() {
+                    colors().action
+                } else {
+                    colors().text_secondary
+                }
+            })
+            .transition_colors()
+            .duration(|| motion::duration(theme::DURATION_FAST))
+            .child(
+                mark.size(px(theme::half(l.radio)))
+                    .rounded_full()
+                    .bg(|| colors().action),
+            )
+    }
+}
+
 pub fn choices<T: Copy + PartialEq + 'static>(
     first: bool,
     all: impl IntoIterator<Item = T>,
@@ -594,21 +675,23 @@ pub fn choices<T: Copy + PartialEq + 'static>(
         .map(|(i, c)| {
             let shown = move || on() == Some(c);
             item(first && i == 0)
-                .active(pressed)
+                .row_feedback()
                 .role(AccessibilityRole::Radio)
                 .label(name(c))
                 .accessibility_state(move || howl_ui::widgets::a11y_checked(shown()))
-                .on_press(move || choose(c))
+                .on_press(move || {
+                    if !untracked(shown) {
+                        haptic(Haptic::Selection);
+                    }
+                    choose(c);
+                })
+                .when(!ios(), move |v| v.child(check(shown)))
                 .child(
                     label(name(c), l.row_title)
                         .flex_1()
                         .accessibility_elements_hidden(true),
                 )
-                .child(when(shown, || {
-                    view()
-                        .text_color(move || colors().accent_text)
-                        .child(icon("check", l.icon))
-                }))
+                .when(ios(), move |v| v.child(check(shown)))
         })
         .collect()
 }
@@ -630,14 +713,22 @@ pub fn toggle(
         .items_center()
         .justify_center()
         .hit_slop(reach(l.switch_height))
+        .rounded_full()
+        .focus_ring()
+        .active(|s| s.scale(|| motion::scale(0.95)))
+        .transition_transform()
+        .duration(|| motion::duration(theme::DURATION_FAST))
         .role(AccessibilityRole::Switch)
         .label(what)
         .accessibility_state(move || howl_ui::widgets::a11y_checked(on()))
-        .on_press(move || set(!on()))
+        .on_press(move || {
+            haptic(Haptic::Selection);
+            set(!on());
+        })
         .child(
             native(crate::SWITCH_VIEW)
                 .prop("on", move || JsonValue::Bool(on()))
-                .prop("tint", color(|c| c.accent))
+                .prop("tint", color(|c| styled(c.icon_tile_green, c.action)))
                 // Android tints the whole switch, so the off state needs
                 // its colors too: the knob, and the text color the system
                 // gives its translucent track.

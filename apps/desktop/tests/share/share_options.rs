@@ -39,7 +39,9 @@ fn the_frame_rate_and_the_bitrate_start_the_share_again() {
     let dirs = tempfile::tempdir().unwrap();
     let video = FakeVideo::default();
     let mut app = start(config(dirs.path(), addr, key, &video));
-    until(&mut app, "the room", |a| named(a, "共享屏幕").is_some());
+    until(&mut app, "the room", |a| {
+        named(a, "共享屏幕").is_some_and(|n| !n.disabled)
+    });
 
     open(&mut app);
     assert!(named(&app, "共享声音").is_some(), "this device carries it");
@@ -105,7 +107,9 @@ fn no_share_sound_where_the_device_carries_none() {
     let dirs = tempfile::tempdir().unwrap();
     let video = FakeVideo::without_sound();
     let mut app = start(config(dirs.path(), addr, key, &video));
-    until(&mut app, "the room", |a| named(a, "共享屏幕").is_some());
+    until(&mut app, "the room", |a| {
+        named(a, "共享屏幕").is_some_and(|n| !n.disabled)
+    });
     open(&mut app);
     assert!(named(&app, "帧率，60 fps").is_some());
     assert!(named(&app, "共享声音").is_none());

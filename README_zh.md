@@ -1,8 +1,15 @@
-[English](README.md) | 简体中文
-
-# Howl
-
-使用 Rust 编写的自托管语音、聊天与屏幕共享应用。
+<p align="center">
+  <img src="docs/howl-icon.png" width="112" height="112" alt="Howl">
+</p>
+<h1 align="center">Howl</h1>
+<p align="center">自托管语音通话、聊天与屏幕共享</p>
+<p align="center">
+  <a href="https://github.com/leetingo/howl/releases/latest"><img src="https://img.shields.io/github/v/release/leetingo/howl?logo=github&amp;color=e84c0b" alt="最新版本"></a>&nbsp;<a href="https://github.com/leetingo/howl/releases"><img src="https://img.shields.io/github/downloads/leetingo/howl/total?label=total%20downloads&amp;color=167d71" alt="累计下载量"></a>
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust_edition-2024-9b4a29?logo=rust" alt="Rust 2024 版"></a>&nbsp;<a href="LICENSE"><img src="https://img.shields.io/github/license/leetingo/howl?color=3768b2" alt="MIT 许可证"></a>
+</p>
+<p align="center">
+  <a href="https://github.com/leetingo/howl/releases/latest">下载应用</a> · <a href="#自托管服务端howl-server">部署服务端</a> · <a href="README.md">English</a>
+</p>
 
 ## 核心特性
 
@@ -39,31 +46,40 @@
 
 ## 自托管服务端（`howl-server`）
 
-在放行 TCP + UDP `7878` 端口的主机上编译并启动：
+在服务器上放行 TCP 和 UDP 的 `7878` 端口。
+将 `voice.example.com` 换成服务器的公网域名或 IP 地址。
 
 ```sh
 cargo build --release -p howl-server
 ./target/release/howl-server \
   --listen 0.0.0.0:7878 \
-  --address <公网域名或IP>:7878 \
+  --address voice.example.com:7878 \
   --key howl-server.key \
   --db howl-server.db
 ```
 
-常用参数：
+服务端首次启动时会输出一次性管理员邀请链接。
+在 Howl 中打开链接，即可成为首位管理员。
 
-- `--open on`：允许任何拿到服务器地址的用户直接加入（默认 `off` 仅限邀请加入，首次启动会输出一次性管理员邀请链接）。
-- `--admin-invite`：当所有管理员丢失访问权限时生成新的管理员邀请链接。
-- `--channel <名称>`：指定初始频道名称（可重复指定，默认为 `Lobby`）。
-- `--blob-quota <MiB>`：图片与文件缓存总上限（默认 `4096` MiB）。
-- `--relay-mbps <Mbps>`：服务器媒体转发总带宽上限（默认 `50` Mbit/s）。
+| 服务端选项 | 作用 |
+| --- | --- |
+| `--open on` | 知道服务器地址的用户可以直接加入。新服务器默认只允许受邀用户加入。 |
+| `--admin-invite` | 所有管理员都失去访问权限时，用此选项生成新的管理员邀请链接。上次启动生成的链接会失效。 |
+| `--channel <名称>` | 指定初始频道。多次使用此选项可创建多个频道。默认频道为 `Lobby`。 |
+| `--blob-quota <MiB>` | 限制图片和文件占用的总空间。默认上限为 4096 MiB。 |
+| `--relay-mbps <Mbps>` | 限制服务器转发媒体的总带宽。默认上限为 50 Mbit/s。 |
 
-升级服务端前可通过内置命令在线备份数据库（同时请妥善保管 `howl-server.key`），或检查并安装已签名的 Linux 服务端更新：
+升级前先在线备份数据库。请同时妥善保管 `howl-server.key`。
 
 ```sh
-./howl-server backup --db howl-server.db howl-server.db.bak
-./howl-server update --check
-./howl-server update
+./target/release/howl-server backup --db howl-server.db howl-server.db.bak
+```
+
+在 Linux 上可以检查并安装已签名的更新。安装后请重启服务端。
+
+```sh
+./target/release/howl-server update --check
+./target/release/howl-server update
 ```
 
 ## 从源码构建
@@ -77,8 +93,9 @@ cargo test --workspace
 # 运行桌面客户端
 cargo run -p howl-desktop
 
-# 构建发布包（各平台所需交叉工具链见 scripts/package.sh 头部说明）
-scripts/package.sh [mac] [windows] [android] [ios] [server]
+# 可选 mac、windows、android、ios 和 server，支持多选。
+# 工具链要求见 scripts/package.sh。每次打包都会清空 target/dist。
+scripts/package.sh ios
 ```
 
 ## 开源协议

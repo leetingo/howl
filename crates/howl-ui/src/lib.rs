@@ -24,6 +24,7 @@ pub mod invite;
 pub mod language;
 pub mod live;
 pub mod media;
+pub mod motion;
 pub mod notify;
 pub mod onboarding;
 pub mod scene;
