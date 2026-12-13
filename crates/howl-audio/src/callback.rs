@@ -67,6 +67,7 @@ impl Shared {
 pub(crate) enum Echo {
     /// The platform's voice processing, before the samples reach the
     /// callback.
+    #[allow(dead_code, reason = "Windows opens every unit with Software")]
     Platform,
     /// A `Canceller` of the unit's own, between the microphone and the
     /// callback, fed what the callback plays.

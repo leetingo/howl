@@ -31,12 +31,14 @@ pub(crate) const DROP_WAIT: Duration = Duration::from_secs(2);
 ///
 /// # Windows
 ///
-/// WASAPI shared mode with the communications category. When a device
-/// comes or goes, or a default communications device changes, the Duplex
-/// opens streams on the new devices and keeps the callback. Streams whose
-/// speaker or microphone stops working are replaced too, at most once a
-/// second; until then a failed microphone gives silence and the speaker
-/// plays on.
+/// WASAPI shared mode outside the communications category, where Windows
+/// 10 and 11 add no echo canceller of their own (Unverified), with the
+/// microphone in raw mode where the device offers it, and a `Canceller`
+/// always. When a device comes or goes, or a default communications device
+/// changes, the Duplex opens streams on the new devices and keeps the
+/// callback. Streams whose speaker or microphone stops working are replaced
+/// too, at most once a second; until then a failed microphone gives
+/// silence and the speaker plays on.
 ///
 /// # iOS
 ///

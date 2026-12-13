@@ -11,9 +11,9 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE, PROPERTYKEY, WAIT_FAILED, 
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-    AUDCLNT_STREAMOPTIONS_NONE, AUDIO_DUCKING_OPTIONS_DO_NOT_DUCK_OTHER_STREAMS,
-    AudioCategory_Communications, AudioClientProperties, DEVICE_STATE, DEVICE_STATE_ACTIVE,
-    EDataFlow, ERole, IAcousticEchoCancellationControl, IAudioCaptureClient, IAudioClient2,
+    AUDCLNT_STREAMOPTIONS, AUDCLNT_STREAMOPTIONS_NONE, AUDCLNT_STREAMOPTIONS_RAW,
+    AUDIO_DUCKING_OPTIONS_DO_NOT_DUCK_OTHER_STREAMS, AudioCategory_Other, AudioClientProperties,
+    DEVICE_STATE, DEVICE_STATE_ACTIVE, EDataFlow, ERole, IAudioCaptureClient, IAudioClient2,
     IAudioClientDuckingControl, IAudioRenderClient, IMMDevice, IMMDeviceEnumerator,
     IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, WAVEFORMATEX, eCapture,
     eCommunications, eRender,
@@ -445,6 +445,8 @@ mod fault {
     pub(super) static OPENS: AtomicU32 = AtomicU32::new(0);
     /// Microphone reads that worked.
     pub(super) static READS: AtomicU32 = AtomicU32::new(0);
+    /// New streams run without the Canceller, so a test hears the room.
+    pub(super) static NO_CANCELLER: AtomicBool = AtomicBool::new(false);
 
     pub(super) fn error() -> windows::core::Error {
         windows::Win32::Media::Audio::AUDCLNT_E_DEVICE_INVALIDATED.into()
@@ -576,7 +578,7 @@ impl Streams {
             )
         };
         let event = Event::new()?;
-        let speaker = client(&speaker_device, 0, Some(&event))?;
+        let speaker = client(&speaker_device, 0, Some(&event), AUDCLNT_STREAMOPTIONS_NONE)?;
         // SAFETY: the client is initialized, and its buffer is written whole
         // and released before start, as silence.
         unsafe {
@@ -599,10 +601,17 @@ impl Streams {
                 .ReleaseBuffer(frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)
                 .map_err(at("prefill"))?;
             let period = (period as usize * SAMPLE_RATE as usize).div_ceil(10_000_000);
+            #[cfg(test)]
+            let echo = match fault::NO_CANCELLER.load(std::sync::atomic::Ordering::Relaxed) {
+                true => Echo::Platform,
+                false => Echo::Software,
+            };
+            #[cfg(not(test))]
+            let echo = Echo::Software;
             let streams = Self {
-                mic: Mic::open(&mic_device, &speaker_device, frames, period)?,
+                mic: Mic::open(&mic_device, frames, period)?,
                 mic_failed: false,
-                feed: Feed::new(shared, frames as usize, Echo::Platform),
+                feed: Feed::new(shared, frames as usize, echo),
                 frames,
                 speaker,
                 render,
@@ -699,14 +708,8 @@ struct Mic {
 }
 
 impl Mic {
-    fn open(
-        device: &IMMDevice,
-        speaker: &IMMDevice,
-        frames: u32,
-        period: usize,
-    ) -> Result<Self, DeviceError> {
-        let client = client(device, MIC_BUFFER, None)?;
-        bind_echo_reference(&client, speaker);
+    fn open(device: &IMMDevice, frames: u32, period: usize) -> Result<Self, DeviceError> {
+        let client = client(device, MIC_BUFFER, None, AUDCLNT_STREAMOPTIONS_RAW)?;
         // SAFETY: the client is initialized.
         unsafe {
             let capture: IAudioCaptureClient = client.GetService().map_err(at("capture client"))?;
@@ -759,19 +762,23 @@ impl Drop for Mic {
     }
 }
 
-/// An initialized shared-mode client in the communications category, which
-/// turns on the system's echo cancellation and noise suppression. A
-/// `buffer` of 0 lets Windows size it, as event-driven streams require.
+/// An initialized shared-mode client outside the communications category:
+/// every Windows runs a `Canceller`, and two cancellers in a row damage the
+/// voice. Unverified: outside that category, and in raw mode, Windows and
+/// the driver add no echo canceller or other effects. `options` holds on
+/// devices that take them, and the default mode on the rest. A `buffer` of
+/// 0 lets Windows size it, as event-driven streams require.
 fn client(
     device: &IMMDevice,
     buffer: i64,
     event: Option<&Event>,
+    options: AUDCLNT_STREAMOPTIONS,
 ) -> Result<IAudioClient2, DeviceError> {
-    let properties = AudioClientProperties {
+    let properties = |options| AudioClientProperties {
         cbSize: size_of::<AudioClientProperties>() as u32,
         bIsOffload: false.into(),
-        eCategory: AudioCategory_Communications,
-        Options: AUDCLNT_STREAMOPTIONS_NONE,
+        eCategory: AudioCategory_Other,
+        Options: options,
     };
     let mut flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
     if event.is_some() {
@@ -782,9 +789,11 @@ fn client(
     // so the caller keeps the event open longer than the client.
     unsafe {
         let client: IAudioClient2 = device.Activate(CLSCTX_ALL, None).map_err(at("Activate"))?;
-        client
-            .SetClientProperties(&properties)
-            .map_err(at("SetClientProperties"))?;
+        if client.SetClientProperties(&properties(options)).is_err() {
+            client
+                .SetClientProperties(&properties(AUDCLNT_STREAMOPTIONS_NONE))
+                .map_err(at("SetClientProperties"))?;
+        }
         client
             .Initialize(AUDCLNT_SHAREMODE_SHARED, flags, buffer, 0, &MONO, None)
             .map_err(at("Initialize"))?;
@@ -797,26 +806,10 @@ fn client(
     }
 }
 
-/// Points the system's echo canceller at the speaker this Duplex plays on.
-/// Without it, Windows takes its reference from the default speaker, and
-/// before Windows 11 there is no way to choose.
-fn bind_echo_reference(mic: &IAudioClient2, speaker: &IMMDevice) {
-    // SAFETY: both are live; the id is freed after the call.
-    unsafe {
-        let Ok(control) = mic.GetService::<IAcousticEchoCancellationControl>() else {
-            return;
-        };
-        let Ok(id) = speaker.GetId() else {
-            return;
-        };
-        let _ = control.SetEchoCancellationRenderEndpoint(id);
-        CoTaskMemFree(Some(id.0.cast()));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::mem;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
     use std::time::Duration;
@@ -825,7 +818,7 @@ mod tests {
 
     use super::*;
     use crate::turn::TESTS;
-    use crate::{Boundary, DeviceEvent, Duplex, lock};
+    use crate::{Boundary, Canceller, DeviceEvent, Duplex, lock};
 
     fn endpoint(id: &str) -> Endpoint {
         Endpoint {
@@ -1010,6 +1003,163 @@ mod tests {
 
     fn opens() -> u32 {
         fault::OPENS.load(SeqCst)
+    }
+
+    /// Plays a voice through a real speaker for 18 s and prints how loud
+    /// the microphone in the same room was, as it came, and as a
+    /// `Canceller` run as a Feed runs it left it. `HOWL_LOOPBACK` names
+    /// part of the speaker's and the microphone's names; without it, the
+    /// defaults play. Run it in the desktop session.
+    #[test]
+    #[ignore = "plays sound through a speaker"]
+    fn loopback() {
+        let _turn = lock(&TESTS);
+        let _limit = watchdog(Duration::from_secs(60));
+        let name = std::env::var("HOWL_LOOPBACK").unwrap_or_default();
+        let pick = |direction| {
+            let named = |d: &Device| d.name.given().is_some_and(|n| n.contains(&name));
+            let found = devices(direction).unwrap().into_iter().find(named);
+            found.filter(|_| !name.is_empty()).map(|d| d.uid)
+        };
+        let choice = Choice {
+            input: pick(Direction::Input),
+            output: pick(Direction::Output),
+        };
+        fault::NO_CANCELLER.store(true, SeqCst);
+        let (raw, clean) = play(choice);
+        fault::NO_CANCELLER.store(false, SeqCst);
+        let db = |x: &[f32]| 10.0 * (x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32).log10();
+        let at = |seconds: f32| (seconds * SAMPLE_RATE as f32) as usize;
+        let windows = [(0.5, 2.0), (2.0, 6.0), (6.0, 10.0), (10.0, 18.0)];
+        for (what, heard) in [
+            ("played", voice()),
+            ("as it came", raw),
+            ("cancelled", clean),
+        ] {
+            let levels = windows.map(|(from, to)| format!("{:.1}", db(&heard[at(from)..at(to)])));
+            println!(
+                "{what}: dBFS in 0.5-2, 2-6, 6-10, 10-18 s: {}",
+                levels.join(", ")
+            );
+        }
+    }
+
+    /// Prints, for each microphone, whether Windows takes raw mode for it,
+    /// and whether a stream in raw mode then opens.
+    #[test]
+    #[ignore = "needs audio hardware"]
+    fn raw_mode_on_each_microphone() {
+        let _com = Com::init().unwrap();
+        let enumerator = enumerator().unwrap();
+        for mic in devices(Direction::Input).unwrap() {
+            // SAFETY: COM is initialized on this thread, and every pointer
+            // passed outlives its call.
+            let (set, opened) = unsafe {
+                let device = enumerator.GetDevice(&HSTRING::from(&*mic.uid)).unwrap();
+                let client: IAudioClient2 = device.Activate(CLSCTX_ALL, None).unwrap();
+                let properties = AudioClientProperties {
+                    cbSize: size_of::<AudioClientProperties>() as u32,
+                    bIsOffload: false.into(),
+                    eCategory: AudioCategory_Other,
+                    Options: AUDCLNT_STREAMOPTIONS_RAW,
+                };
+                let set = client.SetClientProperties(&properties);
+                let flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM;
+                let opened = set.is_ok().then(|| {
+                    client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, MIC_BUFFER, 0, &MONO, None)
+                });
+                (set, opened)
+            };
+            println!("{:?}: raw {set:?}, open {opened:?}", mic.name);
+        }
+    }
+
+    /// 2 s of silence, then 16 s of a voice: a buzz around 120 Hz through
+    /// two formants, in syllables of 250 ms and pauses of 500 ms.
+    fn voice() -> Vec<f32> {
+        let rate = SAMPLE_RATE as f32;
+        let mut phase = 0.0_f32;
+        let mut formants = [[0.0_f32; 2]; 2];
+        let r = (-std::f32::consts::PI * 100.0 / rate).exp();
+        let mut voice: Vec<f32> = (0..18 * SAMPLE_RATE as usize)
+            .map(|i| {
+                let t = i as f32 / rate;
+                let syllable = (t - 2.0) % 0.75;
+                if t < 2.0 || syllable >= 0.25 {
+                    return 0.0;
+                }
+                let f0 = 120.0 + 25.0 * (t * 3.0).sin();
+                phase = (phase + f0 / rate).fract();
+                let buzz: f32 = (1..30)
+                    .map(|k| (std::f32::consts::TAU * k as f32 * phase).sin() / k as f32)
+                    .sum();
+                let mut y = 0.0;
+                let vowel =
+                    [[700.0, 1200.0], [300.0, 2300.0], [500.0, 900.0]][(t / 0.75) as usize % 3];
+                for (f, mem) in vowel.iter().zip(&mut formants) {
+                    let v = buzz + 2.0 * r * (std::f32::consts::TAU * f / rate).cos() * mem[0]
+                        - r * r * mem[1];
+                    *mem = [v, mem[0]];
+                    y += v * (1.0 - r);
+                }
+                y * (std::f32::consts::PI * syllable / 0.25).sin()
+            })
+            .collect();
+        // -10 dBFS while it speaks, a third of the time.
+        let rms = (voice.iter().map(|s| s * s).sum::<f32>() / voice.len() as f32 * 3.0).sqrt();
+        voice
+            .iter_mut()
+            .for_each(|s| *s *= 10_f32.powf(-10.0 / 20.0) / rms);
+        voice
+    }
+
+    /// What the callback got from the microphone while it played `voice`,
+    /// and what a `Canceller` made of it.
+    fn play(choice: Choice) -> (Vec<f32>, Vec<f32>) {
+        let voice = voice();
+        let len = voice.len();
+        let heard = Arc::new(Mutex::new((
+            Vec::with_capacity(len),
+            Vec::with_capacity(len),
+        )));
+        let mine = Arc::clone(&heard);
+        let mut canceller = Canceller::new();
+        let mut clean = [0.0; 8192];
+        let (events, received) = mpsc::channel();
+        let mut at = 0;
+        let duplex = Duplex::open(
+            choice,
+            Boundary::default(),
+            move |event| {
+                let _ = events.send(event);
+            },
+            move |input, output| {
+                let clean = &mut clean[..input.len()];
+                clean.copy_from_slice(input);
+                canceller.capture(clean);
+                for sample in output.iter_mut() {
+                    *sample = voice.get(at).copied().unwrap_or(0.0);
+                    at += 1;
+                }
+                canceller.render(output);
+                let mut heard = mine.lock().unwrap();
+                let room = len - heard.0.len().min(len);
+                heard.0.extend_from_slice(&input[..input.len().min(room)]);
+                heard.1.extend_from_slice(&clean[..input.len().min(room)]);
+            },
+        )
+        .unwrap();
+        let (input, output) = switched(&received);
+        println!("{:?} into {:?}", output.name, input.name);
+        while heard.lock().unwrap().0.len() < len {
+            thread::sleep(Duration::from_millis(100));
+        }
+        drop(duplex);
+        let (raw, mut clean) = mem::take(&mut *heard.lock().unwrap());
+        // The Canceller's own delay: 480 samples to fill a chunk, 430 in AEC3.
+        clean.drain(..910);
+        clean.resize(len, 0.0);
+        (raw, clean)
     }
 
     /// Windows sends a notification per device and role when a headset
