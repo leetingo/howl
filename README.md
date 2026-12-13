@@ -14,7 +14,7 @@
 ## Features
 
 - **Encrypted by default**: Noise-encrypted client-server links with pinned server public keys (`howl://host:port/<key>` invite links) and per-lane end-to-end sealed media packets.
-- **Low-latency voice**: 48 kHz Opus voice over UDP with acoustic echo cancellation (VPIO on macOS/iOS; a built-in WebRTC AEC3 canceller on Windows 10 and 11; AAudio `VOICE_COMMUNICATION` on Android, or the built-in canceller where the system has none), built-in RNNoise denoising, voice activity gating, and push-to-talk.
+- **Low-latency voice**: 48 kHz Opus voice over UDP with acoustic echo cancellation (VPIO on macOS/iOS; a built-in WebRTC AEC3 canceller on Windows 10 and 11; AAudio `VOICE_COMMUNICATION` on Android 9 and later when the device reports an `AcousticEchoCanceler`, else the built-in canceller), built-in RNNoise denoising, voice activity gating, and push-to-talk.
 - **Screen & camera sharing**: Hardware-accelerated H.264 / H.265 / AV1 multi-layer encoding with adaptive bitrate control, IPv6 / LAN / IPv4 direct hole-punching (including physical interface scoping behind proxy/VPN TUNs), automatic server relay fallback (4 Mbit/s default), and 60-second mobile DVR rewind.
 - **Persistent chat & files**: SQLite-backed channel history, inline image previews, and chunked/streamed file attachments up to 100 MiB.
 - **Versioned wire protocol**: Backward-compatible handshake negotiation verified by frozen `wire.lock` and `wire.corpus` tests.

@@ -66,7 +66,8 @@ pub(crate) const DROP_WAIT: Duration = Duration::from_secs(2);
 /// # Android
 ///
 /// Two AAudio streams for voice communication, so Android applies the echo
-/// canceller and noise suppressor it configures for calls. The speaker's
+/// canceller and noise suppressor it configures for calls, where it has
+/// them. The speaker's
 /// callback paces both. When a stream disconnects, such as when a headset
 /// comes or goes, the Duplex opens both again and keeps the callback.
 ///
@@ -82,8 +83,10 @@ pub(crate) const DROP_WAIT: Duration = Duration::from_secs(2);
 ///
 /// The voice communication settings need Android 9 (API 28). On Android 8
 /// the streams open without them, so without the platform's echo
-/// canceller. There, and where AcousticEchoCanceler.isAvailable says the
-/// system has none, a `Canceller` removes the echo.
+/// canceller. There, and on a device whose AcousticEchoCanceler.isAvailable
+/// reports none, a `Canceller` removes the echo. isAvailable tells what the
+/// device can do, not whether a stream or route has the canceller on, so
+/// the process asks once and keeps the answer across routes and calls.
 pub struct Duplex {
     control: Arc<Control>,
     shared: Arc<Shared>,

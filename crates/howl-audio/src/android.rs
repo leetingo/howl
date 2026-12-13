@@ -774,21 +774,29 @@ fn voice_setters() -> [Option<Setter>; 4] {
     })
 }
 
-/// Who removes the echo, the same for every stream the process opens:
-/// Android, which applies its echo canceller to a VOICE_COMMUNICATION
-/// microphone where it has one, or else Howl. Before Android 9 the voice
-/// setters are missing, so no stream is for voice. Never both, which would
-/// damage the voice. Outside an app, as in CLI tests, it counts on Android.
+/// Who removes the echo: Howl's `Canceller` before Android 9 (API 28),
+/// where the voice setters are missing and so no stream is for voice, or
+/// where AcousticEchoCanceler.isAvailable reports that the device has no
+/// echo canceller. Else Android's, which it applies to a VOICE_COMMUNICATION
+/// microphone. Never both, which would damage the voice. This is what the
+/// device can do, not what one stream or route does, so the process keeps
+/// the first definite answer. A failed query, or no app as in CLI tests,
+/// counts on Android for that open and asks again at the next.
 fn echo() -> Echo {
     static ECHO: OnceLock<Echo> = OnceLock::new();
-    *ECHO.get_or_init(|| {
-        let [_, preset, ..] = voice_setters();
-        let platform = android_bridge().and_then(AndroidBridge::has_echo_canceller);
-        match (preset, platform) {
-            (None, _) | (_, Some(false)) => Echo::Software,
-            _ => Echo::Platform,
-        }
-    })
+    if let Some(&echo) = ECHO.get() {
+        return echo;
+    }
+    let [_, preset, ..] = voice_setters();
+    let known = match preset {
+        None => Some(false),
+        Some(_) => android_bridge().and_then(AndroidBridge::has_echo_canceller),
+    };
+    match known {
+        Some(true) => *ECHO.get_or_init(|| Echo::Platform),
+        Some(false) => *ECHO.get_or_init(|| Echo::Software),
+        None => Echo::Platform,
+    }
 }
 
 /// Whether the user lets the app record, by its Context on every Android
