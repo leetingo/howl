@@ -5,27 +5,83 @@
 //! bell counts the notes not read. ⌃ opens the audio settings. Another
 //! server in view only shows: the call stays until 加入.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::support::drive::{WAIT, named, nodes, place, pressed, start, until};
 use crate::support::{Peer, named_server, server};
 use howl_desktop::Invite;
 use howl_ui::theme;
-use nsh_core::Checked;
 use nsh_core::prelude::*;
+use nsh_core::{Checked, MountItem};
 use nsh_testing::Headless;
 
 fn shows(app: &Headless, selector: &str) -> bool {
     app.screen().layout(selector).unwrap().is_some()
 }
 
+fn track_layout_motion(app: &mut Headless, selector: &str) -> Arc<AtomicBool> {
+    let target = app.screen().id(selector).unwrap();
+    let moved = Arc::new(AtomicBool::new(false));
+    let seen = moved.clone();
+    app.observe(move |_, batch| {
+        // A batch can switch transitions before the target's frame.
+        let mut animated = false;
+        for item in &batch.items {
+            match item {
+                MountItem::LayoutAnimation(a) => {
+                    animated = a.update.is_some_and(|t| t.run_ms() > 0.0);
+                }
+                MountItem::Frame { id, .. } if *id == target && animated => {
+                    seen.store(true, Ordering::Relaxed);
+                }
+                _ => {}
+            }
+        }
+    });
+    moved
+}
+
+#[test]
+fn window_resizing_follows_the_pointer_after_an_invitation_joins_an_existing_row() {
+    use crate::support::video::{FakeVideo, config};
+    use howl_client::ShareSource;
+    let (addr, key) = server();
+    let dirs = tempfile::tempdir().unwrap();
+    let share = |name| {
+        Peer::sharing(
+            &dirs.path().join(name),
+            addr,
+            key,
+            name,
+            0,
+            FakeVideo::default(),
+            ShareSource::Window(7),
+        )
+    };
+    let _first = share("Bob");
+    let mut app = start(config(dirs.path(), addr, key, &FakeVideo::default()));
+    app.wait_id("id:live-note");
+    app.settle();
+    let before = place(&app, "id:people-viewport");
+    let _next = share("Amy");
+    app.wait_id("id:live-note >> nth=1");
+    app.settle();
+    assert_eq!(place(&app, "id:people-viewport"), before);
+    let card = "id:member-card >> nth=0";
+    let moved = track_layout_motion(&mut app, card);
+    let old = place(&app, card);
+    app.set_viewport(size(px(1160.), px(740.))).unwrap();
+    app.settle();
+    assert_ne!(place(&app, card), old);
+    assert!(!moved.load(Ordering::Relaxed));
+}
+
 #[test]
 fn people_fill_the_available_stage_on_join_resize_and_leave() {
     use crate::support::drive::{Driver, engine, open_chat};
-    use nsh_core::MountItem;
     use nsh_core::platform::Os;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     for (os, reduced) in [(Os::MacOs, false), (Os::Windows, false), (Os::MacOs, true)] {
         let (addr, key) = server();
@@ -54,24 +110,7 @@ fn people_fill_the_available_stage_on_join_resize_and_leave() {
         assert_eq!(place(&app, first), full, "{os:?} alone");
         assert!(full.1 + full.3 <= place(&app, "id:call").1);
         let solo = place(&app, "id:stage-avatar").2;
-        let me = app.screen().id(first).unwrap();
-        let moved = Arc::new(AtomicBool::new(false));
-        let seen = moved.clone();
-        app.observe(move |_, batch| {
-            // A batch can switch transitions before the card's frame.
-            let mut animated = false;
-            for item in &batch.items {
-                match item {
-                    MountItem::LayoutAnimation(a) => {
-                        animated = a.update.is_some_and(|t| t.run_ms() > 0.0);
-                    }
-                    MountItem::Frame { id, .. } if *id == me && animated => {
-                        seen.store(true, Ordering::Relaxed);
-                    }
-                    _ => {}
-                }
-            }
-        });
+        let moved = track_layout_motion(&mut app, first);
         let check_motion = |step| {
             assert_eq!(
                 moved.swap(false, Ordering::Relaxed),
@@ -261,10 +300,12 @@ fn the_rail_only_shows_a_server_and_the_call_moves_with_a_join() {
 
     // 杭州 on the rail: its room, with 加入 and no call bar; the call and
     // the voice line stay 上海's.
+    let marker = track_layout_motion(&mut app, "id:marker");
     app.press("role:button[杭州]").unwrap();
     until(&mut app, "杭州's room in view", |a| {
         shows(a, "id:people >> text:阿岚") && shows(a, "id:join")
     });
+    assert!(marker.swap(false, Ordering::Relaxed), "上海 to 杭州");
     assert!(!shows(&app, "id:call"), "no call bar here");
     assert!(shows(&app, "id:voice-line >> text:大厅 · 上海"));
     app.wait(Duration::from_millis(300)).unwrap();
@@ -282,6 +323,8 @@ fn the_rail_only_shows_a_server_and_the_call_moves_with_a_join() {
     until(&mut app, "上海 in view with its call bar", |a| {
         shows(a, "id:call") && shows(a, "id:people >> text:Bob")
     });
+
+    assert!(marker.load(Ordering::Relaxed), "杭州 to 上海");
 
     // 加入 on 杭州's preview brings the call there.
     app.press("role:button[杭州]").unwrap();

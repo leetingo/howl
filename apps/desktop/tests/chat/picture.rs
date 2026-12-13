@@ -7,6 +7,84 @@ use howl_ui::strings;
 use nsh_core::picker::Pick;
 use nsh_core::{PasteEvent, PastedFile};
 
+#[test]
+fn reopening_during_dismissal_uses_the_new_picture_origin() {
+    use crate::support::drive::{WAIT, place};
+    use nsh_core::animation::{AnimationOp, Output};
+    use nsh_core::{EventKind, EventPayload, MountItem, PointerEvents};
+    use std::sync::{Arc, Mutex};
+
+    let dirs = tempfile::tempdir().unwrap();
+    let mut app = online_app(dirs.path());
+    for (i, (w, h)) in [(160, 90), (90, 180)].into_iter().enumerate() {
+        let mut paste = PasteEvent::new("");
+        paste.files.push(PastedFile::image(png(w, h)));
+        app.paste("id:message", &paste).unwrap();
+        until(&mut app, "thumbnail", |a| pictures(a) == i + 1);
+    }
+    app.press("id:picture >> nth=0").unwrap();
+    app.wait_id("id:opened");
+    let viewer = app.screen().id("id:viewer").unwrap();
+    let (x, y, w, h) = place(&app, "id:picture >> nth=1");
+    let (left, top, width, height) = place(&app, "id:opened");
+    let expected = [
+        x + w * 0.5 - left - width * 0.5,
+        y + h * 0.5 - top - height * 0.5,
+        (w / width).max(h / height),
+    ];
+    for (keyboard, expected) in [(false, expected), (true, [0.0, 0.0, 0.92])] {
+        // Dispatch the close directly to keep the viewer mounted during dismissal.
+        let close = app.screen().id("id:close-viewer").unwrap();
+        app.engine()
+            .control()
+            .dispatch_event(close, EventKind::Press, EventPayload::None);
+        let deadline = std::time::Instant::now() + WAIT;
+        loop {
+            let batch = app
+                .next_batch(deadline.saturating_duration_since(std::time::Instant::now()))
+                .unwrap();
+            if batch.items.iter().any(|item| {
+                matches!(item, MountItem::ViewProps { id, props }
+                if *id == viewer && props.pointer_events == PointerEvents::None)
+            }) {
+                break;
+            }
+        }
+        let starts = Arc::new(Mutex::new(Vec::new()));
+        let seen = starts.clone();
+        app.observe(move |_, batch| {
+            for item in &batch.items {
+                if let MountItem::Animation(AnimationOp::CreateInterpolate {
+                    output: Output::Numbers(values),
+                    ..
+                }) = item
+                {
+                    seen.lock().unwrap().push(values[0]);
+                }
+            }
+        });
+        if keyboard {
+            // Keyboard activation carries no pointer coordinates.
+            let first = app.screen().id("id:picture >> nth=0").unwrap();
+            app.engine()
+                .control()
+                .dispatch_event(first, EventKind::Press, EventPayload::None);
+            app.settle();
+        } else {
+            app.press("id:picture >> nth=1").unwrap();
+        }
+        app.wait_id("id:opened");
+        assert_eq!(app.screen().id("id:viewer").unwrap(), viewer);
+        let starts = starts.lock().unwrap();
+        for v in expected {
+            assert!(
+                starts.iter().any(|s| (s - v).abs() < 0.001),
+                "{v} in {starts:?}"
+            );
+        }
+    }
+}
+
 /// Drives `flows::PICTURE`.
 #[test]
 fn a_picture_goes_by_paste_pick_and_drop_and_opens_whole() {

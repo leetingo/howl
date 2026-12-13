@@ -267,7 +267,8 @@ fn list(state: State) -> impl IntoElement {
             move || view().flex_1().child(notice(state)),
         ))
         .child(when(shows_room, move || {
-            let current = Highlight::track();
+            let current =
+                Highlight::track(move || state.live.room().and_then(|r| scene::destination(&r)));
             scroll().flex_1().child(
                 view()
                     .pt(px(l.tree_top))
@@ -464,13 +465,13 @@ fn guide() -> impl IntoElement {
         .accessibility_elements_hidden(true)
 }
 
-fn channel(state: State, id: ChannelId, current: Highlight) -> impl IntoElement {
+fn channel(state: State, id: ChannelId, current: Highlight<ChannelId>) -> impl IntoElement {
     let channel = move || {
         let room = state.live.server().and_then(|s| s.room)?;
         room.channel(id).cloned()
     };
     let name = move || channel().map(|c| c.name).unwrap_or_default();
-    let mine = move || state.live.room().and_then(|r| scene::destination(&r)) == Some(id);
+    let mine = move || current.is_selected(id);
     let unread = move || {
         let server = state.live.server();
         server.is_some_and(|s| state.live.channel_unread(&s, id))
@@ -509,7 +510,7 @@ fn channel(state: State, id: ChannelId, current: Highlight) -> impl IntoElement 
                     l.material_channel_row_radius,
                 )))
                 .overflow_hidden()
-                .map(move |v| current.row(v, mine))
+                .map(move |v| current.row(v, id))
                 .row_feedback()
                 .disabled(move || !can_join())
                 .role(AccessibilityRole::Button)

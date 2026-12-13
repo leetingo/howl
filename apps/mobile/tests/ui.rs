@@ -5350,6 +5350,43 @@ fn touch_targets_cover_volume_slider_switch_and_paste() {
             "{os:?}: slider indicator rail height {} != 6",
             indicator.bounds.size.height.0
         );
+        let thumb = "id:volume >> role:adjustable";
+        let parts = [
+            app.screen().id(thumb).unwrap(),
+            app.screen().id("id:volume >> id:slider-thumb").unwrap(),
+        ];
+        let scales = Arc::new(Mutex::new([1.0; 2]));
+        let observed = scales.clone();
+        app.observe(move |_, batch| {
+            for item in &batch.items {
+                if let nsh_core::MountItem::ViewStyle { id, style } = item
+                    && let Some(index) = parts.iter().position(|part| part == id)
+                {
+                    observed.lock().unwrap()[index] = style
+                        .transform
+                        .ops()
+                        .iter()
+                        .filter(|op| op.kind == nsh_core::TransformKind::Scale)
+                        .map(|op| op.value)
+                        .product();
+                }
+            }
+        });
+        app.drag_and_hold(
+            thumb,
+            point(px(0.), px(0.)),
+            DragOptions::default().hold(Duration::from_millis(150)),
+        )
+        .unwrap();
+        assert_eq!(*scales.lock().unwrap(), [1.0, 1.15]);
+        app.set_environment("reduced motion", |e| e.reduce_motion = true)
+            .unwrap();
+        assert_eq!(*scales.lock().unwrap(), [1.0, 1.0]);
+        app.set_environment("motion", |e| e.reduce_motion = false)
+            .unwrap();
+        assert_eq!(*scales.lock().unwrap(), [1.0, 1.15]);
+        app.drop_held().unwrap();
+        assert_eq!(*scales.lock().unwrap(), [1.0, 1.0]);
     });
 }
 
@@ -6118,8 +6155,38 @@ fn the_audio_panel_opens_a_device_menu() {
     }
 }
 
-/// A pull up on the call bar shows the audio settings, and a pull down
-/// hides them again.
+#[test]
+fn hiding_the_bar_during_a_pull_discards_the_drag() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let mut app = start_on(os, &dir.join("me"), System::default().media(os));
+        welcome(&mut app, &link);
+        open_my_channel(&mut app);
+        let closed = place(&app, "id:call");
+        app.drag_and_hold(
+            "id:call-handle",
+            point(px(0.), px(-65.)),
+            DragOptions::default(),
+        )
+        .unwrap();
+        assert!(place(&app, "id:call-surface").3 > closed.3);
+        app.set_environment("keyboard", |e| e.keyboard_height = px(300.))
+            .unwrap();
+        app.wait_gone("id:call");
+        app.drop_held().unwrap();
+        app.set_environment("dismiss keyboard", |e| e.keyboard_height = px(0.))
+            .unwrap();
+        app.wait_id("id:call");
+        app.settle();
+        assert_eq!(place(&app, "id:call-surface"), closed, "{os:?}");
+        assert_eq!(app.count("id:call-handle"), 1);
+        app.tap("id:call-handle");
+        until(&mut app, "the panel reopens", |a| {
+            named(a, "降噪").is_some()
+        });
+    });
+}
+
 #[test]
 fn a_pull_on_the_call_bar_opens_and_closes_its_panel() {
     both_os(|os, dir| {
@@ -6129,21 +6196,53 @@ fn a_pull_on_the_call_bar_opens_and_closes_its_panel() {
         welcome(&mut app, &link);
         open_my_channel(&mut app);
         assert!(named(&app, "降噪").is_none(), "{os:?}: closed at first");
-        app.drag(
-            "id:call-handle",
-            Point::new(px(0.0), px(-120.0)),
-            DragOptions::default(),
-        )
-        .unwrap();
+        release_bar(&mut app, -64.);
         until(&mut app, "the panel", |a| named(a, "降噪").is_some());
-        app.drag(
-            "id:call-handle",
-            Point::new(px(0.0), px(120.0)),
-            DragOptions::default(),
-        )
-        .unwrap();
+        release_bar(&mut app, 64.);
         until(&mut app, "the panel gone", |a| named(a, "降噪").is_none());
+        app.tap("id:call-handle");
+        release_bar(&mut app, 1600.);
+        assert!(named(&app, "降噪").is_none());
     });
+}
+
+fn release_bar(app: &mut Headless, dy: f32) {
+    app.drag_and_hold(
+        "id:call-handle",
+        point(px(0.), px(dy)),
+        DragOptions::default(),
+    )
+    .unwrap();
+    let bar = app.screen().id("id:call").unwrap();
+    let glass = app.screen().id("id:call-surface").unwrap();
+    let start = place(app, "id:call").3;
+    let mut heights = (start, place(app, "id:call-surface").3);
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let sampled = frames.clone();
+    app.observe(move |_, batch| {
+        let before = heights;
+        for item in &batch.items {
+            if let nsh_core::MountItem::Frame { id, frame } = item {
+                if *id == bar {
+                    heights.0 = frame.size.height.0;
+                } else if *id == glass {
+                    heights.1 = frame.size.height.0;
+                }
+            }
+        }
+        if heights != before {
+            sampled.lock().unwrap().push(heights);
+        }
+    });
+    app.drop_held().unwrap();
+    app.settle();
+    let frames = frames.lock().unwrap();
+    // The spring must start with matching edges. Final bounds alone miss a leaking surface.
+    assert!(frames.len() >= 2, "{frames:?}");
+    assert!(
+        frames.iter().all(|&(h, surface)| h == surface && h >= 0.),
+        "{frames:?}"
+    );
 }
 
 /// A mention from another channel opens that channel's chat only once

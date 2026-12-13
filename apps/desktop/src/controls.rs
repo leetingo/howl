@@ -403,12 +403,7 @@ pub fn slider(
         .track_style(|s| s.h(px(theme::SLIDER)).justify_center())
         .indicator_style(|s| s.h(px(theme::TRACK)).rounded_full().bg(colors().fill_track))
         .range_style(|s| s.rounded_full().bg(colors().action))
-        .thumb_style(|s| {
-            s.size(px(theme::THUMB))
-                .transition_transform()
-                .duration(motion::duration(theme::DURATION_FAST))
-                .group_active(|s| s.scale(motion::scale(1.1)))
-        })
+        .thumb_style(|s| s.size(px(theme::THUMB)))
         .render_thumb(|_: &nsh_base::SliderThumbContext| {
             motion::slider_thumb()
                 .bg(|| colors().knob)

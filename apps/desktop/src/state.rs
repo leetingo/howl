@@ -34,7 +34,7 @@ pub struct State {
     /// The user opened the chat panel at the card's right; the app keeps
     /// it across launches. It shows only over a room: `Shell::chat_shown`.
     pub chat_open: Signal<bool>,
-    pub picture_origin: Signal<Option<Point<Points>>>,
+    pub picture_source: Signal<Option<Bounds<Points>>>,
     /// The notifications popover over the dock is open.
     pub inbox_open: Signal<bool>,
     /// The share a notification's 观看 asked for, until this user can
@@ -192,7 +192,7 @@ impl State {
             my_live: signal(None),
             stats: signal(false),
             preview_big: signal(false),
-            picture_origin: signal(None),
+            picture_source: signal(None),
             updater: Updater::new(dir),
         }
     }

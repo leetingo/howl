@@ -158,14 +158,14 @@ fn sheet(
             // A quick dismissal can interrupt the entrance before on_open.
             // In that case the host unmounts the body without firing on_close.
             .child(dynamic(move || cleanup(move || host.closed())))
-            // Android hands back to the sheet, not to the stack in it: back
-            // goes up a page, and closes the sheet only from its root.
+            // On Android the sheet receives Back before its nested stack.
             .on_open_change(move |e: &nsh_base::SheetEvent| match (e, &back) {
                 (
                     nsh_base::SheetEvent::OpenChange(false, nsh_base::OpenChangeReason::Cancel),
                     Some((shown, up)),
                 ) if shown() => up(),
-                _ => close(),
+                (nsh_base::SheetEvent::OpenChange(false, _), _) => close(),
+                _ => {}
             })
             .close_on_swipe(true)
             // The design's height is what the sheet shows: the system's
@@ -624,9 +624,6 @@ pub fn link(
 
 pub fn slider_thumb(s: StyleRefinement) -> StyleRefinement {
     s.h(px(styled(PHONE.slider, PHONE.material_slider)))
-        .transition_transform()
-        .duration(motion::duration(theme::DURATION_FAST))
-        .group_active(|s| s.scale(motion::scale(1.1)))
 }
 
 fn check(on: impl Fn() -> bool + Copy + 'static) -> View {

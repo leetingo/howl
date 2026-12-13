@@ -1,5 +1,8 @@
 //! Press feedback and transitions shared by the app views.
 
+use std::collections::HashMap;
+use std::hash::Hash;
+
 use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, Ripple};
@@ -91,6 +94,7 @@ impl<T: Interactive + Styled> Feedback for T {}
 /// while its drawing responds to a drag or keyboard focus.
 pub fn slider_thumb() -> View {
     view()
+        .test_id("slider-thumb")
         .flex_1()
         .rounded_full()
         .transition_transform()
@@ -131,35 +135,47 @@ pub fn indicator(target: impl Fn() -> Option<ElementRef> + 'static) -> View {
         .follow_transition(selection)
 }
 
-/// Each keyed row keeps its ref even if items ahead of it move or leave.
+/// Derive one target from the selection. The old row must not clear
+/// the marker while the new row takes over.
 #[derive(Clone, Copy)]
-pub struct Highlight(Signal<Option<ElementRef>>);
+pub struct Highlight<K> {
+    selected: Memo<Option<K>>,
+    rows: Signal<HashMap<K, ElementRef>>,
+}
 
-impl Highlight {
-    pub fn track() -> Self {
-        Self(signal(None))
+impl<K: Copy + Eq + Hash + 'static> Highlight<K> {
+    pub fn track(selected: impl Fn() -> Option<K> + 'static) -> Self {
+        Self {
+            selected: computed(selected),
+            rows: signal(HashMap::new()),
+        }
     }
 
-    pub fn row(self, v: View, selected: impl Fn() -> bool + 'static) -> View {
+    pub fn is_selected(self, key: K) -> bool {
+        self.selected.get() == Some(key)
+    }
+
+    pub fn row(self, v: View, key: K) -> View {
         let at = element_ref();
-        let selected = computed(selected);
-        effect(move || {
-            if selected.get() {
-                self.0.set(Some(at));
-            } else if self.0.get_untracked() == Some(at) {
-                self.0.set(None);
-            }
+        self.rows.update(|rows| {
+            rows.insert(key, at);
         });
         cleanup(move || {
-            if self.0.try_get() == Some(Some(at)) {
-                self.0.try_set(None);
+            if let Some(mut rows) = untracked(|| self.rows.try_get())
+                && rows.get(&key) == Some(&at)
+            {
+                rows.remove(&key);
+                self.rows.try_set(rows);
             }
         });
         v.element_ref(&at)
     }
 
     pub fn marker(self) -> View {
-        indicator(move || self.0.get())
+        indicator(move || {
+            let key = self.selected.get()?;
+            self.rows.with(|rows| rows.get(&key).copied())
+        })
     }
 }
 

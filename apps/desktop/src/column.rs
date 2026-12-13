@@ -60,7 +60,8 @@ pub fn delete_channel(server: ServerKey, channel: ChannelId, name: &str) {
 pub fn column(state: State) -> impl IntoElement {
     let dim = move || state.live.phase().dims_room();
     let editing = signal(None::<Editing>);
-    let highlight = Highlight::track();
+    let highlight =
+        Highlight::track(move || state.live.room().and_then(|r| scene::destination(&r)));
     // Another server's channels are not this one's to edit.
     let shown = computed(move || state.live.server().map(|s| s.key));
     effect(move || {
@@ -359,25 +360,25 @@ fn channel(
     state: State,
     c: ReadSignal<(ChannelId, Channel)>,
     editing: Signal<Option<Editing>>,
-    highlight: Highlight,
+    highlight: Highlight<ChannelId>,
 ) -> impl IntoElement {
-    let id = move || c.with(|c| c.0);
-    let renaming = move || editing.get() == Some(Editing::Name(id()));
+    let id = c.with_untracked(|c| c.0);
+    let renaming = move || editing.get() == Some(Editing::Name(id));
     let name = move || c.with(|c| c.1.name.clone());
     let picture = move || {
         let face = c.with(|c| images::channel_face(&c.1));
         face.picture.map(|p| p.to_string_lossy().into_owned())
     };
-    let current = move || state.live.room().and_then(|r| scene::destination(&r)) == Some(id());
+    let current = move || highlight.is_selected(id);
     let in_call = move || current() && state.call_here();
     let can_join = move || state.live.can_join_channel();
     let unread = move || {
         let server = state.live.server();
-        server.is_some_and(|s| state.live.channel_unread(&s, id()))
+        server.is_some_and(|s| state.live.channel_unread(&s, id))
     };
     let members = move || {
         (state.live.room())
-            .map(|r| scene::people_in(&r, id()))
+            .map(|r| scene::people_in(&r, id))
             .unwrap_or_default()
     };
     let people = move || !members().is_empty();
@@ -408,7 +409,7 @@ fn channel(
             .flex_row()
             .items_center()
             .rounded(px(look::radius_row()))
-            .map(move |v| highlight.row(v, current))
+            .map(move |v| highlight.row(v, id))
             .row_feedback()
             .disabled(move || !can_join())
             .role(AccessibilityRole::Button)
@@ -428,10 +429,10 @@ fn channel(
                 let Some(server) = state.live.server() else {
                     return;
                 };
-                core(|c| c.join(&server, id()));
+                core(|c| c.join(&server, id));
             })
             .on_context_menu(move |_: &ContextMenuEvent| {
-                channel_menu(state, untracked(id), untracked(name), editing);
+                channel_menu(state, id, untracked(name), editing);
             })
             // The channel's icon, else the speaker.
             .child(
@@ -473,15 +474,10 @@ fn channel(
     view()
         .child(
             when(renaming, move || {
-                name_editor(
-                    state,
-                    editing,
-                    Editing::Name(untracked(id)),
-                    untracked(name),
-                )
-                .min_h(px(theme::ROW_CHANNEL))
-                .justify_center()
-                .px(px(theme::SPACE_4))
+                name_editor(state, editing, Editing::Name(id), untracked(name))
+                    .min_h(px(theme::ROW_CHANNEL))
+                    .justify_center()
+                    .px(px(theme::SPACE_4))
             })
             .otherwise(row),
         )

@@ -18,7 +18,7 @@ use crate::state::{Sheet, State};
 
 pub fn rail(state: State) -> impl IntoElement {
     let l = &PHONE;
-    let highlight = Highlight::track();
+    let highlight = Highlight::track(move || state.live.server().map(|s| s.key));
     let keys = move || {
         state
             .live
@@ -104,7 +104,7 @@ fn line(state: State, server: &Server) -> Option<String> {
     }
 }
 
-fn item(state: State, key: ServerKey, highlight: Highlight) -> impl IntoElement {
+fn item(state: State, key: ServerKey, highlight: Highlight<ServerKey>) -> impl IntoElement {
     let l = &PHONE;
     let server = move || {
         state
@@ -113,7 +113,7 @@ fn item(state: State, key: ServerKey, highlight: Highlight) -> impl IntoElement 
             .with(|all| all.iter().find(|s| s.key == key).cloned())
     };
     let name = move || server().map(|s| s.label).unwrap_or_default();
-    let shown = move || state.live.server().is_some_and(|s| s.key == key);
+    let shown = move || highlight.is_selected(key);
     let in_call = move || state.live.call().is_some_and(|s| s.key == key);
     let unread = move || server().is_some_and(|s| state.live.unread(&s));
     let line = move || server().and_then(|s| line(state, &s));
@@ -202,7 +202,7 @@ fn item(state: State, key: ServerKey, highlight: Highlight) -> impl IntoElement 
             ..AccessibilityState::default()
         })
         .test_id("rail-server")
-        .map(move |v| highlight.row(v, shown))
+        .map(move |v| highlight.row(v, key))
         .rounded_full()
         .key_feedback()
         .on_press(move || {

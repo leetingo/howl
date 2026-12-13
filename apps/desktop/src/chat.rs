@@ -655,12 +655,9 @@ fn picture(
             }
             let server = untracked(|| opens().then(|| state.live.server()).flatten());
             if let Some(server) = server {
-                state.picture_origin.set((event.clicks > 0).then(|| {
+                state.picture_source.set((event.clicks > 0).then(|| {
                     let (w, h) = images::picture_box(&untracked(image));
-                    point(
-                        event.page_position.x - event.position.x + px(theme::half(w)),
-                        event.page_position.y - event.position.y + px(theme::half(h)),
-                    )
+                    bounds(event.page_position - event.position, size(px(w), px(h)))
                 }));
                 state.live.open_picture(server.key, &untracked(get));
             }

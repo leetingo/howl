@@ -23,7 +23,7 @@ use crate::volume;
 /// With the system's title bar, the rail's top holds no window buttons.
 pub fn rail(state: State, system_title_bar: bool) -> View {
     let adding = move || state.adds_server();
-    let highlight = Highlight::track();
+    let highlight = Highlight::track(move || state.live.server().map(|s| s.key));
     let top = if system_title_bar {
         theme::SPACE_4
     } else {
@@ -115,22 +115,16 @@ fn marker(height: f32) -> View {
 /// opens the shown server's menu; on another, whose state the window does
 /// not show, only 移除服务器. A server that is not connected shows no
 /// state.
-fn server_tile(state: State, s: ReadSignal<Server>, highlight: Highlight) -> impl IntoElement {
-    let shown = move || {
-        state
-            .live
-            .server()
-            .is_some_and(|v| v.key == s.with(|s| s.key))
-    };
+fn server_tile(
+    state: State,
+    s: ReadSignal<Server>,
+    highlight: Highlight<ServerKey>,
+) -> impl IntoElement {
+    let key = s.with_untracked(|s| s.key);
+    let shown = move || highlight.is_selected(key);
     let online = move || Phase::of(Some(&state.live.shown(s.get()))) == Phase::Online;
     let unread = move || !shown() && state.live.unread(&s.get());
-    let call_here = move || {
-        state
-            .live
-            .call()
-            .is_some_and(|c| c.key == s.with(|s| s.key))
-            && online()
-    };
+    let call_here = move || state.live.call().is_some_and(|c| c.key == key) && online();
     let face = move || s.with(images::server_face);
     let picture = move || face().picture.map(|p| p.to_string_lossy().into_owned());
     let tile = move || colors().avatar(face().color);
@@ -141,7 +135,7 @@ fn server_tile(state: State, s: ReadSignal<Server>, highlight: Highlight) -> imp
         .items_center()
         .justify_center()
         .group()
-        .map(move |v| highlight.row(v, shown))
+        .map(move |v| highlight.row(v, key))
         .child(when(unread, || {
             marker(theme::UNREAD_MARKER).test_id("unread")
         }))
@@ -180,7 +174,7 @@ fn server_tile(state: State, s: ReadSignal<Server>, highlight: Highlight) -> imp
                     ..AccessibilityState::default()
                 })
                 .tooltip(tip(move || s.with(|s| s.label.clone())))
-                .on_press(move || state.view(s.with_untracked(|s| s.key)))
+                .on_press(move || state.view(key))
                 .on_context_menu(move |_: &ContextMenuEvent| {
                     if untracked(shown) {
                         server_menu(state, &s.get_untracked());

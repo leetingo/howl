@@ -538,13 +538,7 @@ fn threshold(state: State) -> impl IntoElement {
                         .track_style(|s| s.h(px(theme::SLIDER)).justify_center())
                         .indicator_style(|s| s.h(px(theme::METER)).bg(colors().clear))
                         .range_style(|s| s.bg(colors().clear))
-                        .thumb_style(|s| {
-                            s.transition_transform()
-                                .duration(motion::duration(theme::DURATION_FAST))
-                                .group_active(|s| s.scale(motion::scale(1.1)))
-                                .w(px(theme::METER_MARK))
-                                .h(px(theme::SLIDER))
-                        })
+                        .thumb_style(|s| s.w(px(theme::METER_MARK)).h(px(theme::SLIDER)))
                         .render_thumb(|_: &nsh_base::SliderThumbContext| {
                             motion::slider_thumb().bg(|| colors().text_primary)
                         })

@@ -50,12 +50,28 @@ fn slide(state: State, at: ElementRef, to: Panel, dragged: bool) {
 }
 
 pub fn bar(state: State) -> impl IntoElement {
+    when(
+        move || state.live.call().is_some() && keyboard_height().0 == 0.0,
+        move || visible_bar(state),
+    )
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Pull {
+    Idle,
+    Dragging,
+    Released(f32),
+}
+
+// A keyboard or the end of a call can remove the bar mid-gesture.
+// The drag values must share the lifetime of the tasks that reset them.
+fn visible_bar(state: State) -> View {
     let l = &PHONE;
     let open = move || state.panel.get() != Panel::Down;
     let at = element_ref();
     let travel = computed(move || l.panel_top + crate::voice::height(state));
-    let pulling = signal(false);
-    let panel = motion::Presence::while_open(move || open() || pulling.get());
+    let pull = signal(Pull::Idle);
+    let panel = motion::Presence::while_open(move || open() || pull.get() != Pull::Idle);
     // The drag moves `lift` natively: the bar follows the finger toward
     // the other state as far as the panel reaches, and the other way, or
     // further, with resistance.
@@ -76,14 +92,6 @@ pub fn bar(state: State) -> impl IntoElement {
         span.set(b);
     });
     let shown = gesture::band(&lift, &lo, &span);
-    // Fold the last translation into the height before the layout spring.
-    // This leaves the bottom of the glass at the safe area throughout.
-    let nudge = signal(0.0);
-    // A pull far enough or a flick toward the other state takes the panel
-    // there; else the bar springs back from the finger's speed. A change
-    // moves the bar by its layout alone: one frame puts it where the finger
-    // left it, and the next springs it to its place. `lift` on top of the
-    // layout's own animation would move it on two clocks, which jitters.
     let pulled = move |e: &PanEvent| {
         let dy = e.value_y.unwrap_or(0.0);
         let opened = untracked(open);
@@ -96,127 +104,128 @@ pub fn bar(state: State) -> impl IntoElement {
             let end = gesture::release(&lift, 0.0, e.velocity_y);
             owned(async move {
                 if end.await {
-                    pulling.set(false);
+                    pull.set(Pull::Idle);
                 }
             });
             return;
         }
         let (min, max) = untracked(range);
-        nudge.set(gesture::banded(dy, min, max));
+        // Match both surfaces to the released height before starting the spring.
+        // Keeping the drag height for one more frame exposes glass below the bar.
+        pull.set(Pull::Released(gesture::banded(dy, min, max)));
         lift.set(0.0);
         let to = if opened { Panel::Down } else { Panel::Open };
         owned(async move {
             next_frame().await;
-            slide(state, at, to, true);
-            nudge.set(0.0);
-            pulling.set(false);
+            if matches!(pull.get_untracked(), Pull::Released(_)) {
+                slide(state, at, to, true);
+                pull.set(Pull::Idle);
+            }
         });
     };
-    when(
-        move || state.live.call().is_some() && keyboard_height().0 == 0.0,
-        move || {
-            let radius = styled(l.call_bar_radius, l.material_call_bar_radius);
-            let height = move || {
-                crate::dock::call_bar() + if open() { travel.get() } else { 0.0 } - nudge.get()
-            };
-            // Only the live drag needs a taller drawing surface. At rest
-            // the glass must end at the bar's edge so the rim stays visible.
-            let surface = move || {
-                px(if pulling.get() {
-                    crate::dock::call_bar() + travel.get()
-                } else {
-                    height()
-                })
-            };
-            let content = view()
-                .absolute()
-                .top(px(0.0))
-                .left(px(0.0))
-                .right(px(0.0))
-                .h(surface)
-                .rounded(px(radius))
-                .overflow_hidden()
-                .child(handle(state, at))
-                .child(
-                    view()
-                        .flex_none()
-                        .h(px(l.call_keys))
-                        .px(px(l.call_keys_x))
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(mic(state))
-                        .child(sound(state))
-                        .child(share(state))
-                        .child(leave(state)),
-                )
-                .child(when(
-                    move || panel.mounted(),
-                    move || {
-                        panel
-                            .fade(view())
-                            .flex_none()
-                            .pointer_events(move || {
-                                if open() {
-                                    PointerEvents::Auto
-                                } else {
-                                    PointerEvents::None
-                                }
-                            })
-                            .accessibility_elements_hidden(move || !open())
-                            .mt(px(l.panel_top))
-                            .mx(px(l.panel_x))
-                            .rounded(px(l.group_radius))
-                            .overflow_hidden()
-                            .bg(|| styled(colors().fill_key, colors().surface_card))
-                            .child(crate::voice::page(state))
-                    },
-                ));
+    let radius = styled(l.call_bar_radius, l.material_call_bar_radius);
+    let height = move || {
+        let rest = crate::dock::call_bar() + if open() { travel.get() } else { 0.0 };
+        px(match pull.get() {
+            Pull::Released(offset) => (rest - offset).max(0.0),
+            _ => rest,
+        })
+    };
+    let surface = move || {
+        if pull.get() == Pull::Dragging {
+            px(crate::dock::call_bar() + travel.get())
+        } else {
+            height()
+        }
+    };
+    let content = view()
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .h(surface)
+        .rounded(px(radius))
+        .overflow_hidden()
+        .child(handle(state, at))
+        .child(
+            view()
+                .flex_none()
+                .h(px(l.call_keys))
+                .px(px(l.call_keys_x))
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(mic(state))
+                .child(sound(state))
+                .child(share(state))
+                .child(leave(state)),
+        )
+        .child(when(
+            move || panel.mounted(),
+            move || {
+                panel
+                    .fade(view())
+                    .flex_none()
+                    .pointer_events(move || {
+                        if open() {
+                            PointerEvents::Auto
+                        } else {
+                            PointerEvents::None
+                        }
+                    })
+                    .accessibility_elements_hidden(move || !open())
+                    .mt(px(l.panel_top))
+                    .mx(px(l.panel_x))
+                    .rounded(px(l.group_radius))
+                    .overflow_hidden()
+                    .bg(|| styled(colors().fill_key, colors().surface_card))
+                    .child(crate::voice::page(state))
+            },
+        ));
+    view()
+        .absolute()
+        .left(px(styled(l.dock_x, l.material_dock_x)))
+        .right(px(styled(l.dock_x, l.material_dock_x)))
+        .bottom(|| px(crate::dock::bottom()))
+        .top(px(0.0))
+        .rounded_b(px(radius))
+        .style_with(move |s| {
+            if pull.get() == Pull::Dragging {
+                s.overflow_hidden()
+            } else {
+                s
+            }
+        })
+        .pointer_events(PointerEvents::BoxNone)
+        .child(
             view()
                 .absolute()
-                .left(px(styled(l.dock_x, l.material_dock_x)))
-                .right(px(styled(l.dock_x, l.material_dock_x)))
-                .bottom(|| px(crate::dock::bottom()))
-                .top(px(0.0))
-                .rounded_b(px(radius))
-                .style_with(move |s| {
-                    if pulling.get() {
-                        s.overflow_hidden()
-                    } else {
-                        s
-                    }
-                })
-                .pointer_events(PointerEvents::BoxNone)
-                .child(
+                .left(px(0.0))
+                .right(px(0.0))
+                .bottom(px(0.0))
+                .h(height)
+                .element_ref(&at)
+                .role(AccessibilityRole::Group)
+                .label(strings::CALL)
+                .test_id("call")
+                .pan_activation(PanActivation::default())
+                .pan_values(None, Some(&lift))
+                .bind_translate_y(&shown)
+                .on_pan_start(move |_: &PanEvent| pull.set(Pull::Dragging))
+                .on_pan_end(pulled)
+                .child(floating(
                     view()
+                        .test_id("call-surface")
                         .absolute()
                         .left(px(0.0))
                         .right(px(0.0))
-                        .bottom(px(0.0))
-                        .h(move || px(height()))
-                        .element_ref(&at)
-                        .role(AccessibilityRole::Group)
-                        .label(strings::CALL)
-                        .test_id("call")
-                        .pan_activation(PanActivation::default())
-                        .pan_values(None, Some(&lift))
-                        .bind_translate_y(&shown)
-                        .on_pan_start(move |_: &PanEvent| pulling.set(true))
-                        .on_pan_end(pulled)
-                        .child(floating(
-                            view()
-                                .absolute()
-                                .left(px(0.0))
-                                .right(px(0.0))
-                                .top(px(0.0))
-                                .h(surface)
-                                .rounded(px(radius))
-                                .pointer_events(PointerEvents::None),
-                        ))
-                        .child(content),
-                )
-        },
-    )
+                        .top(px(0.0))
+                        .h(surface)
+                        .rounded(px(radius))
+                        .pointer_events(PointerEvents::None),
+                ))
+                .child(content),
+        )
 }
 
 /// The grab handle: a tap shows or hides the audio settings.

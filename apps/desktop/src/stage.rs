@@ -16,6 +16,7 @@ use howl_ui::media::Shows;
 use howl_ui::motion::{self, Feedback};
 use howl_ui::scene::{self, Mark, Signal};
 use howl_ui::strings;
+use howl_ui::task::owned;
 use howl_ui::theme::{self, colors};
 use nsh_core::Checked;
 use nsh_core::overlay::OverlayAnchor;
@@ -218,7 +219,18 @@ fn cards(state: State, notes: Memo<Vec<Member>>) -> impl IntoElement {
         let order = people.with(|list| list.iter().map(|m| m.id).collect::<Vec<_>>());
         (order, shape.get())
     });
-    let measured = Cell::new(shape.get_untracked());
+    let measured = stored(shape.get_untracked());
+    effect(move || {
+        let next = shape.get();
+        if measured.get() != next {
+            // Two invitations can fit in one row without a layout callback.
+            // Expire that change before a later resize reaches the viewport.
+            owned(async move {
+                next_frame().await;
+                measured.replace(next);
+            });
+        }
+    });
     // Measure the viewport independently of the scrolling content. A large
     // room must be able to shrink back to a single screen.
     scroll()
@@ -229,8 +241,6 @@ fn cards(state: State, notes: Memo<Vec<Member>>) -> impl IntoElement {
             offset.replace(e.offset.y);
         })
         .on_layout(move |b: &Bounds<Points>| {
-            // The new viewport arrives one commit after a panel opens.
-            // A window drag, in contrast, already follows the pointer.
             let next = shape.get_untracked();
             if measured.replace(next) != next && !reduce_motion() {
                 at.animate_layout(motion::reflow());

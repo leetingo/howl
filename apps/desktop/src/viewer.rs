@@ -2,7 +2,7 @@
 //! window's margins on the viewer's backdrop. Esc, the close button or a
 //! press on the backdrop closes it.
 
-use howl_ui::images::{self, Shown};
+use howl_ui::images::Shown;
 use howl_ui::motion::{Feedback, Presence};
 use howl_ui::strings;
 use howl_ui::theme::{self, colors};
@@ -23,23 +23,6 @@ pub fn viewer(state: State, picture: Presence<Shown>) -> View {
     };
     on_key_with("escape", keys, move |_| close());
     let p = picture.progress;
-    let (dx, dy, start) = untracked(|| {
-        let size = window();
-        if let Some(source) = state.picture_origin.get()
-            && let Some(i) = state.live.viewed()
-        {
-            let (w, h) = images::picture_box(&i);
-            let width = (size.width.0 - theme::TOOLBAR_HEIGHT * 2.0).max(1.0);
-            let height = (size.height.0 - theme::TOOLBAR_HEIGHT * 2.0).max(1.0);
-            let scale = (w / width).max(h / height).min(1.0);
-            return (
-                source.x.0 - size.width.0 / 2.0,
-                source.y.0 - size.height.0 / 2.0,
-                scale,
-            );
-        }
-        (0.0, 0.0, 0.92)
-    });
     picture
         .layer(
             view()
@@ -59,16 +42,20 @@ pub fn viewer(state: State, picture: Presence<Shown>) -> View {
                 .on_press(close),
         )
         .child(dynamic(move || match picture.get()? {
-            Shown::Picture(path) => Some(
-                image(path.to_string_lossy().into_owned())
-                    .object_fit(ResizeMode::Contain)
-                    .size_full()
-                    .test_id("opened")
-                    .bind_translate_x(&p.interpolate(&[0.0, 1.0], &[dx, 0.0]))
-                    .bind_translate_y(&p.interpolate(&[0.0, 1.0], &[dy, 0.0]))
-                    .bind_scale(&p.interpolate(&[0.0, 1.0], &[start, 1.0]))
-                    .into_element(),
-            ),
+            Shown::Picture(path) => {
+                // The viewer can survive a quick dismissal and a second press.
+                let (dx, dy, start) = transform(state.picture_source.get(), untracked(window));
+                Some(
+                    image(path.to_string_lossy().into_owned())
+                        .object_fit(ResizeMode::Contain)
+                        .size_full()
+                        .test_id("opened")
+                        .bind_translate_x(&p.interpolate(&[0.0, 1.0], &[dx, 0.0]))
+                        .bind_translate_y(&p.interpolate(&[0.0, 1.0], &[dy, 0.0]))
+                        .bind_scale(&p.interpolate(&[0.0, 1.0], &[start, 1.0]))
+                        .into_element(),
+                )
+            }
             Shown::Waiting => None,
             Shown::Expired => Some(
                 text(strings::IMAGE_EXPIRED)
@@ -97,4 +84,17 @@ pub fn viewer(state: State, picture: Presence<Shown>) -> View {
                 .on_press(close)
                 .child(icon("x", theme::ICON_MD, move || colors().text_on_accent)),
         )
+}
+
+fn transform(source: Option<Bounds<Points>>, window: Size<Points>) -> (f32, f32, f32) {
+    let Some(source) = source else {
+        return (0.0, 0.0, 0.92);
+    };
+    let offset = source.center() - window.center();
+    let width = (window.width.0 - theme::TOOLBAR_HEIGHT * 2.0).max(1.0);
+    let height = (window.height.0 - theme::TOOLBAR_HEIGHT * 2.0).max(1.0);
+    let scale = (source.size.width.0 / width)
+        .max(source.size.height.0 / height)
+        .min(1.0);
+    (offset.x.0, offset.y.0, scale)
 }
