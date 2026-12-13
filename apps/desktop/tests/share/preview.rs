@@ -33,7 +33,9 @@ fn the_preview_shows_in_the_card_and_big_beside_a_watch() {
     );
     let video = FakeVideo::default();
     let mut app = start(config(dirs.path(), addr, key, &video));
-    until(&mut app, "the room", |a| named(a, "共享屏幕").is_some());
+    until(&mut app, "the room", |a| {
+        named(a, "共享屏幕").is_some_and(|n| !n.disabled)
+    });
     assert_eq!(count(&app, "preview"), 0, "no share, no preview");
 
     app.press("id:share").unwrap();
@@ -89,7 +91,9 @@ fn the_preview_stops_while_the_window_is_hidden_and_keeps_its_place() {
     let dirs = tempfile::tempdir().unwrap();
     let video = FakeVideo::default();
     let mut app = start(config(dirs.path(), addr, key, &video));
-    until(&mut app, "the room", |a| named(a, "共享屏幕").is_some());
+    until(&mut app, "the room", |a| {
+        named(a, "共享屏幕").is_some_and(|n| !n.disabled)
+    });
     app.press("id:share").unwrap();
     app.press("id:start-share").unwrap();
     until(&mut app, "the picker", |_| video.picking());

@@ -7,9 +7,10 @@
 //! phone keeps.
 
 use howl_ui::core::{Member, Server};
+use howl_ui::motion::{self, Feedback, Presence};
 use howl_ui::scene::{self, Mark, full_name};
-use howl_ui::theme::{PHONE, colors, weight};
-use howl_ui::{share, strings};
+use howl_ui::theme::{self, PHONE, colors, weight};
+use howl_ui::{images, share, strings};
 use nsh_core::prelude::*;
 
 use crate::corner::Corner;
@@ -49,13 +50,6 @@ impl Shows {
     }
 }
 
-/// Only once the call has its room, which it shows.
-fn shown(state: State) -> bool {
-    let call = state.live.call();
-    call.is_some_and(|s| s.room.as_ref().and_then(scene::me).is_some())
-        && keyboard_height().0 == 0.0
-}
-
 /// Who the window shows on the call's server: the watched sharer, then a
 /// sharer, then who speaks now, then who spoke last, then this user.
 fn shows(state: State, call: &Server, last: Option<Member>) -> Option<Shows> {
@@ -82,23 +76,44 @@ fn shows(state: State, call: &Server, last: Option<Member>) -> Option<Shows> {
 }
 
 pub fn float(state: State) -> impl IntoElement {
-    when(move || shown(state), move || window_of(state))
-}
-
-fn window_of(state: State) -> impl IntoElement {
-    let l = &PHONE;
     let last = signal(None::<Member>);
-    let what = computed(move || {
-        let call = state.live.call()?;
-        shows(state, &call, last.get_untracked())
+    // Keep the outgoing tile's size and face until the window has folded away.
+    let visible = Presence::new(move || {
+        if keyboard_height().0 != 0.0 {
+            return None;
+        }
+        shows(state, &state.live.call()?, last.get_untracked())
     });
     effect(move || {
-        if let Some(Shows::Speaker(m)) = what.get() {
+        if let Some(Shows::Speaker(m)) = visible.get() {
             last.set(Some(m));
         }
     });
+    when(
+        move || visible.mounted(),
+        move || {
+            let what = computed(move || visible.get());
+            visible.layer(window_of(state, what)).bind_scale(
+                &visible
+                    .progress
+                    .interpolate(&[0.0, 0.82, 1.0], &[0.8, 1.02, 1.0]),
+            )
+        },
+    )
+}
+
+fn window_of(state: State, what: Memo<Option<Shows>>) -> View {
+    let l = &PHONE;
     let corner = state.corner;
+    let at = element_ref();
     let size = move || what.with(|w| w.as_ref().map_or((0.0, 0.0), Shows::size));
+    let mode = computed(size);
+    effect(move || {
+        mode.with(|_| ());
+        if !untracked(reduce_motion) {
+            at.animate_layout(motion::reflow());
+        }
+    });
     let top = move || {
         safe_area().top.0 + l.card_top + styled(l.card_header, l.material_card_header) + l.float_gap
     };
@@ -169,6 +184,7 @@ fn window_of(state: State) -> impl IntoElement {
             screen.width.0,
             screen.height.0,
         );
+        let to = if e.cancelled { from } else { to };
         let (to_x, to_y) = origin(to);
         corner.set(to);
         // From the new corner, the drag's values show the window where it
@@ -188,11 +204,11 @@ fn window_of(state: State) -> impl IntoElement {
     };
     let face = move || {
         let call = state.live.call();
-        let m = what.with(|w| w.as_ref().map(|w| w.member().clone()));
-        match (call, m) {
-            (Some(s), Some(m)) => state.face_on(&s, &m),
+        what.with(|w| match (call, w.as_ref().map(Shows::member)) {
+            (Some(s), Some(m)) => state.face_on(&s, m),
+            (None, Some(m)) => images::member_face(m),
             _ => Default::default(),
-        }
+        })
     };
     let place = move || {
         let call = state.live.call()?;
@@ -231,11 +247,7 @@ fn window_of(state: State) -> impl IntoElement {
                 colors().avatar_ground(face().color)
             }
         })
-        .style_with(move |s| {
-            s.shadow(howl_ui::theme::box_shadow(
-                howl_ui::theme::shadows().shadow_glass,
-            ))
-        })
+        .style_with(move |s| s.shadow(theme::box_shadow(theme::shadows().shadow_glass)))
         .items_center()
         .justify_center()
         .pan_activation(PanActivation::default())
@@ -256,6 +268,11 @@ fn window_of(state: State) -> impl IntoElement {
             strings::spoken(&[&what, &strings::open_room(&place().unwrap_or_default())])
         })
         .test_id("float")
+        .element_ref(&at)
+        .focus_ring()
+        .group()
+        .transition_colors()
+        .duration(|| motion::duration(theme::DURATION_RELEASE))
         .on_press(move || state.open_call())
         .child(
             when(picture, move || {
@@ -266,7 +283,10 @@ fn window_of(state: State) -> impl IntoElement {
                     None,
                 )
             })
-            .otherwise(move || avatar(face, l.float_avatar, || false)),
+            .otherwise(move || {
+                let who = move || what.with(|v| v.as_ref().map(|item| item.member().id));
+                motion::change(view(), who).child(avatar(face, l.float_avatar, speaks))
+            }),
         )
         .child(when(
             move || picture() || sharer(),
@@ -276,6 +296,7 @@ fn window_of(state: State) -> impl IntoElement {
                     .left(px(l.tile_inset))
                     .bottom(px(l.tile_inset))
                     .h(px(l.chip))
+                    .map(|v| motion::enter(v, l.tile_inset, 0.9))
                     .pl(px(l.message_line_gap))
                     .pr(px(l.tile_inset))
                     .rounded_full()
@@ -293,4 +314,15 @@ fn window_of(state: State) -> impl IntoElement {
                     )
             },
         ))
+        .child(
+            view()
+                .absolute()
+                .inset_0()
+                .pointer_events(PointerEvents::None)
+                .bg(|| colors().fill_key)
+                .opacity(0.0)
+                .group_active(|s| s.opacity(1.0))
+                .transition_opacity()
+                .duration(|| motion::duration(theme::DURATION_PRESS)),
+        )
 }

@@ -10,6 +10,7 @@ use howl_ui::core::{Channel, ChannelId, DEFAULT_RELAY_BITRATE, ServerKey, VoiceQ
 use howl_ui::images::{self, Target};
 use howl_ui::language::Word;
 use howl_ui::live::core;
+use howl_ui::motion::{self, Feedback};
 use howl_ui::scene::{self, BanRow, ChannelAction, MemberRow, PersonAction};
 use howl_ui::theme::{self, colors};
 use howl_ui::{share, strings};
@@ -151,23 +152,20 @@ fn nav(
                         .accessibility_elements_hidden(true),
                 ),
         )
-        .child(
-            view()
-                .gap(px(theme::SPACE_1))
-                .role(AccessibilityRole::Tablist)
-                .children(Page::ALL.map(|p| {
-                    let shown = move || Page::allowed(state).contains(&p);
-                    when(shown, move || {
-                        nav_tab(
-                            theme::ROW_CHANNEL,
-                            p.icon(),
-                            p.label(),
-                            move || page() == p,
-                            move || chosen.set(p),
-                        )
-                    })
-                })),
-        )
+        .child(crate::controls::tabs(
+            Page::ALL,
+            page,
+            move |p| Page::allowed(state).contains(&p),
+            move |p| {
+                nav_tab(
+                    theme::ROW_CHANNEL,
+                    p.icon(),
+                    p.label(),
+                    move || page() == p,
+                    move || chosen.set(p),
+                )
+            },
+        ))
 }
 
 /// The server's icon, else its initial on the tile's navy.
@@ -228,6 +226,7 @@ fn pane(state: State, page: impl Fn() -> Page + Copy + 'static) -> impl IntoElem
                 .items_center()
                 .gap(px(theme::SPACE_5))
                 .h(px(theme::SERVER_HEADER))
+                .map(move |v| motion::change(v, page))
                 .flex_none()
                 .pl(px(theme::SPACE_12))
                 .pr(px(theme::SPACE_8))
@@ -265,7 +264,7 @@ fn pane(state: State, page: impl Fn() -> Page + Copy + 'static) -> impl IntoElem
                     .px(px(theme::SPACE_12))
                     .pb(px(theme::SPACE_12))
                     .gap(px(theme::SPACE_6))
-                    .child(dynamic(move || match page() {
+                    .child(crate::controls::page(page, &Page::ALL, move |p| match p {
                         Page::Overview => overview(state).into_element(),
                         Page::Channels => channels(state).into_element(),
                         Page::Members => members(state).into_element(),
@@ -494,6 +493,7 @@ fn channels(state: State) -> impl IntoElement {
         let all = room.map(|r| r.channels).unwrap_or_default();
         (all.into_iter().map(|c| (c.id, c))).collect::<Vec<(ChannelId, Channel)>>()
     };
+    motion::arrange_on(move || all().into_iter().map(|c| c.0).collect::<Vec<_>>());
     view()
         .gap(px(theme::SPACE_6))
         .child(group().child(each(
@@ -725,6 +725,7 @@ fn menu_button(
         .px(px(theme::SPACE_4))
         .rounded(px(theme::RADIUS_CONTROL))
         .bg(move || colors().fill_selected)
+        .key_feedback()
         .role(AccessibilityRole::Button)
         .label(spoken)
         .test_id(id)

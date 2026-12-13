@@ -11,6 +11,7 @@ use howl_ui::drafts;
 use howl_ui::images::{self, Shown};
 use howl_ui::language::Word;
 use howl_ui::live::core;
+use howl_ui::motion::{self, Feedback};
 use howl_ui::scene::{self, Follow, Head, clock, name_tail, spoken_message};
 use howl_ui::strings;
 use howl_ui::theme::{PHONE, colors, dimmed, field, weight};
@@ -504,6 +505,8 @@ fn picture_box(state: State, row: ReadSignal<Row>) -> impl IntoElement {
             }
             .get()
         })
+        .tile_feedback()
+        .disabled(move || !opens())
         .test_id("picture")
         .on_press(move || {
             let server = untracked(|| state.chat_server().filter(|_| opens()));
@@ -564,13 +567,8 @@ pub fn composer(state: State) -> impl IntoElement {
         .flex_none()
         .items_center()
         .justify_center()
-        .text_color(move || {
-            if ready() {
-                colors().accent
-            } else {
-                colors().text_tertiary
-            }
-        })
+        .rounded_full()
+        .key_feedback()
         .disabled(move || !ready())
         .role(AccessibilityRole::Button)
         .label(strings::SEND)
@@ -580,13 +578,41 @@ pub fn composer(state: State) -> impl IntoElement {
         })
         .test_id("send")
         .on_press(send)
-        .child(icon("send", l.icon));
+        .child(
+            view()
+                .size(px(l.hit - l.row_gap))
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(move || {
+                    if ready() {
+                        colors().action
+                    } else {
+                        colors().clear
+                    }
+                })
+                .text_color(move || {
+                    if ready() {
+                        colors().action_on
+                    } else {
+                        colors().text_tertiary
+                    }
+                })
+                .scale(move || if ready() { 1.0 } else { motion::scale(0.9) })
+                .transition()
+                .duration(|| motion::duration(howl_ui::theme::DURATION_RELEASE))
+                .ease_out()
+                .child(icon("send", l.icon)),
+        );
     let field = floating(
         view()
             .flex_1()
             .h(px(l.hit))
             .pl(px(l.field_x))
             .rounded_full()
+            .focus_within(|s| s.ring(px(l.hairline)).ring_color(|| colors().action))
+            .transition_colors()
+            .duration(|| motion::duration(howl_ui::theme::DURATION_FAST))
             .flex_row()
             .items_center(),
     )

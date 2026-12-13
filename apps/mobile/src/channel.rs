@@ -5,6 +5,7 @@
 
 use howl_ui::core::{ChannelId, UserId};
 use howl_ui::media::Shows;
+use howl_ui::motion::{self, Feedback};
 use howl_ui::scene::{self, Mark, Phase, full_name, spoken_member};
 use howl_ui::share;
 use howl_ui::strings;
@@ -128,6 +129,8 @@ fn chat_key(state: State) -> impl IntoElement {
                 strings::CHAT.get().to_owned()
             }
         })
+        .rounded_full()
+        .key_feedback()
         .test_id("open-chat")
         .on_press(move || state.open_chat())
         .child(icon("message", l.icon_bar))
@@ -177,6 +180,7 @@ fn tiles(state: State) -> impl IntoElement {
         move || {
             view()
                 .mx(px(-l.room_x))
+                .map(|v| motion::enter(v.origin_top(), -l.room_gap, 0.96))
                 .gap(px(l.tag_gap))
                 .child(
                     scroll()
@@ -218,6 +222,15 @@ fn tiles(state: State) -> impl IntoElement {
                                     .w(px(l.page_dot))
                                     .h(px(l.page_dot))
                                     .rounded_full()
+                                    .scale(move || {
+                                        if at.get() == i {
+                                            1.0
+                                        } else {
+                                            motion::scale(0.76)
+                                        }
+                                    })
+                                    .transition()
+                                    .duration(|| motion::duration(howl_ui::theme::DURATION_RELEASE))
                                     .bg(move || {
                                         if at.get() == i {
                                             colors().text_primary
@@ -273,6 +286,7 @@ fn tile(state: State, user: UserId, width: impl Fn() -> f32 + Copy + 'static) ->
             .bg(move || colors().viewer)
             .role(AccessibilityRole::Button)
             .label(move || state.live.watch().map(|w| w.label()).unwrap_or_default())
+            .tile_feedback()
             .test_id("share-view")
             .on_press(move || state.open_watch())
             .child(when(
@@ -326,6 +340,7 @@ fn tile(state: State, user: UserId, width: impl Fn() -> f32 + Copy + 'static) ->
                     .hit_slop(crate::look::reach(l.tile_close))
                     .role(AccessibilityRole::Button)
                     .label(strings::STOP_WATCHING)
+                    .key_feedback()
                     .test_id("stop-watching")
                     .on_press(move || state.stop_watching())
                     .child(icon("x", l.icon_small_key)),
@@ -376,7 +391,7 @@ fn tile(state: State, user: UserId, width: impl Fn() -> f32 + Copy + 'static) ->
                         .px(px(l.watch_pad))
                         .rounded_full()
                         .justify_center()
-                        .bg(move || colors().button_primary_bg)
+                        .bg(move || colors().action)
                         .hit_slop(crate::look::reach(l.watch_button))
                         .role(AccessibilityRole::Button)
                         .label(move || {
@@ -384,6 +399,7 @@ fn tile(state: State, user: UserId, width: impl Fn() -> f32 + Copy + 'static) ->
                                 .map(|m| share::badge_label(true, &m))
                                 .unwrap_or_default()
                         })
+                        .key_feedback()
                         .test_id("watch")
                         .on_press(move || {
                             if let Some(m) = member() {
@@ -393,7 +409,7 @@ fn tile(state: State, user: UserId, width: impl Fn() -> f32 + Copy + 'static) ->
                         .child(
                             label(strings::WATCH, l.emphasis)
                                 .font_weight(weight(l.semibold))
-                                .text_color(move || colors().button_primary_text)
+                                .text_color(move || colors().action_on)
                                 .accessibility_elements_hidden(true),
                         )
                 }))
@@ -432,6 +448,7 @@ fn preview_tile(
                 .inset_0()
                 .role(AccessibilityRole::Button)
                 .label(strings::PREVIEW)
+                .tile_feedback()
                 .test_id("preview")
                 .on_press(move || state.open_preview())
                 .child(when(
@@ -473,15 +490,21 @@ fn preview_tile(
 /// The people as cards in two columns, this user first.
 fn members(state: State) -> impl IntoElement {
     let l = &PHONE;
+    let members = computed(move || people(state));
+    motion::arrange_on(move || (members.get(), sharers(state)));
     let width = move || half(window().width.0 - 2.0 * l.room_x - l.room_gap).max(0.0);
     view()
         .flex_row()
         .flex_wrap()
         .gap(px(l.room_gap))
         .child(each(
-            move || people(state),
+            move || members.get(),
             |u| *u,
-            move |u, _| member(state, u.get_untracked(), width),
+            move |u, _| {
+                view()
+                    .map(|v| motion::enter(v, l.room_gap, 0.94))
+                    .child(member(state, u.get_untracked(), width))
+            },
         ))
 }
 
@@ -522,8 +545,11 @@ fn member(state: State, id: UserId, width: impl Fn() -> f32 + Copy + 'static) ->
         })
         .items_center()
         .justify_center()
-        .bg(move || colors().fill_selected)
-        .active(move |s| s.opacity(l.pressed_opacity))
+        .bg(|| colors().surface_stage)
+        .bg_radial()
+        .gradient_from(move || colors().avatar_ground(state.face(id).color))
+        .gradient_to(|| colors().surface_stage)
+        .tile_feedback()
         .role(AccessibilityRole::Button)
         .label(move || {
             let who = person()

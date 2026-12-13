@@ -164,7 +164,7 @@ pub fn page(state: State) -> impl IntoElement {
 }
 
 /// The sheet that adds a server, with 加入 in its header.
-pub fn sheet(state: State) -> impl IntoElement {
+pub fn sheet(state: State, host: parts::SheetHost) -> impl IntoElement {
     let l = &PHONE;
     let link = signal(String::new());
     take_opened(state, move |opened| link.set(opened));
@@ -197,7 +197,7 @@ pub fn sheet(state: State) -> impl IntoElement {
                 .or_else(|| state.address_line())
         }));
     present_confirm(
-        state,
+        host,
         || strings::ADD_SERVER.get().to_owned(),
         l.sheet_join,
         parts::page("join", strings::ADD_SERVER, Surface::Form, content),

@@ -4,8 +4,9 @@
 //! bottom, so a swipe takes it back down, the backdrop fading as it goes.
 
 use howl_ui::images::{self, Shown};
+use howl_ui::motion::Feedback;
 use howl_ui::strings;
-use howl_ui::task::outlive;
+use howl_ui::task::owned;
 use howl_ui::theme::{PHONE, colors};
 use nsh_core::prelude::*;
 use nsh_core::{ModalAnimation, ModalPresentation};
@@ -26,7 +27,9 @@ pub fn page(state: State) -> impl IntoElement {
         AnimationOutput::Numbers(vec![-l.drag_elastic, 0.0, 1.0]),
         Interpolation::extrapolate(Extrapolate::Extend),
     );
-    let fade = dy.interpolate(&[0.0, untracked(window).height.0], &[1.0, 0.0]);
+    let height = untracked(window).height.0.max(1.0);
+    let fade = dy.interpolate(&[0.0, height * l.viewer_dismiss, height], &[1.0, 0.72, 0.0]);
+    let scale = dy.interpolate(&[0.0, height], &[1.0, 0.77]);
     // A swipe that takes it away also does its going: the dialog then goes
     // at once, from where the picture already is.
     let swiped = signal(false);
@@ -37,7 +40,7 @@ pub fn page(state: State) -> impl IntoElement {
             swiped.set(true);
             let gone = gesture::away(&dy, height, e.velocity_y);
             // A grab on its way catches it, and its release decides again.
-            outlive(async move {
+            owned(async move {
                 if gone.await {
                     close();
                 }
@@ -58,7 +61,7 @@ pub fn page(state: State) -> impl IntoElement {
         .on_cancel(close)
         .presentation(ModalPresentation::FullScreen)
         .animation(move || {
-            if swiped.get() {
+            if swiped.get() || reduce_motion() {
                 ModalAnimation::None
             } else {
                 ModalAnimation::Slide
@@ -87,6 +90,7 @@ pub fn page(state: State) -> impl IntoElement {
                             .object_fit(ResizeMode::Contain)
                             .bind_translate_x(&dx)
                             .bind_translate_y(&down)
+                            .when(!untracked(reduce_motion), |v| v.bind_scale(&scale))
                             .role(AccessibilityRole::Image)
                             .label(strings::IMAGE)
                             .test_id("opened")
@@ -105,6 +109,8 @@ pub fn page(state: State) -> impl IntoElement {
                         .top(move || px(safe_area().top.0))
                         .left(px(l.bar_inset))
                         .rounded_full()
+                        .bg(|| colors().fill_on_picture)
+                        .key_feedback()
                         .text_color(move || colors().text_on_accent)
                         .role(AccessibilityRole::Button)
                         .label(strings::CLOSE)

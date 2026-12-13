@@ -3,6 +3,7 @@
 //! plate keeps light text on any picture, in every theme.
 
 use howl_ui::feeds::Feed;
+use howl_ui::motion;
 use howl_ui::stats::{self, Overlay};
 use howl_ui::strings;
 use howl_ui::theme::{PHONE, SPARKLINE_HEIGHT, SPARKLINE_WIDTH, colors, weight};
@@ -14,7 +15,13 @@ use crate::state::{State, seen};
 /// The plate of `overlay`, placed at the top left of the picture it is
 /// in. The stats come while a plate shows and is seen.
 pub fn plate(state: State, overlay: impl Fn() -> Overlay + Copy + 'static) -> impl IntoElement {
-    state.live.shows(Feed::Stats, seen);
+    motion::readout(move || state.stats.get(), move || numbers(state, overlay))
+}
+
+fn numbers(state: State, overlay: impl Fn() -> Overlay + Copy + 'static) -> View {
+    state
+        .live
+        .shows(Feed::Stats, move || state.stats.get() && seen());
     let l = &PHONE;
     let spoken = move || {
         let o = overlay();

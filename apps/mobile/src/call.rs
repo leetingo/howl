@@ -9,15 +9,16 @@ use std::time::Duration;
 
 use howl_ui::core::{ShareBitrate, ShareFps, ShareProblem, ShareSource};
 use howl_ui::live::core;
+use howl_ui::motion::{self, Feedback};
 use howl_ui::scene::{MicButton, shows_talk_button};
 use howl_ui::share::{self, PhoneShare};
 use howl_ui::strings;
-use howl_ui::task::outlive;
-use howl_ui::theme::{PHONE, colors, half};
+use howl_ui::task::{outlive, owned};
+use howl_ui::theme::{self, PHONE, colors, half};
 use nsh_base::MenuButtonItem;
 use nsh_core::platform::Lifecycle;
 use nsh_core::prelude::*;
-use nsh_core::{Checked, LayoutAnimation, LayoutCurve, LayoutTransition};
+use nsh_core::{Checked, LayoutCurve, LayoutTransition};
 
 use crate::gesture;
 use crate::look::{floating, icon, ios, reach, styled};
@@ -27,13 +28,14 @@ use crate::state::{Panel, Setting, Side, State};
 /// Moves the panel to `to`. After a press it slides as the platform's
 /// sheets do, with no bounce: iOS's sheet curve, Material 3's emphasized
 /// decelerate. After a drag it springs with the drag's slight bounce.
-fn slide(state: State, to: Panel, dragged: bool) {
+fn slide(state: State, at: ElementRef, to: Panel, dragged: bool) {
     let l = &PHONE;
+    haptic(Haptic::Selection);
     if reduce_motion() {
         state.panel.set(to);
         return;
     }
-    let move_ = if dragged {
+    let transition = if dragged {
         LayoutTransition::spring(gesture::release_spring(0.0, false))
     } else if ios() {
         LayoutTransition::new(LayoutCurve::bezier(0.32, 0.72, 0.0, 1.0), l.panel_slide)
@@ -43,20 +45,17 @@ fn slide(state: State, to: Panel, dragged: bool) {
             l.material_panel_slide,
         )
     };
-    animate_layout(LayoutAnimation {
-        create: Some(move_),
-        update: Some(move_),
-        delete: Some(move_),
-    });
+    at.animate_layout(transition);
     state.panel.set(to);
 }
 
 pub fn bar(state: State) -> impl IntoElement {
     let l = &PHONE;
     let open = move || state.panel.get() != Panel::Down;
-    // How far the bar's top moves as the panel opens: the panel's height
-    // when it last showed, and before that what its three rows take.
-    let travel = signal(l.panel_top + 3.0 * l.row);
+    let at = element_ref();
+    let travel = computed(move || l.panel_top + crate::voice::height(state));
+    let pulling = signal(false);
+    let panel = motion::Presence::while_open(move || open() || pulling.get());
     // The drag moves `lift` natively: the bar follows the finger toward
     // the other state as far as the panel reaches, and the other way, or
     // further, with resistance.
@@ -77,7 +76,8 @@ pub fn bar(state: State) -> impl IntoElement {
         span.set(b);
     });
     let shown = gesture::band(&lift, &lo, &span);
-    // How far below its place the layout puts the bar.
+    // Fold the last translation into the height before the layout spring.
+    // This leaves the bottom of the glass at the safe area throughout.
     let nudge = signal(0.0);
     // A pull far enough or a flick toward the other state takes the panel
     // there; else the bar springs back from the finger's speed. A change
@@ -93,74 +93,138 @@ pub fn bar(state: State) -> impl IntoElement {
             (-dy, -e.velocity_y)
         };
         if e.cancelled || !gesture::commits(toward, speed, l.panel_pull) {
-            gesture::release(&lift, 0.0, e.velocity_y);
+            let end = gesture::release(&lift, 0.0, e.velocity_y);
+            owned(async move {
+                if end.await {
+                    pulling.set(false);
+                }
+            });
             return;
         }
         let (min, max) = untracked(range);
         nudge.set(gesture::banded(dy, min, max));
         lift.set(0.0);
         let to = if opened { Panel::Down } else { Panel::Open };
-        outlive(async move {
+        owned(async move {
             next_frame().await;
-            slide(state, to, true);
-            // The page may have closed within the frame.
-            nudge.try_set(0.0);
+            slide(state, at, to, true);
+            nudge.set(0.0);
+            pulling.set(false);
         });
     };
     when(
         move || state.live.call().is_some() && keyboard_height().0 == 0.0,
         move || {
-            floating(
-                view()
-                    .absolute()
-                    .left(px(styled(l.dock_x, l.material_dock_x)))
-                    .right(px(styled(l.dock_x, l.material_dock_x)))
-                    .bottom(move || px(crate::dock::bottom() - nudge.get()))
-                    .pb(px(l.call_bar_end))
-                    .rounded(px(styled(l.call_bar_radius, l.material_call_bar_radius))),
-            )
-            .overflow_hidden()
-            .role(AccessibilityRole::Group)
-            .label(strings::CALL)
-            .test_id("call")
-            .pan_activation(PanActivation::default())
-            .pan_values(None, Some(&lift))
-            .bind_translate_y(&shown)
-            .on_pan_end(pulled)
-            .child(handle(state))
-            .child(
-                view()
-                    .h(px(l.call_keys))
-                    .px(px(l.call_keys_x))
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(mic(state))
-                    .child(sound(state))
-                    .child(share(state))
-                    .child(leave(state)),
-            )
-            .child(when(open, move || {
-                view()
-                    .on_layout(move |b: &Bounds<Points>| {
-                        travel.set(l.panel_top + b.size.height.0);
-                    })
-                    .mt(px(l.panel_top))
-                    .mx(px(l.panel_x))
-                    .rounded(px(l.group_radius))
-                    .overflow_hidden()
-                    .bg(move || colors().fill_key)
-                    .child(crate::voice::page(state))
-            }))
+            let radius = styled(l.call_bar_radius, l.material_call_bar_radius);
+            let height = move || {
+                crate::dock::call_bar() + if open() { travel.get() } else { 0.0 } - nudge.get()
+            };
+            // Only the live drag needs a taller drawing surface. At rest
+            // the glass must end at the bar's edge so the rim stays visible.
+            let surface = move || {
+                px(if pulling.get() {
+                    crate::dock::call_bar() + travel.get()
+                } else {
+                    height()
+                })
+            };
+            let content = view()
+                .absolute()
+                .top(px(0.0))
+                .left(px(0.0))
+                .right(px(0.0))
+                .h(surface)
+                .rounded(px(radius))
+                .overflow_hidden()
+                .child(handle(state, at))
+                .child(
+                    view()
+                        .flex_none()
+                        .h(px(l.call_keys))
+                        .px(px(l.call_keys_x))
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(mic(state))
+                        .child(sound(state))
+                        .child(share(state))
+                        .child(leave(state)),
+                )
+                .child(when(
+                    move || panel.mounted(),
+                    move || {
+                        panel
+                            .fade(view())
+                            .flex_none()
+                            .pointer_events(move || {
+                                if open() {
+                                    PointerEvents::Auto
+                                } else {
+                                    PointerEvents::None
+                                }
+                            })
+                            .accessibility_elements_hidden(move || !open())
+                            .mt(px(l.panel_top))
+                            .mx(px(l.panel_x))
+                            .rounded(px(l.group_radius))
+                            .overflow_hidden()
+                            .bg(|| styled(colors().fill_key, colors().surface_card))
+                            .child(crate::voice::page(state))
+                    },
+                ));
+            view()
+                .absolute()
+                .left(px(styled(l.dock_x, l.material_dock_x)))
+                .right(px(styled(l.dock_x, l.material_dock_x)))
+                .bottom(|| px(crate::dock::bottom()))
+                .top(px(0.0))
+                .rounded_b(px(radius))
+                .style_with(move |s| {
+                    if pulling.get() {
+                        s.overflow_hidden()
+                    } else {
+                        s
+                    }
+                })
+                .pointer_events(PointerEvents::BoxNone)
+                .child(
+                    view()
+                        .absolute()
+                        .left(px(0.0))
+                        .right(px(0.0))
+                        .bottom(px(0.0))
+                        .h(move || px(height()))
+                        .element_ref(&at)
+                        .role(AccessibilityRole::Group)
+                        .label(strings::CALL)
+                        .test_id("call")
+                        .pan_activation(PanActivation::default())
+                        .pan_values(None, Some(&lift))
+                        .bind_translate_y(&shown)
+                        .on_pan_start(move |_: &PanEvent| pulling.set(true))
+                        .on_pan_end(pulled)
+                        .child(floating(
+                            view()
+                                .absolute()
+                                .left(px(0.0))
+                                .right(px(0.0))
+                                .top(px(0.0))
+                                .h(surface)
+                                .rounded(px(radius))
+                                .pointer_events(PointerEvents::None),
+                        ))
+                        .child(content),
+                )
         },
     )
 }
 
 /// The grab handle: a tap shows or hides the audio settings.
-fn handle(state: State) -> impl IntoElement {
+fn handle(state: State, at: ElementRef) -> impl IntoElement {
     let l = &PHONE;
     let open = move || state.panel.get() != Panel::Down;
     view()
+        .flex_none()
         .self_center()
         .w(px(l.call_handle_area))
         .h(px(styled(l.call_handle, l.material_call_handle)))
@@ -174,13 +238,15 @@ fn handle(state: State) -> impl IntoElement {
             ..AccessibilityState::default()
         })
         .test_id("call-handle")
+        .group()
+        .focus_ring()
         .on_press(move || {
             let to = if untracked(open) {
                 Panel::Down
             } else {
                 Panel::Open
             };
-            slide(state, to, false);
+            slide(state, at, to, false);
         })
         .child(
             view()
@@ -193,28 +259,42 @@ fn handle(state: State) -> impl IntoElement {
                     l.material_call_handle_height,
                 )))
                 .rounded_full()
-                .bg(move || colors().fill_handle),
+                .bg(move || {
+                    if open() {
+                        colors().text_secondary
+                    } else {
+                        colors().fill_handle
+                    }
+                })
+                .scale_x(move || if open() { motion::scale(1.24) } else { 1.0 })
+                .group_active(|s| s.scale_x(|| motion::scale(1.42)))
+                .transition()
+                .duration(|| motion::duration(theme::DURATION_RELEASE))
+                .ease_out(),
         )
 }
 
 /// A key of the bar: a circle on iOS, Material 3's rounded square on
 /// Android, `call_key` across. `fill` gives the fill and the ink.
-fn key<F: IntoElement>(
+fn key(
     fill: impl Fn() -> (Rgba, Rgba) + Copy + 'static,
-    faces: impl IntoIterator<Item = F>,
+    glyph: impl Fn() -> &'static str + 'static,
 ) -> View {
     let l = &PHONE;
-    view().flex_none().child(
+    let radius = styled(half(l.call_key), l.material_call_key_radius);
+    view().flex_none().rounded(px(radius)).child(
         view()
             .w(px(l.call_key))
             .h(px(l.call_key))
-            .rounded(px(styled(half(l.call_key), l.material_call_key_radius)))
+            .rounded(px(radius))
             .items_center()
             .justify_center()
             .bg(move || fill().0)
             .text_color(move || fill().1)
             .test_id("fill")
-            .children(faces),
+            .transition_colors()
+            .duration(|| motion::duration(theme::DURATION_FAST))
+            .child(motion::symbol(glyph, move |name| icon(name, l.icon_call))),
     )
 }
 
@@ -307,7 +387,10 @@ fn share(state: State) -> impl IntoElement {
         if on() {
             (colors().live, colors().live_on)
         } else {
-            (colors().fill_key, colors().text_primary)
+            (
+                styled(colors().fill_key, colors().surface_card),
+                colors().text_primary,
+            )
         }
     };
     let word = move || {
@@ -337,11 +420,10 @@ fn share(state: State) -> impl IntoElement {
             }
             None => {}
         })
-        .child(key(fill, [icon("broadcast", l.icon_call)]))
+        .child(key(fill, || "broadcast"))
 }
 
 fn mic(state: State) -> impl IntoElement {
-    let l = &PHONE;
     let sound_off = move || state.live.sound_off();
     let button = move || state.live.voice_status().mic;
     let muted = move || button() == MicButton::Toggle { muted: true };
@@ -378,6 +460,9 @@ fn mic(state: State) -> impl IntoElement {
     });
     cleanup(release);
     let tap = move || {
+        if !untracked(problem) {
+            haptic(Haptic::Selection);
+        }
         if core(|c| c.press_mic(untracked(button))) == Some(true) {
             state.show_side(Side::Me(Some(Setting::Voice)));
         }
@@ -417,18 +502,15 @@ fn mic(state: State) -> impl IntoElement {
         }
     };
     let talks = move || by_key() && !off();
-    let faces = ["alert", "mic-off", "mic"].map(|name| {
-        let shown = move || {
-            name == if problem() {
-                "alert"
-            } else if muted() || sound_off() {
-                "mic-off"
-            } else {
-                "mic"
-            }
-        };
-        when(shown, move || icon(name, l.icon_call))
-    });
+    let face = move || {
+        if problem() {
+            "alert"
+        } else if muted() || sound_off() {
+            "mic-off"
+        } else {
+            "mic"
+        }
+    };
     key(
         move || {
             if off() {
@@ -436,11 +518,15 @@ fn mic(state: State) -> impl IntoElement {
             } else if state.live.sending() {
                 (colors().accent, colors().accent_on)
             } else {
-                (colors().fill_key, colors().text_primary)
+                (
+                    styled(colors().fill_key, colors().surface_card),
+                    colors().text_primary,
+                )
             }
         },
-        faces,
+        face,
     )
+    .key_feedback()
     .role(AccessibilityRole::Button)
     .label(move || {
         if talks() {
@@ -473,20 +559,28 @@ fn mic(state: State) -> impl IntoElement {
 /// 关闭声音 and 打开声音: sound off also mutes, and sound on brings the
 /// mic back as it was.
 fn sound(state: State) -> impl IntoElement {
-    let l = &PHONE;
     let off = move || state.live.sound_off();
-    let faces = [("headphones-off", true), ("headphones", false)]
-        .map(|(name, when_off)| when(move || off() == when_off, move || icon(name, l.icon_call)));
+    let face = move || {
+        if off() {
+            "headphones-off"
+        } else {
+            "headphones"
+        }
+    };
     key(
         move || {
             if off() {
                 (colors().danger, colors().danger_on)
             } else {
-                (colors().fill_key, colors().text_primary)
+                (
+                    styled(colors().fill_key, colors().surface_card),
+                    colors().text_primary,
+                )
             }
         },
-        faces,
+        face,
     )
+    .key_feedback()
     .role(AccessibilityRole::Button)
     .label(move || {
         if off() {
@@ -499,6 +593,7 @@ fn sound(state: State) -> impl IntoElement {
     .accessibility_state(move || howl_ui::widgets::a11y_pressed(off()))
     .test_id("sound")
     .on_press(move || {
+        haptic(Haptic::Selection);
         let off = untracked(off);
         core(|c| c.set_sound_off(!off));
     })
@@ -507,11 +602,11 @@ fn sound(state: State) -> impl IntoElement {
 /// 离开: the call ends and the channel tree shows, where the server says
 /// 已离开.
 fn leave(state: State) -> impl IntoElement {
-    let l = &PHONE;
     key(
         move || (colors().danger_soft, colors().danger),
-        [icon("log-out", l.icon_call)],
+        || "log-out",
     )
+    .key_feedback()
     .role(AccessibilityRole::Button)
     .label(strings::LEAVE)
     .test_id("leave")

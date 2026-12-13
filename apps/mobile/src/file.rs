@@ -5,6 +5,7 @@
 
 use howl_ui::core::{Delivery, Message, ServerKey};
 use howl_ui::files;
+use howl_ui::motion::Feedback;
 use howl_ui::scene::Head;
 use howl_ui::strings;
 use howl_ui::theme::{PHONE, colors};
@@ -46,6 +47,8 @@ pub fn row(
             disabled: !opens(),
             ..AccessibilityState::default()
         })
+        .tile_feedback()
+        .disabled(move || !opens())
         .test_id("file")
         .on_press(move || {
             if untracked(opens) {

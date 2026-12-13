@@ -20,6 +20,118 @@ fn shows(app: &Headless, selector: &str) -> bool {
 }
 
 #[test]
+fn people_fill_the_available_stage_on_join_resize_and_leave() {
+    use crate::support::drive::{Driver, engine, open_chat};
+    use nsh_core::MountItem;
+    use nsh_core::platform::Os;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    for (os, reduced) in [(Os::MacOs, false), (Os::Windows, false), (Os::MacOs, true)] {
+        let (addr, key) = server();
+        let dirs = tempfile::tempdir().unwrap();
+        let mut window = engine(
+            os,
+            crate::support::config(
+                dirs.path().join("me"),
+                addr,
+                key,
+                Some(crate::support::invite(addr)),
+            ),
+        );
+        window.environment.reduce_motion = reduced;
+        let mut app = Driver::launch(window);
+        let wait = |app: &mut Headless, count| {
+            until(app, "expected number of people", |a| {
+                a.screen().count("id:member-card").unwrap() == count
+            });
+            app.settle();
+        };
+        let first = "id:member-card >> nth=0";
+        let second = "id:member-card >> nth=1";
+        wait(&mut app, 1);
+        let full = place(&app, "id:people-viewport");
+        assert_eq!(place(&app, first), full, "{os:?} alone");
+        assert!(full.1 + full.3 <= place(&app, "id:call").1);
+        let solo = place(&app, "id:stage-avatar").2;
+        let me = app.screen().id(first).unwrap();
+        let moved = Arc::new(AtomicBool::new(false));
+        let seen = moved.clone();
+        app.observe(move |_, batch| {
+            // A batch can switch transitions before the card's frame.
+            let mut animated = false;
+            for item in &batch.items {
+                match item {
+                    MountItem::LayoutAnimation(a) => {
+                        animated = a.update.is_some_and(|t| t.run_ms() > 0.0);
+                    }
+                    MountItem::Frame { id, .. } if *id == me && animated => {
+                        seen.store(true, Ordering::Relaxed);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let check_motion = |step| {
+            assert_eq!(
+                moved.swap(false, Ordering::Relaxed),
+                !reduced,
+                "{os:?} {step}"
+            );
+        };
+        let join = |name| Peer::join(&dirs.path().join(name), addr, key, name, 0, false);
+        let bob = join("Bob");
+        wait(&mut app, 2);
+        check_motion("split");
+        let (x, y, w, h) = full;
+        let (left, top, a, height) = place(&app, first);
+        let (right, _, b, _) = place(&app, second);
+        assert_eq!((left, top, height), (x, y, h));
+        assert_eq!(right + b, x + w);
+        assert_eq!(right - left - a, theme::SPACE_4);
+        assert!((a - b).abs() <= 1.);
+
+        let target = "id:people >> role:button[Bob]";
+        let (left, top, _, _) = place(&app, target);
+        app.press_at(target, point(px(40.), px(56.))).unwrap();
+        app.wait_id("id:popover");
+        let (menu, below, width, _) = place(&app, "id:popover");
+        assert!((menu..=menu + width).contains(&(left + 40.)));
+        assert!((below - top - 56.).abs() < 20., "{os:?}: {below} vs {top}");
+        app.press_key("escape").unwrap();
+        app.wait_for_gone("id:popover", WAIT).unwrap();
+
+        let amy = join("Amy");
+        wait(&mut app, 3);
+        check_motion("second row");
+        let last = place(&app, "id:member-card >> nth=2");
+        assert_eq!((last.0, last.2), (x, w), "the last row spans both columns");
+        assert_eq!(last.1 + last.3, y + h);
+        assert!(place(&app, "id:stage-avatar >> nth=0").2 < solo);
+        drop(amy);
+        wait(&mut app, 2);
+        check_motion("merge");
+        open_chat(&mut app);
+        app.settle();
+        check_motion("open chat");
+        app.set_viewport(size(px(980.), px(870.))).unwrap();
+        app.settle();
+        assert!(!moved.load(Ordering::Relaxed), "{os:?} follow resize");
+        let (x, y, w, h) = place(&app, "id:people-viewport");
+        let (left, top, width, a) = place(&app, first);
+        let (_, lower, _, b) = place(&app, second);
+        assert_eq!((left, top, width), (x, y, w));
+        assert_eq!(lower + b, y + h);
+        assert_eq!(lower - top - a, theme::SPACE_4);
+        assert!((a - b).abs() <= 1.);
+        drop(bob);
+        wait(&mut app, 1);
+        check_motion("fill again");
+        assert_eq!(place(&app, first), (x, y, w, h));
+    }
+}
+
+#[test]
 fn the_card_the_dock_and_the_audio_settings_in_a_call() {
     let (addr, key) = server();
     let dirs = tempfile::tempdir().unwrap();
@@ -207,7 +319,7 @@ fn the_chat_panel_keeps_its_choice_and_shows_only_over_a_room() {
         key,
         Some(crate::support::invite(addr)),
     ));
-    until(&mut app, "the room", |a| named(a, "离开").is_some());
+    app.wait_id("id:chat-toggle");
     assert!(!shows(&app, "id:chat-panel"), "closed at first");
     app.press("id:chat-toggle").unwrap();
     app.wait_id("id:chat-panel");

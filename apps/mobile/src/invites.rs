@@ -7,6 +7,7 @@
 use howl_ui::core::ServerKey;
 use howl_ui::invite::InviteRow;
 use howl_ui::live::core;
+use howl_ui::motion::Feedback;
 use howl_ui::strings;
 use howl_ui::theme::{PHONE, SPACE_1, SPACE_2, SPACE_10, SPACE_12, colors};
 use nsh_core::prelude::*;
@@ -71,8 +72,12 @@ fn row(server: ServerKey, row: ReadSignal<InviteRow>, at: ReadSignal<usize>) -> 
         )
         .child(
             view()
-                .h(px(l.hit))
+                .min_w(px(l.touch))
+                .h(px(l.touch))
+                .rounded_full()
+                .items_center()
                 .justify_center()
+                .key_feedback()
                 .role(AccessibilityRole::Button)
                 .label(move || strings::spoken(&[strings::REVOKE.get(), &words()]))
                 .on_press(move || {
@@ -81,7 +86,7 @@ fn row(server: ServerKey, row: ReadSignal<InviteRow>, at: ReadSignal<usize>) -> 
                 })
                 .child(
                     label(strings::REVOKE, l.row_title)
-                        .text_color(move || colors().accent_text)
+                        .text_color(|| colors().action)
                         .accessibility_elements_hidden(true),
                 ),
         )

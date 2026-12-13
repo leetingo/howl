@@ -14,15 +14,17 @@ use std::time::{Duration, Instant};
 use howl_ui::core::{MAX_DB, MIN_DB, Member, ServerKey, UserId, Volume};
 use howl_ui::language::Word;
 use howl_ui::live::core;
+use howl_ui::motion::Presence;
 use howl_ui::scene::{self, Answer, Confirm, PersonAction};
 use howl_ui::strings;
 use howl_ui::theme::{self, colors};
 use nsh_base::alert_dialog;
 use nsh_core::element::desktop::{MenuItem, popup_menu};
-use nsh_core::overlay::OverlayAnchor;
+use nsh_core::overlay::{Align, OverlayAnchor, Placement};
 use nsh_core::prelude::*;
 
 use crate::controls::{self, Button, action_row, button, switch};
+use crate::look;
 use crate::parts::{Face, Typeset, admin_badge, avatar, face_of, name_line};
 use crate::state::State;
 
@@ -116,22 +118,14 @@ pub fn ask(confirm: Confirm) -> impl Future<Output = Answer> + 'static {
 }
 
 pub fn popover(state: State) -> impl IntoElement {
-    // Keyed by the person, so it is made again for each one it opens on.
-    let open = move || {
-        state
-            .volume
-            .get()
-            .map(|(user, _)| user)
-            .into_iter()
-            .collect::<Vec<_>>()
-    };
+    let visible = Presence::new(move || state.volume.get());
     each(
-        open,
-        |user| *user,
-        move |_, _| {
+        move || visible.get().into_iter().collect::<Vec<_>>(),
+        |(user, _)| *user,
+        move |target, _| {
             let close = move || state.volume.set(None);
             let person = move || -> Option<Member> {
-                let (user, _) = state.volume.get()?;
+                let (user, _) = target.get();
                 state
                     .live
                     .room()?
@@ -150,11 +144,12 @@ pub fn popover(state: State) -> impl IntoElement {
                     scene::full_name(&m.name, m.suffix.as_deref(), false)
                 })
             };
-            popover_at(
-                move || state.volume.get().map(|(_, at)| at).unwrap_or_default(),
-                close,
-            )
-            .child(
+            look::popup(
+                dismissible(close),
+                visible,
+                Placement::Bottom,
+                Align::Center,
+                look::Trigger::Anchor(|(_, anchor)| anchor),
                 controls::popover(theme::POPOVER_WIDTH)
                     .child(
                         view()
@@ -198,10 +193,16 @@ pub fn share_popover(state: State, at: Signal<Option<OverlayAnchor>>) -> impl In
     let set = move |v: Volume| {
         core(|c| c.set_share_volume(v));
     };
+    let visible = Presence::new(move || at.get());
     when(
-        move || at.get().is_some(),
+        move || visible.mounted(),
         move || {
-            popover_at(move || at.get().unwrap_or_default(), move || at.set(None)).child(
+            look::popup(
+                dismissible(move || at.set(None)),
+                visible,
+                Placement::Bottom,
+                Align::Center,
+                look::Trigger::Anchor(|anchor| anchor),
                 controls::popover(theme::POPOVER_WIDTH).child(
                     view()
                         .px(px(theme::SPACE_8))
@@ -218,13 +219,8 @@ pub fn share_popover(state: State, at: Signal<Option<OverlayAnchor>>) -> impl In
     )
 }
 
-/// A popover against `at`, which a press outside it or Esc closes.
-fn popover_at(
-    at: impl Fn() -> OverlayAnchor + 'static,
-    close: impl Fn() + Copy + 'static,
-) -> Overlay {
+fn dismissible(close: impl Fn() + Copy + 'static) -> Overlay {
     overlay()
-        .anchor_to(at)
         .on_press_outside(move |_: &Point<Points>| close())
         .on_cancel(close)
 }

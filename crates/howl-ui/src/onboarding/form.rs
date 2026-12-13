@@ -11,6 +11,7 @@ use super::{Target, Welcome};
 use crate::core::FieldProblem;
 use crate::invite::Named;
 use crate::language::Word;
+use crate::motion::{self, Feedback};
 use crate::theme::{self, PHONE, colors, weight};
 use crate::{icons, strings};
 
@@ -211,10 +212,12 @@ impl Welcome {
                             .gap(px(theme::SPACE_5))
                             .accessibility_elements_hidden(true)
                             .focusable(false)
+                            .row_feedback()
                             .on_press(move || self.set_muted(!self.muted()))
-                            .child(dynamic(move || {
-                                glyph(if self.muted() { "mic-off" } else { "mic" })
-                            }))
+                            .child(motion::symbol(
+                                move || if self.muted() { "mic-off" } else { "mic" },
+                                glyph,
+                            ))
                             .child(
                                 text(strings::JOIN_MUTED)
                                     .text_size(px(layout.body()))
@@ -306,6 +309,7 @@ impl Welcome {
                         })
                     })
                     .test_id("invite-preview")
+                    .tile_feedback()
                     .disabled(move || self.waiting())
                     .on_press(move || at.focus())
                     .child(
@@ -391,9 +395,7 @@ impl Welcome {
                     colors().welcome_idle
                 }
             })
-            .transition_colors()
-            .duration(theme::DURATION_FAST)
-            .active(move |s| s.opacity(PHONE.pressed_opacity))
+            .tile_feedback()
             .role(AccessibilityRole::Button)
             .label(word)
             .disabled(move || !self.ready())
@@ -433,6 +435,8 @@ fn field(layout: Layout, symbol: &'static str, invalid: impl Fn() -> bool + 'sta
             }
         })
         .focus_within(|s| s.border_color(colors().welcome_focus))
+        .transition_colors()
+        .duration(|| motion::duration(theme::DURATION_FAST))
         .child(glyph(symbol))
 }
 
@@ -465,7 +469,7 @@ fn text_button(word: Word, layout: Layout) -> View {
         .items_center()
         .justify_center()
         .hover(move |s| s.bg(colors().fill_key))
-        .active(move |s| s.opacity(PHONE.pressed_opacity))
+        .key_feedback()
         .role(AccessibilityRole::Button)
         .label(word)
         .child(

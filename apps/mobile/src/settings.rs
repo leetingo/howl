@@ -17,6 +17,7 @@ use howl_ui::feeds::Feed;
 use howl_ui::images::{self, Target};
 use howl_ui::language::{self, Language, Word};
 use howl_ui::live::core;
+use howl_ui::motion::{self, Feedback};
 use howl_ui::notify::{self, Permission, permission_line};
 use howl_ui::onboarding::{Layout, Target as GuideTarget};
 use howl_ui::scene::{self, GateControl, TRANSMITS, db_label, transmit_label};
@@ -29,8 +30,8 @@ use howl_ui::update::{InstallOutcome, UpdateStatus, can_self_install};
 
 use crate::look::{avatar, label, reach};
 use crate::parts::{
-    Surface, Tile, bad_image, card, choices, group, item, link, menu_key, picture_menu, pressed,
-    side_page, toggle,
+    Surface, Tile, bad_image, card, choices, group, item, link, menu_key, picture_menu, side_page,
+    slider_thumb, toggle,
 };
 use crate::state::{Page, Setting, Side, State, seen};
 
@@ -56,7 +57,6 @@ impl Setting {
         }
     }
 
-    /// The desktop's settings mark the same pages with the same glyphs.
     fn tile(self) -> Tile {
         let (glyph, fill): (_, fn(&theme::Palette) -> Rgba) = match self {
             Setting::Identity => ("user", |c| c.icon_tile_orange),
@@ -372,7 +372,7 @@ fn update(state: State) -> impl IntoElement {
                             )
                             .child(
                                 item(false)
-                                    .active(pressed)
+                                    .row_feedback()
                                     .role(AccessibilityRole::Button)
                                     .label(button)
                                     .test_id("install-update")
@@ -380,7 +380,7 @@ fn update(state: State) -> impl IntoElement {
                                     .child(
                                         label(button, l.row_title)
                                             .font_weight(weight(l.semibold))
-                                            .text_color(move || colors().accent_text)
+                                            .text_color(move || colors().action)
                                             .accessibility_elements_hidden(true),
                                     ),
                             )
@@ -392,7 +392,7 @@ fn update(state: State) -> impl IntoElement {
                 | UpdateStatus::HandedOff { .. }
                 | UpdateStatus::Failed { .. } => Some(
                     item(false)
-                        .active(pressed)
+                        .row_feedback()
                         .role(AccessibilityRole::Button)
                         .label(strings::CHECK_UPDATE)
                         .test_id("check-update")
@@ -400,7 +400,7 @@ fn update(state: State) -> impl IntoElement {
                         .child(
                             label(strings::CHECK_UPDATE, l.row_title)
                                 .font_weight(weight(l.semibold))
-                                .text_color(move || colors().accent_text)
+                                .text_color(move || colors().action)
                                 .accessibility_elements_hidden(true),
                         )
                         .into_element(),
@@ -420,7 +420,7 @@ fn update(state: State) -> impl IntoElement {
             UpdateStatus::Available(u) => Some(
                 card(
                     item(true)
-                        .active(pressed)
+                        .row_feedback()
                         .role(AccessibilityRole::Button)
                         .label(strings::RELEASE_NOTES)
                         .test_id("update-notes")
@@ -433,7 +433,7 @@ fn update(state: State) -> impl IntoElement {
                         .child(
                             label(strings::RELEASE_NOTES, l.row_title)
                                 .flex_1()
-                                .text_color(move || colors().accent_text)
+                                .text_color(move || colors().action)
                                 .accessibility_elements_hidden(true),
                         ),
                 )
@@ -458,7 +458,7 @@ fn update(state: State) -> impl IntoElement {
                             let url = notes_url.clone()?;
                             Some(
                                 item(false)
-                                    .active(pressed)
+                                    .row_feedback()
                                     .role(AccessibilityRole::Button)
                                     .label(strings::OPEN_RELEASE_PAGE)
                                     .test_id("update-release-page")
@@ -471,7 +471,7 @@ fn update(state: State) -> impl IntoElement {
                                     .child(
                                         label(strings::OPEN_RELEASE_PAGE, l.row_title)
                                             .flex_1()
-                                            .text_color(move || colors().accent_text)
+                                            .text_color(move || colors().action)
                                             .accessibility_elements_hidden(true),
                                     ),
                             )
@@ -745,7 +745,7 @@ fn voice(state: State) -> impl IntoElement {
                         .role(AccessibilityRole::Button)
                         .map(state.guide.anchor(GuideTarget::Permission))
                         .label(strings::OPEN_SYSTEM_SETTINGS)
-                        .active(pressed)
+                        .row_feedback()
                         .on_press(move || {
                             unopened.set(false);
                             let opened = open_app_settings();
@@ -754,7 +754,7 @@ fn voice(state: State) -> impl IntoElement {
                         .child(
                             label(strings::OPEN_SYSTEM_SETTINGS, l.row_title)
                                 .flex_1()
-                                .text_color(move || colors().accent_text),
+                                .text_color(move || colors().action),
                         )
                 },
             ))
@@ -771,6 +771,8 @@ fn voice(state: State) -> impl IntoElement {
                 },
             )),
     );
+    let has_threshold = move || state.live.voice_settings().gate.is_some();
+    motion::arrange_on(has_threshold);
     let mode = group(
         strings::INPUT_MODE,
         view()
@@ -789,10 +791,9 @@ fn voice(state: State) -> impl IntoElement {
         .gap(px(SPACE_10))
         .child(problems)
         .child(mode)
-        .child(when(
-            move || state.live.voice_settings().gate.is_some(),
-            move || threshold(state),
-        ))
+        .child(when(has_threshold, move || {
+            motion::reveal(threshold(state))
+        }))
 }
 
 /// 激活阈值, in 语音激活: the 自动 row with its switch, then the
@@ -873,11 +874,9 @@ fn threshold(state: State) -> impl IntoElement {
                                     .track_style(move |s| s.h(px(l.touch)).justify_center())
                                     .indicator_style(move |s| s.h(px(l.track)).bg(colors().clear))
                                     .range_style(move |s| s.h(px(l.track)).bg(colors().clear))
-                                    .thumb_style(move |s| {
-                                        s.w(px(l.threshold_mark))
-                                            .h(px(l.slider))
-                                            .rounded_full()
-                                            .bg(colors().text_primary)
+                                    .thumb_style(move |s| slider_thumb(s).w(px(l.threshold_mark)))
+                                    .render_thumb(|_: &nsh_base::SliderThumbContext| {
+                                        motion::slider_thumb().bg(|| colors().action)
                                     })
                                     .on_change(move |v: &SliderValue| {
                                         if let SliderValue::Single(db) = *v {

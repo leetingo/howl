@@ -7,6 +7,7 @@
 //! card's title.
 
 use howl_ui::core::{Server, ServerKey};
+use howl_ui::motion::{self, Feedback, Highlight};
 use howl_ui::scene::{self, Phase};
 use howl_ui::theme::{PHONE, colors, half, ringed, weight};
 use howl_ui::{images, strings};
@@ -17,6 +18,7 @@ use crate::state::{Sheet, State};
 
 pub fn rail(state: State) -> impl IntoElement {
     let l = &PHONE;
+    let highlight = Highlight::track();
     let keys = move || {
         state
             .live
@@ -40,10 +42,20 @@ pub fn rail(state: State) -> impl IntoElement {
                 .gap(px(l.rail_gap))
                 .pt(px(l.rail_badge_out))
                 .pb(move || px(crate::dock::room(state, crate::state::Page::Root)))
+                .child(
+                    highlight
+                        .marker()
+                        .left(px(0.0))
+                        .my(px(half(l.rail_item - l.rail_pill_height)))
+                        .w(px(l.rail_pill))
+                        .rounded_r(px(half(l.rail_pill)))
+                        .bg(|| colors().text_primary)
+                        .test_id("server-highlight"),
+                )
                 .child(each(
                     keys,
                     |k| *k,
-                    move |k, _| item(state, k.get_untracked()),
+                    move |k, _| item(state, k.get_untracked(), highlight),
                 ))
                 .child(add(state)),
         )
@@ -59,8 +71,8 @@ fn add(state: State) -> impl IntoElement {
         .items_center()
         .justify_center()
         .bg(move || colors().surface_window)
-        .text_color(move || colors().accent)
-        .active(move |s| s.bg(colors().fill_selected))
+        .text_color(move || colors().action)
+        .key_feedback()
         .role(AccessibilityRole::Button)
         .label(strings::ADD_SERVER)
         .test_id("rail-add")
@@ -92,7 +104,7 @@ fn line(state: State, server: &Server) -> Option<String> {
     }
 }
 
-fn item(state: State, key: ServerKey) -> impl IntoElement {
+fn item(state: State, key: ServerKey, highlight: Highlight) -> impl IntoElement {
     let l = &PHONE;
     let server = move || {
         state
@@ -128,7 +140,8 @@ fn item(state: State, key: ServerKey) -> impl IntoElement {
         .bg(color)
         .test_id("server-mark")
         .transition_all()
-        .duration(howl_ui::theme::DURATION_FAST)
+        .duration(|| motion::duration(howl_ui::theme::DURATION_RELEASE))
+        .ease_out()
         .child(
             when(
                 move || face.with(|f| f.picture.is_some()),
@@ -160,6 +173,7 @@ fn item(state: State, key: ServerKey) -> impl IntoElement {
                 .bg(move || colors().accent)
                 .text_color(move || colors().accent_on)
                 .test_id("rail-voice")
+                .map(|v| motion::enter(v, 0.0, 0.65))
                 .child(icon("speaker-wave", l.rail_badge_icon))
         }))
         .child(when(unread, move || {
@@ -188,17 +202,15 @@ fn item(state: State, key: ServerKey) -> impl IntoElement {
             ..AccessibilityState::default()
         })
         .test_id("rail-server")
-        .on_press(move || state.show_server(key))
-        .child(when(shown, move || {
-            view()
-                .absolute()
-                .left(px(0.0))
-                .top(px(half(l.rail_item - l.rail_pill_height)))
-                .w(px(l.rail_pill))
-                .h(px(l.rail_pill_height))
-                .rounded_r(px(half(l.rail_pill)))
-                .bg(move || colors().text_primary)
-        }))
+        .map(move |v| highlight.row(v, shown))
+        .rounded_full()
+        .key_feedback()
+        .on_press(move || {
+            if !untracked(shown) {
+                haptic(Haptic::Selection);
+            }
+            state.show_server(key);
+        })
         .child(mark);
     let remove = move |id: &SharedString| {
         if &**id == "remove-server"

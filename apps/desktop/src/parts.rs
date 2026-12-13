@@ -1,11 +1,12 @@
 //! The design system's small parts: text styles, icons, avatars, names,
-//! voice marks, the signal icon and the switch.
+//! voice marks and the signal icon.
 
 use howl_ui::core::Member;
 use howl_ui::feeds::Feed;
 use howl_ui::language::Word;
 use howl_ui::live::Live;
 use howl_ui::media::{Shows, screen_view};
+use howl_ui::motion::{self, Feedback};
 use howl_ui::scene::{self, Mark, Signal};
 use howl_ui::strings;
 use howl_ui::theme::{self, Font, box_shadow, colors, shadows};
@@ -74,22 +75,6 @@ pub fn tip(hint: impl IntoReactive<SharedString>) -> AnyElement {
         )
         .into_element()
 }
-
-/// Every text field's box: one line high, on the input fill, with a
-/// hairline edge.
-pub trait FieldLook: Styled + Sized {
-    fn field_look(self) -> Self {
-        self.h(px(theme::HIT_MIN))
-            .px(px(theme::SPACE_4))
-            .rounded(px(theme::RADIUS_ROW))
-            .bg(move || colors().surface_input)
-            .border(px(theme::SPACE_HAIRLINE))
-            .border_color(move || colors().line_strong)
-            .text_color(move || colors().text_primary)
-    }
-}
-
-impl<T: Styled> FieldLook for T {}
 
 /// A status dot on the bottom right corner of an avatar or a server's
 /// mark, ringed in `ring`, the color of the surface under the shape, so
@@ -266,21 +251,26 @@ pub struct Face {
 /// `size` across, apart from it by a gap the surface shows through, both
 /// as the size's row of the table says. It overlays the avatar, so it
 /// takes no layout space; it fades in and out.
-fn ring(size: f32, on: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
-    let (gap, width) = theme::ring(size);
-    let outer = gap + width;
+fn ring(
+    size: impl Fn() -> f32 + Copy + 'static,
+    on: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
     view()
         .absolute()
-        .top(px(-outer))
-        .left(px(-outer))
-        .right(px(-outer))
-        .bottom(px(-outer))
+        .style_with(move |s| {
+            let (gap, width) = theme::ring(size());
+            let outer = gap + width;
+            s.top(px(-outer))
+                .left(px(-outer))
+                .right(px(-outer))
+                .bottom(px(-outer))
+                .border(px(width))
+        })
         .rounded_full()
-        .border(px(width))
         .border_color(move || colors().accent)
         .opacity(move || if on() { 1.0_f32 } else { 0.0 })
         .transition_opacity()
-        .duration(theme::DURATION_FAST)
+        .duration(|| motion::duration(theme::DURATION_FAST))
         .accessibility_elements_hidden(true)
 }
 
@@ -291,11 +281,19 @@ pub fn avatar(
     size: f32,
     speaking: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
+    sized_avatar(face, move || size, speaking)
+}
+
+pub fn sized_avatar(
+    face: impl Fn() -> Face + Clone + 'static,
+    size: impl Fn() -> f32 + Copy + 'static,
+    speaking: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
     let (shown, color) = (face.clone(), face.clone());
     let image = move || shown().image;
     let disc = view()
-        .w(px(size))
-        .h(px(size))
+        .w(move || px(size()))
+        .h(move || px(size()))
         .flex_none()
         .items_center()
         .justify_center()
@@ -319,7 +317,7 @@ pub fn avatar(
             .otherwise(move || {
                 let face = face.clone();
                 text(move || face().initial)
-                    .text_size(px(theme::initial_size(size)))
+                    .text_size(move || px(theme::initial_size(size())))
                     .font_weight(theme::weight(theme::WEIGHT_STRONG))
                     .text_color(move || colors().text_on_accent)
             }),
@@ -359,6 +357,7 @@ pub fn image_menu(
 ) -> impl IntoElement {
     view()
         .rounded_full()
+        .key_feedback()
         .role(AccessibilityRole::Button)
         .label(label)
         .tooltip(tip(words.choose))
@@ -401,6 +400,7 @@ pub fn name_line(
     view()
         .flex_row()
         .min_w(px(0.0))
+        .flex_shrink(1.0)
         .child(
             text(name)
                 .font(font)
@@ -419,31 +419,41 @@ pub fn name_line(
         )
 }
 
-/// A neutral tag after a name (v0.1.2 4.21 "你" tag): secondary text in a
-/// hairline box.
-fn chip(word: Word) -> View {
+fn chip(word: Word, on_video: impl Fn() -> bool + Copy + 'static) -> View {
     view()
         .px(px(theme::SPACE_2))
         .rounded(px(theme::RADIUS_TAG))
         .border(px(theme::SPACE_HAIRLINE))
-        .border_color(move || colors().line_strong)
+        .border_color(move || {
+            if on_video() {
+                colors().media_text
+            } else {
+                colors().line_strong
+            }
+        })
         .flex_none()
         .accessibility_elements_hidden(true)
-        .child(
-            text(word)
-                .font(theme::FONT_CHIP)
-                .text_color(move || colors().text_secondary),
-        )
+        .child(text(word).font(theme::FONT_CHIP).text_color(move || {
+            if on_video() {
+                colors().media_text
+            } else {
+                colors().text_secondary
+            }
+        }))
 }
 
 /// The tag after an admin's name, as the "你" tag looks.
 pub fn admin_badge() -> impl IntoElement {
-    chip(strings::ADMIN)
+    chip(strings::ADMIN, || false)
 }
 
 /// The "你" tag after this user's own name in the tree.
 pub fn you_tag() -> impl IntoElement {
-    chip(strings::YOU_TAG)
+    stage_you_tag(|| false)
+}
+
+pub fn stage_you_tag(on_video: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
+    chip(strings::YOU_TAG, on_video)
 }
 
 /// The 直播 tag (v0.1.2 LiveTag): the live color, the only red that is
@@ -480,6 +490,19 @@ pub fn live_badge(
         })
         .label(label)
         .focusable(watchable)
+        .focus_ring()
+        .style_with(move |s| if watchable() { s.cursor_pointer() } else { s })
+        .active(move |s| {
+            s.scale(move || {
+                if watchable() {
+                    motion::scale(0.93)
+                } else {
+                    1.0
+                }
+            })
+        })
+        .transition_transform()
+        .duration(|| motion::duration(theme::DURATION_FAST))
         .test_id("live")
         .on_press(move || {
             if watchable() {
@@ -492,6 +515,7 @@ pub fn live_badge(
 /// count: the core says only whether there is one).
 pub fn unread_dot() -> View {
     view()
+        .map(|v| motion::enter(v, 0.0, 0.65))
         .test_id("unread")
         .w(px(theme::SPACE_4))
         .h(px(theme::SPACE_4))

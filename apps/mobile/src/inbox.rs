@@ -5,6 +5,7 @@
 
 use howl_ui::core::{ServerKey, ShareId};
 use howl_ui::inbox::{Entry, What};
+use howl_ui::motion::Feedback;
 use howl_ui::theme::{PHONE, SPACE_2, SPACE_3, SPACE_12, colors, weight};
 use howl_ui::{images, strings};
 use nsh_core::prelude::*;
@@ -118,7 +119,7 @@ fn entry(state: State, id: u64) -> impl IntoElement {
         .flex_row()
         .items_start()
         .gap(px(l.row_gap))
-        .active(move |s| s.bg(colors().fill_pressed))
+        .row_feedback()
         .role(AccessibilityRole::Button)
         .label(move || {
             e().map(|e| state.live.servers.with(|all| e.spoken(all)))
@@ -213,6 +214,7 @@ fn entry(state: State, id: u64) -> impl IntoElement {
                         .label(move || {
                             strings::spoken(&[strings::WATCH.get(), &strings::live_of(&name())])
                         })
+                        .key_feedback()
                         .test_id("note-watch")
                         .on_press(move || {
                             if let Some(e) = untracked(e)

@@ -6,6 +6,8 @@ mod close;
 mod flow;
 #[path = "ui/language.rs"]
 mod language;
+#[path = "ui/motion.rs"]
+mod motion;
 #[path = "ui/newer_data.rs"]
 mod newer_data;
 #[path = "ui/open_address.rs"]

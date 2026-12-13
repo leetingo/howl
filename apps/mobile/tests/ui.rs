@@ -1120,7 +1120,9 @@ fn flows(os: Os) -> Vec<&'static str> {
     // The sheet's 加入; home's, under the sheet, would dial with no invite.
     app.tap("role:button[加入] >> nth=0");
     until(&mut app, "the refusal", |a| {
-        a.screen().shows("此服务器仅限受邀加入") && named(a, "小周").is_none()
+        a.count("id:invite") == 0
+            && a.screen().shows("此服务器仅限受邀加入")
+            && named(a, "小周").is_none()
     });
 
     // Another server from the rail's add key, its link with an invite; then
@@ -1135,7 +1137,7 @@ fn flows(os: Os) -> Vec<&'static str> {
     // The sheet's 加入; home's, under the sheet, would dial with no invite.
     app.tap("role:button[加入] >> nth=0");
     until(&mut app, "the second server", |a| {
-        named(a, "小周").is_some()
+        a.count("id:invite") == 0 && named(a, "小周").is_some()
     });
     pick_server(&mut app, "杭州");
     until(&mut app, "the first server again", |a| {
@@ -1675,7 +1677,9 @@ fn join_by_addresses(app: &mut Headless, menus: &Menus, dirs: &std::path::Path) 
     app.type_text("id:invite", &open).unwrap();
     app.tap("id:join");
     until(app, "the open server in view", |a| {
-        named(a, "东道").is_some() && !a.screen().shows("此服务器仅限受邀加入")
+        a.count("id:invite") == 0
+            && named(a, "东道").is_some()
+            && !a.screen().shows("此服务器仅限受邀加入")
     });
 }
 
@@ -2698,7 +2702,6 @@ fn a_launch_link_fills_the_first_launch_screen() {
     }
 }
 
-/// Opens the join sheet from the server menu.
 fn press_add(app: &mut Headless) {
     to_channels(app);
     app.tap("id:rail-add");
@@ -2713,6 +2716,7 @@ fn add_server(app: &mut Headless, link: &str) {
         a.screen().input_text("id:invite").unwrap() == Some(link)
     });
     app.tap("role:button[加入]");
+    app.wait_gone("id:invite");
 }
 
 /// What the rail's marks say, top to bottom.
@@ -4471,6 +4475,8 @@ fn an_android_sheet_has_a_working_handle() {
     app.wait_for_within("role:adjustable[面板高度]", WAIT)
         .unwrap();
     let grabber = app.screen().id("role:adjustable[面板高度]").unwrap();
+    let (_, _, width, height) = place(&app, "role:adjustable[面板高度]");
+    assert!(width >= 48.0 && height >= 48.0);
     let initial = values
         .lock()
         .unwrap()

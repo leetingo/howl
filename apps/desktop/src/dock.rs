@@ -4,6 +4,7 @@
 //! avatar opens settings; the voice line shows the call's server; the
 //! bell opens the notifications above it.
 
+use howl_ui::motion::{self, Feedback, Presence};
 use howl_ui::scene::{self, Phase};
 use howl_ui::strings;
 use howl_ui::theme::{self, colors};
@@ -17,6 +18,7 @@ use crate::state::{Page, State};
 
 pub fn dock(state: State) -> View {
     let at = element_ref();
+    let trigger = element_ref();
     let bottom = if fluent() {
         theme::DOCK_BOTTOM_FLUENT
     } else {
@@ -30,14 +32,15 @@ pub fn dock(state: State) -> View {
         .h(px(theme::DOCK_BAR))
         .element_ref(&at)
         .test_id("own")
-        .child(capsule(state))
+        .child(capsule(state, trigger))
         .child(face(state))
-        .child(notes(state, at, Placement::Top, Align::Start))
+        .child(notes(state, at, trigger, Placement::Top, Align::Start))
 }
 
 /// The first window has no call or server to show. Keep settings and notes within reach.
 pub fn welcome_tools(state: State) -> View {
     let at = element_ref();
+    let trigger = element_ref();
     view()
         .absolute()
         .top(px(theme::SPACE_8))
@@ -47,7 +50,7 @@ pub fn welcome_tools(state: State) -> View {
         .gap(px(theme::SPACE_4))
         .test_id("own")
         .element_ref(&at)
-        .child(bell(state))
+        .child(bell(state, trigger))
         .child(
             view()
                 .h(px(theme::HEADER_KEY))
@@ -58,7 +61,7 @@ pub fn welcome_tools(state: State) -> View {
                 .gap(px(theme::SPACE_4))
                 .px(px(theme::SPACE_4))
                 .rounded_full()
-                .hover(move |s| s.bg(colors().fill_pressed))
+                .key_feedback()
                 .role(AccessibilityRole::Button)
                 .label(move || strings::spoken(&[&shown_name(state), strings::SETTINGS.get()]))
                 .tooltip(tip(strings::SETTINGS))
@@ -78,21 +81,33 @@ pub fn welcome_tools(state: State) -> View {
                     colors().text_secondary
                 })),
         )
-        .child(notes(state, at, Placement::Bottom, Align::End))
+        .child(notes(state, at, trigger, Placement::Bottom, Align::End))
 }
 
-fn notes(state: State, at: ElementRef, place: Placement, align: Align) -> impl IntoElement {
+fn notes(
+    state: State,
+    at: ElementRef,
+    trigger: ElementRef,
+    place: Placement,
+    align: Align,
+) -> impl IntoElement {
+    let visible = Presence::while_open(move || state.inbox_open.get());
     when(
-        move || state.inbox_open.get(),
+        move || visible.mounted(),
         move || {
-            overlay()
+            let layer = overlay()
                 .anchor_content(&at)
-                .placement(place)
-                .align(align)
                 .offset(px(theme::SPACE_6))
                 .on_press_outside(move |_: &Point<Points>| state.inbox_open.set(false))
-                .on_cancel(move || state.inbox_open.set(false))
-                .child(inbox::popover(state))
+                .on_cancel(move || state.inbox_open.set(false));
+            look::popup(
+                layer,
+                visible,
+                place,
+                align,
+                look::Trigger::Button(trigger),
+                inbox::popover(state),
+            )
         },
     )
 }
@@ -125,6 +140,7 @@ fn face(state: State) -> impl IntoElement {
         .bg(move || colors().surface_rail)
         // The adjacent name is the keyboard and accessibility target.
         .focusable(false)
+        .key_feedback()
         .accessibility_elements_hidden(true)
         .test_id("dock-avatar")
         .on_press(move || state.open_profile(Page::Identity))
@@ -133,7 +149,7 @@ fn face(state: State) -> impl IntoElement {
 
 /// The capsule: the name, which opens settings, and under it the voice
 /// line, then the bell. A press beside them opens settings too.
-fn capsule(state: State) -> impl IntoElement {
+fn capsule(state: State, trigger: ElementRef) -> impl IntoElement {
     let name = move || shown_name(state);
     let shape = view()
         .absolute()
@@ -174,6 +190,7 @@ fn capsule(state: State) -> impl IntoElement {
                         .label(move || strings::spoken(&[&name(), strings::SETTINGS.get()]))
                         .tooltip(tip(strings::SETTINGS))
                         .test_id("settings")
+                        .row_feedback()
                         .map(state.guide.anchor(howl_ui::onboarding::Target::Dock))
                         .on_press(move || state.open_settings())
                         .child(
@@ -193,7 +210,7 @@ fn capsule(state: State) -> impl IntoElement {
                 )
                 .child(voice_line(state)),
         )
-        .child(bell(state))
+        .child(bell(state, trigger))
 }
 
 /// Where the call is, in the accent, once online: its channel, then its
@@ -231,6 +248,7 @@ fn voice_line(state: State) -> impl IntoElement {
                 .hint(strings::BACK_TO_CALL)
                 .tooltip(tip(strings::BACK_TO_CALL))
                 .test_id("voice-line")
+                .row_feedback()
                 .on_press(move || state.back_to_call())
                 .child(dynamic(move || {
                     let ink = if online() {
@@ -277,7 +295,7 @@ fn call_spoken(state: State) -> String {
 }
 
 /// The bell, with the count of notes not read on the badge.
-fn bell(state: State) -> impl IntoElement {
+fn bell(state: State, trigger: ElementRef) -> impl IntoElement {
     let unread = move || {
         state
             .live
@@ -305,6 +323,7 @@ fn bell(state: State) -> impl IntoElement {
         expanded: Some(state.inbox_open.get()),
         ..AccessibilityState::default()
     })
+    .element_ref(&trigger)
     .test_id("bell")
     .on_press(move || state.inbox_open.update(|o| *o = !*o))
     .child(when(
@@ -322,6 +341,7 @@ fn bell(state: State) -> impl IntoElement {
                 .justify_center()
                 .bg(move || colors().badge_bg)
                 .test_id("bell-count")
+                .map(|v| motion::enter(v, theme::SPACE_2, 0.65))
                 .accessibility_elements_hidden(true)
                 .child(
                     text(move || strings::count(unread()))

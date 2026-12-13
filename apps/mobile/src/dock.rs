@@ -1,13 +1,6 @@
-//! The dock at the bottom of the root: this user's face over the left
-//! end of a capsule that holds their name and, in a call, the call's
-//! channel and server, or why the user cannot talk, or the wait for the
-//! link; the bell with the unread count on a circle of its own beside
-//! it. The face and the capsule open 我, the bell 通知. The floating
-//! window opens the call. The root page holds the dock, so it slides with
-//! the root as a page goes over it or back; no other page shows one.
-//! Also where the dock and the room page's call bar sit, so each page's
-//! content ends above them.
+//! The root page owns the dock, so navigation moves them together.
 
+use howl_ui::motion::{self, Feedback};
 use howl_ui::scene::{self, Phase};
 use howl_ui::theme::{PHONE, colors, half, ringed, weight};
 use howl_ui::{images, strings};
@@ -16,11 +9,13 @@ use nsh_core::prelude::*;
 use crate::look::{avatar, glass_capsule, glass_key, ios, label, styled};
 use crate::state::{Page, Side, State};
 
-/// The dock's height: the face with its ring, or the bar if it is
-/// taller.
+fn face_size() -> f32 {
+    styled(PHONE.dock_avatar, PHONE.material_dock_avatar)
+}
+
 pub fn height() -> f32 {
     let l = &PHONE;
-    ringed(l.dock_avatar, l.dock_avatar_ring).max(l.dock_bar)
+    ringed(face_size(), l.dock_avatar_ring).max(l.dock_bar)
 }
 
 /// From the screen's bottom edge to the dock and the call bar. iPhone's
@@ -128,11 +123,9 @@ pub fn dock(state: State) -> impl IntoElement {
             .with(|i| i.entries().iter().filter(|e| !e.read).count())
     };
     let me = move || state.show_side(Side::Me(None));
-    // One center line holds the face, the bar and the bell, and the
-    // face's center is the center of the bar's left cap, so the face
-    // stands the same step past the bar above, below and to the left.
+    // The face overhangs the iOS capsule and sits inside the Android bar.
     let high = height();
-    let outer = ringed(l.dock_avatar, l.dock_avatar_ring);
+    let outer = ringed(face_size(), l.dock_avatar_ring);
     let face_at = half(high) - half(outer);
     let bar_at = half(high) - half(l.dock_bar);
     // It gives way to the keyboard. It stays under the pages over the
@@ -143,11 +136,11 @@ pub fn dock(state: State) -> impl IntoElement {
             let bar = glass_capsule(
                 view()
                     .absolute()
-                    .left(px(bar_at))
+                    .left(px(styled(bar_at, 0.0)))
                     .right(px(l.dock_bar + l.dock_gap))
                     .bottom(px(bar_at))
                     .h(px(l.dock_bar))
-                    .pl(px(half(outer) + half(l.dock_bar) + l.dock_name_x))
+                    .pl(px(face_at + outer + l.dock_name_x - styled(bar_at, 0.0)))
                     .pr(px(l.dock_name_x))
                     .justify_center(),
             )
@@ -171,6 +164,7 @@ pub fn dock(state: State) -> impl IntoElement {
                 move || place().is_some(),
                 move || {
                     label(move || place().unwrap_or_default(), l.caption)
+                        .map(|t| motion::enter(t, howl_ui::theme::SPACE_2, 1.0))
                         .tabular_nums()
                         .text_color(move || match line.get() {
                             Some(Line::Place(_)) => colors().accent_text,
@@ -210,6 +204,7 @@ pub fn dock(state: State) -> impl IntoElement {
                 // the touches.
                 .pointer_events(PointerEvents::BoxNone)
                 .test_id("dock")
+                .map(|v| motion::enter(v, l.dock_floor, 0.97))
                 .child(bar)
                 .child(bell)
                 .child(
@@ -219,13 +214,14 @@ pub fn dock(state: State) -> impl IntoElement {
                         .bottom(px(face_at))
                         .p(px(l.dock_avatar_ring))
                         .rounded_full()
-                        .bg(move || colors().surface_rail)
-                        // The capsule says 我 for both.
+                        .bg(|| styled(colors().surface_rail, colors().clear))
+                        .key_feedback()
+                        // The bar already announces the same action.
                         .accessibility_elements_hidden(true)
                         .test_id("dock-me")
                         .map(state.guide.anchor(howl_ui::onboarding::Target::Dock))
                         .on_press(me)
-                        .child(avatar(face, l.dock_avatar, || false)),
+                        .child(avatar(face, face_size(), || false)),
                 )
         },
     )
@@ -238,6 +234,7 @@ fn badge(text: impl Fn() -> String + Copy + 'static) -> impl IntoElement {
     view()
         .absolute()
         .right(px(l.dock_badge_x))
+        .map(|v| motion::enter(v, 0.0, 0.66))
         .top(px(l.dock_badge_y))
         .h(px(ringed(l.dock_badge, l.ring_gap)))
         .min_w(px(ringed(l.dock_badge, l.ring_gap)))
@@ -248,7 +245,7 @@ fn badge(text: impl Fn() -> String + Copy + 'static) -> impl IntoElement {
         .items_center()
         .justify_center()
         .bg(move || colors().badge_bg)
-        // The bell's glass under it takes the touch.
+        // The badge must let taps reach the bell.
         .pointer_events(PointerEvents::None)
         .accessibility_elements_hidden(true)
         .child(

@@ -4,6 +4,7 @@
 
 use howl_ui::core::{MAX_DB, MIN_DB, ServerKey, UserId, Volume};
 use howl_ui::live::core;
+use howl_ui::motion::{self, Feedback};
 use howl_ui::scene::{db_label, full_name, name_tail};
 use howl_ui::strings;
 use howl_ui::theme::{PHONE, SPACE_2, SPACE_6, SPACE_10, box_shadow, colors, shadows, weight};
@@ -11,8 +12,8 @@ use nsh_base::SliderValue;
 use nsh_core::prelude::*;
 
 use crate::admin;
-use crate::look::{avatar, label};
-use crate::parts::{item, pressed, toggle};
+use crate::look::{avatar, ios, label, styled};
+use crate::parts::{item, slider_thumb, toggle};
 use crate::state::State;
 
 /// The volume sheet's title: the person's avatar and name, which screen
@@ -137,15 +138,19 @@ fn controls(
                         .indicator_style(move |s| {
                             s.h(px(l.track)).rounded_full().bg(colors().line_strong)
                         })
-                        .range_style(move |s| {
-                            s.h(px(l.track)).rounded_full().bg(colors().text_primary)
-                        })
+                        .range_style(move |s| s.h(px(l.track)).rounded_full().bg(colors().action))
                         .thumb_style(move |s| {
-                            s.w(px(l.slider))
-                                .h(px(l.slider))
-                                .rounded_full()
-                                .bg(colors().knob)
-                                .shadow(box_shadow(shadows().shadow_card))
+                            slider_thumb(s).w(px(styled(l.slider, l.threshold_mark)))
+                        })
+                        .render_thumb(|_: &nsh_base::SliderThumbContext| {
+                            let thumb = motion::slider_thumb();
+                            if ios() {
+                                thumb
+                                    .bg(|| colors().knob)
+                                    .style_with(|s| s.shadow(box_shadow(shadows().shadow_e1)))
+                            } else {
+                                thumb.bg(|| colors().action)
+                            }
                         })
                         .on_change(move |v: &SliderValue| {
                             if let SliderValue::Single(db) = *v {
@@ -190,7 +195,7 @@ fn actions(state: State, server: ServerKey, user: UserId) -> impl IntoElement {
                         item(i.get_untracked() == 0)
                             .role(AccessibilityRole::Button)
                             .label(move || what().get())
-                            .active(pressed)
+                            .row_feedback()
                             .on_press(move || {
                                 let Some(m) = state.member_on(server, user) else {
                                     return;

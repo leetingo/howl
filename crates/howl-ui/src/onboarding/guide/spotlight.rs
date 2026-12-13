@@ -8,6 +8,7 @@ use nsh_core::prelude::*;
 
 use super::{Guide, Layout, Step, Target};
 use crate::language::Word;
+use crate::motion::Feedback;
 use crate::strings;
 use crate::task::owned;
 use crate::theme::{self, PHONE, colors, weight};
@@ -501,7 +502,7 @@ fn action(word: Word, row_skip: bool) -> View {
                 colors().guide_veil.alpha(0.68)
             }
         })
-        .active(|s| s.opacity(PHONE.pressed_opacity))
+        .key_feedback()
         .role(AccessibilityRole::Button)
         .label(word)
         .child(

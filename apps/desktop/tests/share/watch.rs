@@ -131,9 +131,26 @@ fn a_watch_with_other_shares_leaves_the_people_and_the_field_in_a_small_window()
     assert!(chat > 0.0, "the chat shows {chat}");
     let (_, card_y, _, card_h) = place(&app, "id:member-card >> nth=0");
     let (_, bar_y, _, _) = place(&app, "id:call");
+    let (_, top, _, room) = place(&app, "id:people-viewport");
+    let (_, share_y, _, share_h) = place(&app, "id:share-view");
+    let (_, first, _, _) = place(&app, "id:live-note >> nth=0");
+    let (_, second, _, row) = place(&app, "id:live-note >> nth=1");
+    assert!(share_y + share_h <= first && second + row <= top);
+    assert_eq!(card_y, top);
+    assert!(card_h >= theme::MEMBER_CARD_MIN_HEIGHT);
     assert!(
         card_y + card_h <= bar_y,
         "a card at {card_y} + {card_h}, the bar at {bar_y}"
     );
+    app.scroll("id:people-viewport", px(height)).unwrap();
+    let (_, last_y, _, last_h) = place(&app, "id:member-card >> nth=3");
+    assert_eq!(last_y + last_h, top + room);
+    app.set_viewport(size(px(1440.), px(940.))).unwrap();
+    app.settle();
+    let (_, top, _, room) = place(&app, "id:people-viewport");
+    let (_, first, _, _) = place(&app, "id:member-card >> nth=0");
+    let (_, last, _, height) = place(&app, "id:member-card >> nth=3");
+    assert_eq!(first, top);
+    assert_eq!(last + height, top + room);
     drop(peers);
 }

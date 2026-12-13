@@ -9,6 +9,7 @@ use howl_ui::files::{self, Chosen};
 use howl_ui::images::{self, Shown};
 use howl_ui::language::Word;
 use howl_ui::live::{Shell, core};
+use howl_ui::motion::{self, Feedback};
 use howl_ui::scene::{Follow, Head, NoticeLine};
 use howl_ui::theme::{self, box_shadow, colors, shadows};
 use howl_ui::{scene, strings};
@@ -25,22 +26,49 @@ use crate::state::State;
 /// asks for (maximized on a small display), it narrows so the stage
 /// keeps its least width.
 pub fn panel(state: State) -> impl IntoElement {
-    when(
-        move || Shell::chat_shown(state).is_some(),
-        move || {
-            view()
-                .w(px(theme::CHAT_WIDTH))
-                .flex_shrink(1.0)
-                .min_w(px(0.0))
-                .border_l(px(theme::SPACE_HAIRLINE))
-                .border_color(move || colors().line)
-                .role(AccessibilityRole::Group)
-                .label(strings::CHAT)
-                .test_id("chat-panel")
-                .child(header())
-                .child(body(state))
-        },
-    )
+    let panel = motion::Presence::while_open(move || Shell::chat_shown(state).is_some());
+    let width = stored(px(theme::CHAT_WIDTH));
+    // Clip the outgoing messages to the space the stage has not reclaimed.
+    // Their old line breaks must survive until the last frame.
+    view()
+        .w(move || {
+            px(if panel.is_open() {
+                theme::CHAT_WIDTH
+            } else {
+                0.0
+            })
+        })
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .child(when(
+            move || panel.mounted(),
+            move || {
+                panel
+                    .layer(view())
+                    .flex_1()
+                    .style_with(move |s| {
+                        if panel.is_open() {
+                            s.w_full()
+                        } else {
+                            s.w(width.get())
+                        }
+                    })
+                    .on_layout(move |bounds: &Bounds<Points>| {
+                        if bounds.size.width.0 > 0.0 {
+                            width.replace(bounds.size.width);
+                        }
+                    })
+                    .border_l(px(theme::SPACE_HAIRLINE))
+                    .border_color(move || colors().line)
+                    .bg(|| colors().surface_panel)
+                    .role(AccessibilityRole::Group)
+                    .label(strings::CHAT)
+                    .test_id("chat-panel")
+                    .child(header())
+                    .child(body(state))
+            },
+        ))
 }
 
 /// 聊天, by which the window drags.
@@ -175,6 +203,10 @@ fn older_line(state: State) -> impl IntoElement {
                 })
                 .label(move || shown().map(scene::older_line).unwrap_or_default().get())
                 .focusable(more)
+                .focus_ring()
+                .active(move |s| s.opacity(move || if more() { 0.65_f32 } else { 1.0 }))
+                .transition_opacity()
+                .duration(|| motion::duration(theme::DURATION_FAST))
                 .test_id("older")
                 .on_press(move || {
                     if untracked(more) {
@@ -266,6 +298,16 @@ fn said(state: State, row: impl Fn() -> (Head, Message) + Copy + 'static) -> imp
                 .label(move || scene::spoken_message(&get()))
                 // Only a failed message does something when pressed.
                 .focusable(failed)
+                .focus_ring()
+                .active(move |s| {
+                    s.bg(move || {
+                        if failed() {
+                            colors().danger_soft
+                        } else {
+                            colors().clear
+                        }
+                    })
+                })
                 .on_press(move || {
                     if untracked(failed) {
                         menu(None);
@@ -292,6 +334,8 @@ fn said(state: State, row: impl Fn() -> (Head, Message) + Copy + 'static) -> imp
                             .flex_none()
                             .items_center()
                             .opacity(0.0_f32)
+                            .transition_opacity()
+                            .duration(|| motion::duration(theme::DURATION_FAST))
                             .group_hover(|s| s.opacity(1.0))
                             .test_id("time")
                             .child(clock(get))
@@ -422,6 +466,7 @@ fn failed_line(state: State, get: impl Fn() -> Message + Copy + 'static) -> impl
     text(strings::SEND_FAILED)
         .font(theme::FONT_META)
         .text_color(move || colors().danger)
+        .key_feedback()
         .role(AccessibilityRole::Button)
         .label(strings::RESEND)
         .test_id("resend")
@@ -447,6 +492,7 @@ fn tools(state: State, get: impl Fn() -> Message + Copy + 'static) -> impl IntoE
             .items_center()
             .justify_center()
             .rounded(px(theme::RADIUS_CONTROL))
+            .key_feedback()
             .hover(move |s| s.bg(colors().fill_pressed))
             .role(AccessibilityRole::Button)
             .label(label)
@@ -602,12 +648,20 @@ fn picture(
         })
         .focusable(opens)
         .test_id("picture")
-        .on_press(move || {
+        .tile_feedback()
+        .on_press(move |event: &PressEvent| {
             if untracked(failed) {
                 return menu(None);
             }
             let server = untracked(|| opens().then(|| state.live.server()).flatten());
             if let Some(server) = server {
+                state.picture_origin.set((event.clicks > 0).then(|| {
+                    let (w, h) = images::picture_box(&untracked(image));
+                    point(
+                        event.page_position.x - event.position.x + px(theme::half(w)),
+                        event.page_position.y - event.position.y + px(theme::half(h)),
+                    )
+                }));
                 state.live.open_picture(server.key, &untracked(get));
             }
         })
@@ -648,6 +702,7 @@ fn file(
         .border(px(theme::SPACE_HAIRLINE))
         .border_color(move || colors().line)
         .bg(move || colors().surface_input)
+        .tile_feedback()
         .role(AccessibilityRole::Button)
         .label(move || {
             let action = if failed() {
@@ -745,7 +800,7 @@ fn composer(state: State) -> impl IntoElement {
             state.live.pick_photos(at);
         }
     };
-    let online = move || state.live.online();
+    let online = move || state.live.online() && Shell::chat_shown(state).is_some();
     let key = |label: Word, glyph: &'static str| {
         crate::look::header_key(move || glyph, move || label, || false).disabled(move || !online())
     };
@@ -753,6 +808,9 @@ fn composer(state: State) -> impl IntoElement {
         .flex_1()
         .min_w(px(0.0))
         .h(px(theme::INPUT_HEIGHT))
+        .focus_within(|s| s.border_color(|| colors().action))
+        .transition_colors()
+        .duration(|| motion::duration(theme::DURATION_FAST))
         .px(px(theme::SPACE_6))
         .flex_row()
         .items_center()
@@ -828,14 +886,18 @@ fn notice_strip(state: State) -> impl IntoElement {
         .flex_row()
         .items_center()
         .overflow_hidden()
-        .child(each(lines, NoticeLine::key, move |line, _| notice(line)))
-        .child(dynamic(move || why().map(problem)))
+        .child(each(lines, NoticeLine::key, move |line, _| {
+            motion::enter(notice(line), theme::SPACE_2, 1.0)
+        }))
+        .child(dynamic(move || {
+            why().map(|word| motion::enter(problem(word), theme::SPACE_2, 1.0))
+        }))
 }
 
 /// The room's notices while the chat is closed, which would hold them:
 /// a floating line under the stage's header, gone with the notice.
 pub fn toast(state: State) -> impl IntoElement {
-    let lines = move || {
+    let lines = computed(move || {
         if Shell::chat_shown(state).is_some() {
             return Vec::new();
         }
@@ -843,7 +905,10 @@ pub fn toast(state: State) -> impl IntoElement {
         (state.live.server())
             .map(|s| scene::notice_lines(&state.live.shown(s), copied))
             .unwrap_or_default()
-    };
+    });
+    motion::arrange_on(move || {
+        lines.with(|notes| notes.iter().map(NoticeLine::key).collect::<Vec<_>>())
+    });
     view()
         .absolute()
         .top(px(theme::CARD_HEADER))
@@ -851,19 +916,24 @@ pub fn toast(state: State) -> impl IntoElement {
         .right(px(0.0))
         .items_center()
         .pointer_events(PointerEvents::BoxNone)
-        .child(each(lines, NoticeLine::key, move |line, _| {
-            crate::look::floating(
-                view()
-                    .max_w(px(theme::INBOX_WIDTH))
-                    .rounded(px(crate::look::radius_float())),
-            )
-            .child(notice(line))
-        }))
+        .child(each(
+            move || lines.get(),
+            NoticeLine::key,
+            move |line, _| {
+                crate::look::floating(
+                    view()
+                        .max_w(px(theme::INBOX_WIDTH))
+                        .rounded(px(crate::look::radius_float())),
+                )
+                .map(|v| motion::enter(v.origin_top(), -theme::SPACE_4, 0.93))
+                .child(notice(line))
+            },
+        ))
 }
 
 /// A notice of the room: who and what they did; why the server refused
 /// this user, which names no one; or 已复制邀请链接.
-fn notice(line: ReadSignal<NoticeLine>) -> impl IntoElement {
+fn notice(line: ReadSignal<NoticeLine>) -> View {
     let mark = move || {
         let line = line.get();
         if line.problem() {
@@ -893,7 +963,7 @@ fn notice(line: ReadSignal<NoticeLine>) -> impl IntoElement {
 }
 
 /// Why a picture or a file did not go.
-fn problem(line: Word) -> impl IntoElement {
+fn problem(line: Word) -> View {
     notice_row(move || ("alert", colors().danger), || None, move || line)
         .accessibility_live_region(|| LiveRegion::Polite)
         .test_id("bad-image")
