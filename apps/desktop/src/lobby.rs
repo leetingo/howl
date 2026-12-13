@@ -1,11 +1,7 @@
-//! The stage while this user is not in a call. Adding a server, as on the
-//! first launch: a form under 加入服务器 with the invite link or address,
-//! the name and the server's key. A saved server after 离开 or a refusal:
-//! its stage, a mark and its name, then the name to join with, the line
-//! that says why the server refused, a field for a new invite where one
-//! would help, and 加入; for a server whose key changed, 重新信任.
+//! The stage outside a call. A saved server can ask for another invitation or renewed trust.
+//! Adding another server keeps the current call in the dock.
 
-use howl_ui::core::{Card, Joined};
+use howl_ui::core::Joined;
 use howl_ui::language::Word;
 use howl_ui::live::{confirmed, core};
 use howl_ui::scene::{self, Phase};
@@ -44,21 +40,15 @@ pub fn join(state: State) {
         return trust_again(state);
     }
     let d = state.lobby;
-    let (name, addr, key) = (
-        d.name.get_untracked(),
-        d.addr.get_untracked(),
-        d.key.get_untracked(),
-    );
-    let card = Card {
-        name: name.as_deref(),
-        addr: &addr,
-        key: &key,
-    };
     let shown = state.server_untracked();
     let global = untracked(|| state.live.global_name());
-    let mut joined = None;
-    state.live.servers.with_untracked(|all| {
-        core(|c| joined = Some(c.join_card(all, shown.as_ref(), &global, card)));
+    let joined = untracked(|| {
+        d.with_card(|card| {
+            state
+                .live
+                .servers
+                .with_untracked(|all| core(|c| c.join_card(all, shown.as_ref(), &global, card)))
+        })
     });
     match joined {
         Some(Ok(Joined::Saved(key))) => state.show(Some(key)),

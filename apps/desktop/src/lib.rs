@@ -23,6 +23,7 @@ mod state;
 mod tray;
 mod viewer;
 mod volume;
+mod welcome;
 
 pub use app::{App, Config, app, configure, root, use_system_title_bar, window_size};
 pub use howl_ui::invite::Invite;

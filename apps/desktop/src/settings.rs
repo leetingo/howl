@@ -7,6 +7,7 @@ use howl_ui::images::Target;
 use howl_ui::language::{self, Language, Word};
 use howl_ui::live::core;
 use howl_ui::notify::{self, Permission, permission_line};
+use howl_ui::onboarding::{Layout, Target as GuideTarget};
 use howl_ui::scene::{self, DeviceControl, DeviceOption, TRANSMITS, TalkProblem};
 use howl_ui::strings;
 use howl_ui::task;
@@ -58,11 +59,23 @@ impl Page {
 }
 
 impl State {
-    /// Shows settings on `page`: 语音设置… opens 语音, and
-    /// this user's name 身份.
+    pub fn open_settings(&self) {
+        self.open_profile(self.settings_page.get_untracked());
+    }
+
+    pub fn open_profile(&self, usual: Page) {
+        // Only the first guided entry overrides the remembered tab or the avatar shortcut.
+        let tour = self.guide.settings() && !self.settings_open.get_untracked();
+        self.open_settings_at(if tour { Page::Voice } else { usual });
+    }
+
     pub fn open_settings_at(&self, page: Page) {
         show(*self, self.settings_page, page);
-        self.open_settings();
+        core(|c| c.open_settings());
+        match self.settings_window.get() {
+            Some(window) if self.settings_open.get_untracked() => window.focus(),
+            _ => self.settings_open.set(true),
+        }
     }
 }
 
@@ -86,6 +99,7 @@ pub fn settings(state: State) -> impl IntoElement {
             state.settings_open.set(e.open);
             if !e.open {
                 end_binding(state);
+                state.guide.leave_settings();
             }
         })
         .content(move || content(state, page))
@@ -102,6 +116,7 @@ fn end_binding(state: State) {
 fn content(state: State, page: Signal<Page>) -> impl IntoElement {
     crate::state::hold_window(state.settings_window);
     view()
+        .relative()
         .flex_1()
         .flex_row()
         .capture_keys(move || state.key_capture())
@@ -135,21 +150,39 @@ fn content(state: State, page: Signal<Page>) -> impl IntoElement {
                         ),
                 )
                 .child(
-                    scroll().flex_1().child(
-                        view()
-                            .px(px(theme::SPACE_6))
-                            .pt(px(theme::SPACE_6))
-                            .pb(px(theme::SPACE_10))
-                            .child(dynamic(move || match page.get() {
-                                Page::General => general(state).into_element(),
-                                Page::Voice => voice(state).into_element(),
-                                Page::Notifications => notifications(state).into_element(),
-                                Page::Look => look().into_element(),
-                                Page::Identity => identity(state).into_element(),
-                            })),
-                    ),
+                    scroll()
+                        .flex_1()
+                        .map(move |scroll| state.guide.follow(scroll))
+                        .child(
+                            view()
+                                .px(px(theme::SPACE_6))
+                                .pt(px(theme::SPACE_6))
+                                .pb(px(theme::SPACE_10))
+                                .child(dynamic(move || match page.get() {
+                                    Page::General => general(state).into_element(),
+                                    Page::Voice => voice(state).into_element(),
+                                    Page::Notifications => notifications(state).into_element(),
+                                    Page::Look => look(state).into_element(),
+                                    Page::Identity => identity(state).into_element(),
+                                })),
+                        ),
                 ),
         )
+        .child(state.guide.tour(
+            Layout::Desktop,
+            [
+                (Page::Voice, GuideTarget::Voice),
+                (Page::Notifications, GuideTarget::Notifications),
+                (Page::Look, GuideTarget::Look),
+                (Page::Identity, GuideTarget::Identity),
+                (Page::General, GuideTarget::General),
+            ],
+            move || Some(page.get()),
+            move |p| match p {
+                Some(next) => show(state, page, next),
+                None => state.settings_open.set(false),
+            },
+        ))
 }
 
 /// The list of pages, the one shown marked.
@@ -232,17 +265,20 @@ fn general(state: State) -> impl IntoElement {
             ),
         ))
         .child(section_header(strings::LANGUAGE, false))
-        .child(setting_row(
-            strings::LANGUAGE,
-            segmented(
+        .child(
+            setting_row(
                 strings::LANGUAGE,
-                Language::ALL,
-                strings::language_name,
-                language::picked,
-                language::pick,
+                segmented(
+                    strings::LANGUAGE,
+                    Language::ALL,
+                    strings::language_name,
+                    language::picked,
+                    language::pick,
+                )
+                .test_id("language"),
             )
-            .test_id("language"),
-        ))
+            .map(state.guide.anchor(GuideTarget::General)),
+        )
         .child(section_header(strings::UPDATE, false))
         .child(setting_row(
             strings::CURRENT_VERSION,
@@ -389,18 +425,21 @@ fn voice(state: State) -> impl IntoElement {
             Some(note_row(banner(line, true)))
         }))
         .child(section_header(strings::SPEECH, false))
-        .child(setting_row(
-            strings::INPUT_MODE,
-            segmented(
+        .child(
+            setting_row(
                 strings::INPUT_MODE,
-                TRANSMITS,
-                scene::transmit_label,
-                move || state.talk_settings().transmit,
-                move |t| {
-                    core(|c| c.set_transmit(t));
-                },
-            ),
-        ))
+                segmented(
+                    strings::INPUT_MODE,
+                    TRANSMITS,
+                    scene::transmit_label,
+                    move || state.talk_settings().transmit,
+                    move |t| {
+                        core(|c| c.set_transmit(t));
+                    },
+                ),
+            )
+            .map(state.guide.anchor(GuideTarget::Voice)),
+        )
         .child(when(
             move || state.talk_settings().key.is_some(),
             move || {
@@ -751,12 +790,15 @@ fn notifications(state: State) -> impl IntoElement {
             ),
         ))
         .child(section_header(strings::MESSAGE, false))
-        .child(setting_row(
-            strings::NOTIFY,
-            switch(strings::NOTIFY, notify, move |on| {
-                core(|c| notify::set(c, on, permission));
-            }),
-        ))
+        .child(
+            setting_row(
+                strings::NOTIFY,
+                switch(strings::NOTIFY, notify, move |on| {
+                    core(|c| notify::set(c, on, permission));
+                }),
+            )
+            .map(state.guide.anchor(GuideTarget::Notifications)),
+        )
         .child(dynamic(move || {
             let line = permission_line(notify(), permission.get())?;
             Some(note_row(banner(line, false)))
@@ -764,7 +806,7 @@ fn notifications(state: State) -> impl IntoElement {
 }
 
 /// 外观: a card of each look, 跟随系统 showing its two side by side.
-fn look() -> impl IntoElement {
+fn look(state: State) -> impl IntoElement {
     view().child(section_header(strings::THEME, true)).child(
         view()
             .flex_row()
@@ -772,7 +814,8 @@ fn look() -> impl IntoElement {
             .px(px(theme::SPACE_8))
             .role(AccessibilityRole::Radiogroup)
             .label(strings::LOOK)
-            .children(Appearance::ALL.map(theme_card)),
+            .children(Appearance::ALL.map(theme_card))
+            .map(state.guide.anchor(GuideTarget::Look)),
     )
 }
 
@@ -881,14 +924,17 @@ fn identity(state: State) -> impl IntoElement {
             ),
         ))
         .child(separator())
-        .child(setting_row(
-            strings::NAME,
-            // A name the core would refuse is dropped, and the field shows
-            // the kept one again.
-            name_field(strings::NAME, global, strings::NAME, move |name| {
-                let _ = core(|c| c.set_name(&name));
-            }),
-        ))
+        .child(
+            setting_row(
+                strings::NAME,
+                // A name the core would refuse is dropped, and the field shows
+                // the kept one again.
+                name_field(strings::NAME, global, strings::NAME, move |name| {
+                    let _ = core(|c| c.set_name(&name));
+                }),
+            )
+            .map(state.guide.anchor(GuideTarget::Identity)),
+        )
         .child(dynamic(move || {
             let line = state.live.bad_image_line()?;
             Some(note_row(bad_image(line)))

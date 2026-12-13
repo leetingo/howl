@@ -250,6 +250,7 @@ impl Core {
         /// 离开: disconnects; the server stays saved and off until the user
         /// joins it again. With the microphone there, it goes nowhere.
         pub fn leave(server: ServerKey) => Action::Disconnect(server);
+        pub fn set_muted(muted: bool) => Action::SetMuted(muted);
         /// Sound off also mutes; sound on brings the microphone back as it was.
         pub fn set_sound_off(off: bool) => Action::SetSoundOff(off);
         /// Fetches a file of the chat, which stays on this device while the

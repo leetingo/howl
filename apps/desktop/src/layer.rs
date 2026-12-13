@@ -1,7 +1,4 @@
-//! The main window's layers, bottom to top. `main` in `app.rs` puts each
-//! of its views on one, and NSH stacks the window's views by it, so the
-//! order holds on every platform whatever the tree's order or when a view
-//! mounts.
+//! NSH stacks siblings by layer. Keep the dock, card, rail and viewer together in `app::servers`.
 //!
 //! | Layer      | What                                  | Where               |
 //! |------------|---------------------------------------|---------------------|

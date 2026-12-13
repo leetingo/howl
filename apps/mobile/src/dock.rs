@@ -223,6 +223,7 @@ pub fn dock(state: State) -> impl IntoElement {
                         // The capsule says 我 for both.
                         .accessibility_elements_hidden(true)
                         .test_id("dock-me")
+                        .map(state.guide.anchor(howl_ui::onboarding::Target::Dock))
                         .on_press(me)
                         .child(avatar(face, l.dock_avatar, || false)),
                 )

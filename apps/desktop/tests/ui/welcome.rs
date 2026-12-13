@@ -1,88 +1,234 @@
-//! The first launch, inside the main window: this user's card with the
-//! name, the server's address and key under it, and 加入; the rail's +
-//! says this card is open. A name the server refuses leaves the card with
-//! one line saying why.
+//! A first invite stays editable until the user joins.
 
-use std::time::Duration;
-
-use crate::support::drive::{WAIT, named, nodes, place, stage_middle, start, until};
+use crate::support::drive::{Driver, engine, named, place, start, until};
 use crate::support::server;
 use howl_desktop::Invite;
-use nsh_core::prelude::AccessibilityRole;
+use nsh_core::Checked;
+use nsh_core::platform::Os;
+use nsh_core::time::Clock;
+use std::time::{Duration, SystemTime};
 
-/// Drives `flows::FIRST_LAUNCH`.
+fn points_to(app: &Driver, selector: &str) {
+    let (x, y, _, _) = place(app, "id:guide-cursor");
+    let (left, top, w, h) = place(app, selector);
+    assert!(
+        (left..left + w).contains(&x) && (top..top + h).contains(&y),
+        "{selector}: ({x}, {y}) outside ({left}, {top}, {w}, {h})"
+    );
+}
+
 #[test]
-fn first_launch_joins_from_the_card_and_a_refusal_says_why() {
+fn the_launch_mark_leaves_in_under_half_a_second_and_stays_gone_on_reopen() {
+    for os in [Os::MacOs, Os::Windows] {
+        let dirs = tempfile::tempdir().unwrap();
+        let mut config = engine(os, crate::support::first_launch(dirs.path().join("me")));
+        config.clock = Clock::manual(SystemTime::now());
+        let mut app = Driver::launch(config);
+        app.wait_id("id:launch");
+        app.wait(Duration::from_millis(150)).unwrap();
+        assert_eq!(app.count("id:launch"), 1, "{os:?}");
+        app.type_text("id:name", "林舟").unwrap();
+        assert_eq!(app.screen().input_text("id:name").unwrap(), Some("林舟"));
+        app.wait(Duration::from_millis(330)).unwrap();
+        assert_eq!(app.count("id:launch"), 0, "{os:?}");
+        app.wait_id("id:welcome");
+        app.press_window_close("main").unwrap();
+        app.reopen().unwrap();
+        app.wait_id("id:welcome");
+        assert_eq!(app.count("id:launch"), 0);
+    }
+}
+
+#[test]
+fn first_launch_waits_for_the_input_method_before_pointing_to_continue() {
+    let dirs = tempfile::tempdir().unwrap();
+    let mut config = engine(
+        Os::MacOs,
+        crate::support::first_launch(dirs.path().join("me")),
+    );
+    config.clock = Clock::manual(SystemTime::now());
+    let mut app = Driver::launch(config);
+    app.wait_id("id:guide-cursor");
+    app.type_text("id:name", "小").unwrap();
+    app.compose("id:name", "man").unwrap();
+    app.wait(Duration::from_secs(2)).unwrap();
+    points_to(&app, "id:name-row");
+    assert_eq!(app.count("id:guide-next"), 0);
+    app.type_text("id:name", "满").unwrap();
+    app.wait(Duration::from_secs(1)).unwrap();
+    points_to(&app, "id:guide-next");
+    app.press("id:guide-next").unwrap();
+    points_to(&app, "id:paste");
+    app.type_text("id:address", "voice.example.org").unwrap();
+    app.submit("id:address").unwrap();
+    points_to(&app, "id:mute-row");
+    app.press("role:button[保持开麦]").unwrap();
+    points_to(&app, "id:join");
+    assert_eq!(
+        named(&app, "加入时闭麦").unwrap().checked,
+        Some(Checked::False)
+    );
+}
+
+#[test]
+fn first_launch_checks_the_form_and_joins_muted_on_enter() {
     crate::support::drives(&[howl_ui::flows::FIRST_LAUNCH]);
     let (addr, key) = server();
     let dirs = tempfile::tempdir().unwrap();
     let mut app = start(crate::support::first_launch(dirs.path().join("me")));
     app.wait_id("role:button[加入]");
-    // The column's title and the rail offer to add a server; the title
-    // is a heading, with no menu to open.
-    app.wait_for_within("role:header[添加服务器]", WAIT)
-        .unwrap();
-    app.wait_id("id:add");
-    assert!(!nodes(&app).iter().any(|n| n.name.contains("服务器菜单")));
-    // The card that adds a server is open: + says so, and pressing it
-    // keeps what the card holds.
-    let plus = nodes(&app)
-        .into_iter()
-        .find(|n| n.role == Some(AccessibilityRole::Button) && n.name == "添加服务器");
-    assert!(plus.is_some_and(|n| n.selected), "+ is selected");
-    app.type_text("id:address", "h").unwrap();
-    app.press("id:add").unwrap();
-    app.wait(Duration::from_millis(100)).unwrap();
-    assert_eq!(app.screen().input_text("id:address").unwrap(), Some("h"));
-    app.clear("id:address").unwrap();
-    // The fields and 加入 hang under the card, in the middle of the
-    // stage. No call bar while not in a call.
-    for field in ["id:address", "id:join"] {
-        let (x, _, w, _) = place(&app, field);
-        assert_eq!(x + w / 2.0, stage_middle(&app), "{field}");
+    app.wait_id("role:header[欢迎来到 Howl]");
+    for absent in ["id:add", "id:call", "id:key", "id:voice-line"] {
+        assert_eq!(app.count(absent), 0, "{absent}");
     }
-    assert!(app.screen().layout("id:call").unwrap().is_none());
+    let (left, _, width, _) = place(&app, "id:welcome-art");
+    assert!(width > 0.0);
+    assert!(place(&app, "id:name-row").0 > left + width);
+    assert!(app.named("加入").unwrap().disabled);
+    app.wait_id("id:guide-cursor");
+    assert_eq!(place(&app, "id:guide-veil"), place(&app, "id:welcome"));
+    points_to(&app, "id:name-row");
+    app.press("id:settings").unwrap();
+    app.press("role:tab[通用]").unwrap();
+    app.wait_id("role:header[通用]");
+    app.press_window_close("settings").unwrap();
 
-    // A key that is no key does nothing but say so.
-    app.type_text("id:address", &addr.to_string()).unwrap();
-    app.type_text("id:key", "abc").unwrap();
     app.type_text("id:name", "林舟").unwrap();
-    app.press("role:button[加入]").unwrap();
+    app.wait_id("id:guide-next");
+    app.submit("id:name").unwrap();
+    points_to(&app, "id:address-row");
+    app.type_text("id:address", &addr.to_string()).unwrap();
+    app.wait_id("id:key");
+    assert!(!app.named("加入").unwrap().disabled);
+    app.type_text("id:key", "abc").unwrap();
     app.wait_id("text:密钥无效");
+    points_to(&app, "id:key-row");
+    assert!(app.named("加入").unwrap().disabled);
+    app.clear("id:address").unwrap();
+    app.type_text("id:address", "voice.example.org").unwrap();
+    assert_eq!(app.screen().input_text("id:key").unwrap(), Some(""));
 
-    // An invite link in the first field needs no key. A name of 33
-    // characters, which the core would refuse, is not saved, nor is the
-    // server.
     let invite = Invite {
         addr: addr.to_string(),
         key,
         token: Some(crate::support::invite(addr)),
-        channel: None,
+        channel: Some("大厅".into()),
     };
-    app.clear("id:address").unwrap();
-    app.type_text("id:address", &invite.link()).unwrap();
+    app.set_clipboard(Some(invite.link()));
+    app.press("id:paste").unwrap();
+    app.wait_id("text:语音频道 · 大厅");
+    assert!(app.screen().shows(&addr.to_string()));
+    app.press("id:invite-preview").unwrap();
+    assert_eq!(app.count("id:invite-preview"), 0);
+    assert_eq!(
+        app.screen().input_text("id:address").unwrap(),
+        Some(invite.link().as_str())
+    );
+    assert_eq!(app.count("id:key"), 0);
     app.clear("id:name").unwrap();
     app.type_text("id:name", &"长".repeat(33)).unwrap();
-    app.press("role:button[加入]").unwrap();
     app.wait_id("text:名字不可用");
-    assert!(
-        app.screen().layout("id:address").unwrap().is_some(),
-        "nothing is saved"
-    );
-    // A saved server would go by its host, then by its name.
-    let host = addr.ip().to_string();
-    let texts = app.screen().texts();
-    assert!(!texts.contains(&host.as_str()) && !texts.contains(&"杭州"));
-    // Editing clears the line.
+    assert!(app.named("加入").unwrap().disabled);
+    assert_eq!(app.count("id:add"), 0);
     app.clear("id:name").unwrap();
-    assert!(named(&app, "名字不可用").is_none());
-
-    // A good name joins the room; the card gives way to it. Enter in a
-    // field joins as 加入 does.
+    assert!(app.named("名字不可用").is_none());
     app.type_text("id:name", "林舟").unwrap();
-    app.submit("id:address").unwrap();
-    until(&mut app, "the room", |a| {
-        named(a, "大厅").is_some() && named(a, "离开").is_some()
+    app.press("id:guide-next").unwrap();
+    points_to(&app, "id:mute-row");
+    let (_, y, _, h) = place(&app, "id:guide-next");
+    assert!(y + h <= place(&app, "id:name-row").1);
+    app.press("role:switch[加入时闭麦]").unwrap();
+    until(&mut app, "muted before joining", |a| {
+        named(a, "加入时闭麦").is_some_and(|n| n.checked == Some(Checked::True))
     });
-    assert!(named(&app, "名字不可用").is_none());
+    points_to(&app, "id:join");
+    app.submit("id:address").unwrap();
+    until(&mut app, "in the room with the microphone muted", |a| {
+        named(a, "大厅").is_some() && named(a, "取消闭麦").is_some()
+    });
+    assert_eq!(app.count("id:welcome"), 0);
+    assert_eq!(app.count("id:add"), 1);
+    app.wait_id("id:guide-veil");
+    points_to(&app, "id:own");
+    app.press("id:settings").unwrap();
+    for page in ["语音", "通知", "外观", "身份", "通用"] {
+        app.wait_id(&format!("role:header[{page}]"));
+        assert_eq!(app.count("id:guide-veil"), 1);
+        assert_eq!(app.count("id:guide-cursor"), 1);
+        app.press("id:guide-next").unwrap();
+    }
+    assert_eq!(app.count("id:guide-veil"), 0);
+    assert_eq!(app.count("role:header[通用]"), 0);
+    assert_eq!(app.count("id:guide-cursor"), 0);
+    assert!(app.named("取消闭麦").is_some());
+}
+
+#[test]
+fn first_launch_resumes_and_the_avatar_starts_at_voice_once() {
+    let dirs = tempfile::tempdir().unwrap();
+    let config = || crate::support::first_launch(dirs.path().join("me"));
+    let mut app = start(config());
+    app.wait_id("id:guide-cursor");
+    drop(app);
+
+    let (addr, key) = server();
+    let link = Invite {
+        addr: addr.to_string(),
+        key,
+        token: Some(crate::support::invite(addr)),
+        channel: None,
+    }
+    .link();
+    let mut app = crate::support::drive::start_with_link(config(), &link);
+    app.wait_id("id:guide-cursor");
+    app.type_text("id:name", "林舟").unwrap();
+    app.press("id:join").unwrap();
+    app.wait_id("id:dock-avatar");
+    app.wait_id("text:大厅");
+    drop(app);
+
+    let mut app = start(config());
+    app.wait_id("id:dock-avatar");
+    app.wait_id("id:guide-veil");
+    points_to(&app, "id:own");
+    app.press("id:dock-avatar").unwrap();
+    app.wait_id("role:header[语音]");
+    app.press("id:guide-next").unwrap();
+    app.wait_id("role:header[通知]");
+    app.press("role:tab[外观]").unwrap();
+    app.press("id:settings").unwrap();
+    app.wait_id("role:header[外观]");
+    app.press_window_close("settings").unwrap();
+    app.press("id:dock-avatar").unwrap();
+    app.wait_id("role:header[身份]");
+    assert_eq!(app.count("id:guide-veil"), 0);
+    drop(app);
+
+    let mut app = start(config());
+    app.wait_id("id:dock-avatar");
+    app.wait_id("text:大厅");
+    assert_eq!(app.count("id:guide-cursor"), 0);
+}
+
+#[test]
+fn first_launch_skip_keeps_the_draft_and_does_not_repeat() {
+    let dirs = tempfile::tempdir().unwrap();
+    let config = || crate::support::first_launch(dirs.path().join("me"));
+    let mut win = engine(Os::Windows, config());
+    win.environment.reduce_motion = true;
+    let mut app = Driver::launch(win);
+    app.wait_id("id:guide-cursor");
+    assert_eq!(app.count("id:launch"), 0);
+    app.type_text("id:name", "林舟").unwrap();
+    points_to(&app, "id:name-row");
+    app.press("id:guide-next").unwrap();
+    points_to(&app, "id:paste");
+    app.press("id:guide-skip").unwrap();
+    assert_eq!(app.count("id:guide-cursor"), 0);
+    assert_eq!(app.screen().input_text("id:name").unwrap(), Some("林舟"));
+    drop(app);
+    let mut back = start(config());
+    back.wait_id("id:name");
+    assert_eq!(back.count("id:guide-skip"), 0);
+    assert_eq!(back.count("id:guide-cursor"), 0);
 }

@@ -5,8 +5,8 @@ use howl_ui::core::{Core, Member, Server, ServerKey, ShareId, UserId, now_ms};
 use howl_ui::drafts::Place;
 use howl_ui::images;
 use howl_ui::inbox::NoteTarget;
-use howl_ui::language::Word;
 use howl_ui::live::{Live, Shell, core};
+use howl_ui::onboarding::{Guide, JoinDraft};
 use howl_ui::scene::{self, Mark, Phase, TalkLine, TalkSettings};
 use howl_ui::share::{self, Asked, ShareChoices, Watch};
 use howl_ui::theme;
@@ -16,35 +16,6 @@ use nsh_core::overlay::OverlayAnchor;
 use nsh_core::prelude::*;
 
 use crate::parts::{Face, face};
-
-/// What the user typed on this user's card and has not joined with yet.
-#[derive(Clone, Copy)]
-pub struct Drafts {
-    /// `None` until edited: the name shown is the one the server knows.
-    pub name: Signal<Option<String>>,
-    pub addr: Signal<String>,
-    pub key: Signal<String>,
-    /// Why the last 加入 did nothing.
-    pub problem: Signal<Option<Word>>,
-}
-
-impl Drafts {
-    pub fn new() -> Drafts {
-        Drafts {
-            name: signal(None),
-            addr: signal(String::new()),
-            key: signal(String::new()),
-            problem: signal(None),
-        }
-    }
-
-    pub fn clear(&self) {
-        self.name.set(None);
-        self.addr.set(String::new());
-        self.key.set(String::new());
-        self.problem.set(None);
-    }
-}
 
 /// A page of the settings window.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -59,6 +30,7 @@ pub enum Page {
 #[derive(Clone, Copy)]
 pub struct State {
     pub live: Live,
+    pub guide: Guide,
     /// The user opened the chat panel at the card's right; the app keeps
     /// it across launches. It shows only over a room: `Shell::chat_shown`.
     pub chat_open: Signal<bool>,
@@ -91,7 +63,7 @@ pub struct State {
     pub keep_running: Signal<bool>,
     /// Server whose invite was just copied, with expiry timestamp in ms.
     pub invite_copied: Signal<Option<(ServerKey, u64)>>,
-    pub lobby: Drafts,
+    pub lobby: JoinDraft,
     /// The watched share shows in a window of its own, not the main area.
     pub popped: Signal<bool>,
     /// That window stays above every other window.
@@ -193,8 +165,10 @@ impl State {
         window_open: bool,
         dir: std::path::PathBuf,
     ) -> State {
+        let live = Live::default();
         State {
-            live: Live::default(),
+            live,
+            guide: Guide::new(&dir, live),
             chat_open,
             inbox_open: signal(false),
             watch_asked: signal(None),
@@ -210,7 +184,7 @@ impl State {
             settings_window: stored(None),
             keep_running,
             invite_copied: signal(None),
-            lobby: Drafts::new(),
+            lobby: JoinDraft::default(),
             popped: signal(false),
             on_top: signal(false),
             picking: signal(None),
@@ -227,16 +201,6 @@ impl State {
         match self.window.get() {
             Some(window) if self.window_open.get_untracked() => window.focus(),
             _ => self.window_open.set(true),
-        }
-    }
-
-    /// Shows settings, or brings them to the front; the core lists the
-    /// devices anew for them.
-    pub fn open_settings(&self) {
-        core(|c| c.open_settings());
-        match self.settings_window.get() {
-            Some(window) if self.settings_open.get_untracked() => window.focus(),
-            _ => self.settings_open.set(true),
         }
     }
 
@@ -434,8 +398,7 @@ impl State {
         }
     }
 
-    /// This user's card asks where to connect, for a server to add: on the
-    /// first launch, and after +.
+    /// The welcome page and the + form both accept a new server.
     pub fn adds_server(&self) -> bool {
         self.live.phase() == Phase::Welcome
     }
@@ -450,12 +413,10 @@ impl State {
         self.live.adding.set(true);
     }
 
-    /// A link opened outside the app: the card that adds a server, with
-    /// the link in its field as if pasted. 加入 stays the user's.
+    /// Only 加入 can submit an invitation opened by another app.
     pub fn open_link(&self, link: String) {
         self.add_server();
-        self.lobby.addr.set(link);
-        self.lobby.key.set(String::new());
+        self.lobby.set_address(link);
         self.card_edited();
     }
 

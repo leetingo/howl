@@ -2,7 +2,7 @@
 //! then a row per page of settings, as iOS Settings lists them. 身份:
 //! who they are on every server and on each. 语音: noise suppression,
 //! input mode, audio status, and 激活阈值 in 语音激活. 通知: 消息通知 and
-//! 提示音. 外观 and 语言. The devices are in the audio panel that the room
+//! 提示音. 外观, 语言 and 软件更新. The devices are in the audio panel that the room
 //! page's call bar pulls up.
 
 use std::cell::RefCell;
@@ -18,6 +18,7 @@ use howl_ui::images::{self, Target};
 use howl_ui::language::{self, Language, Word};
 use howl_ui::live::core;
 use howl_ui::notify::{self, Permission, permission_line};
+use howl_ui::onboarding::{Layout, Target as GuideTarget};
 use howl_ui::scene::{self, GateControl, TRANSMITS, db_label, transmit_label};
 use howl_ui::strings;
 use howl_ui::task::{outlive, owned};
@@ -107,6 +108,10 @@ pub fn page(state: State) -> impl IntoElement {
         })
         .test_id(setting.ids().0)
         .on_press(move || state.open_setting(setting))
+        .when(
+            setting == Setting::Voice,
+            state.guide.anchor(GuideTarget::MeVoice),
+        )
     };
     let [identity, rest @ ..] = Setting::ALL;
     let groups = view()
@@ -141,6 +146,7 @@ pub fn setting_page(state: State, setting: Setting) -> impl IntoElement {
                 theme::pick,
             ),
         ))
+        .map(state.guide.anchor(GuideTarget::Look))
         .into_element(),
         Setting::Language => card(choice_group(
             strings::LANGUAGE,
@@ -153,6 +159,7 @@ pub fn setting_page(state: State, setting: Setting) -> impl IntoElement {
                 language::pick,
             ),
         ))
+        .map(state.guide.anchor(GuideTarget::Language))
         .into_element(),
         Setting::Update => update(state).into_element(),
     };
@@ -163,15 +170,56 @@ pub fn setting_page(state: State, setting: Setting) -> impl IntoElement {
         .on_dismiss(move || state.back_from(Page::Setting(setting)))
 }
 
+pub fn tour(state: State) -> impl IntoElement {
+    let visible = move || {
+        if !seen() || state.sheet.get().is_some() || state.live.viewed().is_some() {
+            return None;
+        }
+        let page = state.top();
+        if page == Page::Root && (!state.live.phase().connected() || keyboard_height().0 > 0.0) {
+            return None;
+        }
+        Some(page)
+    };
+    state.guide.tour(
+        Layout::Phone,
+        [
+            (Page::Root, GuideTarget::Dock),
+            (Page::Me, GuideTarget::MeVoice),
+            (Page::Setting(Setting::Voice), GuideTarget::Voice),
+            (
+                Page::Setting(Setting::Notifications),
+                GuideTarget::Notifications,
+            ),
+            (Page::Setting(Setting::Look), GuideTarget::Look),
+            (Page::Setting(Setting::Identity), GuideTarget::Identity),
+            (Page::Setting(Setting::Language), GuideTarget::Language),
+            (Page::Setting(Setting::Update), GuideTarget::Update),
+        ],
+        visible,
+        move |page| match page {
+            Some(Page::Setting(next)) => state.show_side(Side::Me(Some(next))),
+            None => batch(|| {
+                state.back_from(state.top());
+                state.back_from(Page::Me);
+            }),
+            _ => {}
+        },
+    )
+}
+
 /// A page's groups, which scroll; the last ends clear of the room
 /// `dock::room` keeps at the page's bottom.
 fn form(state: State, page: Page, groups: View) -> impl IntoElement {
-    scroll().flex_1().child(
-        groups
-            .gap(px(SPACE_10))
-            .pt(px(SPACE_2))
-            .pb(move || px(crate::dock::room(state, page))),
-    )
+    scroll()
+        .flex_1()
+        .map(move |scroll| state.guide.follow(scroll))
+        .child(
+            groups
+                .gap(px(SPACE_10))
+                .pt(px(SPACE_2))
+                .pb(move || px(crate::dock::room(state, page))),
+        )
 }
 
 /// The name everywhere, why a picture was of no use, and each server's own
@@ -181,19 +229,22 @@ fn identity(state: State) -> impl IntoElement {
     view()
         .gap(px(SPACE_10))
         .child(bad_image(state))
-        .child(card(name_row(
-            true,
-            Some(strings::NAME.into_reactive()),
-            Field {
-                label: strings::NAME.into_reactive(),
-                placeholder: Word::default(),
-                test_id: "name",
-                error_id: None,
-            },
-            name,
-            |t| core(|c| c.set_name(t)),
-            None,
-        )))
+        .child(
+            card(name_row(
+                true,
+                Some(strings::NAME.into_reactive()),
+                Field {
+                    label: strings::NAME.into_reactive(),
+                    placeholder: Word::default(),
+                    test_id: "name",
+                    error_id: None,
+                },
+                name,
+                |t| core(|c| c.set_name(t)),
+                None,
+            ))
+            .map(state.guide.anchor(GuideTarget::Identity)),
+        )
         .child(when(
             move || !state.live.servers.get().is_empty(),
             move || {
@@ -232,6 +283,7 @@ fn notifications(state: State) -> impl IntoElement {
         view()
             .child(
                 item(true)
+                    .map(state.guide.anchor(GuideTarget::Notifications))
                     .child(label(strings::NOTIFY, l.row_title).flex_1())
                     .child(toggle(strings::NOTIFY, notify, move |on| {
                         core(|c| notify::set(c, on, permission));
@@ -357,7 +409,7 @@ fn update(state: State) -> impl IntoElement {
     );
     view()
         .gap(px(SPACE_10))
-        .child(action_card)
+        .child(action_card.map(state.guide.anchor(GuideTarget::Update)))
         .child(dynamic(move || match state.updater.status.get() {
             UpdateStatus::UpToDate => Some(
                 card(item(true).child(
@@ -691,6 +743,7 @@ fn voice(state: State) -> impl IntoElement {
                 move || {
                     item(false)
                         .role(AccessibilityRole::Button)
+                        .map(state.guide.anchor(GuideTarget::Permission))
                         .label(strings::OPEN_SYSTEM_SETTINGS)
                         .active(pressed)
                         .on_press(move || {
@@ -720,15 +773,17 @@ fn voice(state: State) -> impl IntoElement {
     );
     let mode = group(
         strings::INPUT_MODE,
-        view().children(choices(
-            true,
-            TRANSMITS,
-            transmit_label,
-            move || state.live.settings.with(|s| s.as_ref().map(|s| s.transmit)),
-            |t| {
-                core(|c| c.set_transmit(t));
-            },
-        )),
+        view()
+            .map(state.guide.anchor(GuideTarget::Voice))
+            .children(choices(
+                true,
+                TRANSMITS,
+                transmit_label,
+                move || state.live.settings.with(|s| s.as_ref().map(|s| s.transmit)),
+                |t| {
+                    core(|c| c.set_transmit(t));
+                },
+            )),
     );
     view()
         .gap(px(SPACE_10))

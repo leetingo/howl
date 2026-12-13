@@ -9,6 +9,7 @@ use howl_ui::invite::Invite;
 use howl_ui::language;
 use howl_ui::live::{self, NotStarted, core, end_core};
 use howl_ui::media;
+use howl_ui::onboarding::{Layout, Target};
 use howl_ui::strings;
 use howl_ui::theme::{self, colors};
 use nsh_core::desktop::{QuitMode, TitleBarOptions, TitleBarStyle, WindowAttributes};
@@ -19,7 +20,7 @@ use nsh_core::prelude::*;
 use crate::layer::{Layer, on};
 use crate::parts::{Typeset, fluent};
 use crate::state::State;
-use crate::{chat, column, dock, kept, rail, stage, tray, volume};
+use crate::{chat, column, dock, kept, rail, stage, tray, volume, welcome};
 
 /// Where the client keeps its files, the name to set, a server to add at
 /// start, and optional media: `None` runs silent `()` so tests never open real
@@ -118,7 +119,7 @@ fn start() -> Option<State> {
     let audio_media: Box<dyn Media> = config.media.unwrap_or_else(|| Box::new(()));
     let video = config.video.unwrap_or_else(|| Arc::new(()));
     match live::start(state, &config.dir, audio_media, video) {
-        Ok(()) => {}
+        Ok(()) => state.guide.started(&config.dir),
         Err(NotStarted::NewerData) => return None,
         Err(NotStarted::Io(e)) => panic!("the client's directory is writable: {e}"),
     }
@@ -177,6 +178,7 @@ pub fn App() -> impl IntoElement {
         .title(strings::APP_NAME)
         .default_size(size(px(theme::WINDOW_WIDTH), px(theme::WINDOW_HEIGHT)))
         .attributes(attributes);
+    let launch = howl_ui::onboarding::launch(Layout::Desktop);
     match started {
         Some(state) => window
             .open(state.window_open)
@@ -186,7 +188,7 @@ pub fn App() -> impl IntoElement {
                     state.main_focused.set(false);
                 }
             })
-            .content(move || main(state)),
+            .content(move || main(state).child(launch())),
         None => window.content(newer_data),
     }
 }
@@ -215,11 +217,8 @@ fn newer_data() -> impl IntoElement {
         )
 }
 
-/// From the left: the server rail on the window's base, then one card
-/// with the channel column, the stage and, while open, the chat panel.
-/// The dock floats over the rail and the column's foot. Tab reaches them
-/// in that order; each is on its layer (`layer.rs`).
-fn main(state: State) -> impl IntoElement {
+/// Settings and notifications stay available before the first server joins.
+fn main(state: State) -> View {
     let window = crate::state::hold_window(state.window);
     effect(move || {
         let focused = window.state().is_some_and(|s| s.focused);
@@ -234,6 +233,50 @@ fn main(state: State) -> impl IntoElement {
         .relative()
         .bg(move || colors().surface_rail)
         .text_color(move || colors().text_primary)
+        .child(
+            when(
+                move || state.live.servers.with(Vec::is_empty),
+                move || welcome::page(state),
+            )
+            .otherwise(move || servers(state)),
+        )
+        .child(when(
+            move || {
+                state.guide.settings()
+                    && state.live.phase().connected()
+                    && !state.settings_open.get()
+                    && !state.inbox_open.get()
+                    && state.live.viewed().is_none()
+            },
+            move || {
+                state
+                    .guide
+                    .tour(Layout::Desktop, [((), Target::Dock)], || Some(()), |_| {})
+            },
+        ))
+        .child(when(
+            move || state.guide.settings() && state.settings_open.get(),
+            || {
+                view()
+                    .absolute()
+                    .inset_0()
+                    .bg(move || colors().guide_veil)
+                    .pointer_events(PointerEvents::None)
+                    .accessibility_elements_hidden(true)
+            },
+        ))
+        .child(crate::settings::settings(state))
+        .child(crate::server_settings::dialog(state))
+        .child(crate::invites::dialog(state))
+        .child(crate::share::own_window(state))
+        .child(crate::picker::picker(state))
+}
+
+fn servers(state: State) -> View {
+    view()
+        .flex_1()
+        .flex_row()
+        .relative()
         .child(on(
             rail::rail(state, SYSTEM_TITLE_BAR.get().is_some()),
             Layer::Base,
@@ -245,11 +288,6 @@ fn main(state: State) -> impl IntoElement {
             move || state.live.viewed().is_some(),
             move || on(crate::viewer::viewer(state), Layer::Cover),
         ))
-        .child(crate::settings::settings(state))
-        .child(crate::server_settings::dialog(state))
-        .child(crate::invites::dialog(state))
-        .child(crate::share::own_window(state))
-        .child(crate::picker::picker(state))
 }
 
 /// The card on the base: inset and rounded on macOS; on Windows, under

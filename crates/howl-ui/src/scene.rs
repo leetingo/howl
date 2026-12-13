@@ -831,7 +831,7 @@ impl Signal {
 /// What the window shows for the server in view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Phase {
-    /// No server to show: this user's card, the name, and where to connect.
+    /// The user can join the first server or add another one.
     Welcome,
     /// On the way to a first room.
     Connecting,

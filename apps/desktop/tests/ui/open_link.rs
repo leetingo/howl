@@ -1,10 +1,10 @@
-//! A `howl:` link opened outside the app, at its launch and while it shows
-//! a server, opens the card that adds a server with the link in its field;
-//! 加入 joins with it.
+//! The welcome page previews the destination of a launch invite.
+//! Later invites open the form that adds a server.
 
-use crate::support::drive::{named, start_with_link, until};
+use crate::support::drive::{Driver, engine, named, start_with_link, until};
 use crate::support::server;
 use howl_desktop::Invite;
+use nsh_core::platform::Os;
 
 /// An invite link to a new server.
 fn link() -> String {
@@ -18,17 +18,58 @@ fn link() -> String {
     .link()
 }
 
+#[test]
+fn focusing_an_invite_keeps_the_entire_link_selected_for_replacement() {
+    let first = link();
+    for os in [Os::MacOs, Os::Windows] {
+        let dirs = tempfile::tempdir().unwrap();
+        let config = crate::support::first_launch(dirs.path().join("me"));
+        let mut app = Driver::launch_with_link(engine(os, config), &first);
+        app.wait_id("id:invite-preview");
+        assert_eq!(
+            app.screen().input_text("id:address").unwrap(),
+            Some(first.as_str())
+        );
+        app.type_text("id:address", "").unwrap();
+        assert_eq!(app.count("id:invite-preview"), 0);
+        assert_eq!(
+            app.screen().input_text("id:address").unwrap(),
+            Some(first.as_str())
+        );
+        app.type_text("id:address", "voice.example.org").unwrap();
+        assert_eq!(
+            app.screen().input_text("id:address").unwrap(),
+            Some("voice.example.org")
+        );
+        app.wait_id("id:key");
+    }
+}
+
 /// Drives `flows::OPEN_LINK`.
 #[test]
-fn a_link_opened_outside_fills_the_card_that_adds_a_server() {
+fn an_external_link_waits_for_join_on_both_forms() {
     crate::support::drives(&[howl_ui::flows::OPEN_LINK]);
     let first = link();
     let dirs = tempfile::tempdir().unwrap();
     let config = crate::support::first_launch(dirs.path().join("me"));
     let mut app = start_with_link(config, &first);
-    until(&mut app, "the launch link in the card", |a| {
-        a.screen().input_text("id:address").unwrap() == Some(first.as_str())
+    let addr = Invite::parse(&first).unwrap().addr;
+    until(&mut app, "the launch link destination", |a| {
+        a.screen().shows(&addr)
+            && a.screen().input_text("id:address").unwrap() == Some(first.as_str())
     });
+    assert_eq!(
+        named(&app, "邀请链接或服务器地址")
+            .unwrap()
+            .value
+            .as_deref(),
+        Some(addr.as_str())
+    );
+    assert!(
+        crate::support::drive::nodes(&app)
+            .iter()
+            .all(|n| n.value.as_deref() != Some(first.as_str()))
+    );
     app.type_text("id:name", "林舟").unwrap();
     app.press("role:button[加入]").unwrap();
     until(&mut app, "the room", |a| {

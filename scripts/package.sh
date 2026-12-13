@@ -348,14 +348,13 @@ sign_apk() (
 # Builds the product icon into Howl.app at $1: Assets.car for macOS 26,
 # whose Dock, Finder and notifications draw its glass, and Howl.icns for
 # older macOS. A bundle without them shows the generic app icon there.
-# apps/desktop/mac/Howl.icon is the Icon Composer document, its layers the
-# phone's, which actool takes only as files in it, not as links.
+# actool needs the welcome screen's SVG inside the Icon Composer document.
 mac_icon() {
     local doc=$work/mac-icon/Howl.icon
     rm -rf "$work/mac-icon"
     mkdir -p "$doc/Assets" "$1/Contents/Resources"
     cp "$root/apps/desktop/mac/Howl.icon/icon.json" "$doc/"
-    cp "$root/apps/mobile/icon/background.png" "$root/apps/mobile/icon/foreground.png" "$doc/Assets/"
+    cp "$root/crates/howl-ui/assets/Howl.svg" "$doc/Assets/"
     xcrun actool "$doc" --compile "$1/Contents/Resources" --app-icon Howl --platform macosx \
         --target-device mac --minimum-deployment-target "$mac_min" \
         --output-partial-info-plist "$work/mac-icon/Info.plist" >/dev/null
