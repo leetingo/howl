@@ -784,10 +784,15 @@ impl Picture {
         if crate::Stamp::height(width) > height {
             return None;
         }
-        // SAFETY: `read_staging` guarantees `base` is valid for `height * stride`.
         self.gpu
             .read_staging(&self.texture, self.index, None, |base, stride| {
-                crate::Stamp::read(width, |x, y| unsafe { *base.add(y * stride + x) })
+                crate::Stamp::read(width, |x, y| {
+                    // SAFETY: `read_staging` gives `base` valid for `height *
+                    // stride` bytes; `read` asks for x < width <= stride and
+                    // y < `Stamp::height(width)`, which is at most `height`
+                    // (checked above).
+                    unsafe { *base.add(y * stride + x) }
+                })
             })?
     }
 }
