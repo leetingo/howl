@@ -81,10 +81,11 @@ fn the_server_chosen_for_the_mic_is_kept_across_starts() {
         t.welcome(A, a, &["Lobby"]),
         [
             set_state(A, true, false),
-            Out::Devices {
+            Out::Devices(Choice {
                 input: None,
                 output: None,
-            },
+                ..Choice::default()
+            }),
         ]
     );
 }
@@ -136,6 +137,7 @@ fn every_setting_lasts_across_a_restart() {
         input_device: Some("mic-usb".into()),
         output_device: Some("spk-dac".into()),
         denoise: false,
+        echo_cancel: true,
         cues: false,
         notify: false,
         avatar: None,

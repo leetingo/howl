@@ -360,13 +360,10 @@ impl Media for Voice {
         Ok(Box::new(Listener::start(sink)?))
     }
 
-    fn choose(&mut self, input: Option<&str>, output: Option<&str>) {
+    fn choose(&mut self, choice: &Choice) {
         self.closing = None;
         if let Some(worker) = &self.worker {
-            worker.control.choose(Choice {
-                input: input.map(str::to_owned),
-                output: output.map(str::to_owned),
-            });
+            worker.control.choose(choice.clone());
         }
     }
 

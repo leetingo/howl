@@ -12,6 +12,7 @@ use howl_proto::{
 };
 use tokio::time::Instant;
 
+use howl_audio::Choice;
 use howl_audio::trigger::{Report, Trigger};
 
 use crate::cache::Content;
@@ -108,12 +109,9 @@ pub enum Out {
     Meter(bool),
     /// The voice's Opus bitrate from the next frame on.
     Bitrate(u32),
-    /// The input and output device UIDs the user chose; `None` follows the system.
-    /// Emitted only while a call is online or on its way back.
-    Devices {
-        input: Option<String>,
-        output: Option<String>,
-    },
+    /// The audio path the user chose. Emitted only while a call is online
+    /// or on its way back.
+    Devices(Choice),
     /// No call is online or has just dropped; close the audio duplex device.
     CloseDevice,
     /// Refresh available device lists via `devices(direction)` without opening a Duplex.
@@ -572,6 +570,9 @@ impl Model {
             }
             Action::SetDenoise(on) => {
                 self.set_pref(|p| &mut p.denoise, on);
+            }
+            Action::SetEchoCancel(on) => {
+                self.set_pref(|p| &mut p.echo_cancel, on);
             }
             Action::SetThreshold(threshold) => {
                 self.set_pref(|p| &mut p.threshold, threshold.clamped());

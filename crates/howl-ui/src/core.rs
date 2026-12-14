@@ -311,6 +311,7 @@ impl Core {
         /// Chooses the speaker by UID, or `None` to follow the system default.
         pub fn set_output_device(uid: Option<String>) => Action::SetOutputDevice(uid);
         pub fn set_denoise(on: bool) => Action::SetDenoise(on);
+        pub fn set_echo_cancel(on: bool) => Action::SetEchoCancel(on);
         /// How loud speech must be for 语音激活 to send, as `GateControl`
         /// and `threshold_at` give it.
         pub fn set_threshold(threshold: Threshold) => Action::SetThreshold(threshold);

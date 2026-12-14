@@ -5593,10 +5593,11 @@ fn a_system_that_does_not_open_its_settings_says_so() {
     });
 }
 
-/// The voice settings offer noise suppression and no device, though the
-/// system lists several: the phone follows the system's route.
+/// The voice settings offer noise suppression, echo cancellation and no
+/// device, though the system lists several: the phone follows the system's
+/// route.
 #[test]
-fn voice_settings_offer_noise_suppression_and_no_device() {
+fn voice_settings_offer_noise_suppression_echo_cancellation_and_no_device() {
     both_os(|os, dir| {
         let (link, _) = server("杭州");
         let system = System::default();
@@ -5613,6 +5614,15 @@ fn voice_settings_offer_noise_suppression_and_no_device() {
         app.tap("role:switch[降噪]");
         until(&mut app, "noise suppression off", |a| {
             named(a, "降噪").and_then(|n| n.checked) == Some(Checked::False)
+        });
+        assert_eq!(
+            named(&app, "回声消除").map(|n| (n.role, n.checked)),
+            Some((Some(AccessibilityRole::Switch), Some(Checked::True))),
+            "{os:?}"
+        );
+        app.tap("role:switch[回声消除]");
+        until(&mut app, "echo cancellation off", |a| {
+            named(a, "回声消除").and_then(|n| n.checked) == Some(Checked::False)
         });
     });
 }
@@ -6099,7 +6109,8 @@ fn one_share_is_watched_at_a_time() {
     });
 }
 
-/// 语音 on the room page opens 降噪 and the devices; a device row opens
+/// 语音 on the room page opens 降噪, 回声消除 and the devices; turning
+/// 回声消除 off opens the audio again without it. A device row opens
 /// the system's menu, 跟随系统 first with the system's pick, the chosen
 /// device checked, and a choice sets the device. On Android the output
 /// chosen carries the microphone, so one 音频设备 row offers the outputs
@@ -6131,6 +6142,21 @@ fn the_audio_panel_opens_a_device_menu() {
             named(a, "降噪").map(|n| n.role) == Some(Some(AccessibilityRole::Switch))
                 && named(a, &following).is_some()
         });
+        assert_eq!(
+            named(&app, "回声消除").map(|n| (n.role, n.checked)),
+            Some((Some(AccessibilityRole::Switch), Some(Checked::True))),
+            "{os:?}"
+        );
+        let opens = system.opens();
+        app.tap("role:switch[回声消除]");
+        until(
+            &mut app,
+            "echo cancellation off, the audio opened again",
+            |a| {
+                named(a, "回声消除").and_then(|n| n.checked) == Some(Checked::False)
+                    && system.opens() > opens
+            },
+        );
         let apart = ["输入设备，跟随系统（mic）", "输出设备，跟随系统（speaker）"];
         for name in apart {
             let shown = named(&app, name).is_some();

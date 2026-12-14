@@ -1,7 +1,7 @@
 //! 我, pushed from the dock: this user's face and name with 更换头像,
 //! then a row per page of settings, as iOS Settings lists them. 身份:
-//! who they are on every server and on each. 语音: noise suppression,
-//! input mode, audio status, and 激活阈值 in 语音激活. 通知: 消息通知 and
+//! who they are on every server and on each. 语音: noise suppression, echo
+//! cancellation, input mode, audio status, and 激活阈值 in 语音激活. 通知: 消息通知 and
 //! 提示音. 外观, 语言 and 软件更新. The devices are in the audio panel that the room
 //! page's call bar pulls up.
 
@@ -704,7 +704,7 @@ fn profile(state: State, name: impl Fn() -> String + Copy + 'static) -> impl Int
         )
 }
 
-/// Noise suppression and why the user cannot talk, with the way to the
+/// Noise suppression, echo cancellation and why the user cannot talk, with the way to the
 /// system's settings where they allow the microphone, and a line when the
 /// system did not open them; the input mode (the phone talks by the 按住说话
 /// button in a call: no key to bind); and 激活阈值 in 语音激活.
@@ -722,6 +722,17 @@ fn voice(state: State) -> impl IntoElement {
                         move || state.live.voice_settings().denoise,
                         |on| {
                             core(|c| c.set_denoise(on));
+                        },
+                    )),
+            )
+            .child(
+                item(false)
+                    .child(label(strings::ECHO_CANCELLATION, l.row_title).flex_1())
+                    .child(toggle(
+                        strings::ECHO_CANCELLATION,
+                        move || state.live.voice_settings().echo_cancel,
+                        |on| {
+                            core(|c| c.set_echo_cancel(on));
                         },
                     )),
             )

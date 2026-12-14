@@ -1,5 +1,6 @@
-//! The audio panel under the call bar's keys: noise suppression, and the
-//! devices: input and output, or the one audio device that carries both.
+//! The audio panel under the call bar's keys: noise suppression, echo
+//! cancellation, and the devices: input and output, or the one audio
+//! device that carries both.
 
 use howl_ui::live::core;
 use howl_ui::scene::{DeviceControl, DeviceOption};
@@ -12,8 +13,8 @@ use crate::look::{icon, ios, label, styled};
 use crate::parts::{menu_key, toggle};
 use crate::state::State;
 
-/// The panel: 降噪, then each side's device, whose row opens the system's
-/// menu of 跟随系统 and the devices.
+/// The panel: 降噪 and 回声消除, then each side's device, whose row opens
+/// the system's menu of 跟随系统 and the devices.
 pub fn page(state: State) -> impl IntoElement {
     let l = &PHONE;
     let vs = move || state.live.voice_settings();
@@ -27,6 +28,17 @@ pub fn page(state: State) -> impl IntoElement {
                     move || vs().denoise,
                     |on| {
                         core(|c| c.set_denoise(on));
+                    },
+                )),
+        )
+        .child(
+            row()
+                .child(label(strings::ECHO_CANCELLATION, l.row_title).flex_1())
+                .child(toggle(
+                    strings::ECHO_CANCELLATION,
+                    move || vs().echo_cancel,
+                    |on| {
+                        core(|c| c.set_echo_cancel(on));
                     },
                 )),
         )

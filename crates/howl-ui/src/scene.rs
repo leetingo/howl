@@ -1286,6 +1286,7 @@ pub struct VoiceSettings {
     pub input: DeviceControl,
     pub output: DeviceControl,
     pub denoise: bool,
+    pub echo_cancel: bool,
     /// `None` in 按键说话, where no gate decides.
     pub gate: Option<GateControl>,
     pub error: Option<Word>,
@@ -1437,6 +1438,7 @@ pub fn voice_settings(audio: &Audio, settings: Option<&Settings>) -> VoiceSettin
             audio.active_output.as_ref(),
         ),
         denoise: settings.is_none_or(|s| s.denoise),
+        echo_cancel: settings.is_none_or(|s| s.echo_cancel),
         gate: match settings.map(|s| (s.transmit, s.threshold)) {
             Some((Transmit::Key, _)) => None,
             Some((Transmit::Voice, threshold)) => Some(GateControl::of(threshold)),
@@ -2322,12 +2324,13 @@ mod tests {
 
     #[test]
     fn voice_settings_hide_unlisted_devices_and_pick_listed_ones() {
-        // No devices listed: no pickers, denoise on.
+        // No devices listed: no pickers, denoise and echo cancellation on.
         let unlisted = Audio::default();
         let vs = voice_settings(&unlisted, None);
         assert_eq!(vs.input, DeviceControl::Hidden);
         assert_eq!(vs.output, DeviceControl::Hidden);
         assert!(vs.denoise);
+        assert!(vs.echo_cancel);
         assert_eq!(vs.error, None);
 
         // Desktop: a missing saved device shows the device that runs instead,
@@ -2346,6 +2349,7 @@ mod tests {
         s.input_device = Some("unplugged-mic".into());
         s.output_device = Some("unplugged-spk".into());
         s.denoise = false;
+        s.echo_cancel = false;
         let vs = voice_settings(&desktop, Some(&s));
         assert_eq!(
             vs.input,
@@ -2397,6 +2401,7 @@ mod tests {
             }
         );
         assert!(!vs.denoise);
+        assert!(!vs.echo_cancel);
         assert_eq!(vs.error, Some(strings::AUDIO_NO_INPUT));
 
         // 跟随系统 names the device the system picks now, once it lists one.

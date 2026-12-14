@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 pub use howl_client::harness::Talking;
 use howl_client::harness::{Peer as InnerPeer, Pipe as InnerPipe, bootstrap_invites};
 use howl_client::{
-    Action, AudioDevice, AudioEvent, ChannelId, Client, Cue, Media, MicLevel, ServerKey,
+    Action, AudioDevice, AudioEvent, ChannelId, Choice, Client, Cue, Media, MicLevel, ServerKey,
     ShareSource, Token, UserId, Video,
 };
 use howl_server::Keypair;
@@ -328,7 +328,7 @@ impl Media for Phone {
     }
 
     /// Lists ports as the phone does, then runs.
-    fn choose(&mut self, _: Option<&str>, _: Option<&str>) {
+    fn choose(&mut self, _: &Choice) {
         self.system.opens.fetch_add(1, Ordering::SeqCst);
         let inputs = match self.output_carries_mic {
             true => Vec::new(),

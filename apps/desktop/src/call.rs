@@ -822,7 +822,7 @@ fn audio_key(state: State, audio_open: Signal<bool>) -> impl IntoElement {
         ))
 }
 
-/// The audio settings: 降噪, the input and the output devices, each a
+/// The audio settings: 降噪, 回声消除, the input and the output devices, each a
 /// pop-up menu, then 语音设置…, which opens the 语音 page.
 fn audio(state: State, audio_open: Signal<bool>) -> View {
     let voice = move || state.live.voice_settings();
@@ -843,6 +843,15 @@ fn audio(state: State, audio_open: Signal<bool>) -> View {
             move || voice().denoise,
             move |on| {
                 core(|c| c.set_denoise(on));
+            },
+        ))),
+    )
+    .child(
+        audio_row(strings::ECHO_CANCELLATION).child(view().test_id("echo").child(switch(
+            strings::ECHO_CANCELLATION,
+            move || voice().echo_cancel,
+            move |on| {
+                core(|c| c.set_echo_cancel(on));
             },
         ))),
     )

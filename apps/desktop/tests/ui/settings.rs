@@ -1,6 +1,6 @@
 //! The settings window: it opens from this user's row, its pages switch,
-//! 语音 lists each side's devices and drives noise suppression and audio
-//! errors, 提示音 silences the cues and 消息通知 switches, the appearance
+//! 语音 lists each side's devices and drives noise suppression, echo
+//! cancellation and audio errors, 提示音 silences the cues and 消息通知 switches, the appearance
 //! pick holds and is kept for the next start, the global name reaches the
 //! core, and one server's own name can be set and cleared. 身份 follows a
 //! server's name while it shows.
@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::support::drive::{named, picked, start, start_with, until};
 use crate::support::{Peer, members_only_server, server};
-use howl_client::{Action, AdminChange};
+use howl_client::{Action, AdminChange, Choice};
 use howl_ui::core::{AudioDevice, AudioDirection, AudioError, AudioEvent, Cue, Media};
 use nsh_core::{AccessibilityRole, Checked};
 use nsh_testing::Headless;
@@ -17,7 +17,7 @@ use nsh_testing::Headless;
 #[derive(Default)]
 struct FakeState {
     events: Vec<AudioEvent>,
-    choices: Vec<(Option<String>, Option<String>)>,
+    choices: Vec<Choice>,
     denoise: Vec<bool>,
     refreshes: usize,
     cues: Vec<Cue>,
@@ -39,7 +39,15 @@ impl FakeAudio {
     }
 
     fn last_choice(&self) -> Option<(Option<String>, Option<String>)> {
-        self.0.lock().unwrap().choices.last().cloned()
+        let state = self.0.lock().unwrap();
+        state
+            .choices
+            .last()
+            .map(|c| (c.input.clone(), c.output.clone()))
+    }
+
+    fn last_cancel_echo(&self) -> Option<bool> {
+        self.0.lock().unwrap().choices.last().map(|c| c.cancel_echo)
     }
 
     fn last_denoise(&self) -> Option<bool> {
@@ -68,12 +76,8 @@ impl Media for FakeAudio {
         self.0.lock().unwrap().refreshes += 1;
     }
 
-    fn choose(&mut self, input: Option<&str>, output: Option<&str>) {
-        self.0
-            .lock()
-            .unwrap()
-            .choices
-            .push((input.map(str::to_owned), output.map(str::to_owned)));
+    fn choose(&mut self, choice: &Choice) {
+        self.0.lock().unwrap().choices.push(choice.clone());
     }
 
     fn events(&mut self, report: &mut dyn FnMut(AudioEvent)) {
@@ -151,7 +155,8 @@ fn settings_open_from_the_own_row_and_each_tab_applies() {
         fake.refreshes() == before + 2
     });
 
-    // 语音 first: both device lists follow the system and 降噪 starts on.
+    // 语音 first: both device lists follow the system, and 降噪 and 回声消除
+    // start on.
     until(&mut app, "input and output pickers", |a| {
         picked(a, "输入设备").as_deref() == Some("跟随系统（内置麦克风）")
             && picked(a, "输出设备").as_deref() == Some("跟随系统（内置扬声器）")
@@ -161,6 +166,10 @@ fn settings_open_from_the_own_row_and_each_tab_applies() {
         Some(Checked::True)
     );
     assert_eq!(fake.last_denoise(), Some(true));
+    assert_eq!(
+        named(&app, "回声消除").and_then(|n| n.checked),
+        Some(Checked::True)
+    );
 
     // Picking input and output reaches the media and checks the device.
     app.press("id:input-device >> role:radio[USB 麦]").unwrap();
@@ -184,6 +193,14 @@ fn settings_open_from_the_own_row_and_each_tab_applies() {
         named(a, "降噪").and_then(|n| n.checked) == Some(Checked::False)
     });
     assert_eq!(fake.last_denoise(), Some(false));
+
+    // Toggling 回声消除 off reaches the device.
+    assert_eq!(fake.last_cancel_echo(), Some(true));
+    app.press("role:switch[回声消除]").unwrap();
+    until(&mut app, "echo cancellation off", |a| {
+        named(a, "回声消除").and_then(|n| n.checked) == Some(Checked::False)
+            && fake.last_cancel_echo() == Some(false)
+    });
 
     // Unplugging the chosen mic checks no device and shows 原设备已断开
     // along with the active fallback device, while keeping the saved
