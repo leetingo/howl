@@ -67,7 +67,7 @@ impl Shared {
 pub(crate) enum Echo {
     /// The platform's voice processing, before the samples reach the
     /// callback.
-    #[allow(dead_code, reason = "Windows opens every unit with Software")]
+    #[allow(dead_code, reason = "Windows opens units with Software or Off")]
     Platform,
     /// A `Canceller` of the unit's own, between the microphone and the
     /// callback, fed what the callback plays.
@@ -241,10 +241,18 @@ mod tests {
 
     #[test]
     fn the_platform_path_and_no_cancellation_hand_the_microphone_on_untouched() {
+        let mic = microphone();
+        let mut fed = 0;
+        for len in PERIODS.iter().cycle() {
+            if fed + len > mic.len() {
+                break;
+            }
+            fed += len;
+        }
         for echo in [Echo::Platform, Echo::Off] {
             let (input, _) = echo_run(echo, None);
-            let mic = microphone();
-            assert_eq!(input, mic[..input.len()], "{echo:?}");
+            assert_eq!(input.len(), fed, "{echo:?}");
+            assert_eq!(input, mic[..fed], "{echo:?}");
         }
     }
 

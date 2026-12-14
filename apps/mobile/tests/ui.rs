@@ -13,7 +13,10 @@ mod support;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use howl_client::{Action, AudioError, AudioEvent, Client, Cue, Media, ShareKind, host_of};
+use howl_client::{
+    Action, AudioDevice, AudioError, AudioEvent, Choice, Client, Cue, DeviceName, Media, ShareKind,
+    host_of,
+};
 use howl_mobile::{App, Config, configure};
 use howl_ui::invite::Invite;
 use howl_ui::{flows, strings};
@@ -6109,23 +6112,32 @@ fn one_share_is_watched_at_a_time() {
     });
 }
 
-/// 语音 on the room page opens 降噪, 回声消除 and the devices; turning
-/// 回声消除 off opens the audio again without it. A device row opens
-/// the system's menu, 跟随系统 first with the system's pick, the chosen
-/// device checked, and a choice sets the device. On Android the output
-/// chosen carries the microphone, so one 音频设备 row offers the outputs
-/// and no row offers a microphone apart.
+/// 语音 on the room page opens 降噪, 回声消除 and the devices. A device
+/// row opens the system's menu, 跟随系统 first with the system's pick,
+/// the chosen device checked, and a choice sets the device. Turning
+/// 回声消除 off, then on, opens the audio again each time on the same
+/// devices. On Android the output chosen carries the microphone, so one
+/// 音频设备 row offers the outputs and no row offers a microphone apart.
 #[test]
 fn the_audio_panel_opens_a_device_menu() {
     let _one = lock_app();
-    for (os, row, menu, default, other) in [
-        (Os::Ios, "输入设备", "id:input-device", "mic", "headset-mic"),
+    let device = |uid: &str| Some(uid.to_owned());
+    for (os, row, menu, default, other, devices) in [
+        (
+            Os::Ios,
+            "输入设备",
+            "id:input-device",
+            "mic",
+            "headset-mic",
+            (device("headset-mic"), None),
+        ),
         (
             Os::Android,
             "音频设备",
             "id:output-device",
             "speaker",
             "headset",
+            (None, device("headset")),
         ),
     ] {
         let (link, _) = server("杭州");
@@ -6147,16 +6159,6 @@ fn the_audio_panel_opens_a_device_menu() {
             Some((Some(AccessibilityRole::Switch), Some(Checked::True))),
             "{os:?}"
         );
-        let opens = system.opens();
-        app.tap("role:switch[回声消除]");
-        until(
-            &mut app,
-            "echo cancellation off, the audio opened again",
-            |a| {
-                named(a, "回声消除").and_then(|n| n.checked) == Some(Checked::False)
-                    && system.opens() > opens
-            },
-        );
         let apart = ["输入设备，跟随系统（mic）", "输出设备，跟随系统（speaker）"];
         for name in apart {
             let shown = named(&app, name).is_some();
@@ -6176,9 +6178,63 @@ fn the_audio_panel_opens_a_device_menu() {
         until(&mut app, "the choice", |a| {
             named(a, &format!("{row}，{other}")).is_some() && checked(&menus.of(a, menu)) == [other]
         });
+        let chosen = |cancel_echo| Choice {
+            input: devices.0.clone(),
+            output: devices.1.clone(),
+            cancel_echo,
+        };
+        until(&mut app, "the audio open on the device", |_| {
+            system.choice() == Some(chosen(true))
+        });
+        for (on, shown) in [(false, Checked::False), (true, Checked::True)] {
+            app.tap("role:switch[回声消除]");
+            until(&mut app, "the audio open again", |a| {
+                named(a, "回声消除").and_then(|n| n.checked) == Some(shown)
+                    && system.choice() == Some(chosen(on))
+            });
+        }
         app.back().unwrap();
         until(&mut app, "the sheet closed", |a| named(a, "降噪").is_none());
     }
+}
+
+/// The open audio panel ends inside the call bar's glass, with each
+/// count of device rows the system's lists give it.
+#[test]
+fn the_open_audio_panel_fits_inside_the_call_bar() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let system = System::default();
+        // Inputs apart from outputs, so either look shows two device rows.
+        let mut app = start_on(os, &dir.join("me"), system.media_where(false));
+        welcome(&mut app, &link);
+        open_my_channel(&mut app);
+        app.tap("id:call-handle");
+        until(&mut app, "the panel", |a| named(a, "回声消除").is_some());
+        let port = |uid: &str| AudioDevice {
+            uid: uid.into(),
+            name: DeviceName::Given(uid.into()),
+            default: true,
+        };
+        for (inputs, outputs, rows) in [
+            (vec![port("mic")], vec![port("speaker")], 2),
+            (Vec::new(), vec![port("speaker")], 1),
+            (Vec::new(), Vec::new(), 0),
+        ] {
+            system.say(AudioEvent::Devices { inputs, outputs });
+            until(&mut app, "the device rows", |a| {
+                a.count("id:input-device") + a.count("id:output-device") == rows
+            });
+            app.settle();
+            let (_, top, _, height) = place(&app, "id:panel");
+            let (_, glass_top, _, glass) = place(&app, "id:call-surface");
+            let (end, glass_end) = (top + height, glass_top + glass);
+            assert!(
+                end <= glass_end,
+                "{os:?}, {rows} device rows: the panel ends at {end}, the glass at {glass_end}"
+            );
+        }
+    });
 }
 
 #[test]

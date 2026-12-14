@@ -110,7 +110,7 @@ pub enum Out {
     /// The voice's Opus bitrate from the next frame on.
     Bitrate(u32),
     /// The audio path the user chose. Emitted only while a call is online
-    /// or on its way back.
+    /// or on its way back, or while a meter reads the microphone.
     Devices(Choice),
     /// No call is online or has just dropped; close the audio duplex device.
     CloseDevice,

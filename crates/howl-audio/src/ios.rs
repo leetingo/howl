@@ -900,9 +900,13 @@ mod tests {
             ..Choice::default()
         };
         follower.step(&off, true, Some(true), &FREE, open);
-        assert_eq!(opens.load(SeqCst), 2, "the unit kept its processing");
+        assert_eq!(
+            opens.load(SeqCst),
+            2,
+            "echo cancellation off opens a new unit"
+        );
         follower.step(&off, false, Some(true), &FREE, open);
-        assert_eq!(opens.load(SeqCst), 2, "a unit built again");
+        assert_eq!(opens.load(SeqCst), 2, "the same choice keeps the unit");
         assert_eq!(switches(&events), 2);
     }
 

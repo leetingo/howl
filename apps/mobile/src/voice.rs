@@ -2,8 +2,10 @@
 //! cancellation, and the devices: input and output, or the one audio
 //! device that carries both.
 
+use howl_ui::core::Core;
+use howl_ui::language::Word;
 use howl_ui::live::core;
-use howl_ui::scene::{DeviceControl, DeviceOption};
+use howl_ui::scene::{DeviceControl, DeviceOption, VoiceSettings};
 use howl_ui::strings;
 use howl_ui::theme::{PHONE, SPACE_3, colors};
 use nsh_base::MenuButtonItem;
@@ -13,35 +15,45 @@ use crate::look::{icon, ios, label, styled};
 use crate::parts::{menu_key, toggle};
 use crate::state::State;
 
-/// The panel: 降噪 and 回声消除, then each side's device, whose row opens
-/// the system's menu of 跟随系统 and the devices.
+/// A switch above the device rows: its name, its value, and how the user
+/// sets it.
+struct Switch {
+    name: Word,
+    on: fn(&VoiceSettings) -> bool,
+    set: fn(&Core, bool),
+}
+
+/// `page` builds a row for each switch and `height` counts them, so the
+/// panel's travel fits every row.
+const SWITCHES: [Switch; 2] = [
+    Switch {
+        name: strings::NOISE_SUPPRESSION,
+        on: |v| v.denoise,
+        set: Core::set_denoise,
+    },
+    Switch {
+        name: strings::ECHO_CANCELLATION,
+        on: |v| v.echo_cancel,
+        set: Core::set_echo_cancel,
+    },
+];
+
+/// The panel: the switches, then each side's device, whose row opens the
+/// system's menu of 跟随系统 and the devices.
 pub fn page(state: State) -> impl IntoElement {
     let l = &PHONE;
-    let vs = move || state.live.voice_settings();
+    let switches = SWITCHES.map(|Switch { name, on, set }| {
+        row().child(label(name, l.row_title).flex_1()).child(toggle(
+            name,
+            move || on(&state.live.voice_settings()),
+            move |turn| {
+                core(|c| set(c, turn));
+            },
+        ))
+    });
     view()
         .test_id("panel")
-        .child(
-            row()
-                .child(label(strings::NOISE_SUPPRESSION, l.row_title).flex_1())
-                .child(toggle(
-                    strings::NOISE_SUPPRESSION,
-                    move || vs().denoise,
-                    |on| {
-                        core(|c| c.set_denoise(on));
-                    },
-                )),
-        )
-        .child(
-            row()
-                .child(label(strings::ECHO_CANCELLATION, l.row_title).flex_1())
-                .child(toggle(
-                    strings::ECHO_CANCELLATION,
-                    move || vs().echo_cancel,
-                    |on| {
-                        core(|c| c.set_echo_cancel(on));
-                    },
-                )),
-        )
+        .children(switches)
         .child(device_row(state, true))
         .child(device_row(state, false))
 }
@@ -56,7 +68,7 @@ pub fn height(state: State) -> f32 {
         .into_iter()
         .filter(|d| !matches!(d, DeviceControl::Hidden))
         .count();
-    (devices + 1) as f32 * row_height()
+    (SWITCHES.len() + devices) as f32 * row_height()
 }
 
 fn row() -> View {

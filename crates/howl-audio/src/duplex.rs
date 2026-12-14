@@ -70,9 +70,11 @@ pub(crate) const DROP_WAIT: Duration = Duration::from_secs(2);
 ///
 /// Two AAudio streams for voice communication, so Android applies the echo
 /// canceller and noise suppressor it configures for calls, where it has
-/// them. While the Choice turns echo cancellation off, the microphone opens
-/// for voice recognition, which gets none of them. The speaker's callback
-/// paces both. When a stream disconnects, such as when a headset
+/// them. While the Choice turns echo cancellation off, no `Canceller` runs,
+/// and from Android 9 (API 28) the microphone opens for voice recognition,
+/// which gets none of them. Android 8 (API 26 and 27) has no input preset
+/// setter, so there the microphone opens without one. The speaker's
+/// callback paces both. When a stream disconnects, such as when a headset
 /// comes or goes, the Duplex opens both again and keeps the callback.
 ///
 /// Recording needs the RECORD_AUDIO permission, which only the app can ask
