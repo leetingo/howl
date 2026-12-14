@@ -17,6 +17,19 @@ fn sine(frames: usize) -> Vec<f32> {
         .collect()
 }
 
+/// The first `frames` frames, of 100, of howl-audio's Silero fixture: real
+/// speech, which the voice gate opens on where a tone does not hold it
+/// open.
+fn speech(frames: usize) -> Vec<f32> {
+    let pcm = include_bytes!("../../../howl-audio/silero/fixture.pcm");
+    let samples = pcm.as_chunks::<2>().0.iter().take(frames * FRAME);
+    let speech: Vec<f32> = samples
+        .map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0)
+        .collect();
+    assert_eq!(speech.len(), frames * FRAME, "the fixture holds 100 frames");
+    speech
+}
+
 fn noise(frames: usize) -> Vec<f32> {
     let mut x = 0x1234_5678_u32;
     (0..frames * FRAME)
@@ -32,6 +45,15 @@ fn noise(frames: usize) -> Vec<f32> {
 
 fn rms(samples: &[f32]) -> f32 {
     (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
+}
+
+/// What the model sends for these devices, with echo cancellation on.
+fn choice(input: Option<&str>, output: Option<&str>) -> Choice {
+    Choice {
+        input: input.map(Into::into),
+        output: output.map(Into::into),
+        ..Choice::default()
+    }
 }
 
 fn dev(uid: &str, name: &str, default: bool) -> Device {
@@ -169,7 +191,7 @@ fn running() -> (Voice, FakeRig) {
         Overrides::default(),
         false,
     );
-    voice.choose(None, None);
+    voice.choose(&choice(None, None));
     rig.wait_open(1);
     rig.emit(DeviceEvent::Switched {
         input: dev("mic-1", "Mic", true),
@@ -235,7 +257,7 @@ fn voice_collect_deliver_and_set_gain_work_through_device_callbacks() {
         Overrides::default(),
         false,
     );
-    voice.choose(None, None);
+    voice.choose(&choice(None, None));
     rig.wait_open(1);
     rig.emit(DeviceEvent::Switched {
         input: dev("mic-1", "Mic", true),
@@ -252,7 +274,7 @@ fn voice_collect_deliver_and_set_gain_work_through_device_callbacks() {
         voice.collect(&mut |f, p| sent.push((f, p.to_vec())));
     }
     assert!(sent.is_empty(), "silence must not send");
-    for chunk in sine(20).as_chunks::<FRAME>().0 {
+    for chunk in speech(20).as_chunks::<FRAME>().0 {
         rig.process(chunk, &mut out);
         voice.collect(&mut |f, p| sent.push((f, p.to_vec())));
     }
@@ -297,7 +319,7 @@ fn local_and_remote_speaking_expire_after_hold_on_wall_clock() {
         Overrides::default(),
         false,
     );
-    voice.choose(None, None);
+    voice.choose(&choice(None, None));
     rig.wait_open(1);
     rig.emit(DeviceEvent::Switched {
         input: dev("mic-1", "Mic", true),
@@ -307,7 +329,7 @@ fn local_and_remote_speaking_expire_after_hold_on_wall_clock() {
 
     voice.set_mic(true);
     let mut out = [0.0; FRAME];
-    for chunk in sine(10).as_chunks::<FRAME>().0 {
+    for chunk in speech(10).as_chunks::<FRAME>().0 {
         rig.process(chunk, &mut out);
         voice.collect(&mut |_, _| {});
     }
@@ -399,7 +421,7 @@ fn a_quick_reopen_plays_nothing_from_before_the_close() {
         }
     }
     voice.close_device();
-    voice.choose(None, None);
+    voice.choose(&choice(None, None));
     // The worker either reopens or, still open, chooses again.
     rig.wait_choices(2);
     rig.emit(DeviceEvent::Switched {
@@ -466,7 +488,7 @@ fn mute_and_unmute_between_polls_reports_local_speaking_again() {
         Overrides::default(),
         false,
     );
-    voice.choose(None, None);
+    voice.choose(&choice(None, None));
     rig.wait_open(1);
     rig.emit(DeviceEvent::Switched {
         input: dev("mic-1", "Mic", true),
@@ -476,7 +498,7 @@ fn mute_and_unmute_between_polls_reports_local_speaking_again() {
 
     voice.set_mic(true);
     let mut out = [0.0; FRAME];
-    for chunk in sine(10).as_chunks::<FRAME>().0 {
+    for chunk in speech(10).as_chunks::<FRAME>().0 {
         rig.process(chunk, &mut out);
         voice.collect(&mut |_, _| {});
     }
@@ -487,7 +509,7 @@ fn mute_and_unmute_between_polls_reports_local_speaking_again() {
     // Mute and immediately unmute before the next speaking() poll.
     voice.set_mic(false);
     voice.set_mic(true);
-    for chunk in sine(10).as_chunks::<FRAME>().0 {
+    for chunk in speech(10).as_chunks::<FRAME>().0 {
         rig.process(chunk, &mut out);
         voice.collect(&mut |_, _| {});
     }
@@ -554,7 +576,7 @@ fn the_talk_key_sends_quiet_frames_and_drops_the_gate_pre_roll() {
         Overrides::default(),
         false,
     );
-    voice.choose(None, None);
+    voice.choose(&choice(None, None));
     rig.wait_open(1);
     rig.emit(DeviceEvent::Switched {
         input: dev("mic-1", "Mic", true),
@@ -571,8 +593,8 @@ fn the_talk_key_sends_quiet_frames_and_drops_the_gate_pre_roll() {
         }
         sent
     };
-    // One frame of speech: the gate holds it, waiting for a second.
-    assert!(frames(&mut voice, &sine(1)).is_empty());
+    // Silero has no full window after one frame, so the gate holds it.
+    assert!(frames(&mut voice, &speech(1)).is_empty());
     voice.set_talk(Some(false));
     assert!(frames(&mut voice, &sine(3)).is_empty(), "the key is up");
     voice.set_talk(Some(true));
@@ -596,17 +618,19 @@ fn switching_to_the_key_drops_the_gate_pre_roll_and_the_queue_at_once() {
     voice.set_mic(true);
     let mut out = [0.0; FRAME];
     let mut sent: Vec<u32> = Vec::new();
-    // Frame 0: the gate holds it, waiting for a second.
-    media.process(&sine(1), &mut out);
+    let talk = speech(6);
+    let mut talk = talk.as_chunks::<FRAME>().0.iter();
+    // Frame 0: Silero has no full window yet, so the gate holds it.
+    media.process(talk.next().unwrap(), &mut out);
     voice.collect(&mut |f, _| sent.push(f));
     assert!(sent.is_empty());
     // Frame 1 waits in the queue.
-    media.process(&sine(1), &mut out);
+    media.process(talk.next().unwrap(), &mut out);
     voice.set_talk(Some(false));
     voice.collect(&mut |f, _| sent.push(f));
     assert!(sent.is_empty(), "the key is up: {sent:?}");
     voice.set_talk(None);
-    for chunk in sine(4).as_chunks::<FRAME>().0 {
+    for chunk in talk {
         media.process(chunk, &mut out);
         voice.collect(&mut |f, _| sent.push(f));
     }
@@ -614,16 +638,16 @@ fn switching_to_the_key_drops_the_gate_pre_roll_and_the_queue_at_once() {
     assert!(sent.iter().all(|&f| f >= 2), "{sent:?}");
 }
 
-/// `reset_capture` (used on uplink change) drops unconfirmed gate frames so
-/// nothing captured on the old uplink leaks onto the new one (item 2).
+/// `reset_capture` (used on uplink change) drops the frames the gate holds
+/// so nothing captured on the old uplink leaks onto the new one (item 2).
 #[test]
-fn reset_capture_drops_unconfirmed_gate_frames_across_uplink_change() {
+fn reset_capture_drops_held_gate_frames_across_uplink_change() {
     let (mut voice, rig) = FakeRig::build(
         Box::new(|| Ok((vec![], vec![]))),
         Overrides::default(),
         false,
     );
-    voice.choose(None, None);
+    voice.choose(&choice(None, None));
     rig.wait_open(1);
     rig.emit(DeviceEvent::Switched {
         input: dev("mic-1", "Mic", true),
@@ -633,11 +657,11 @@ fn reset_capture_drops_unconfirmed_gate_frames_across_uplink_change() {
 
     voice.set_mic(true);
     let mut out = [0.0; FRAME];
-    // Feed 1 frame of loud tone (held unconfirmed in Gate pre-roll) + half frame.
-    let tone = sine(4);
-    rig.process(&tone[..FRAME], &mut out);
+    // Feed 1 frame of speech (held in the gate's pre-roll) + half frame.
+    let talk = speech(4);
+    rig.process(&talk[..FRAME], &mut out);
     voice.collect(&mut |_, _| {});
-    rig.process(&tone[..FRAME / 2], &mut [0.0; FRAME / 2]);
+    rig.process(&talk[..FRAME / 2], &mut [0.0; FRAME / 2]);
 
     // Uplink change crosses the capture boundary, which the platform's
     // backlog reads too.
@@ -646,7 +670,7 @@ fn reset_capture_drops_unconfirmed_gate_frames_across_uplink_change() {
     // Now speak on the new uplink: every packet sent must have a frame
     // number strictly after the reset (no old uplink frames).
     let mut sent = Vec::new();
-    for chunk in sine(10).as_chunks::<FRAME>().0 {
+    for chunk in speech(10).as_chunks::<FRAME>().0 {
         rig.process(chunk, &mut out);
         voice.collect(&mut |f, p| sent.push((f, p.to_vec())));
     }
@@ -710,7 +734,7 @@ fn voice_opens_off_loop_closes_on_leave_and_retries_after_open_failure() {
 
     // First choose returns immediately even while opener is blocked.
     let t0 = Instant::now();
-    voice.choose(None, None);
+    voice.choose(&choice(None, None));
     assert!(
         t0.elapsed() < Duration::from_millis(50),
         "choose blocked the client loop: {:?}",
@@ -725,7 +749,7 @@ fn voice_opens_off_loop_closes_on_leave_and_retries_after_open_failure() {
     );
 
     // The same choice again retries the open (item 9).
-    voice.choose(None, None);
+    voice.choose(&choice(None, None));
     let _ = gate_tx.send(());
     let evs = wait_events(&mut voice, 1);
     assert_eq!(
@@ -734,7 +758,7 @@ fn voice_opens_off_loop_closes_on_leave_and_retries_after_open_failure() {
     );
 
     // Another choice retries open instead of staying permanently Failed.
-    voice.choose(Some("mic-1"), None);
+    voice.choose(&choice(Some("mic-1"), None));
     let evs = wait_events(&mut voice, 1);
     assert!(
         matches!(evs.as_slice(), [AudioEvent::Switched { .. }]),
@@ -779,7 +803,7 @@ fn a_closed_device_plays_the_cue_that_ends_the_call() {
 
     let (mut voice, rig) = running();
     voice.close_device();
-    voice.choose(None, None);
+    voice.choose(&choice(None, None));
     rig.wait_choices(2);
     thread::sleep(TAIL);
     voice.collect(&mut |_, _| {});
@@ -823,7 +847,7 @@ fn a_leave_during_a_listing_opens_nothing() {
         Voice::build(opener, lister, None, Overrides::default(), None, true).unwrap();
     listed.recv_timeout(Duration::from_secs(2)).unwrap();
     // A join and a refresh wait together behind the first listing.
-    voice.choose(None, None);
+    voice.choose(&choice(None, None));
     voice.refresh_devices();
     release.send(()).unwrap();
     listed.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -854,13 +878,13 @@ fn an_open_device_is_not_listed_again() {
         Overrides::default(),
         false,
     );
-    voice.choose(None, None);
+    voice.choose(&choice(None, None));
     rig.wait_open(1);
     voice.refresh_devices();
-    voice.choose(Some("mic-2"), None);
+    voice.choose(&choice(Some("mic-2"), None));
     rig.wait_choices(2);
     // A step after the refresh: the worker went past it.
-    voice.choose(Some("mic-3"), None);
+    voice.choose(&choice(Some("mic-3"), None));
     rig.wait_choices(3);
     assert_eq!(lists.load(Relaxed), 0, "an open device was listed");
     rig.release_callbacks();
@@ -893,7 +917,7 @@ fn a_refresh_with_a_close_lists_and_a_failed_listing_says_why() {
         false,
     )
     .unwrap();
-    voice.choose(None, None);
+    voice.choose(&choice(None, None));
     wait_until("the open", || told.opens.load(Relaxed) == 1);
     voice.close_device();
     voice.refresh_devices();
@@ -944,7 +968,7 @@ fn forget_removes_speaker_from_speaking_table() {
         Overrides::default(),
         false,
     );
-    voice.choose(None, None);
+    voice.choose(&choice(None, None));
     rig.wait_open(1);
     rig.emit(DeviceEvent::Switched {
         input: dev("mic-1", "Mic", true),
@@ -984,13 +1008,14 @@ fn cli_overrides_apply_on_first_open() {
         },
         false,
     );
-    voice.choose(Some("saved-mic"), None);
+    voice.choose(&choice(Some("saved-mic"), None));
     let choices = rig.wait_choices(1);
     assert_eq!(
         choices,
         [Choice {
             input: Some("cli-mic".into()),
             output: Some("cli-spk".into()),
+            ..Choice::default()
         }]
     );
     rig.release_callbacks();
@@ -1009,7 +1034,7 @@ fn a_cli_choice_replaces_the_override_in_one_step() {
         },
         false,
     );
-    voice.choose(Some("saved-mic"), None);
+    voice.choose(&choice(Some("saved-mic"), None));
     rig.wait_open(1);
     control.choose_for_run(Direction::Input, Some("new-mic".into()));
     let inputs = |choices: Vec<Choice>| choices.into_iter().map(|c| c.input).collect::<Vec<_>>();
@@ -1018,7 +1043,7 @@ fn a_cli_choice_replaces_the_override_in_one_step() {
         [Some("cli-mic".into()), Some("new-mic".into())]
     );
     // The action that saves the choice follows.
-    voice.choose(Some("new-mic"), None);
+    voice.choose(&choice(Some("new-mic"), None));
     assert_eq!(inputs(rig.wait_choices(3))[2].as_deref(), Some("new-mic"));
     rig.release_callbacks();
 }
@@ -1032,7 +1057,7 @@ fn voice_denoises_by_default_and_toggles_off() {
             Overrides::default(),
             false,
         );
-        voice.choose(None, None);
+        voice.choose(&choice(None, None));
         rig.wait_open(1);
         rig.emit(DeviceEvent::Switched {
             input: dev("mic-1", "Mic", true),
@@ -1045,7 +1070,7 @@ fn voice_denoises_by_default_and_toggles_off() {
         voice.set_mic(true);
         let input: Vec<f32> = noise(80)
             .into_iter()
-            .zip(sine(80))
+            .zip(speech(80))
             .map(|(n, s)| n + s)
             .collect();
         let tail = noise(10);

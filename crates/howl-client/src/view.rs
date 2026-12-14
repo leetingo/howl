@@ -166,6 +166,8 @@ pub enum Action {
     SetOutputDevice(Option<String>),
     /// Whether RNNoise removes background noise from the microphone.
     SetDenoise(bool),
+    /// Whether the speaker's echo is removed from the microphone.
+    SetEchoCancel(bool),
     /// Whether short sounds mark what happens in a call.
     SetCues(bool),
     /// Whether a new message shows a system notification.
@@ -788,6 +790,9 @@ pub struct Settings {
     pub output_device: Option<String>,
     /// Whether microphone audio goes out denoised. On by default.
     pub denoise: bool,
+    /// Whether the speaker's echo is removed from the microphone. On by
+    /// default.
+    pub echo_cancel: bool,
     /// Whether short sounds mark what happens in a call. On by default.
     pub cues: bool,
     /// Whether a new message shows a system notification. On by default.

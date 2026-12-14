@@ -91,9 +91,10 @@ impl Platform for Mac {
         &self,
         input: Picked,
         output: Picked,
+        cancel_echo: bool,
         shared: &Arc<Shared>,
     ) -> Result<Unit, DeviceError> {
-        Unit::open(input, output, shared)
+        Unit::open(input, output, cancel_echo, shared)
     }
 
     fn devices(unit: &mut Unit) -> (&mut Device, &mut Device) {
@@ -510,10 +511,12 @@ impl Unit {
     fn open(
         (input_id, input): Picked,
         (output_id, output): Picked,
+        cancel_echo: bool,
         shared: &Arc<Shared>,
     ) -> Result<Self, DeviceError> {
         lock(&ECHOES).before = Some(speakers());
-        let vpio = vpio::Unit::open(Some((input_id, output_id)), MIN_INPUT, shared);
+        let devices = Some((input_id, output_id));
+        let vpio = vpio::Unit::open(devices, MIN_INPUT, cancel_echo, shared);
         let echoes = lock(&ECHOES).learn(speakers());
         match vpio {
             Ok(mut vpio) => {
@@ -694,6 +697,7 @@ mod tests {
         let choice = Choice {
             input: Some("headset".into()),
             output: None,
+            ..Choice::default()
         };
         let plan = look().plan(&choice, Some((1, 2)));
         let expected = Plan::Open((3, device("headset", false)), (2, device("speaker", true)));
@@ -765,7 +769,7 @@ mod tests {
         // No device has this ID, so the open fails after New.
         let mic = (999_999, device("none", false));
         let mac = Mac(Arc::new(Control::new(Choice::default())));
-        let opened = mac.open(mic, (speaker, device("speaker", true)), &shared);
+        let opened = mac.open(mic, (speaker, device("speaker", true)), true, &shared);
         let error = opened.err();
         assert!(matches!(error, Some(DeviceError::Os { .. })), "{error:?}");
         assert_eq!(
@@ -849,6 +853,7 @@ mod tests {
             let choice = Choice {
                 input: Some(to.uid.clone()),
                 output: None,
+                ..Choice::default()
             };
             duplex.choose(choice);
             assert_eq!(switched(&events).0.uid, to.uid);

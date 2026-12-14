@@ -1,10 +1,12 @@
 //! Voice settings across platform shapes (Android empty lists, iOS route)
-//! and persistence of device choice and noise suppression across restarts.
+//! and persistence of device choice, noise suppression and echo
+//! cancellation across restarts.
 
 use std::sync::{Arc, Mutex};
 
 use crate::support::drive::{WAIT, named, picked, place, start_with, until};
 use crate::support::server;
+use howl_client::Choice;
 use howl_ui::core::{AudioDevice, AudioEvent, Media};
 use howl_ui::theme;
 use nsh_core::Checked;
@@ -12,7 +14,7 @@ use nsh_core::Checked;
 #[derive(Default)]
 struct FakeState {
     events: Vec<AudioEvent>,
-    choices: Vec<(Option<String>, Option<String>)>,
+    choices: Vec<Choice>,
     denoise: Vec<bool>,
 }
 
@@ -32,7 +34,15 @@ impl FakeAudio {
     }
 
     fn last_choice(&self) -> Option<(Option<String>, Option<String>)> {
-        self.0.lock().unwrap().choices.last().cloned()
+        let state = self.0.lock().unwrap();
+        state
+            .choices
+            .last()
+            .map(|c| (c.input.clone(), c.output.clone()))
+    }
+
+    fn last_cancel_echo(&self) -> Option<bool> {
+        self.0.lock().unwrap().choices.last().map(|c| c.cancel_echo)
     }
 
     fn last_denoise(&self) -> Option<bool> {
@@ -45,12 +55,8 @@ impl Media for FakeAudio {
         self.0.lock().unwrap().denoise.push(on);
     }
 
-    fn choose(&mut self, input: Option<&str>, output: Option<&str>) {
-        self.0
-            .lock()
-            .unwrap()
-            .choices
-            .push((input.map(str::to_owned), output.map(str::to_owned)));
+    fn choose(&mut self, choice: &Choice) {
+        self.0.lock().unwrap().choices.push(choice.clone());
     }
 
     fn events(&mut self, report: &mut dyn FnMut(AudioEvent)) {
@@ -86,13 +92,16 @@ fn voice_settings_adapt_to_android_and_ios_and_persist_across_restart() {
     app.press("id:settings").unwrap();
     app.wait_id("role:tab[语音]");
 
-    // Empty lists: pickers hidden, 降噪 switch still present.
+    // Empty lists: pickers hidden, 降噪 and 回声消除 switches still present.
     assert!(named(&app, "输入设备").is_none());
     assert!(named(&app, "输出设备").is_none());
-    assert_eq!(
-        named(&app, "降噪").and_then(|n| n.checked),
-        Some(Checked::True)
-    );
+    for name in ["降噪", "回声消除"] {
+        assert_eq!(
+            named(&app, name).and_then(|n| n.checked),
+            Some(Checked::True),
+            "{name}"
+        );
+    }
 
     // Desktop pickers appear once devices arrive.
     let mic_i = dev("mic-i", "内置麦克风", true);
@@ -110,13 +119,16 @@ fn voice_settings_adapt_to_android_and_ios_and_persist_across_restart() {
             && picked(a, "输出设备").as_deref() == Some("跟随系统（扬声器）")
     });
 
-    // Pick input and turn off 降噪, then restart and confirm both survive.
+    // Pick input and turn off 降噪 and 回声消除, then restart and confirm
+    // all three survive.
     app.press("id:input-device >> role:radio[AirPods 麦]")
         .unwrap();
     app.press("role:switch[降噪]").unwrap();
-    until(&mut app, "picked input and denoise off", |a| {
+    app.press("role:switch[回声消除]").unwrap();
+    until(&mut app, "picked input, denoise and echo off", |a| {
         picked(a, "输入设备").as_deref() == Some("AirPods 麦")
             && named(a, "降噪").and_then(|n| n.checked) == Some(Checked::False)
+            && named(a, "回声消除").and_then(|n| n.checked) == Some(Checked::False)
     });
     app.press_window_close("settings").unwrap();
     app.press_window_close("main").unwrap();
@@ -133,8 +145,10 @@ fn voice_settings_adapt_to_android_and_ios_and_persist_across_restart() {
     until(&mut app2, "persisted voice settings restored", |a| {
         picked(a, "输入设备").as_deref() == Some("AirPods 麦")
             && named(a, "降噪").and_then(|n| n.checked) == Some(Checked::False)
+            && named(a, "回声消除").and_then(|n| n.checked) == Some(Checked::False)
     });
     assert_eq!(fake2.last_choice(), Some((Some("mic-bt".into()), None)));
+    assert_eq!(fake2.last_cancel_echo(), Some(false));
     assert_eq!(fake2.last_denoise(), Some(false));
 }
 

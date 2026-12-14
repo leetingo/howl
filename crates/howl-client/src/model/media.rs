@@ -5,7 +5,17 @@ use super::fx::Fx;
 use super::{MIC, Out};
 use crate::store::Prefs;
 use crate::view::{Audio, AudioEvent, MicLevel, Threshold, Update, UserId, Volume};
+use howl_audio::Choice;
 use howl_proto::VoiceQuality;
+
+/// The audio path the user chose.
+fn choice(prefs: &Prefs) -> Choice {
+    Choice {
+        input: prefs.input_device.clone(),
+        output: prefs.output_device.clone(),
+        cancel_echo: prefs.echo_cancel,
+    }
+}
 
 fn sync<T: Copy + PartialEq>(slot: &mut T, val: T, fx: &mut Fx, out: impl FnOnce(T) -> Out) {
     if val != *slot {
@@ -30,8 +40,7 @@ pub(super) struct Media {
     /// The media starts at the default quality's.
     sent_bitrate: u32,
     device_open: bool,
-    sent_input: Option<String>,
-    sent_output: Option<String>,
+    sent_choice: Choice,
     /// Output UIDs that clear any chosen input on this audio backend.
     outputs_without_input: &'static [&'static str],
     audio: Audio,
@@ -64,8 +73,7 @@ impl Media {
             sent_metering: false,
             sent_bitrate: VoiceQuality::default().bitrate(),
             device_open: false,
-            sent_input: prefs.input_device.clone(),
-            sent_output: prefs.output_device.clone(),
+            sent_choice: choice(prefs),
             outputs_without_input: &[],
             audio: Audio::default(),
             audio_changed: true,
@@ -185,17 +193,11 @@ impl Media {
         sync(&mut self.sent_metering, self.metering, fx, Out::Meter);
         // A meter needs the microphone out of a call too.
         if call || self.metering {
-            if !self.device_open
-                || prefs.input_device != self.sent_input
-                || prefs.output_device != self.sent_output
-            {
+            let choice = choice(prefs);
+            if !self.device_open || choice != self.sent_choice {
                 self.device_open = true;
-                self.sent_input.clone_from(&prefs.input_device);
-                self.sent_output.clone_from(&prefs.output_device);
-                fx.out(Out::Devices {
-                    input: prefs.input_device.clone(),
-                    output: prefs.output_device.clone(),
-                });
+                self.sent_choice = choice.clone();
+                fx.out(Out::Devices(choice));
             }
         } else if self.device_open {
             self.device_open = false;

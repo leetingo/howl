@@ -478,6 +478,16 @@ fn voice(state: State) -> impl IntoElement {
                 },
             ),
         ))
+        .child(setting_row(
+            strings::ECHO_CANCELLATION,
+            switch(
+                strings::ECHO_CANCELLATION,
+                move || state.live.voice_settings().echo_cancel,
+                move |on| {
+                    core(|c| c.set_echo_cancel(on));
+                },
+            ),
+        ))
 }
 
 /// 激活阈值, in 语音激活: the 自动 row with its switch, then the

@@ -15,10 +15,10 @@ use std::time::{Duration, Instant};
 
 use howl_client::trigger::{Busy, Report, Trigger};
 use howl_client::{
-    Action, Audio, AudioEvent, Ban, ChannelId, Chat, Client, Delivery, Failure, Hash, ImageError,
-    Invite, InviteInfo, KeySink, Media, Member, MemberInfo, MicLevel, Room, Server, ServerKey,
-    Settings, ShareId, ShareSource, ShareStats, Status, Talk, TalkKeys, Threshold, Token,
-    Unfetched, Update, UserId, Video,
+    Action, Audio, AudioEvent, Ban, ChannelId, Chat, Choice, Client, Delivery, Failure, Hash,
+    ImageError, Invite, InviteInfo, KeySink, Media, Member, MemberInfo, MicLevel, Room, Server,
+    ServerKey, Settings, ShareId, ShareSource, ShareStats, Status, Talk, TalkKeys, Threshold,
+    Token, Unfetched, Update, UserId, Video,
 };
 use howl_server::Keypair;
 use image::codecs::jpeg::JpegEncoder;
@@ -217,7 +217,7 @@ pub struct Device {
     pub metering: Option<bool>,
     /// What the meter reads.
     pub level: MicLevel,
-    pub choices: Vec<(Option<String>, Option<String>)>,
+    pub choices: Vec<Choice>,
     pub events: Vec<AudioEvent>,
     /// Packets the user says, waiting for a collect.
     pub said: Vec<(u32, Vec<u8>)>,
@@ -329,12 +329,8 @@ impl Media for FakeMedia {
         self.0.lock().unwrap().level
     }
 
-    fn choose(&mut self, input: Option<&str>, output: Option<&str>) {
-        self.0
-            .lock()
-            .unwrap()
-            .choices
-            .push((input.map(str::to_owned), output.map(str::to_owned)));
+    fn choose(&mut self, choice: &Choice) {
+        self.0.lock().unwrap().choices.push(choice.clone());
     }
 
     fn events(&mut self, report: &mut dyn FnMut(AudioEvent)) {

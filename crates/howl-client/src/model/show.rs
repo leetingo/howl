@@ -99,6 +99,7 @@ impl Model {
             input_device: self.prefs.input_device.clone(),
             output_device: self.prefs.output_device.clone(),
             denoise: self.prefs.denoise,
+            echo_cancel: self.prefs.echo_cancel,
             avatar: self.prefs.avatar.map(|h| self.own_img(h)),
             transmit: self.keys.transmit,
             threshold: self.prefs.threshold,

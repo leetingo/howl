@@ -11,6 +11,7 @@ mod android_routes;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
 #[allow(unsafe_code)]
 mod callback;
+mod canceller;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
 mod control;
 mod cue;
@@ -32,18 +33,21 @@ mod opus;
 #[cfg(any(target_os = "ios", target_os = "android", test))]
 mod permission;
 pub mod trigger;
+mod vad;
 
+pub use canceller::Canceller;
 pub use cue::Cue;
 pub use denoise::Denoiser;
 pub use device::{Choice, Device, DeviceError, DeviceEvent, DeviceKind, DeviceName, Direction};
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
 pub use duplex::{Duplex, HAS_DEVICES};
-pub use gate::{Gate, LEVEL_FLOOR, MicLevel, PreRoll, Step, Threshold};
+pub use gate::{Gate, Heard, LEVEL_FLOOR, MicLevel, PreRoll, Step, Threshold};
 use jitter::Window;
 pub use jitter::{JitterBuffer, Pace, Playout, SHARE_HOLD};
 pub use media::{Boundary, CUE_LATE, MAX_GAIN, Media, Mute, Port, TalkSwitch, media};
 pub use network::{NetworkWatch, watch_network};
 pub use opus::{DEFAULT_BITRATE, Decoder, Encoder, MAX_PACKET, OpusError, SHARE_BITRATE};
+pub use vad::Vad;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 

@@ -212,7 +212,7 @@ fn the_voice_follows_the_quality_of_the_users_channel() {
         (out.iter())
             .filter_map(|o| match o {
                 Out::Bitrate(b) => Some(*b),
-                Out::Devices { .. } | Out::CloseDevice | Out::Mic(_) => Some(0),
+                Out::Devices(_) | Out::CloseDevice | Out::Mic(_) => Some(0),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -304,7 +304,8 @@ fn speech_heard_while_the_mic_is_closed_never_shows() {
     assert!(!me.speaking);
 }
 
-/// Device choices and noise suppression default to system + on, normalize
+/// Device choices, noise suppression and echo cancellation default to
+/// system, on and on, normalize
 /// empty UIDs to system default, open the device while in a call (closing
 /// it on leave), clear speaking on Failed, and survive restarts.
 #[test]
@@ -315,6 +316,7 @@ fn audio_settings_and_device_events_update_model_and_persist() {
     let path = dir.path().join("howl.db");
     let mut t = T::with(Store::open(&path).unwrap());
     assert!(t.settings().denoise);
+    assert!(t.settings().echo_cancel);
     assert_eq!(t.settings().input_device, None);
     assert_eq!(t.settings().output_device, None);
 
@@ -359,14 +361,26 @@ fn audio_settings_and_device_events_update_model_and_persist() {
     let out = t.act(Action::SetOutputDevice(Some("spk-dac".into())));
     assert_eq!(
         out,
-        [Out::Devices {
+        [Out::Devices(Choice {
             input: Some("mic-usb".into()),
             output: Some("spk-dac".into()),
-        }]
+            ..Choice::default()
+        })]
     );
     assert_eq!(t.act(Action::SetDenoise(false)), [Out::Denoise(false)]);
     // Idempotent repeats emit nothing more.
     assert!(t.act(Action::SetDenoise(false)).is_empty());
+    // Echo cancellation is part of the audio path the device takes.
+    assert_eq!(
+        t.act(Action::SetEchoCancel(false)),
+        [Out::Devices(Choice {
+            input: Some("mic-usb".into()),
+            output: Some("spk-dac".into()),
+            cancel_echo: false,
+        })]
+    );
+    assert!(t.act(Action::SetEchoCancel(false)).is_empty());
+    assert!(!t.settings().echo_cancel);
 
     // Audio events produce Update::Audio blocks, Failed clears speaking, and
     // Switched clears Failed.
@@ -421,13 +435,16 @@ fn audio_settings_and_device_events_update_model_and_persist() {
     assert!(out.contains(&Out::CloseDevice), "{out:?}");
     drop(t);
 
-    // Reload: saved choice and denoise come back, but Duplex stays closed until online.
+    // Reload: saved choice, denoise and echo cancellation come back, but
+    // Duplex stays closed until online.
     let store = Store::open(&path).unwrap();
-    let mut m = Model::new(ME, store.load().unwrap(), Cache::empty("/images".into()));
+    let kept = store.load().unwrap();
+    assert!(!kept.prefs.echo_cancel);
+    let mut m = Model::new(ME, kept, Cache::empty("/images".into()));
     let out = m.take_out();
     assert!(out.contains(&Out::Denoise(false)));
     assert!(
-        !out.iter().any(|o| matches!(o, Out::Devices { .. })),
+        !out.iter().any(|o| matches!(o, Out::Devices(_))),
         "Duplex must not open at startup before entering a channel: {out:?}"
     );
 }
@@ -454,10 +471,11 @@ fn the_threshold_persists_and_a_meter_shows_the_level_out_of_a_call() {
     assert_eq!(t.settings().threshold, floor);
     t.act(Action::SetThreshold(at(-30)));
 
-    let none = Out::Devices {
+    let none = Out::Devices(Choice {
         input: None,
         output: None,
-    };
+        ..Choice::default()
+    });
     assert_eq!(t.act(Action::Meter(true)), [Out::Meter(true), none]);
     let loud = MicLevel {
         db: -20,
@@ -498,9 +516,12 @@ fn a_choice_after_a_failed_open_tries_again() {
     t.online(A, vec![]);
     let failed = AudioError::NoDevice(AudioDirection::Input);
     t.m.on_audio(AudioEvent::Failed(failed));
-    let again = || Out::Devices {
-        input: None,
-        output: None,
+    let again = || {
+        Out::Devices(Choice {
+            input: None,
+            output: None,
+            ..Choice::default()
+        })
     };
     assert_eq!(t.act(Action::SetInputDevice(None)), [again()]);
     // A failed open again; then a choice of the speaker retries too.
@@ -627,6 +648,6 @@ fn a_call_down_for_30_s_closes_the_device_until_it_is_back() {
     assert!(out.contains(&Out::CloseDevice), "{out:?}");
     assert_eq!(t.m.deadline(), None, "nothing more to wake for");
     let out = t.event(A, link, welcome(vec!["Lobby".into()], vec![user(2, 1)]));
-    let opened = out.iter().any(|o| matches!(o, Out::Devices { .. }));
+    let opened = out.iter().any(|o| matches!(o, Out::Devices(_)));
     assert!(opened, "{out:?}");
 }

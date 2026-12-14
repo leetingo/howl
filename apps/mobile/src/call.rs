@@ -1,7 +1,8 @@
 //! The room page's call bar at its bottom: a grab handle over four equal
 //! keys, the mic, the sound, 共享屏幕 and 离开. The bar follows a pull;
-//! pulling it up, or a tap on the handle, shows 降噪 and the devices under
-//! the keys; pulling it down hides them. 按键说话 talks while the mic key is held.
+//! pulling it up, or a tap on the handle, shows 降噪, 回声消除 and the
+//! devices under the keys; pulling it down hides them. 按键说话 talks while
+//! the mic key is held.
 
 use std::cell::Cell;
 use std::rc::Rc;

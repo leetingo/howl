@@ -5,14 +5,14 @@ use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub use howl_client::harness::Talking;
 use howl_client::harness::{Peer as InnerPeer, Pipe as InnerPipe, bootstrap_invites};
 use howl_client::{
-    Action, AudioDevice, AudioEvent, ChannelId, Client, Cue, Media, MicLevel, ServerKey,
+    Action, AudioDevice, AudioEvent, ChannelId, Choice, Client, Cue, Media, MicLevel, ServerKey,
     ShareSource, Token, UserId, Video,
 };
 use howl_server::Keypair;
@@ -251,12 +251,12 @@ async fn run_or_exit(server: howl_server::Server, stop: impl Future<Output = ()>
 }
 
 /// Media that sends a packet every 20 ms frame, as a person who keeps
-/// What a test makes the phone's system say, how often the app opened
-/// the microphone and speaker, and the cues it played.
+/// What a test makes the phone's system say, each choice the app opened
+/// the microphone and speaker with, and the cues it played.
 #[derive(Clone, Default)]
 pub struct System {
     says: Arc<Mutex<VecDeque<AudioEvent>>>,
-    opens: Arc<AtomicUsize>,
+    choices: Arc<Mutex<Vec<Choice>>>,
     cues: Arc<Mutex<Vec<Cue>>>,
     metering: Arc<AtomicBool>,
 }
@@ -267,10 +267,16 @@ impl System {
     /// speech as `Silent` does, and opens on the system's route. On
     /// Android the output chosen carries the microphone, as there.
     pub fn media(&self, os: Os) -> Box<dyn Media> {
+        self.media_where(os == Os::Android)
+    }
+
+    /// `media`, with an output that carries the microphone or not, on
+    /// either system.
+    pub fn media_where(&self, output_carries_mic: bool) -> Box<dyn Media> {
         Box::new(Phone {
             silent: Silent::default(),
             system: self.clone(),
-            output_carries_mic: os == Os::Android,
+            output_carries_mic,
         })
     }
 
@@ -279,7 +285,12 @@ impl System {
     }
 
     pub fn opens(&self) -> usize {
-        self.opens.load(Ordering::SeqCst)
+        self.choices.lock().unwrap().len()
+    }
+
+    /// The choice of the last open, if any.
+    pub fn choice(&self) -> Option<Choice> {
+        self.choices.lock().unwrap().last().cloned()
     }
 
     pub fn cues(&self) -> Vec<Cue> {
@@ -328,8 +339,8 @@ impl Media for Phone {
     }
 
     /// Lists ports as the phone does, then runs.
-    fn choose(&mut self, _: Option<&str>, _: Option<&str>) {
-        self.system.opens.fetch_add(1, Ordering::SeqCst);
+    fn choose(&mut self, choice: &Choice) {
+        self.system.choices.lock().unwrap().push(choice.clone());
         let inputs = match self.output_carries_mic {
             true => Vec::new(),
             false => vec![device("mic", true), device("headset-mic", false)],

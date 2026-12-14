@@ -65,8 +65,11 @@ struct Chain {
     gpu: Arc<Gpu>,
     swap: IDXGISwapChain1,
     size: (u32, u32),
-    processor: Option<(((u32, u32), (u32, u32)), Blitter)>,
+    processor: Option<(Sizes, Blitter)>,
 }
+
+/// A picture's size and the view's size, which a `Blitter` is made for.
+type Sizes = ((u32, u32), (u32, u32));
 
 // SAFETY: the device is multithread protected, and the state's lock keeps
 // the chain's uses apart.

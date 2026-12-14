@@ -238,7 +238,7 @@ fn the_card_the_dock_and_the_audio_settings_in_a_call() {
     app.press_key("escape").unwrap();
     app.wait_for_gone("id:inbox", WAIT).unwrap();
 
-    // ⌃: 降噪, then 语音设置…, which opens the 语音 page.
+    // ⌃: 降噪 and 回声消除, then 语音设置…, which opens the 语音 page.
     app.press("id:audio").unwrap();
     app.wait_id("id:audio-settings");
     assert_eq!(
@@ -248,6 +248,14 @@ fn the_card_the_dock_and_the_audio_settings_in_a_call() {
     app.press("role:switch[降噪]").unwrap();
     until(&mut app, "降噪 off", |a| {
         named(a, "降噪").and_then(|n| n.checked) == Some(Checked::False)
+    });
+    assert_eq!(
+        named(&app, "回声消除").and_then(|n| n.checked),
+        Some(Checked::True)
+    );
+    app.press("id:echo >> role:switch[回声消除]").unwrap();
+    until(&mut app, "回声消除 off", |a| {
+        named(a, "回声消除").and_then(|n| n.checked) == Some(Checked::False)
     });
     app.press("id:voice-settings").unwrap();
     app.wait_id("role:tab[语音]");

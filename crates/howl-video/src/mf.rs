@@ -784,10 +784,18 @@ impl Picture {
         if crate::Stamp::height(width) > height {
             return None;
         }
-        // SAFETY: `read_staging` guarantees `base` is valid for `height * stride`.
         self.gpu
             .read_staging(&self.texture, self.index, None, |base, stride| {
-                crate::Stamp::read(width, |x, y| unsafe { *base.add(y * stride + x) })
+                crate::Stamp::read(width, |x, y| {
+                    // SAFETY: the decoder's NV12 picture lies inside the
+                    // texture, so `base` is valid for `height * stride` bytes
+                    // of luma, one byte a pixel, and width <= stride. `read`
+                    // asks for x < width and y = `Stamp::height(width) / 2`,
+                    // which is below `height`: 0 when the band is empty, else
+                    // inside the band, which the check above keeps within
+                    // `height`.
+                    unsafe { *base.add(y * stride + x) }
+                })
             })?
     }
 }

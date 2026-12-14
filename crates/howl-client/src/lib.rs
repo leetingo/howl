@@ -24,7 +24,7 @@ pub use audio::Voice;
 pub use audio::VoiceControl;
 pub use client::{Chime, Client, IDENTITY_FILE, Media};
 pub use howl_audio::trigger;
-pub use howl_audio::{CallNotice, set_call_notice};
+pub use howl_audio::{CallNotice, Choice, set_call_notice};
 // Keys as people read and type them, the rules a front end checks
 // before it sends, and the clock of the wire's times, so an app needs no
 // howl-proto.
