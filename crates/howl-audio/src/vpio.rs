@@ -19,12 +19,12 @@ use objc2_audio_toolbox::{
     AudioComponentInstanceDispose, AudioComponentInstanceNew, AudioOutputUnitStart,
     AudioOutputUnitStop, AudioUnit, AudioUnitElement, AudioUnitGetProperty, AudioUnitInitialize,
     AudioUnitPropertyID, AudioUnitRender, AudioUnitRenderActionFlags, AudioUnitScope,
-    AudioUnitSetProperty, AudioUnitUninitialize, kAUVoiceIOProperty_OtherAudioDuckingConfiguration,
-    kAudioOutputUnitProperty_CurrentDevice, kAudioOutputUnitProperty_EnableIO,
-    kAudioUnitManufacturer_Apple, kAudioUnitProperty_MaximumFramesPerSlice,
-    kAudioUnitProperty_SetRenderCallback, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Global,
-    kAudioUnitScope_Input, kAudioUnitScope_Output, kAudioUnitSubType_VoiceProcessingIO,
-    kAudioUnitType_Output,
+    AudioUnitSetProperty, AudioUnitUninitialize, kAUVoiceIOProperty_BypassVoiceProcessing,
+    kAUVoiceIOProperty_OtherAudioDuckingConfiguration, kAudioOutputUnitProperty_CurrentDevice,
+    kAudioOutputUnitProperty_EnableIO, kAudioUnitManufacturer_Apple,
+    kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitProperty_SetRenderCallback,
+    kAudioUnitProperty_StreamFormat, kAudioUnitScope_Global, kAudioUnitScope_Input,
+    kAudioUnitScope_Output, kAudioUnitSubType_VoiceProcessingIO, kAudioUnitType_Output,
 };
 use objc2_core_audio_types::{
     AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp,
@@ -65,10 +65,12 @@ impl Unit {
     /// reaches the callback. `devices` pins the microphone and the speaker
     /// by id; left alone, VPIO skips an aggregate default on macOS and
     /// takes some other device (the iPhone's microphone, tested). On iOS
-    /// the session routes, so it is None.
+    /// the session routes, so it is None. Without `cancel_echo` the unit
+    /// bypasses its voice processing.
     pub(crate) fn open(
         devices: Option<(u32, u32)>,
         min_input: usize,
+        cancel_echo: bool,
         shared: &Arc<Shared>,
     ) -> Result<Self, DeviceError> {
         let vpio = AudioComponentDescription {
@@ -95,7 +97,7 @@ impl Unit {
         }
         check("AudioComponentInstanceNew", status)?;
         // SAFETY: `unit` is a new VPIO instance.
-        let frames = unsafe { configure(unit, devices) }.inspect_err(|_| {
+        let frames = unsafe { configure(unit, devices, cancel_echo) }.inspect_err(|_| {
             // SAFETY: `unit` has no callback, and nothing uses it after this.
             unsafe { dispose(unit) };
         })?;
@@ -196,13 +198,18 @@ impl Drop for Unit {
 }
 
 /// Sets `unit` up for 48 kHz mono f32 on both sides, on `devices` if
-/// given, initializes it, and returns the most frames VPIO says a period
-/// will have.
+/// given, with its voice processing bypassed unless `cancel_echo`,
+/// initializes it, and returns the most frames VPIO says a period will
+/// have.
 ///
 /// # Safety
 ///
 /// `unit` is a live VPIO instance that is not initialized.
-unsafe fn configure(unit: AudioUnit, devices: Option<(u32, u32)>) -> Result<u32, DeviceError> {
+unsafe fn configure(
+    unit: AudioUnit,
+    devices: Option<(u32, u32)>,
+    cancel_echo: bool,
+) -> Result<u32, DeviceError> {
     let mono = AudioStreamBasicDescription {
         mSampleRate: f64::from(SAMPLE_RATE),
         mFormatID: kAudioFormatLinearPCM,
@@ -273,6 +280,14 @@ unsafe fn configure(unit: AudioUnit, devices: Option<(u32, u32)>) -> Result<u32,
             kAudioUnitScope_Global,
             0,
             &ducking,
+        )?;
+        set(
+            unit,
+            "BypassVoiceProcessing",
+            kAUVoiceIOProperty_BypassVoiceProcessing,
+            kAudioUnitScope_Global,
+            0,
+            &u32::from(!cancel_echo),
         )?;
         check("AudioUnitInitialize", AudioUnitInitialize(unit))?;
     }

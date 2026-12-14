@@ -28,7 +28,8 @@ pub(crate) trait Platform {
     fn look(&self) -> Result<Self::Look, DeviceError>;
     fn list(look: &Self::Look, direction: Direction) -> Vec<Device>;
     /// Keeps `unit` if the Choice resolves to its devices and it still
-    /// works.
+    /// works. The follower passes no unit whose echo cancellation differs
+    /// from the Choice's.
     fn plan(
         look: &Self::Look,
         choice: &Choice,
@@ -39,6 +40,7 @@ pub(crate) trait Platform {
         &self,
         input: Self::Pick,
         output: Self::Pick,
+        cancel_echo: bool,
         shared: &Arc<Shared>,
     ) -> Result<Self::Unit, DeviceError>;
     /// The devices `unit` runs on, as last reported.
@@ -94,6 +96,9 @@ pub(crate) struct Follower<P: Platform> {
     control: Arc<Control>,
     shared: Arc<Shared>,
     report: ReportState<[Vec<Device>; 2]>,
+    /// Whether `unit` opened with echo cancellation. Each platform sets it
+    /// up as a unit opens, so a change opens a new unit.
+    cancel_echo: bool,
 }
 
 impl<P: Platform> Follower<P> {
@@ -110,6 +115,7 @@ impl<P: Platform> Follower<P> {
             control: Arc::clone(control),
             shared: Arc::clone(shared),
             report: ReportState::new(emit),
+            cancel_echo: true,
         }
     }
 
@@ -120,7 +126,8 @@ impl<P: Platform> Follower<P> {
         let opened = loop {
             let plan = self.platform.look().and_then(|look| {
                 self.report(&look);
-                P::plan(&look, &choice, self.unit.as_ref())
+                let same = self.cancel_echo == choice.cancel_echo;
+                P::plan(&look, &choice, self.unit.as_ref().filter(|_| same))
             });
             break match plan {
                 Ok(Plan::Keep(input, output)) => {
@@ -151,8 +158,11 @@ impl<P: Platform> Follower<P> {
                         }
                         AfterTurn::Continue => {}
                     }
-                    self.platform.open(input, output, &self.shared).map(|unit| {
+                    let cancel_echo = choice.cancel_echo;
+                    let opened = self.platform.open(input, output, cancel_echo, &self.shared);
+                    opened.map(|unit| {
                         self.unit = Some(unit);
+                        self.cancel_echo = cancel_echo;
                         true
                     })
                 }
@@ -253,6 +263,7 @@ mod tests {
         Choice {
             input: Some(uid.into()),
             output: None,
+            ..Choice::default()
         }
     }
 
@@ -342,6 +353,8 @@ mod tests {
         look: LookFn,
         open: OpenFn,
         on_drop: Option<Box<dyn FnOnce() + Send>>,
+        /// Whether each unit opened with echo cancellation.
+        cancel_echo: Arc<Mutex<Vec<bool>>>,
     }
 
     impl FakePlatform {
@@ -355,6 +368,7 @@ mod tests {
                 look: Mutex::new(Box::new(look)),
                 open: Mutex::new(Box::new(open)),
                 on_drop: None,
+                cancel_echo: Arc::default(),
             }
         }
     }
@@ -410,9 +424,12 @@ mod tests {
             &self,
             input: Device,
             output: Device,
+            cancel_echo: bool,
             shared: &Arc<Shared>,
         ) -> Result<FakeUnit, DeviceError> {
-            (lock(&self.open))(input, output, shared)
+            let unit = (lock(&self.open))(input, output, shared)?;
+            lock(&self.cancel_echo).push(cancel_echo);
+            Ok(unit)
         }
 
         fn devices(unit: &mut FakeUnit) -> (&mut Device, &mut Device) {
@@ -579,6 +596,45 @@ mod tests {
             DeviceEvent::Failed(DeviceError::NoVoiceProcessing),
             "the same failure after recovery"
         );
+        drop(handle);
+    }
+
+    #[test]
+    fn a_choice_that_turns_echo_cancellation_off_opens_a_unit_without_it() {
+        let _turn = lock(&TESTS);
+        let (tx, events) = mpsc::channel();
+        let platform = FakePlatform::new(|| Ok(FakeLook::all()), plain);
+        let opened = Arc::clone(&platform.cancel_echo);
+        let handle = start_fake(
+            Choice::default(),
+            Boundary::default(),
+            move |event| {
+                let _ = tx.send(event);
+            },
+            |_, _| {},
+            move |_| Ok(platform),
+        )
+        .unwrap();
+        assert_eq!(recv(&events), FakeLook::all().listed());
+        assert_eq!(recv(&events), on_mic());
+        assert_eq!(*lock(&opened), [true], "on by default");
+
+        let off = Choice {
+            cancel_echo: false,
+            ..Choice::default()
+        };
+        handle.choose(off.clone());
+        assert_eq!(recv(&events), on_mic(), "the same devices");
+        assert_eq!(*lock(&opened), [true, false]);
+
+        handle.choose(off);
+        assert_eq!(recv(&events), on_mic());
+        handle.changed();
+        assert_eq!(
+            events.recv_timeout(SETTLE * 3),
+            Err(RecvTimeoutError::Timeout)
+        );
+        assert_eq!(*lock(&opened), [true, false], "the unit stays");
         drop(handle);
     }
 

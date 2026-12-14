@@ -209,6 +209,7 @@ mod tests {
         Choice {
             input: input.map(Into::into),
             output: output.map(Into::into),
+            ..Choice::default()
         }
     }
 

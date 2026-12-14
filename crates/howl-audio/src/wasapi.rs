@@ -134,12 +134,18 @@ impl Platform for Wasapi {
         &self,
         input: Device,
         output: Device,
+        cancel_echo: bool,
         shared: &Arc<Shared>,
     ) -> Result<Unit, DeviceError> {
+        let echo = match cancel_echo {
+            true => Echo::Software,
+            false => Echo::Off,
+        };
         Unit::open(
             &self.devices.enumerator,
             input,
             output,
+            echo,
             shared,
             &self.control,
         )
@@ -445,8 +451,6 @@ mod fault {
     pub(super) static OPENS: AtomicU32 = AtomicU32::new(0);
     /// Microphone reads that worked.
     pub(super) static READS: AtomicU32 = AtomicU32::new(0);
-    /// New streams run without the Canceller, so a test hears the room.
-    pub(super) static NO_CANCELLER: AtomicBool = AtomicBool::new(false);
 
     pub(super) fn error() -> windows::core::Error {
         windows::Win32::Media::Audio::AUDCLNT_E_DEVICE_INVALIDATED.into()
@@ -473,10 +477,11 @@ impl Unit {
         enumerator: &IMMDeviceEnumerator,
         input: Device,
         output: Device,
+        echo: Echo,
         shared: &Arc<Shared>,
         control: &Arc<Control>,
     ) -> Result<Self, DeviceError> {
-        let streams = Streams::open(enumerator, &input.uid, &output.uid, shared)?;
+        let streams = Streams::open(enumerator, &input.uid, &output.uid, echo, shared)?;
         let stop = Arc::new(Event::new()?);
         let health = Health {
             opened: Instant::now(),
@@ -561,6 +566,7 @@ impl Streams {
         enumerator: &IMMDeviceEnumerator,
         input: &str,
         output: &str,
+        echo: Echo,
         shared: &Arc<Shared>,
     ) -> Result<Self, DeviceError> {
         #[cfg(test)]
@@ -603,13 +609,6 @@ impl Streams {
                 .ReleaseBuffer(frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)
                 .map_err(at("prefill"))?;
             let period = (period as usize * SAMPLE_RATE as usize).div_ceil(10_000_000);
-            #[cfg(test)]
-            let echo = match fault::NO_CANCELLER.load(std::sync::atomic::Ordering::Relaxed) {
-                true => Echo::Platform,
-                false => Echo::Software,
-            };
-            #[cfg(not(test))]
-            let echo = Echo::Software;
             let streams = Self {
                 mic: Mic::open(&mic_device, frames, period)?,
                 mic_failed: false,
@@ -765,8 +764,8 @@ impl Drop for Mic {
 }
 
 /// An initialized shared-mode client outside the communications category:
-/// every Windows runs a `Canceller`, and two cancellers in a row damage the
-/// voice. Unverified: outside that category, and in raw mode, Windows and
+/// Windows runs a `Canceller` unless the owner turns it off, and two
+/// cancellers in a row damage the voice. Unverified: outside that category, and in raw mode, Windows and
 /// the driver add no echo canceller or other effects. `options` holds on
 /// devices that take them and start with them; the rest get a new client in
 /// the default mode, since a client initializes once. A `buffer` of 0 lets
@@ -857,6 +856,7 @@ mod tests {
         Choice {
             input: input.map(Into::into),
             output: output.map(Into::into),
+            ..Choice::default()
         }
     }
 
@@ -1032,10 +1032,9 @@ mod tests {
         let choice = Choice {
             input: pick(Direction::Input),
             output: pick(Direction::Output),
+            cancel_echo: false,
         };
-        fault::NO_CANCELLER.store(true, SeqCst);
         let (raw, clean) = play(choice);
-        fault::NO_CANCELLER.store(false, SeqCst);
         let db = |x: &[f32]| 10.0 * (x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32).log10();
         let at = |seconds: f32| (seconds * SAMPLE_RATE as f32) as usize;
         let windows = [(0.5, 2.0), (2.0, 6.0), (6.0, 10.0), (10.0, 18.0)];

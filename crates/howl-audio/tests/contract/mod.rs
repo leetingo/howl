@@ -345,6 +345,7 @@ pub fn a_chosen_device_runs_and_a_missing_one_falls_back() {
     let choice = Choice {
         input: Some(input.uid.clone()),
         output: Some("no such device".into()),
+        ..Choice::default()
     };
     let (record, received) = recorder();
     let duplex = Duplex::open(

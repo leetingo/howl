@@ -72,6 +72,9 @@ pub(crate) enum Echo {
     /// A `Canceller` of the unit's own, between the microphone and the
     /// callback, fed what the callback plays.
     Software,
+    /// Nothing: the owner turned echo cancellation off.
+    #[allow(dead_code, reason = "macOS and iOS bypass VPIO instead")]
+    Off,
 }
 
 /// One unit's way into the callback: the Duplex's Shared, and what a period
@@ -237,10 +240,12 @@ mod tests {
     }
 
     #[test]
-    fn the_platform_path_hands_the_microphone_on_untouched() {
-        let (input, _) = echo_run(Echo::Platform, None);
-        let mic = microphone();
-        assert_eq!(input, mic[..input.len()]);
+    fn the_platform_path_and_no_cancellation_hand_the_microphone_on_untouched() {
+        for echo in [Echo::Platform, Echo::Off] {
+            let (input, _) = echo_run(echo, None);
+            let mic = microphone();
+            assert_eq!(input, mic[..input.len()], "{echo:?}");
+        }
     }
 
     /// Each microphone sample goes through the canceller once and in order,

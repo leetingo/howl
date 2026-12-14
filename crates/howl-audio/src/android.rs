@@ -152,6 +152,7 @@ trait Opener<S: Pair> {
         &mut self,
         speaker: i32,
         want_mic: bool,
+        cancel_echo: bool,
         shared: &Arc<Shared>,
         health: &Arc<Health>,
     ) -> Result<(S, Option<DeviceError>), DeviceError>;
@@ -165,6 +166,7 @@ trait Opener<S: Pair> {
         &mut self,
         current: &mut Option<S>,
         speaker: i32,
+        cancel_echo: bool,
         shared: &Arc<Shared>,
         health: &Arc<Health>,
         reset_errors: impl FnOnce(),
@@ -178,21 +180,23 @@ impl Opener<Streams> for AAudioOpener {
         &mut self,
         speaker: i32,
         want_mic: bool,
+        cancel_echo: bool,
         shared: &Arc<Shared>,
         health: &Arc<Health>,
     ) -> Result<(Streams, Option<DeviceError>), DeviceError> {
-        Streams::open(speaker, want_mic, shared, health)
+        Streams::open(speaker, want_mic, cancel_echo, shared, health)
     }
 
     fn add_mic(
         &mut self,
         current: &mut Option<Streams>,
         speaker: i32,
+        cancel_echo: bool,
         shared: &Arc<Shared>,
         health: &Arc<Health>,
         reset_errors: impl FnOnce(),
     ) -> Result<Result<(), DeviceError>, DeviceError> {
-        Streams::add_mic(current, speaker, shared, health, reset_errors)
+        Streams::add_mic(current, speaker, cancel_echo, shared, health, reset_errors)
     }
 }
 
@@ -213,6 +217,9 @@ struct Follower<S> {
     /// The streams have a microphone: not while the user denies it or the
     /// microphone failed to open.
     hears: bool,
+    /// Whether the streams opened with echo cancellation. A microphone
+    /// takes its preset as it opens, so a change opens new streams.
+    cancel_echo: bool,
     permission: Permission,
     /// Android foreground service and audio focus for a real call; None in
     /// unit tests without an Android runtime.
@@ -243,6 +250,7 @@ impl<S: Pair> Follower<S> {
             steered: None,
             report: ReportState::new(emit),
             hears: false,
+            cancel_echo: true,
             permission: Permission::default(),
             session: None,
         }
@@ -250,8 +258,9 @@ impl<S: Pair> Follower<S> {
 
     /// Reports the outputs if they changed, routes calls as the Choice asks,
     /// and opens the streams again if there are none, they failed or
-    /// stalled, the route changed, or the user denied or allowed the
-    /// microphone (`allowed`, `None` outside an app), and reports where
+    /// stalled, the route or echo cancellation changed, or the user denied
+    /// or allowed the microphone (`allowed`, `None` outside an app), and
+    /// reports where
     /// they run. While `focus_lost` is true, closes streams and reports
     /// `Interrupted`. When the speaker runs alone and a microphone is wanted,
     /// retries the microphone without dropping the working speaker on failure.
@@ -294,6 +303,7 @@ impl<S: Pair> Follower<S> {
         // After a steer, new streams report where the call moved.
         let kept = plan.steer == Steer::Keep
             && plan.speaker == self.speaker
+            && self.cancel_echo == choice.cancel_echo
             && !self.health.broken.load(SeqCst)
             && Instant::now() < self.health.last() + STALL;
         let want_mic = allowed != Some(false);
@@ -307,6 +317,7 @@ impl<S: Pair> Follower<S> {
                 let added = opener.add_mic(
                     &mut self.streams,
                     self.speaker,
+                    self.cancel_echo,
                     &self.shared,
                     health,
                     || health.broken.store(false, SeqCst),
@@ -341,7 +352,14 @@ impl<S: Pair> Follower<S> {
                 self.health.broken.store(false, SeqCst);
                 self.report.clear_route();
                 self.speaker = plan.speaker;
-                let opened = opener.open(self.speaker, want_mic, &self.shared, &self.health);
+                self.cancel_echo = choice.cancel_echo;
+                let opened = opener.open(
+                    self.speaker,
+                    want_mic,
+                    self.cancel_echo,
+                    &self.shared,
+                    &self.health,
+                );
                 self.health.beat();
                 match opened {
                     Ok((streams, mic_error)) => {
@@ -774,7 +792,8 @@ fn voice_setters() -> [Option<Setter>; 4] {
     })
 }
 
-/// Who removes the echo: Howl's `Canceller` before Android 9 (API 28),
+/// Who removes the echo, if `cancel_echo`: Howl's `Canceller` before
+/// Android 9 (API 28),
 /// where the voice setters are missing and so no stream is for voice, or
 /// where AcousticEchoCanceler.isAvailable reports that the device has no
 /// echo canceller. Else Android's, which it applies to a VOICE_COMMUNICATION
@@ -782,8 +801,11 @@ fn voice_setters() -> [Option<Setter>; 4] {
 /// device can do, not what one stream or route does, so the process keeps
 /// the first definite answer. A failed query, or no app as in CLI tests,
 /// counts on Android for that open and asks again at the next.
-fn echo() -> Echo {
+fn echo(cancel_echo: bool) -> Echo {
     static ECHO: OnceLock<Echo> = OnceLock::new();
+    if !cancel_echo {
+        return Echo::Off;
+    }
     if let Some(&echo) = ECHO.get() {
         return echo;
     }
@@ -810,8 +832,13 @@ struct Builder(NonNull<ffi::AAudioStreamBuilder>);
 
 impl Builder {
     /// 48 kHz mono f32, shared, low latency, for voice communication, with
-    /// its own audio session. Errors reach `failed` with `generation`.
-    fn new(input: bool, device: i32, generation: usize) -> Result<Self, DeviceError> {
+    /// its own audio session. A microphone has a `preset`, a speaker none.
+    /// Errors reach `failed` with `generation`.
+    fn new(
+        preset: Option<ffi::aaudio_input_preset_t>,
+        device: i32,
+        generation: usize,
+    ) -> Result<Self, DeviceError> {
         let mut builder = ptr::null_mut();
         // SAFETY: `builder` outlives the call.
         let status = unsafe { ffi::AAudio_createStreamBuilder(&mut builder) };
@@ -821,7 +848,7 @@ impl Builder {
             status: ffi::AAUDIO_ERROR_NULL,
         })?);
         let b = builder.0.as_ptr();
-        let [session, preset, usage, content] = voice_setters();
+        let [session, set_preset, usage, content] = voice_setters();
         let set = |setter: Option<Setter>, value: i32| {
             if let Some(setter) = setter {
                 // SAFETY: `b` is a live builder, and each value is valid
@@ -835,8 +862,9 @@ impl Builder {
         // the emulator granted none, yet its microphone latency fell from
         // 38 to 16 ms. Exclusive sharing exists only on MMAP.
         set(session, ffi::AAUDIO_SESSION_ID_ALLOCATE as _);
-        if input {
-            set(preset, ffi::AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION as _);
+        let input = preset.is_some();
+        if let Some(preset) = preset {
+            set(set_preset, preset as _);
         } else {
             set(usage, ffi::AAUDIO_USAGE_VOICE_COMMUNICATION as _);
             set(content, ffi::AAUDIO_CONTENT_TYPE_SPEECH as _);
@@ -970,9 +998,15 @@ struct LiveMic {
 }
 
 impl Streams {
-    /// On Android's pick, which follows the communication device.
-    fn open_mic(generation: usize) -> Result<LiveMic, DeviceError> {
-        let builder = Builder::new(true, 0, generation)?;
+    /// On Android's pick, which follows the communication device. Android
+    /// attaches its echo canceller to a VOICE_COMMUNICATION microphone, and
+    /// none to a VOICE_RECOGNITION one.
+    fn open_mic(generation: usize, cancel_echo: bool) -> Result<LiveMic, DeviceError> {
+        let preset = match cancel_echo {
+            true => ffi::AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION,
+            false => ffi::AAUDIO_INPUT_PRESET_VOICE_RECOGNITION,
+        };
+        let builder = Builder::new(Some(preset as _), 0, generation)?;
         let stream = builder.open("open microphone")?;
         let (burst, capacity) = stream.shape("open microphone")?;
         stream.start("start microphone")?;
@@ -987,6 +1021,7 @@ impl Streams {
         speaker: i32,
         mic: Option<LiveMic>,
         generation: usize,
+        cancel_echo: bool,
         shared: &Arc<Shared>,
         health: &Arc<Health>,
     ) -> Result<Self, DeviceError> {
@@ -994,7 +1029,7 @@ impl Streams {
             Some(mic) => (Some(mic.stream), mic.burst, mic.capacity),
             None => (None, 0, 0),
         };
-        let speaker = Builder::new(false, speaker, generation)?;
+        let speaker = Builder::new(None, speaker, generation)?;
         // SAFETY: the builder is live; `render` takes the generation as a
         // number and never dereferences it.
         unsafe {
@@ -1012,7 +1047,7 @@ impl Streams {
         // twice gave one in 20 s.
         let period = Period {
             mic: mic_stream.as_ref().map(|mic| mic.0),
-            feed: Feed::new(shared, MAX_PERIOD, echo()),
+            feed: Feed::new(shared, MAX_PERIOD, echo(cancel_echo)),
             health: Arc::clone(health),
             chunk: vec![0.0; CHUNK].into(),
             reads: mic_capacity / CHUNK + 1,
@@ -1033,31 +1068,33 @@ impl Streams {
     fn open(
         speaker: i32,
         want_mic: bool,
+        cancel_echo: bool,
         shared: &Arc<Shared>,
         health: &Arc<Health>,
     ) -> Result<(Self, Option<DeviceError>), DeviceError> {
         let generation = SLOT.generation();
         let (mic, mic_error) = if want_mic {
-            match Self::open_mic(generation) {
+            match Self::open_mic(generation, cancel_echo) {
                 Ok(mic) => (Some(mic), None),
                 Err(error) => (None, Some(error)),
             }
         } else {
             (None, None)
         };
-        let streams = Self::open_speaker(speaker, mic, generation, shared, health)?;
+        let streams = Self::open_speaker(speaker, mic, generation, cancel_echo, shared, health)?;
         Ok((streams, mic_error))
     }
 
     fn add_mic(
         current: &mut Option<Self>,
         speaker: i32,
+        cancel_echo: bool,
         shared: &Arc<Shared>,
         health: &Arc<Health>,
         reset_errors: impl FnOnce(),
     ) -> Result<Result<(), DeviceError>, DeviceError> {
         let generation = SLOT.generation();
-        let mic = match Self::open_mic(generation) {
+        let mic = match Self::open_mic(generation, cancel_echo) {
             Ok(mic) => mic,
             Err(error) => return Ok(Err(error)),
         };
@@ -1065,7 +1102,8 @@ impl Streams {
         // and started, so a failing microphone never drops a working output.
         *current = None;
         reset_errors();
-        let streams = Self::open_speaker(speaker, Some(mic), generation, shared, health)?;
+        let mic = Some(mic);
+        let streams = Self::open_speaker(speaker, mic, generation, cancel_echo, shared, health)?;
         *current = Some(streams);
         Ok(Ok(()))
     }
@@ -1295,8 +1333,8 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
-    use crate::Boundary;
     use crate::turn::TESTS;
+    use crate::{Boundary, DeviceEvent};
 
     const FRAMES: usize = 4;
 
@@ -1433,6 +1471,8 @@ mod tests {
     /// Fake opener driven by closures for unit tests.
     struct FakeOpener<F> {
         open_fn: F,
+        /// Whether each open asked for echo cancellation.
+        cancel_echo: Arc<Mutex<Vec<bool>>>,
         open: Arc<AtomicI32>,
         opens: Arc<AtomicI32>,
         mic_tries: Arc<AtomicI32>,
@@ -1452,9 +1492,11 @@ mod tests {
             &mut self,
             speaker: i32,
             want_mic: bool,
+            cancel_echo: bool,
             shared: &Arc<Shared>,
             health: &Arc<Health>,
         ) -> Result<(Fake, Option<DeviceError>), DeviceError> {
+            lock(&self.cancel_echo).push(cancel_echo);
             (self.open_fn)(speaker, want_mic, shared, health)
         }
 
@@ -1462,6 +1504,7 @@ mod tests {
             &mut self,
             current: &mut Option<Fake>,
             _: i32,
+            _: bool,
             shared: &Arc<Shared>,
             _: &Arc<Health>,
             reset_errors: impl FnOnce(),
@@ -1519,6 +1562,8 @@ mod tests {
         mic_tries: Arc<AtomicI32>,
         /// Whether each open asked for a microphone.
         hears: Arc<Mutex<Vec<bool>>>,
+        /// Whether each open asked for echo cancellation.
+        cancel_echo: Arc<Mutex<Vec<bool>>>,
         /// When set, microphone open fails with this error while the speaker opens.
         mic_error: Option<DeviceError>,
         /// Whether Android audio focus is currently lost.
@@ -1546,6 +1591,7 @@ mod tests {
             opens: Arc::default(),
             mic_tries: Arc::default(),
             hears: Arc::default(),
+            cancel_echo: Arc::default(),
             mic_error: None,
             focus_lost: false,
             router: FakeRouter::default(),
@@ -1591,6 +1637,7 @@ mod tests {
             let choice = self.follower.control.state().choice.clone();
             let mut opener = FakeOpener {
                 open_fn,
+                cancel_echo: Arc::clone(&self.cancel_echo),
                 open: Arc::clone(&self.open),
                 opens: Arc::clone(&self.opens),
                 mic_tries: Arc::clone(&self.mic_tries),
@@ -1667,6 +1714,23 @@ mod tests {
         assert_eq!(rig.open.load(SeqCst), 1, "old streams left open");
         let reopened = vec![switched(3, 4, false); 3];
         assert_eq!(rig.taken(), reopened, "each new pair is reported");
+    }
+
+    #[test]
+    fn a_choice_that_turns_echo_cancellation_off_opens_new_streams_without_it() {
+        let _turns = lock(&TESTS);
+        let mut rig = setup(|_| false);
+        rig.follow(true, false);
+        rig.follower.control.choose(Choice {
+            cancel_echo: false,
+            ..Choice::default()
+        });
+        rig.follow(true, false);
+        rig.follow(true, false);
+        assert_eq!(*lock(&rig.cancel_echo), [true, false]);
+        assert_eq!(rig.open.load(SeqCst), 1, "old streams left open");
+        let on = switched(3, 4, false);
+        assert_eq!(rig.taken(), [listed(), on.clone(), on.clone(), on]);
     }
 
     #[test]
@@ -1792,7 +1856,7 @@ mod tests {
         let shared = Arc::new(Shared::new(Boundary::default(), move |input, _| {
             lock(&seen).push(input.iter().all(|&s| s == 0.0));
         }));
-        let (streams, mic_err) = Streams::open(0, false, &shared, &health()).unwrap();
+        let (streams, mic_err) = Streams::open(0, false, true, &shared, &health()).unwrap();
         assert!(mic_err.is_none());
         assert!(streams.mic.is_none());
         assert_eq!(streams.ids().0, 0, "a microphone without a stream");

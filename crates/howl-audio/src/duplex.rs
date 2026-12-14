@@ -20,12 +20,14 @@ pub(crate) const DROP_WAIT: Duration = Duration::from_secs(2);
 /// Microphone and speaker, with the speaker's echo removed from the
 /// microphone: by the platform's voice processing where it has it, else by
 /// a `Canceller` between the microphone and `callback`, which learns from
-/// all that `callback` plays. A thread of the Duplex follows the Choice and
+/// all that `callback` plays. A Choice without `cancel_echo` removes
+/// nothing, for headphones. A thread of the Duplex follows the Choice and
 /// reports what it finds as events.
 ///
 /// # macOS
 ///
-/// Apple's voice processing unit (VPIO). When a device comes or goes, or
+/// Apple's voice processing unit (VPIO), with its processing bypassed while
+/// the Choice turns echo cancellation off. When a device comes or goes, or
 /// the default changes, the Duplex builds a unit on the new devices and
 /// keeps the callback.
 ///
@@ -34,7 +36,8 @@ pub(crate) const DROP_WAIT: Duration = Duration::from_secs(2);
 /// WASAPI shared mode outside the communications category, where Windows
 /// 10 and 11 add no echo canceller of their own (Unverified), with the
 /// microphone in raw mode where the device offers it, and a `Canceller`
-/// always. When a device comes or goes, or a default communications device
+/// unless the Choice turns echo cancellation off. When a device comes or
+/// goes, or a default communications device
 /// changes, the Duplex opens streams on the new devices and keeps the
 /// callback. Streams whose speaker or microphone stops working are replaced
 /// too, at most once a second; until then a failed microphone gives
@@ -43,7 +46,7 @@ pub(crate) const DROP_WAIT: Duration = Duration::from_secs(2);
 /// # iOS
 ///
 /// VPIO in an AVAudioSession for voice chat that lets other apps' audio
-/// play on. iOS lets an app steer the output only through the session, so
+/// play on, bypassed as on macOS. iOS lets an app steer the output only through the session, so
 /// the outputs are the receiver, the speaker and the connected headsets,
 /// and a chosen output may not run; `Switched` reports what does.
 ///
@@ -67,8 +70,9 @@ pub(crate) const DROP_WAIT: Duration = Duration::from_secs(2);
 ///
 /// Two AAudio streams for voice communication, so Android applies the echo
 /// canceller and noise suppressor it configures for calls, where it has
-/// them. The speaker's
-/// callback paces both. When a stream disconnects, such as when a headset
+/// them. While the Choice turns echo cancellation off, the microphone opens
+/// for voice recognition, which gets none of them. The speaker's callback
+/// paces both. When a stream disconnects, such as when a headset
 /// comes or goes, the Duplex opens both again and keeps the callback.
 ///
 /// Recording needs the RECORD_AUDIO permission, which only the app can ask
@@ -194,8 +198,10 @@ impl Duplex {
     }
 
     /// Switches to `choice` and returns at once. An event reports the
-    /// result, also when the devices stay the same. Choices made before the
-    /// Duplex looks again count as the last of them.
+    /// result, also when the devices stay the same. A change of
+    /// `cancel_echo` alone opens new audio on the same devices, silent as a
+    /// switch is. Choices made before the Duplex looks again count as the
+    /// last of them.
     pub fn choose(&self, choice: Choice) {
         self.control.choose(choice);
     }
@@ -306,6 +312,7 @@ mod tests {
         let choice = Choice {
             input: Some("headset".into()),
             output: None,
+            ..Choice::default()
         };
         duplex.choose(choice.clone());
         assert_eq!(next(), Some((choice, true)), "a choice");

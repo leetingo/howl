@@ -72,13 +72,26 @@ pub enum DeviceKind {
     Other,
 }
 
-/// The devices a Duplex should use, by UID. None follows the system
-/// default. A chosen device that is missing falls back to the default until
-/// it returns.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// What the owner picked for the audio path: the devices a Duplex should
+/// use, by UID, and whether it removes the speaker's echo. None follows the
+/// system default. A chosen device that is missing falls back to the
+/// default until it returns.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
     pub input: Option<String>,
     pub output: Option<String>,
+    /// Off for headphones, whose speaker the microphone does not hear.
+    pub cancel_echo: bool,
+}
+
+impl Default for Choice {
+    fn default() -> Self {
+        Self {
+            input: None,
+            output: None,
+            cancel_echo: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
