@@ -262,6 +262,7 @@ mod tests {
         Choice {
             input: Some(uid.into()),
             output: None,
+            ..Choice::default()
         }
     }
 

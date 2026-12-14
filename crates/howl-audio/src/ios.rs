@@ -270,10 +270,14 @@ struct Follower {
     unallowed: bool,
     /// The interruption the follower last saw.
     held: bool,
+    /// Whether `unit` was built with echo cancellation. VPIO takes its
+    /// bypass before it initializes, so a change builds a new unit.
+    cancel_echo: bool,
 }
 
 impl Backend for Follower {
     fn follow(&mut self, choice: Choice, chosen: bool) -> Wait {
+        let open = |shared: &Arc<Shared>| open(shared, choice.cancel_echo);
         autoreleasepool(|_| self.step(&choice, chosen, permission(), &INTERRUPTED, open));
         let poll = Instant::now() + POLL;
         let at = self
@@ -300,11 +304,13 @@ impl Follower {
             permission: Permission::default(),
             unallowed: false,
             held: false,
+            cancel_echo: true,
         }
     }
 
     /// Keeps a unit running on the route the Choice asks for (a new one if
-    /// there is none or its periods stopped), then reads and reports the
+    /// there is none, its periods stopped, or the Choice turned echo
+    /// cancellation on or off), then reads and reports the
     /// lists if they changed, so audio starts before `Devices` is sent.
     /// `allowed` is the user's answer to the microphone prompt, if any;
     /// `interrupted` is set while an interruption holds the audio, and
@@ -328,6 +334,9 @@ impl Follower {
         // Unverified: a unit that started before the user allowed the
         // microphone may hear silence until it is built again.
         if allowed == Some(true) && mem::take(&mut self.unallowed) {
+            self.unit = None;
+        }
+        if self.cancel_echo != choice.cancel_echo {
             self.unit = None;
         }
         let opened = self.unit.is_none();
@@ -391,6 +400,7 @@ impl Follower {
         // The session calls block, and a drop may come during them.
         if !self.control.stopped() {
             self.unit = Some(open(&self.shared)?);
+            self.cancel_echo = choice.cancel_echo;
         }
         Ok(())
     }
@@ -578,8 +588,8 @@ fn routed(
 }
 
 /// A unit on the session's route.
-fn open(shared: &Arc<Shared>) -> Result<Unit, DeviceError> {
-    Unit::open(None, MIN_INPUT, shared)
+fn open(shared: &Arc<Shared>, cancel_echo: bool) -> Result<Unit, DeviceError> {
+    Unit::open(None, MIN_INPUT, cancel_echo, shared)
 }
 
 #[cfg(test)]
@@ -600,7 +610,7 @@ mod tests {
 
     use super::*;
     use crate::turn::TESTS;
-    use crate::{Boundary, lock, vpio};
+    use crate::{Boundary, DeviceEvent, lock, vpio};
 
     /// Posts the session's interruption notification of `kind`, as iOS
     /// does.
@@ -684,6 +694,11 @@ mod tests {
         // it made a later test's New abort on an RPC timeout in the
         // simulator, in 3 full runs of 3.
         assert_eq!(Arc::strong_count(&shared), 1, "io leaked");
+    }
+
+    /// A unit on the session's route, with echo cancellation.
+    fn open(shared: &Arc<Shared>) -> Result<Unit, DeviceError> {
+        super::open(shared, true)
     }
 
     fn fake(shared: &Arc<Shared>) -> Result<Unit, DeviceError> {
@@ -867,6 +882,32 @@ mod tests {
         follower.step(&choice, false, Some(true), &FREE, open);
         assert_eq!(opens.load(SeqCst), 2, "no new unit once allowed");
         assert_eq!(reported(&events).last(), Some(&mic(true)));
+    }
+
+    #[test]
+    #[ignore = "needs audio hardware"]
+    fn a_choice_that_turns_echo_cancellation_off_gets_a_new_unit() {
+        let _turn = lock(&TESTS);
+        let (mut follower, events, _) = follower(|_| false);
+        let opens = AtomicUsize::new(0);
+        let open = |shared: &Arc<Shared>| {
+            opens.fetch_add(1, SeqCst);
+            fake(shared)
+        };
+        follower.step(&Choice::default(), true, Some(true), &FREE, open);
+        let off = Choice {
+            cancel_echo: false,
+            ..Choice::default()
+        };
+        follower.step(&off, true, Some(true), &FREE, open);
+        assert_eq!(
+            opens.load(SeqCst),
+            2,
+            "echo cancellation off opens a new unit"
+        );
+        follower.step(&off, false, Some(true), &FREE, open);
+        assert_eq!(opens.load(SeqCst), 2, "the same choice keeps the unit");
+        assert_eq!(switches(&events), 2);
     }
 
     #[test]

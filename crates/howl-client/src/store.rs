@@ -47,7 +47,7 @@ impl fmt::Display for NewerStore {
 
 impl std::error::Error for NewerStore {}
 /// The schema, in `PRAGMA user_version`, which SQLite keeps signed.
-const VERSION: i32 = 1;
+const VERSION: i32 = 2;
 /// The oldest schema `Store::open` brings up to `VERSION`.
 const OLDEST: i32 = 1;
 /// The newest message this user has read in each channel of each server.
@@ -60,7 +60,8 @@ const READ: &str = "CREATE TABLE read (
 
 /// `MIGRATIONS[i]` brings schema `OLDEST + i` to the next. A migrated
 /// store's columns match a new one's, defaults included.
-const MIGRATIONS: [&str; (VERSION - OLDEST) as usize] = [];
+const MIGRATIONS: [&str; (VERSION - OLDEST) as usize] =
+    ["ALTER TABLE setting ADD COLUMN echo_cancel INTEGER NOT NULL DEFAULT 1;"];
 
 /// The microphone and the sound as one state, so sound off without mute
 /// cannot be stored.
@@ -133,6 +134,8 @@ pub struct Prefs {
     pub output_device: Option<String>,
     /// Whether RNNoise removes background noise from the microphone.
     pub denoise: bool,
+    /// Whether the speaker's echo is removed from the microphone.
+    pub echo_cancel: bool,
     /// The avatar for every server without one of its own.
     pub avatar: Option<Hash>,
     pub transmit: Transmit,
@@ -163,6 +166,7 @@ impl Default for Prefs {
             input_device: None,
             output_device: None,
             denoise: true,
+            echo_cancel: true,
             avatar: None,
             transmit: Transmit::Voice,
             threshold: Threshold::Auto,
@@ -303,7 +307,8 @@ impl Store {
                      -- Pictures a second.
                      share_fps INTEGER NOT NULL DEFAULT 60,
                      -- Mbit/s, 0 for what the size and frame rate are given.
-                     share_bitrate INTEGER NOT NULL DEFAULT 0
+                     share_bitrate INTEGER NOT NULL DEFAULT 0,
+                     echo_cancel INTEGER NOT NULL DEFAULT 1
                  ) STRICT;
                  CREATE TABLE volume (
                      user BLOB PRIMARY KEY,
@@ -365,7 +370,8 @@ impl Store {
             .query_row(
                 "SELECT name, mic, active, input_device, output_device, denoise, avatar,
                         transmit, talk_key, cues, notify, share_quality, share_db,
-                        share_muted, share_sound, threshold, share_fps, share_bitrate
+                        share_muted, share_sound, threshold, share_fps, share_bitrate,
+                        echo_cancel
                  FROM setting",
                 [],
                 |row| {
@@ -382,6 +388,7 @@ impl Store {
                         input_device: device(3)?,
                         output_device: device(4)?,
                         denoise: on(5)?,
+                        echo_cancel: on(18)?,
                         avatar: row.get::<_, Option<[u8; 32]>>(6)?.map(Hash),
                         transmit: transmit_from(row.get(7)?),
                         threshold: threshold_from(row.get(15)?),
@@ -519,9 +526,10 @@ impl Store {
                     "INSERT OR REPLACE INTO setting
                          (id, name, mic, active, input_device, output_device, denoise, avatar,
                           transmit, talk_key, cues, notify, share_quality, share_db,
-                          share_muted, share_sound, threshold, share_fps, share_bitrate)
+                          share_muted, share_sound, threshold, share_fps, share_bitrate,
+                          echo_cancel)
                      VALUES (0, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                         ?15, ?16, ?17, ?18)",
+                         ?15, ?16, ?17, ?18, ?19)",
                     params![
                         p.name,
                         mic_to(p.mic),
@@ -541,6 +549,7 @@ impl Store {
                         threshold_to(p.threshold),
                         i64::from(p.share_fps.fps()),
                         i64::from(p.share_bitrate.mbps().unwrap_or(0)),
+                        i64::from(p.echo_cancel),
                     ],
                 )?,
                 Write::Volume(user, Some(Volume { db, muted })) => tx.execute(
@@ -847,6 +856,7 @@ mod tests {
             input_device: Some("mic-usb".into()),
             output_device: Some("spk-dac".into()),
             denoise: false,
+            echo_cancel: false,
             avatar: Some(Hash([5; 32])),
             transmit: Transmit::Key,
             threshold: Threshold::Level(-42),
@@ -927,6 +937,51 @@ mod tests {
         assert_eq!(kept.servers, [server, saved(2)]);
         assert_eq!(kept.prefs, prefs);
         assert_eq!(kept.next_line, 3);
+    }
+
+    /// A schema 1 store, from before echo cancellation was a setting,
+    /// keeps its servers and settings, turns echo cancellation on, and
+    /// ends with a new store's columns.
+    #[test]
+    fn a_schema_1_store_keeps_its_data_and_cancels_echo() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STORE_FILE);
+        let prefs = Prefs {
+            name: "Ann".into(),
+            denoise: false,
+            echo_cancel: false,
+            ..Prefs::default()
+        };
+        let writes = [Write::Server(saved(1)), Write::Settings(prefs.clone())];
+        Store::open(&path).unwrap().write(&writes).unwrap();
+        let columns = |db: &Connection| -> Vec<(String, String, bool, Option<String>)> {
+            let mut info = db
+                .prepare("SELECT * FROM pragma_table_info('setting')")
+                .unwrap();
+            let rows = info.query_map([], |row| {
+                Ok((row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+            });
+            rows.unwrap().map(Result::unwrap).collect()
+        };
+        let new = columns(&Connection::open(&path).unwrap());
+        let file = Connection::open(&path).unwrap();
+        file.execute_batch("ALTER TABLE setting DROP COLUMN echo_cancel; PRAGMA user_version = 1;")
+            .unwrap();
+        drop(file);
+
+        let kept = Store::open(&path).unwrap().load().unwrap();
+        assert_eq!(kept.servers, [saved(1)]);
+        let on = Prefs {
+            echo_cancel: true,
+            ..prefs
+        };
+        assert_eq!(kept.prefs, on);
+        let file = Connection::open(&path).unwrap();
+        let version: i32 = file
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, VERSION);
+        assert_eq!(columns(&file), new);
     }
 
     /// A threshold out of range, such as from a hand edit, loads within it.

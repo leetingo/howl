@@ -62,6 +62,7 @@ fn a_choice_of_a_device_nothing_lists_keeps_the_streams_and_the_callback() {
         duplex.choose(Choice {
             input: Some(input.uid.clone()),
             output: Some(output.uid.clone()),
+            ..Choice::default()
         });
         assert_eq!(switched(&events), (input, output));
         thread::sleep(Duration::from_secs(1));

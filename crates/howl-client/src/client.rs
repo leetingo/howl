@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use howl_audio::Choice;
 use howl_audio::trigger::{Access, Busy, Listener, Report, Trigger};
 use howl_proto::{Keypair, UserId, load_or_create_keypair};
 use tokio::sync::{mpsc, oneshot};
@@ -92,9 +93,8 @@ pub trait Media: Send + 'static {
     /// `Some(down)`, the talk key. With the key, every frame goes from the
     /// press to a short tail after a real release, the quiet ones too.
     fn set_talk(&mut self, _key: Option<bool>) {}
-    /// Switches the audio device to the chosen input and output UIDs;
-    /// `None` follows the system default.
-    fn choose(&mut self, _input: Option<&str>, _output: Option<&str>) {}
+    /// Switches the audio device to `choice`.
+    fn choose(&mut self, _choice: &Choice) {}
     /// Outputs on this backend that route only with the system's own
     /// microphone, so picking one clears any chosen input.
     fn outputs_without_input(&self) -> &'static [&'static str] {
@@ -557,9 +557,7 @@ async fn run(
                 Out::Threshold(threshold) => media.set_threshold(threshold),
                 Out::Meter(on) => media.set_metering(on),
                 Out::Bitrate(bitrate) => media.set_bitrate(bitrate),
-                Out::Devices { input, output } => {
-                    media.choose(input.as_deref(), output.as_deref());
-                }
+                Out::Devices(choice) => media.choose(&choice),
                 Out::CloseDevice => media.close_device(),
                 Out::RefreshAudio => media.refresh_devices(),
                 Out::Talk(key) => media.set_talk(key),

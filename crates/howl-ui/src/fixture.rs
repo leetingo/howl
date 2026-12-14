@@ -146,6 +146,7 @@ pub fn settings() -> Settings {
         input_device: None,
         output_device: None,
         denoise: true,
+        echo_cancel: true,
         avatar: None,
         transmit: Transmit::Voice,
         threshold: Threshold::Auto,

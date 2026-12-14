@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use crate::common::{TestServer, User};
 use howl_client::{
-    Action, AudioDevice, AudioDirection, AudioError, AudioEvent, Settings, ShareBitrate, ShareFps,
-    ShareQuality, Threshold, Transmit, Volume,
+    Action, AudioDevice, AudioDirection, AudioError, AudioEvent, Choice, Settings, ShareBitrate,
+    ShareFps, ShareQuality, Threshold, Transmit, Volume,
 };
 
 /// Servers, names, volumes, the mic and every setting, the share's
@@ -35,6 +35,7 @@ fn servers_names_volumes_and_the_mic_survive_a_restart() {
     ann.act(Action::SetInputDevice(Some("mic-usb".into())));
     ann.act(Action::SetOutputDevice(Some("spk-dac".into())));
     ann.act(Action::SetDenoise(false));
+    ann.act(Action::SetEchoCancel(false));
     ann.act(Action::SetThreshold(Threshold::Level(-35)));
     ann.act(Action::SetCues(false));
     ann.act(Action::SetNotify(false));
@@ -75,6 +76,7 @@ fn servers_names_volumes_and_the_mic_survive_a_restart() {
         input_device: Some("mic-usb".into()),
         output_device: Some("spk-dac".into()),
         denoise: false,
+        echo_cancel: false,
         avatar: None,
         transmit: Transmit::Voice,
         threshold: Threshold::Level(-35),
@@ -113,7 +115,12 @@ fn servers_names_volumes_and_the_mic_survive_a_restart() {
         "persisted device choice reached media on entering channel",
         |u| {
             u.media.device(|d| {
-                d.choices.first() == Some(&(Some("mic-usb".into()), Some("spk-dac".into())))
+                d.choices.first()
+                    == Some(&Choice {
+                        input: Some("mic-usb".into()),
+                        output: Some("spk-dac".into()),
+                        cancel_echo: false,
+                    })
             })
         },
     );

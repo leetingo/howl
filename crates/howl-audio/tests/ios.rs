@@ -59,6 +59,7 @@ fn a_chosen_input_runs_and_a_missing_one_falls_back_to_the_default() {
         let choice = Choice {
             input: Some(chosen.uid.clone()),
             output: Some("no such device".into()),
+            ..Choice::default()
         };
         let duplex = Duplex::open(choice, Boundary::default(), record, move |_, output| {
             seen.fetch_add(output.len() as u64, Relaxed);
@@ -83,6 +84,7 @@ fn a_chosen_input_runs_and_a_missing_one_falls_back_to_the_default() {
         duplex.choose(Choice {
             input: Some("no such device".into()),
             output: None,
+            ..Choice::default()
         });
         let (fallback, _) = switched(&events);
         assert!(

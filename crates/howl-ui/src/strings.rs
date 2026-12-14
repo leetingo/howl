@@ -55,7 +55,8 @@ words! {
     HIDE_CHAT: "隐藏聊天", "Hide chat";
     /// The call bar: its keys and audio settings.
     CALL: "通话", "Call";
-    /// The call bar's audio key or handle: noise suppression and the devices.
+    /// The call bar's audio key or handle: noise suppression, echo
+    /// cancellation and the devices.
     AUDIO_SETTINGS: "音频设置", "Audio settings";
     /// Opens the settings window on 语音.
     VOICE_SETTINGS: "语音设置…", "Voice settings…";
@@ -540,6 +541,7 @@ words! {
     PASTE: "粘贴", "Paste";
     AVATAR: "头像", "Avatar";
     NOISE_SUPPRESSION: "降噪", "Noise suppression";
+    ECHO_CANCELLATION: "回声消除", "Echo cancellation";
     /// The settings that tell the user of what happens: sounds and
     /// notifications.
     NOTIFICATIONS: "通知", "Notifications";
