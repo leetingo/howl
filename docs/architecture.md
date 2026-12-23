@@ -51,6 +51,12 @@ Android decodes a watched share with AMediaCodec, which draws each picture into 
 So it takes `ndk-sys` for AMediaCodec and the native window, and `jni` to make the view and to get its surface.
 No picture crosses into Rust, and no Howl crate or edge between Howl crates is added.
 
+### Why the WebP Encoder Lives in `howl-video`
+
+`howl-client` makes each sticker a WebP before upload, and libwebp is C.
+`howl-video` already holds the video codecs and their unsafe code, and `howl-client` already depends on it.
+So `howl-client` still holds no unsafe code, and no Howl crate or edge between Howl crates is added.
+
 ## Wire Compatibility
 
 The handshake is frozen: the prologue `howl` and the `Hello` of `howl_proto::rev`.

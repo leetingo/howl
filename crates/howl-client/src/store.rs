@@ -84,6 +84,21 @@ const PRESENCE: &str = "CREATE TABLE presence (
     CHECK ((to_channel IS NULL) = (to_voice IS NULL))
 ) STRICT, WITHOUT ROWID;";
 
+/// Who names each file of the cache, as `NamedBy` tells: the messages, and
+/// the servers that showed it as an avatar or icon.
+const BLOBS: &str = "CREATE TABLE blob_message (
+    blob BLOB NOT NULL,
+    server BLOB NOT NULL,
+    channel INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    PRIMARY KEY (blob, server, seq)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE blob_face (
+    blob BLOB NOT NULL,
+    server BLOB NOT NULL,
+    PRIMARY KEY (blob, server)
+) STRICT, WITHOUT ROWID;";
+
 /// `MIGRATIONS[i]` brings schema `OLDEST + i` to the next, in batches of
 /// statements. A migrated store's columns match a new one's, defaults
 /// included. `?1` in a statement is the identity that opens the store:
@@ -115,8 +130,16 @@ const MIGRATIONS: [&[&str]; (VERSION - OLDEST) as usize] = [
     // A build before schema 7 heard of no recall and of no reply, so its
     // lines may hold what was recalled, lack a recalled message, or lack a
     // quote. The server's lines go, to come back as they are now; this
-    // user's lines it has not taken, and the read marks, stay.
+    // user's lines it has not taken, and the read marks, stay. The files
+    // that the lines name stay known by them, for the recalls to come.
     &[
+        BLOBS,
+        "INSERT OR IGNORE INTO blob_message
+             SELECT blob, server, channel, seq FROM (
+                 SELECT image AS blob, server, channel, seq FROM message
+                 UNION ALL SELECT thumb, server, channel, seq FROM message
+                 UNION ALL SELECT file, server, channel, seq FROM message
+             ) WHERE blob IS NOT NULL AND seq IS NOT NULL;",
         "ALTER TABLE server ADD COLUMN recalled INTEGER NOT NULL DEFAULT 0;
        ALTER TABLE message ADD COLUMN reply INTEGER;
        ALTER TABLE message ADD COLUMN reply_from BLOB;
@@ -267,6 +290,23 @@ impl Default for Prefs {
     }
 }
 
+/// What a server shows that names a blob, and so keeps its file in the
+/// cache. This user's own avatars and the lines a server has not numbered
+/// name blobs too, by their own rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NamedBy {
+    /// The message `seq`, which no recall was heard of. Its line may be
+    /// long gone from this device.
+    Message {
+        server: ServerKey,
+        channel: ChannelId,
+        seq: u64,
+    },
+    /// An avatar or icon there, now or before: a start cannot tell which,
+    /// as no store keeps a server's members.
+    Face(ServerKey),
+}
+
 /// Everything `Store::load` reads back.
 pub struct Kept {
     pub servers: Vec<Saved>,
@@ -281,6 +321,8 @@ pub struct Kept {
     /// The newest message the identity that loads read in each channel
     /// of each server.
     pub reads: Vec<(ServerKey, ChannelId, u64)>,
+    /// What names the files of the cache.
+    pub named: Vec<(Hash, NamedBy)>,
 }
 
 /// One change to what is kept.
@@ -327,13 +369,17 @@ pub enum Write {
         channel: ChannelId,
         seq: u64,
     },
+    Named(Hash, NamedBy),
+    Unnamed(Hash, NamedBy),
+    /// The blob's file is gone, and all that named it.
+    ForgetBlob(Hash),
 }
 
 impl Store {
     /// Opens the file, or memory for `:memory:`, and creates the schema in
-    /// an empty one. A store from `OLDEST` on moves up to this schema and
-    /// keeps what it holds, after a copy as `copy_before_migration` says;
-    /// its read marks become `me`'s. Any other file is refused and left as
+    /// an empty one. A store from `OLDEST` on moves up to this schema as
+    /// `MIGRATIONS` says, after a copy as `copy_before_migration` says; its
+    /// read marks become `me`'s. Any other file is refused and left as
     /// it was.
     pub fn open(path: &Path, me: UserId) -> io::Result<Self> {
         let db = Connection::open(path).map_err(io::Error::other)?;
@@ -467,6 +513,7 @@ impl Store {
                  ) STRICT;
                  {READ}
                  {PRESENCE}
+                 {BLOBS}
                  PRAGMA user_version = {VERSION};
                  COMMIT;"
             ))
@@ -619,6 +666,23 @@ impl Store {
             Ok((ServerKey(row.get(0)?), ChannelId(row.get(1)?), seq))
         })?
         .collect::<rusqlite::Result<_>>()?;
+        let mut named = (self.db)
+            .prepare("SELECT blob, server, channel, seq FROM blob_message")?
+            .query_map([], |row| {
+                let by = NamedBy::Message {
+                    server: ServerKey(row.get(1)?),
+                    channel: ChannelId(row.get(2)?),
+                    seq: row.get::<_, i64>(3)? as u64,
+                };
+                Ok((Hash(row.get(0)?), by))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut faces = (self.db).prepare("SELECT blob, server FROM blob_face")?;
+        for face in faces.query_map([], |row| {
+            Ok((Hash(row.get(0)?), NamedBy::Face(ServerKey(row.get(1)?))))
+        })? {
+            named.push(face?);
+        }
         Ok(Kept {
             servers,
             prefs,
@@ -627,6 +691,7 @@ impl Store {
             events,
             next_line: next_line.unwrap_or(0) + 1,
             reads,
+            named,
         })
     }
 
@@ -827,6 +892,34 @@ impl Store {
                      VALUES (?1, ?2, ?3, ?4)",
                     params![user.0, server.0, channel.0, *seq as i64],
                 )?,
+                Write::Named(
+                    blob,
+                    NamedBy::Message {
+                        server,
+                        channel,
+                        seq,
+                    },
+                ) => tx.execute(
+                    "INSERT OR REPLACE INTO blob_message (blob, server, channel, seq)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![blob.0, server.0, channel.0, *seq as i64],
+                )?,
+                Write::Named(blob, NamedBy::Face(server)) => tx.execute(
+                    "INSERT OR REPLACE INTO blob_face (blob, server) VALUES (?1, ?2)",
+                    [blob.0, server.0],
+                )?,
+                Write::Unnamed(blob, NamedBy::Message { server, seq, .. }) => tx.execute(
+                    "DELETE FROM blob_message WHERE blob = ?1 AND server = ?2 AND seq = ?3",
+                    params![blob.0, server.0, *seq as i64],
+                )?,
+                Write::Unnamed(blob, NamedBy::Face(server)) => tx.execute(
+                    "DELETE FROM blob_face WHERE blob = ?1 AND server = ?2",
+                    [blob.0, server.0],
+                )?,
+                Write::ForgetBlob(blob) => {
+                    tx.execute("DELETE FROM blob_face WHERE blob = ?1", [blob.0])?;
+                    tx.execute("DELETE FROM blob_message WHERE blob = ?1", [blob.0])?
+                }
             };
         }
         tx.commit()
@@ -839,7 +932,7 @@ fn quoted(line: &Line) -> Option<&Excerpt> {
 }
 
 fn clear_server(tx: &rusqlite::Transaction, key: ServerKey) -> rusqlite::Result<()> {
-    for table in ["read", "message", "presence"] {
+    for table in ["read", "message", "presence", "blob_message", "blob_face"] {
         tx.execute(&format!("DELETE FROM {table} WHERE server = ?1"), [key.0])?;
     }
     Ok(())
@@ -1159,6 +1252,8 @@ pub(crate) fn before_schema_7(path: &Path) {
         let sql = format!("ALTER TABLE {table} DROP COLUMN {column}");
         file.execute_batch(&sql).unwrap();
     }
+    file.execute_batch("DROP TABLE blob_message; DROP TABLE blob_face;")
+        .unwrap();
 }
 
 #[cfg(test)]
@@ -1974,7 +2069,7 @@ mod tests {
         assert_eq!(kept.reads, [(server, channel, 7)]);
         assert!(kept.events.is_empty(), "a gap would show in no tail");
         let fresh = Store::open(":memory:".as_ref(), ME).unwrap();
-        for table in ["server", "message"] {
+        for table in ["server", "message", "blob_message", "blob_face"] {
             assert_eq!(columns(&store.db, table), columns(&fresh.db, table));
         }
         let copy = dir.path().join(format!("{STORE_FILE}.schema-6.bak"));

@@ -437,3 +437,249 @@ fn the_files_of_a_recalled_message_leave_this_device() {
     t.blob(A, link, fetched(3, 100));
     assert!(!t.cache().has(hash(3)));
 }
+
+/// Bob's message `seq` with the picture `picture(n)`.
+fn pictured(seq: u64, n: u8) -> howl_proto::Chat {
+    howl_proto::Chat {
+        image: Some(picture(n)),
+        ..chat(BOB, seq, "")
+    }
+}
+
+/// The server's word that more messages were recalled than it tells of.
+fn cut(newest: u64) -> ServerMsg {
+    ServerMsg::Recalled {
+        recalls: Vec::new(),
+        newest,
+        cut: true,
+    }
+}
+
+impl T {
+    /// Drops the link of `key` and logs in again past a gap up to `last`,
+    /// so every line held in Lobby goes.
+    fn past_a_gap(&mut self, key: ServerKey, last: u64) -> u64 {
+        let link = self.link(key);
+        self.event(key, link, LinkEvent::Lost(Failure::Dropped));
+        let link = Self::dialed(&self.retry(key), key);
+        let channels = vec!["Lobby".into(), "Side".into()];
+        self.event(key, link, welcome(channels, vec![user(2, 1)]));
+        self.msg(key, link, history(1, last..last + 1));
+        self.msg(key, link, unread([last, 0], [last, 0], vec![]));
+        assert_eq!(self.held(key, LOBBY), 1);
+        link
+    }
+
+    /// The next start of the app, on the same store and files.
+    fn restart(self) -> Self {
+        let mut cache = Cache::empty("/images".into());
+        let blobs: Vec<Hash> = self.cache().blobs().collect();
+        for blob in blobs {
+            cache.save(blob, Content::Bytes(vec![0; 100]));
+            cache.done(FileDone::Saved(blob, true));
+        }
+        let m = Model::new(ME, self.store.load(ME).unwrap(), cache);
+        let files = Vec::new();
+        let mut t = Self { m, files, ..self };
+        t.step();
+        t
+    }
+
+    /// The names the store keeps, by blob.
+    fn named(&self) -> Vec<Hash> {
+        let mut blobs: Vec<_> = (self.store.load(ME).unwrap().named)
+            .into_iter()
+            .map(|(blob, _)| blob)
+            .collect();
+        blobs.sort();
+        blobs
+    }
+}
+
+/// The device knows which messages name a file after their lines are gone:
+/// the file goes with the last of them to be recalled, on any server.
+#[test]
+fn a_file_goes_with_the_last_message_that_names_it_long_after_the_lines() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    let other = t.online(B, vec![user(2, 1)]);
+    let thumb = picture(1).thumb;
+    t.msg(A, link, heard(1, pictured(5, 1)));
+    t.blob(A, link, fetched(101, 100));
+    t.msg(A, link, heard(1, pictured(6, 1)));
+    t.msg(B, other, heard(1, pictured(5, 1)));
+    let link = t.past_a_gap(A, 30);
+    let other = t.past_a_gap(B, 30);
+    t.msg(A, link, gone(5, RecalledBy::Author, 30, 31));
+    t.msg(A, link, gone(6, RecalledBy::Author, 30, 32));
+    assert_eq!(t.deleted(), [], "a message on B names it");
+    t.msg(B, other, gone(5, RecalledBy::Author, 30, 31));
+    assert_eq!(t.deleted(), [thumb]);
+    assert_eq!(t.named(), []);
+
+    // One on its way from B as the last message to name it goes, on A.
+    for (key, link) in [(A, link), (B, other)] {
+        t.msg(key, link, heard(1, pictured(40, 2)));
+    }
+    t.msg(B, other, gone(40, RecalledBy::Author, 30, 41));
+    t.msg(A, link, gone(40, RecalledBy::Author, 30, 41));
+    t.blob(B, other, fetched(102, 100));
+    assert!(!t.cache().has(picture(2).thumb));
+}
+
+/// A picture of a line not sent yet stays when a message with the same one
+/// is recalled, and goes with the line.
+#[test]
+fn a_recalled_picture_a_line_not_sent_names_goes_with_that_line() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    let mine = picture(1);
+    t.show(mine);
+    t.blob(A, link, BlobEvent::Unstored(mine.full));
+    t.msg(A, link, heard(1, pictured(5, 1)));
+    t.msg(A, link, gone(5, RecalledBy::Author, 0, 6));
+    assert_eq!(t.deleted(), []);
+    let failed = t.shown().into_iter().find(|m| m.seq.is_none()).unwrap();
+    t.act(Action::Discard(failed.id));
+    let mut gone = t.deleted();
+    gone.sort();
+    assert_eq!(gone, [mine.full, mine.thumb]);
+}
+
+/// A catch-up that does not say which messages were recalled takes every
+/// chat file of that server, also of the lines long gone, but none that
+/// something else names: a message on another server, or an avatar.
+#[test]
+fn a_cut_catch_up_takes_the_files_of_the_lines_long_gone() {
+    let mut t = T::new();
+    let ann = User {
+        avatar: Some(picture(3).thumb),
+        ..user(3, 1)
+    };
+    let link = t.online(A, vec![user(2, 1)]);
+    let other = t.online(B, vec![user(2, 1), ann]);
+    for n in 1..=3 {
+        t.msg(A, link, heard(1, pictured(4 + u64::from(n), n)));
+        t.blob(A, link, fetched(100 + n, 100));
+    }
+    t.msg(B, other, heard(1, pictured(5, 2)));
+    let link = t.past_a_gap(A, 30);
+    t.deleted();
+    t.msg(A, link, cut(900));
+    assert_eq!(t.deleted(), [picture(1).thumb]);
+}
+
+/// A file that comes after its line is gone, as one asked for in the older
+/// pages of a channel the user then left, is known by its message too.
+#[test]
+fn a_file_that_comes_after_its_line_is_gone_goes_with_its_recall() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    // As many as the window keeps: an older one stays while its page shows.
+    t.msg(A, link, history(1, 40..540));
+    t.act(Action::Older(A));
+    let page = ServerMsg::Page {
+        channel: LOBBY,
+        before: 40,
+        chats: vec![pictured(30, 1)],
+        events: Vec::new(),
+        start: true,
+    };
+    t.msg(A, link, page);
+    assert_eq!(t.held(A, LOBBY), 501);
+    let full = picture(1).full;
+    let open = Action::OpenImage {
+        server: A,
+        image: full,
+    };
+    assert_eq!(t.act(open), [get(full, Purpose::Full)]);
+    t.join(link, 2);
+    assert_eq!(t.held(A, LOBBY), 500, "the older page is gone");
+    t.blob(A, link, fetched(1, 1000));
+    assert!(t.cache().has(full));
+    t.msg(A, link, gone(30, RecalledBy::Author, 539, 600));
+    assert_eq!(t.deleted(), [full]);
+}
+
+/// A channel deleted takes its messages and the files only they name; a
+/// file a message elsewhere names goes with that one's recall.
+#[test]
+fn a_deleted_channel_names_no_file() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    t.msg(A, link, heard(1, pictured(5, 1)));
+    t.blob(A, link, fetched(101, 100));
+    t.join(link, 2);
+    t.msg(A, link, heard(2, pictured(6, 1)));
+    t.msg(A, link, heard(2, pictured(7, 2)));
+    t.blob(A, link, fetched(102, 100));
+    t.join(link, 1);
+    let mut left = two_channels();
+    left.channels.truncate(1);
+    t.msg(A, link, ServerMsg::Server(left));
+    assert_eq!(t.deleted(), [picture(2).thumb]);
+    t.msg(A, link, gone(5, RecalledBy::Author, 0, 8));
+    assert_eq!(t.deleted(), [picture(1).thumb]);
+}
+
+/// The memory of a file is no longer than the file: it goes with it when
+/// the cache lets it go and with its server, and one fetched again is known
+/// again.
+#[test]
+fn what_names_a_file_is_forgotten_with_the_file() {
+    let mut t = T::new();
+    t.cache_mut().set_quota(150);
+    let link = t.online(A, vec![user(2, 1)]);
+    let thumb = |n| picture(n).thumb;
+    t.msg(A, link, heard(1, pictured(5, 1)));
+    t.blob(A, link, fetched(101, 100));
+    assert_eq!(t.named(), [thumb(1)]);
+    t.join(link, 2);
+    t.msg(A, link, heard(2, pictured(6, 2)));
+    t.blob(A, link, fetched(102, 100));
+    assert_eq!(t.deleted(), [thumb(1)]);
+    assert_eq!(t.named(), [thumb(2)]);
+    t.join(link, 1);
+    t.blob(A, link, fetched(101, 100));
+    assert_eq!(t.named(), [thumb(1)]);
+    let link = t.past_a_gap(A, 30);
+    t.deleted();
+    t.msg(A, link, gone(5, RecalledBy::Author, 30, 31));
+    assert_eq!(t.deleted(), [thumb(1)]);
+    t.msg(A, link, heard(1, pictured(40, 3)));
+    t.blob(A, link, fetched(103, 100));
+    t.act(Action::RemoveServer(A));
+    assert_eq!(t.deleted(), [thumb(3)]);
+    assert_eq!(t.named(), []);
+}
+
+/// A start deletes the files nothing names, but not the picture of a line
+/// not sent yet, which no message names.
+#[test]
+fn a_start_keeps_the_picture_of_a_line_not_sent() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    let mine = picture(1);
+    t.show(mine);
+    t.blob(A, link, BlobEvent::Unstored(mine.full));
+    let mut t = t.restart();
+    assert_eq!(t.deleted(), []);
+    assert!(t.cache().has(mine.full) && t.cache().has(mine.thumb));
+}
+
+/// A recalled message names its file no more after a restart either, so the
+/// file goes with the other message that named it.
+#[test]
+fn a_recalled_message_names_no_file_after_a_restart() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    t.msg(A, link, heard(1, pictured(5, 1)));
+    t.blob(A, link, fetched(101, 100));
+    t.msg(A, link, heard(1, pictured(6, 1)));
+    t.msg(A, link, gone(5, RecalledBy::Author, 6, 7));
+    let mut t = t.restart();
+    assert_eq!(t.deleted(), []);
+    let link = t.online(A, vec![user(2, 1)]);
+    t.msg(A, link, gone(6, RecalledBy::Author, 0, 8));
+    assert_eq!(t.deleted(), [picture(1).thumb]);
+}

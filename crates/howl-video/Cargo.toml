@@ -11,6 +11,9 @@ license.workspace = true
 measure = []
 
 [dependencies]
+# `std` builds libwebp for threads, as two may encode at once. The other
+# default, `parallel`, only builds the C faster, with one more crate.
+libwebp-sys = { version = "0.14.5", default-features = false, features = ["std"] }
 thiserror = "2.0.21"
 
 # The codecs, the screen, and screen capture.
@@ -68,8 +71,8 @@ windows-nsh = { package = "windows", version = "0.62", features = ["Win32_Graphi
 # The tests measure what the codecs give.
 howl-video = { path = ".", features = ["measure"] }
 
-# The workspace forbids unsafe code. This crate needs it to call the system
-# video APIs, so only the files that call them allow it.
+# The workspace forbids unsafe code. This crate needs it to call libwebp
+# and the system video APIs, so only the files that call them allow it.
 [lints.rust]
 unsafe_code = "deny"
 

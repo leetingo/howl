@@ -1,12 +1,14 @@
-//! Turns an image the user picked into the JPEGs a server keeps, names a
-//! file the user picked by its hash, and turns a share's still into its JPEG
-//! and back. The first two run once, when the user sends,
-//! on a blocking thread, as a phone photo takes about 0.1 s, the hash of a
-//! whole chat file up to a second, and the core's thread carries the
-//! voice. Decoding and encoding again drops the EXIF, and with it a
-//! photo's GPS position, after the pixels took the orientation it gives.
-//! A file goes into a part file of the cache as it is read, so only an
-//! image is ever read whole.
+//! Turns an image the user picked into the JPEGs a server keeps or into a
+//! sticker, names a file the user picked by its hash, and turns a share's
+//! still into its JPEG and back. All but the last run once, when the user
+//! sends, on a blocking thread, as a phone photo takes about 0.1 s, the
+//! hash of a whole chat file up to a second, a long moving sticker several,
+//! and the core's thread carries the voice. Decoding and encoding again
+//! drops the EXIF, and with it a photo's GPS position, after the pixels
+//! took the orientation it gives. A file goes into a part file of the cache
+//! as it is read, so only an image is ever read whole.
+
+mod sticker;
 
 use std::io::{Cursor, Read, Seek as _};
 use std::path::{Path, PathBuf};
@@ -43,6 +45,9 @@ pub enum Shape {
     Avatar,
     /// A chat picture if the bytes make one, else a file as it is.
     Attachment,
+    /// A small WebP, moving if the image moves.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no action sends one yet"))]
+    Sticker,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,8 +113,17 @@ pub enum Made {
     /// The full picture's bytes, then the thumbnail's.
     Picture(Picture, [Vec<u8>; 2]),
     Avatar(Hash, Vec<u8>),
+    Sticker(Sticker, Vec<u8>),
     /// A file as it is, of any size, which a server may refuse.
     File(Hash, Content),
+}
+
+/// A sticker's WebP, by its hash and its sides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sticker {
+    pub hash: Hash,
+    pub width: u16,
+    pub height: u16,
 }
 
 /// Makes the blobs of this shape from what the user chose, and writes a
@@ -132,6 +146,8 @@ pub fn make(shape: Shape, source: Source, dir: &Path) -> Result<Made, ImageError
             Err(_) => file(&bytes[..], dir),
         },
         (Shape::Attachment, Source::Path(path)) => attachment(&path, dir),
+        (Shape::Sticker, Source::Bytes(mut bytes)) => sticker::make(&mut bytes, dir),
+        (Shape::Sticker, Source::Path(path)) => sticker::make(&mut read_image(&path)?, dir),
     }
 }
 
@@ -259,6 +275,13 @@ pub fn shown(jpeg: &[u8]) -> Option<Still> {
 /// The pixels as the EXIF says to show them, on white where they were
 /// transparent, and the color profile, if small.
 fn decode(bytes: &[u8]) -> Result<(RgbImage, Option<Vec<u8>>), ImageError> {
+    let (image, icc) = pixels(bytes)?;
+    Ok((on_white(image), icc))
+}
+
+/// The pixels as the EXIF says to show them, and the color profile, if
+/// small.
+fn pixels(bytes: &[u8]) -> Result<(DynamicImage, Option<Vec<u8>>), ImageError> {
     if bytes.len() as u64 > MAX_IMAGE_BYTES {
         return Err(ImageError::TooLarge);
     }
@@ -279,7 +302,7 @@ fn decode(bytes: &[u8]) -> Result<(RgbImage, Option<Vec<u8>>), ImageError> {
     let icc = icc.filter(|p| p.len() <= MAX_ICC);
     let mut image = DynamicImage::from_decoder(decoder).map_err(|_| ImageError::Unreadable)?;
     image.apply_orientation(orientation);
-    Ok((on_white(image), icc))
+    Ok((image, icc))
 }
 
 /// JPEG has no transparency.
@@ -295,17 +318,25 @@ fn on_white(image: DynamicImage) -> RgbImage {
     })
 }
 
-/// Shrinks the image to at most `side` a side; a smaller one stays. The
-/// short side rounds to the nearest pixel, so a thumbnail made from the
-/// full picture keeps the original's shape.
+/// Shrinks the image to at most `side` a side; a smaller one stays.
 fn fit(image: RgbImage, side: u32) -> RgbImage {
-    let (w, h) = image.dimensions();
-    let long = u64::from(w.max(h));
-    if long <= u64::from(side) {
+    let (w, h) = within(image.dimensions(), side);
+    if (w, h) == image.dimensions() {
         return image;
     }
+    imageops::resize(&image, w, h, FilterType::Triangle)
+}
+
+/// These sides shrunk to at most `side`; smaller ones stay. The short side
+/// rounds to the nearest pixel, so a thumbnail made from the full picture
+/// keeps the original's shape.
+fn within((w, h): (u32, u32), side: u32) -> (u32, u32) {
+    let long = u64::from(w.max(h));
+    if long <= u64::from(side) {
+        return (w, h);
+    }
     let scale = |n: u32| ((u64::from(n) * u64::from(side) + long / 2) / long).max(1) as u32;
-    imageops::resize(&image, scale(w), scale(h), FilterType::Triangle)
+    (scale(w), scale(h))
 }
 
 /// The JPEG at the first quality that fits `max` bytes, and the image it

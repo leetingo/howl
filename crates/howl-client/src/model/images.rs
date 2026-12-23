@@ -8,9 +8,11 @@ use howl_proto::ChatFile;
 
 use super::Out;
 use super::fx::Fx;
+use super::names::Names;
 use super::{Setting, Update};
-use crate::cache::{Cache, Content, FileDone};
+use crate::cache::{Cache, Content, FileDone, FileJob};
 use crate::prepare::{Shape, Source};
+use crate::store::NamedBy;
 use crate::view::{ChannelId, FileState, Hash, Img, ImgState, MessageFile, ServerKey, Unfetched};
 
 /// What to do with an image or a file once it is made.
@@ -68,6 +70,7 @@ struct NewAvatar {
 
 pub(super) struct Images {
     cache: Cache,
+    names: Names,
     /// The images and files to make, in the order asked, with their job's
     /// number.
     jobs: VecDeque<(u64, Job, Source)>,
@@ -79,8 +82,9 @@ pub(super) struct Images {
 }
 
 impl Images {
-    pub(super) fn new(cache: Cache) -> Self {
+    pub(super) fn new(cache: Cache, named: Vec<(Hash, NamedBy)>, fx: &mut Fx) -> Self {
         Self {
+            names: Names::new(named, &cache, fx),
             cache,
             jobs: VecDeque::new(),
             making: None,
@@ -91,6 +95,14 @@ impl Images {
 
     pub(super) fn cache(&self) -> &Cache {
         &self.cache
+    }
+
+    pub(super) fn names(&self) -> &Names {
+        &self.names
+    }
+
+    pub(super) fn names_mut(&mut self) -> &mut Names {
+        &mut self.names
     }
 
     #[cfg(test)]
@@ -159,8 +171,10 @@ impl Images {
         fx.extend(self.cache.touch(hash).map(Out::Files));
     }
 
-    pub(super) fn done(&mut self, done: FileDone) {
-        self.cache.done(done);
+    pub(super) fn done(&mut self, done: FileDone, fx: &mut Fx) {
+        if let Some(gone) = self.cache.done(done) {
+            self.names.forget(gone, fx);
+        }
     }
 
     pub(super) fn over(&self) -> bool {
@@ -169,11 +183,16 @@ impl Images {
 
     /// Lets the files go that are not `pinned`.
     pub(super) fn evict(&mut self, pinned: &HashSet<Hash>, fx: &mut Fx) {
-        fx.extend(self.cache.evict(pinned).map(Out::Files));
+        let gone = self.cache.evict(pinned);
+        if let Some(FileJob::Delete(blobs)) = &gone {
+            blobs.iter().for_each(|b| self.names.forget(*b, fx));
+        }
+        fx.extend(gone.map(Out::Files));
     }
 
     /// Lets the files go, whatever the quota.
     pub(super) fn drop(&mut self, hashes: Vec<Hash>, fx: &mut Fx) {
+        hashes.iter().for_each(|h| self.names.forget(*h, fx));
         fx.extend(self.cache.drop(hashes).map(Out::Files));
     }
 

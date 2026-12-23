@@ -25,6 +25,20 @@ pub const THUMB_SIDE: u16 = 480;
 pub const AVATAR_SIDE: u16 = 256;
 /// The longest side of a share's still.
 pub const STILL_SIDE: u16 = 480;
+/// The longest side of a sticker.
+pub const STICKER_SIDE: u16 = 320;
+/// The largest sticker, a WebP. An animated emoji of 1.8 s measured
+/// 256 KB.
+pub const MAX_STICKER: usize = 512 * 1024;
+/// The most bytes a sticker's pictures take decoded, at 4 a pixel. NSH on
+/// iOS shows a moving picture as a still if they take over 64 MiB, and no
+/// other app does so for less. The last 4 MiB are for the padding of the
+/// rows, which it counts too.
+pub const MAX_STICKER_DECODED: usize = 60 * 1024 * 1024;
+/// The longest a moving sticker plays before it starts again.
+pub const STICKER_TIME: Duration = Duration::from_secs(10);
+/// The shortest one picture of a moving sticker shows: 20 a second.
+pub const STICKER_FRAME: Duration = Duration::from_millis(50);
 /// The largest JPEG of a share's still. It goes on the control link, which
 /// carries every message, so it is half what a blob's thumbnail may be.
 pub const MAX_STILL: usize = 32 * 1024;

@@ -20,7 +20,9 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEventSource", "CGEventTypes"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { version = "0.10.1", default-features = false }
+# `webp`: Windows itself reads a WebP only with a codec installed, and shows
+# only its first picture.
+nsh-platform-windows = { version = "0.10.1", default-features = false, features = ["webp"] }
 
 [dev-dependencies]
 howl-ui = { path = "../../crates/howl-ui", features = ["testing"] }
