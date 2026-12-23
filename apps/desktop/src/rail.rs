@@ -93,10 +93,18 @@ fn add_key(state: State, adding: impl Fn() -> bool + Copy + 'static) -> impl Int
             selected: adding(),
             ..AccessibilityState::default()
         })
-        .tooltip(tip(strings::ADD_SERVER))
+        .tooltip(side_tip(strings::ADD_SERVER))
         .test_id("add")
         .on_press(move || state.add_server())
         .child(icon("plus", theme::ICON_LG, move || colors().action))
+}
+
+/// A hint beside the rail: over a key this near the window's edge, a long
+/// one would leave the window.
+fn side_tip(hint: impl IntoReactive<SharedString>) -> impl IntoTooltip {
+    nsh_base::tooltip()
+        .placement(Placement::Right)
+        .child(tip(hint))
 }
 
 fn marker(height: f32) -> View {
@@ -176,7 +184,7 @@ fn server_tile(
                     selected: shown(),
                     ..AccessibilityState::default()
                 })
-                .tooltip(tip(move || s.with(|s| s.label.clone())))
+                .tooltip(side_tip(move || s.with(|s| s.label.clone())))
                 .on_press(move || state.view(key))
                 .on_context_menu(move |e: &ContextMenuEvent| {
                     let items = if untracked(shown) {
