@@ -79,9 +79,9 @@ impl CommandRow {
 }
 
 /// The card of the bot `id` on `server`, as `list`, the server's
-/// extensions, and the room tell; `listed`, the full member list once
-/// asked, names an admin who is offline. `None` for anyone who is no
-/// bot.
+/// extensions, and the room tell; `listed`, the member list once asked,
+/// names an admin who is offline, whom only an admin's list holds. `None`
+/// for anyone who is no bot.
 pub fn bot_card(
     server: &Server,
     list: &[ExtensionInfo],
@@ -160,8 +160,8 @@ impl Live {
 
     /// A bot's card on `server` opens: it asks for the extensions, which a
     /// server before commands lists only when asked, and for the members,
-    /// which name an admin who is offline. Each is asked again at each
-    /// new session.
+    /// which name to an admin one who is offline. Each is asked again at
+    /// each new session.
     pub fn bot_card_opens(self, server: ServerKey) {
         core(|c| {
             c.list_extensions(server);
@@ -364,11 +364,11 @@ mod tests {
         assert_eq!(c.face.color, Color::of(&DICE.0));
     }
 
-    /// An admin offline is named from the full member list; without it
-    /// the line waits.
+    /// An admin offline is named to an admin from the full member list;
+    /// without it the line waits.
     #[test]
     fn an_offline_admin_is_named_from_the_member_list() {
-        let mut s = server(false);
+        let mut s = server(true);
         s.room.as_mut().unwrap().members.retain(|m| m.id != ADMIN);
         assert_eq!(card(&s, dice()).added_by, None);
         let listed = [MemberInfo {

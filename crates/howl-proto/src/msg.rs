@@ -521,8 +521,9 @@ pub fn relay_bitrates(ceiling: u32) -> RangeInclusive<u32> {
     *RELAY_BITRATES.start()..=ceiling.min(*RELAY_BITRATES.end())
 }
 
-/// A member, online or not, as `Members` lists them to any member: it
-/// holds nothing only an admin may see, such as an address or a ban.
+/// A member, as `Members` lists them. An admin gets every member. Anyone
+/// else gets those online now, with no `seen`. It holds no address and no
+/// ban.
 #[derive(Clone, Debug, PartialEq, Eq, Wire)]
 pub struct MemberInfo {
     pub id: UserId,
@@ -531,7 +532,7 @@ pub struct MemberInfo {
     pub admin: bool,
     pub color: Color,
     /// When the member's last session started or ended, in milliseconds
-    /// since the Unix epoch.
+    /// since the Unix epoch. 0 to anyone but an admin.
     pub seen: u64,
     /// As `User::silenced`: it lasts across their sessions.
     pub silenced: bool,
@@ -1174,7 +1175,8 @@ pub enum ClientMsg {
     /// Changes this user's name; `valid_name` must hold, or the server
     /// closes the link with `BadName`.
     Rename(String),
-    /// Asks for every member, online or not; the answer is `Members`.
+    /// Asks for the members this user may see, as `MemberInfo` tells; the
+    /// answer is `Members`.
     Members,
     /// Asks for an invite; the answer is `Invite`. `days` must be in
     /// `INVITE_DAYS`. Only an admin may ask for one that makes admins.

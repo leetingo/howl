@@ -1007,7 +1007,8 @@ impl Hub {
         let now = now_ms();
         let done = match request {
             ClientMsg::Members => {
-                self.send(To::User(by), ServerMsg::Members(self.book.list()));
+                let list = self.book.list(by, |id| self.shown(id));
+                self.send(To::User(by), ServerMsg::Members(list));
                 Ok(())
             }
             ClientMsg::Invite { days, admin } => {

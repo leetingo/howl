@@ -98,16 +98,24 @@ async fn admins_grant_and_revoke_and_everyone_hears_of_it() {
             session.until(&revoked).await;
             session.until(&ServerMsg::Admins(1)).await;
         }
-        // Any member learns who is a member, offline ones too.
+        // Only an admin learns who is a member and offline, and when each
+        // was last online. Ann is no admin any more.
+        let gone = ServerMsg::Left(cy.id);
         drop(cy);
-        for session in [&mut ann, &mut bob] {
+        for (session, sees) in [
+            (&mut ann, &[("Ann", false), ("Bob", true)][..]),
+            (&mut bob, &[("Ann", false), ("Bob", true), ("Cy", false)]),
+        ] {
+            session.until(&gone).await;
             session.send(ClientMsg::Members).await;
             let ServerMsg::Members(mut list) = session.answer().await else {
                 panic!("no Members")
             };
             list.sort_by_key(|m| m.name.clone());
             let admins: Vec<_> = list.iter().map(|m| (m.name.as_str(), m.admin)).collect();
-            assert_eq!(admins, [("Ann", false), ("Bob", true), ("Cy", false)]);
+            assert_eq!(admins, sees);
+            let full = sees.len() == 3;
+            assert!(list.iter().all(|m| (m.seen > 0) == full), "{list:?}");
         }
         // A newcomer sees who is an admin.
         let dan = Session::join(addr, &key, "Dan", bob.invite(false).await).await;

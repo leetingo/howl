@@ -402,8 +402,8 @@ impl Core {
         /// Ends an invite link still open; `Update::Invites` carries the ones
         /// left.
         pub fn revoke_invite(server: ServerKey, token: Token) => Action::RevokeInvite { server, token };
-        /// Requests the full member list, which any member may see;
-        /// `Update::Members` carries it.
+        /// Requests the member list: every member for an admin, and those
+        /// online for anyone else. `Update::Members` carries it.
         pub fn list_members(server: ServerKey) => Action::ListMembers(server);
         /// Requests the server's bans (admins only; `Update::Bans` carries
         /// them).

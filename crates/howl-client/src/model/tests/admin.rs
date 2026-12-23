@@ -219,6 +219,11 @@ fn unsolicited_server_invite_is_ignored() {
 fn member_list_tracks_live_events_and_refreshes_from_the_server() {
     let mut t = T::new();
     let link = t.online(A, vec![]);
+    let me_admin = ServerMsg::Admin {
+        id: ME,
+        admin: true,
+    };
+    t.msg(A, link, me_admin);
     t.act(Action::ListMembers(A));
     t.m.updates();
     let bob = UserId([2; 32]);
@@ -314,7 +319,9 @@ fn member_list_tracks_live_events_and_refreshes_from_the_server() {
 /// Each list the front end asked for is asked for again at each new
 /// session, as one open through a dropped link may have lost its answer;
 /// the bans only while this user is an admin. A change of this user's
-/// role asks again for the invites, which the role decides.
+/// role asks again for the members and the invites, which the role
+/// decides. Only an admin asks for the members again as one comes online
+/// who is not listed.
 #[test]
 fn the_lists_asked_for_are_asked_again_at_each_session() {
     let mut t = T::new();
@@ -350,9 +357,18 @@ fn the_lists_asked_for_are_asked_again_at_each_session() {
     let (link, out) = again(&mut t, link, false);
     assert_eq!(out, [ClientMsg::Invites], "no bans for a member");
 
-    let promoted = |id| ServerMsg::Admin { id, admin: true };
-    assert_eq!(asks(t.msg(A, link, promoted(ME))), [ClientMsg::Invites]);
-    assert_eq!(asks(t.msg(A, link, promoted(UserId([2; 32])))), []);
+    let role = |id, admin| ServerMsg::Admin { id, admin };
+    assert_eq!(asks(t.msg(A, link, role(ME, true))), [ClientMsg::Invites]);
+    assert_eq!(asks(t.msg(A, link, role(UserId([2; 32]), true))), []);
+
+    t.act(Action::ListMembers(A));
+    t.msg(A, link, ServerMsg::Members(Vec::new()));
+    let came = |n| ServerMsg::Joined(user(n, 1));
+    assert_eq!(asks(t.msg(A, link, came(3))), [ClientMsg::Members]);
+    let both = [ClientMsg::Members, ClientMsg::Invites];
+    assert_eq!(asks(t.msg(A, link, role(ME, false))), both);
+    assert_eq!(asks(t.msg(A, link, came(4))), [], "no admin");
+    assert_eq!(asks(t.msg(A, link, role(ME, true))), both);
 }
 
 /// A server removed while its list is on its way empties the list the

@@ -535,8 +535,8 @@ pub struct ServerMenu {
     /// Open server settings, with the name and every member, offline
     /// ones too: online admin only.
     pub server_settings: bool,
-    /// Open every member, offline ones too, without the settings: any
-    /// other online member.
+    /// Open the members online, without the settings: any other online
+    /// member.
     pub members: bool,
     /// The server's extensions: a group of the members page, and an
     /// admin's 扩展 page of the server settings. Only a server that has
@@ -633,7 +633,7 @@ pub fn add_failure_line(failure: Failure) -> Word {
     }
 }
 
-/// One row of the full server member list (online and offline).
+/// One row of the server's member list, as `member_list` tells.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemberRow {
     pub id: UserId,
@@ -646,7 +646,8 @@ pub struct MemberRow {
     pub online: bool,
     pub is_me: bool,
     pub color: Color,
-    /// When the member's last session started or ended; 0 if unknown.
+    /// When an offline member's last session started or ended; 0 if
+    /// unknown.
     pub seen: u64,
 }
 
@@ -679,28 +680,46 @@ impl MemberRow {
     }
 }
 
-/// Orders server members consistently across platforms: online first, then
-/// admins first within each group, then by name as every list orders it,
-/// and id.
-pub fn member_list(members: &[MemberInfo], online: Option<&Room>) -> Vec<MemberRow> {
-    let me_id = online.map(|r| r.me);
-    let mut rows: Vec<MemberRow> = members
-        .iter()
-        .map(|m| {
-            let live = online.and_then(|r| r.members.iter().find(|u| u.id == m.id));
-            MemberRow {
-                id: m.id,
-                name: live.map_or_else(|| m.name.clone(), |u| u.name.clone()),
-                suffix: None,
-                admin: live.map_or(m.admin, |u| u.admin),
-                silenced: live.map_or(m.silenced, |u| u.silenced),
-                online: live.is_some(),
-                is_me: me_id == Some(m.id),
-                color: m.color,
-                seen: m.seen,
-            }
-        })
-        .collect();
+/// The members this user may see, in one order on every platform: online
+/// first, then admins first within each group, then by name as every list
+/// orders it, and id. An admin sees all of `listed`, the server's list.
+/// Anyone else sees the people of `room`, who are online: a server up to
+/// 0.1.11 lists the offline ones to them too.
+pub fn member_list(listed: &[MemberInfo], room: &Room) -> Vec<MemberRow> {
+    let present = |m: &Member| MemberRow {
+        id: m.id,
+        name: m.name.clone(),
+        suffix: None,
+        admin: m.admin,
+        silenced: m.silenced,
+        online: true,
+        is_me: room.me == m.id,
+        color: m.color,
+        seen: 0,
+    };
+    let mut rows: Vec<MemberRow> = if is_admin(room) {
+        (listed.iter())
+            .map(|m| match room.members.iter().find(|u| u.id == m.id) {
+                Some(live) => present(live),
+                None => MemberRow {
+                    id: m.id,
+                    name: m.name.clone(),
+                    suffix: None,
+                    admin: m.admin,
+                    silenced: m.silenced,
+                    online: false,
+                    is_me: false,
+                    color: m.color,
+                    seen: m.seen,
+                },
+            })
+            .collect()
+    } else {
+        (room.members.iter())
+            .filter(|m| !m.bot)
+            .map(present)
+            .collect()
+    };
     let names = Names::of(rows.iter().map(|r| (r.id, r.name.as_str())));
     for r in &mut rows {
         r.suffix = names.suffix(r.id, &r.name);
@@ -2388,7 +2407,9 @@ mod tests {
             admin: false,
             seen: 0,
         };
-        let list = member_list(&[info(1, "老许"), info(2, "Bob"), info(3, "阿岚")], None);
+        let mut r = room(9, vec![member(9, 1)]);
+        r.members[0].admin = true;
+        let list = member_list(&[info(1, "老许"), info(2, "Bob"), info(3, "阿岚")], &r);
         let names: Vec<_> = list.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["阿岚", "Bob", "老许"]);
     }
@@ -4031,7 +4052,7 @@ mod tests {
                 info(2, "BobStale", false),
                 info(1, "AnnStale", true),
             ],
-            closed_admin.room.as_ref(),
+            closed_admin.room.as_ref().unwrap(),
         );
         let order: Vec<_> = list
             .iter()
@@ -4051,6 +4072,38 @@ mod tests {
             "no two share a name"
         );
         assert_eq!(list[0].full_name(), "AnnLive（你）");
+    }
+
+    /// Only an admin sees who is offline. A server up to 0.1.11 lists them
+    /// to anyone, and an admin demoted holds the full list still.
+    #[test]
+    fn only_an_admin_sees_the_members_offline() {
+        let info = |id: u8| MemberInfo {
+            silenced: false,
+            id: UserId([id; 32]),
+            name: format!("m{id}"),
+            color: fixture::color(id),
+            admin: false,
+            seen: 10,
+        };
+        let listed = [info(1), info(2), info(3)];
+        let dice = Member {
+            bot: true,
+            ..member(4, 1)
+        };
+        let mut r = room(1, vec![member(1, 1), member(2, 1), dice]);
+        let shown = |r: &Room| -> Vec<_> {
+            let rows = member_list(&listed, r);
+            rows.iter().map(|m| (m.id.0[0], m.online)).collect()
+        };
+        r.members[0].admin = true;
+        assert_eq!(shown(&r), [(1, true), (2, true), (3, false)]);
+        r.members[0].admin = false;
+        assert_eq!(shown(&r), [(1, true), (2, true)], "demoted");
+        r.members.push(member(5, 1));
+        assert_eq!(shown(&r), [(1, true), (2, true), (5, true)], "a newcomer");
+        r.members.retain(|m| m.id != UserId([2; 32]));
+        assert_eq!(shown(&r), [(1, true), (5, true)], "one gone offline");
     }
 
     #[test]
@@ -4091,8 +4144,9 @@ mod tests {
             seen,
             silenced: false,
         };
-        let r = room(1, vec![member(1, 1)]);
-        let list = member_list(&[info(1, seen), info(2, seen), info(3, 0)], Some(&r));
+        let mut r = room(1, vec![member(1, 1)]);
+        r.members[0].admin = true;
+        let list = member_list(&[info(1, seen), info(2, seen), info(3, 0)], &r);
         let status = |now| list.iter().map(|r| r.status(now)).collect::<Vec<_>>();
         let today = format!("最后在线：今天 {}", clock(seen));
         assert_eq!(status(seen), ["在线", &today, "离线"]);
@@ -4117,19 +4171,17 @@ mod tests {
         };
         let mut me = member(1, 1);
         me.name = "林舟".into();
+        me.admin = true;
         let mut xu = member(3, 1);
         xu.name = "老许".into();
         let r = room(1, vec![me, xu]);
-        let list = member_list(
-            &[info(1, "林舟"), info(3, "老许"), info(4, "老许")],
-            Some(&r),
-        );
+        let list = member_list(&[info(1, "林舟"), info(3, "老许"), info(4, "老许")], &r);
         let shown: Vec<_> = list.iter().map(|r| (r.full_name(), r.online)).collect();
         assert_eq!(
             shown,
             [
-                ("老许 #0303".to_owned(), true),
                 ("林舟（你）".to_owned(), true),
+                ("老许 #0303".to_owned(), true),
                 ("老许 #0404".to_owned(), false),
             ]
         );

@@ -2189,14 +2189,8 @@ fn channels_and_open(app: &mut Headless, os: Os, dirs: &std::path::Path) {
     });
 }
 
-/// On a server this user runs: a long press on a person's row mutes them
-/// for everyone until lifted, and ends their call; it, or one on their
-/// card in the room, moves them to another channel;
-/// 封禁… is among a person's actions, and in the settings it bans them
-/// (the address too is refused here, as it is this user's own); the ban
-/// list shows the ban, and 解除封禁 lifts it.
-/// A member who is no admin chooses 成员 in the server menu: every member,
-/// offline ones too, and no admin's action.
+/// A member who is no admin chooses 成员 in the server menu: the members
+/// online, and no admin's action.
 fn member_list(app: &mut Headless, os: Os, dirs: &std::path::Path) {
     let (link, _) = server("西溪");
     let _qing = Peer::join(&dirs.join("qing"), &link, "阿青", 0, false);
@@ -2207,22 +2201,27 @@ fn member_list(app: &mut Headless, os: Os, dirs: &std::path::Path) {
     drop(zhou);
     until(app, "小舟 gone", |a| named(a, "小舟").is_none());
     server_menu(app, "成员");
-    let zhou_seen = |a: &Headless| {
-        (nodes(a).iter())
-            .filter(|n| n.name.starts_with("小舟，最后在线："))
-            .count()
-    };
-    until(app, "every member", |a| {
-        zhou_seen(a) == 1 && a.count("label:阿青，在线") == 1
+    until(app, "the members online", |a| {
+        a.count("label:林舟（你），在线") == 1 && a.count("label:阿青，在线") == 1
     });
+    assert!(
+        !nodes(app).iter().any(|n| n.name.starts_with("小舟，")),
+        "{os:?}: no one offline"
+    );
     assert!(
         named(app, "设为管理员").is_none() && named(app, "禁麦").is_none(),
         "{os:?}: a member has no admin's actions"
     );
     app.back().unwrap();
-    until(app, "the list closed", |a| zhou_seen(a) == 0);
+    until(app, "the list closed", |a| a.count("label:阿青，在线") == 0);
 }
 
+/// On a server this user runs: a long press on a person's row mutes them
+/// for everyone until lifted, and ends their call; it, or one on their
+/// card in the room, moves them to another channel;
+/// 封禁… is among a person's actions, and in the settings it bans them
+/// (the address too is refused here, as it is this user's own); the ban
+/// list shows the ban, and 解除封禁 lifts it.
 fn moderate_move_and_ban(app: &mut Headless, os: Os, dirs: &std::path::Path) {
     let (admin, members) = staffed_server(2);
     let mu = Peer::join_by_link(&dirs.join("mu"), &members[0], "阿木");

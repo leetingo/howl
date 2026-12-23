@@ -197,7 +197,7 @@ impl RoomState {
                 if let Some(i) = self.members.iter().position(|m| m.user.id == user.id) {
                     ended = Some(self.members.remove(i).speaker);
                 }
-                lists.joined(key, &user, fx);
+                lists.joined(key, &user, self.me().user.admin, fx);
                 self.members.push(Mem::new(user, speaker));
             }
             ServerMsg::Left(id_left) => {

@@ -275,8 +275,9 @@ mod tests {
             color: m.color,
             seen: 0,
         };
-        let room = fixture::room(vec![lan.clone(), bob.clone()]);
-        let rows = scene::member_list(&[info(&lan), info(&bob)], Some(&room));
+        let mut room = fixture::room(vec![lan.clone(), bob.clone()]);
+        room.members[0].admin = true;
+        let rows = scene::member_list(&[info(&lan), info(&bob)], &room);
         let colors: Vec<_> = rows.iter().map(|r| (r.id, r.color)).collect();
         assert_eq!(colors, [(lan.id, lan.color), (bob.id, bob.color)]);
     }

@@ -307,15 +307,18 @@ impl Book {
         }
     }
 
-    /// Every member, online or not, which any member may see.
-    pub fn list(&self) -> Vec<MemberInfo> {
+    /// The members `by` may see: an admin every one, and anyone else those
+    /// `online`, whose `seen` it leaves out.
+    pub fn list(&self, by: UserId, online: impl Fn(UserId) -> bool) -> Vec<MemberInfo> {
+        let admin = self.is_admin(by);
         (self.members.iter())
+            .filter(|(id, _)| admin || online(**id))
             .map(|(id, m)| MemberInfo {
                 id: *id,
                 name: m.name.clone(),
                 admin: m.admin,
                 color: m.color,
-                seen: m.seen,
+                seen: if admin { m.seen } else { 0 },
                 silenced: m.silenced,
             })
             .collect()
@@ -871,7 +874,7 @@ mod tests {
             Color::of(&alike(3).0),
             "back: a new pick, a tie"
         );
-        let listed = book.list();
+        let listed = book.list(alike(0), |_| false);
         let shown = listed.iter().find(|m| m.id == alike(30)).unwrap();
         assert_eq!(shown.color, bob, "the list shows it");
     }
@@ -1093,7 +1096,7 @@ mod tests {
         assert_eq!(book.silence(ANN, BOB, true), Ok(false), "no change");
         book.admit(BOB, IP, "Bob", None, NOW, false).unwrap();
         assert!(book.is_silenced(BOB), "kept through a login");
-        assert!(book.list().iter().any(|m| m.silenced));
+        assert!(book.list(ANN, |_| false).iter().any(|m| m.silenced));
         assert_eq!(book.silence(ANN, BOB, false), Ok(true));
         assert!(!book.is_silenced(BOB));
     }

@@ -1255,12 +1255,13 @@ impl Live {
     }
 
     pub fn member_rows(&self, server: ServerKey) -> Vec<scene::MemberRow> {
-        let Some(shown) = self.server().filter(|s| s.key == server) else {
+        let shown = self.server().filter(|s| s.key == server);
+        let Some(room) = shown.and_then(|s| s.room) else {
             return Vec::new();
         };
         self.members.with(|all| {
             let list = all.get(&server).map_or(&[][..], Vec::as_slice);
-            scene::member_list(list, shown.room.as_ref())
+            scene::member_list(list, &room)
         })
     }
 
