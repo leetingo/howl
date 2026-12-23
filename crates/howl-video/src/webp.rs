@@ -2,7 +2,7 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 use std::ffi::c_int;
-use std::mem::MaybeUninit;
+use std::mem;
 use std::ptr::{self, NonNull};
 use std::time::Duration;
 
@@ -11,6 +11,7 @@ use libwebp_sys as sys;
 /// In the first byte of a VP8X chunk's data, at 20 in the file.
 const ALPHA_FLAG: u8 = 0x10;
 const MUX_ABI: c_int = sys::WEBP_MUX_ABI_VERSION as c_int;
+const ENCODER_ABI: c_int = sys::WEBP_ENCODER_ABI_VERSION as c_int;
 
 /// The bytes of straight RGBA pixels of one size, rows top to bottom with
 /// no padding, and how they are encoded.
@@ -73,16 +74,16 @@ pub struct MovingWebp<'a> {
 }
 
 impl<'a> MovingWebp<'a> {
-    /// `None` as for `webp`.
+    /// `None` without the memory for it, or for a side of 0. One over
+    /// 16383 fails the first `push`.
     pub fn new(format: WebpFormat<'a>, pictures: Pictures) -> Option<Self> {
-        let mut options = MaybeUninit::<sys::WebPAnimEncoderOptions>::uninit();
-        // SAFETY: the call fills the whole of `options` unless it returns 0.
-        let mut options = unsafe {
-            if sys::WebPAnimEncoderOptionsInitInternal(options.as_mut_ptr(), MUX_ABI) == 0 {
-                return None;
-            }
-            options.assume_init()
-        };
+        let config = config(format.quality)?;
+        // SAFETY: the struct holds only integers, which may be zero.
+        let mut options: sys::WebPAnimEncoderOptions = unsafe { mem::zeroed() };
+        // SAFETY: the options are writable, and stay so for the call.
+        if unsafe { sys::WebPAnimEncoderOptionsInitInternal(&mut options, MUX_ABI) } == 0 {
+            return None;
+        }
         // The fewest and the most pictures from one whole one to the next.
         (options.kmin, options.kmax) = match pictures {
             Pictures::Whole => (0, 1),
@@ -100,7 +101,7 @@ impl<'a> MovingWebp<'a> {
         let moving = Self {
             raw: NonNull::new(raw)?,
             format,
-            config: config(format.quality)?,
+            config,
             clear: false,
         };
         if let Some(icc) = format.icc {
@@ -188,10 +189,23 @@ fn with_profile(webp: &[u8], icc: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Lossy at this quality, at libwebp's default effort.
+///
+/// libwebp's initializers leave the padding of their structs as it was, so
+/// each struct here starts from zeros.
 fn config(quality: u8) -> Option<sys::WebPConfig> {
-    let mut config = sys::WebPConfig::new().ok()?;
-    config.quality = f32::from(quality.min(100));
-    Some(config)
+    let preset = sys::WebPPreset::WEBP_PRESET_DEFAULT;
+    // SAFETY: the struct holds numbers and an enum, whose zero is a variant.
+    let mut config: sys::WebPConfig = unsafe { mem::zeroed() };
+    // SAFETY: the config is writable, and stays so for the call.
+    let done = unsafe {
+        sys::WebPConfigInitInternal(
+            &mut config,
+            preset,
+            f32::from(quality.min(100)),
+            ENCODER_ABI,
+        )
+    };
+    (done != 0).then_some(config)
 }
 
 fn millis(at: Duration) -> Option<c_int> {
@@ -214,7 +228,13 @@ impl Picture {
         let (width, height) = (c_int::from(format.width), c_int::from(format.height));
         let pixels = usize::from(format.width) * usize::from(format.height);
         assert_eq!(rgba.len(), pixels * 4, "the pixels of one picture");
-        let mut picture = Self(sys::WebPPicture::new().ok()?);
+        // SAFETY: the struct holds integers, pointers and optional functions,
+        // which may be null, and two enums, whose zeros are variants.
+        let mut picture = Self(unsafe { mem::zeroed() });
+        // SAFETY: the picture is writable, and stays so for the call.
+        if unsafe { sys::WebPPictureInitInternal(&mut picture.0, ENCODER_ABI) } == 0 {
+            return None;
+        }
         picture.0.use_argb = 1;
         picture.0.width = width;
         picture.0.height = height;
@@ -237,12 +257,11 @@ struct Written(sys::WebPMemoryWriter);
 
 impl Written {
     fn new() -> Self {
-        let mut writer = MaybeUninit::uninit();
-        // SAFETY: the call fills the whole of the writer.
-        Self(unsafe {
-            sys::WebPMemoryWriterInit(writer.as_mut_ptr());
-            writer.assume_init()
-        })
+        // SAFETY: the struct holds integers and a pointer, which may be null.
+        let mut writer = Self(unsafe { mem::zeroed() });
+        // SAFETY: the writer is writable, and stays so for the call.
+        unsafe { sys::WebPMemoryWriterInit(&mut writer.0) };
+        writer
     }
 }
 
@@ -304,6 +323,8 @@ mod tests {
         assert!(webp(format(0, 4), &[]).is_none());
         let long = pixels(16384, RED);
         assert!(webp(format(16384, 1), &long).is_none());
+        let mut wide = MovingWebp::new(format(16384, 1), Pictures::Whole).unwrap();
+        assert!(wide.push(&long, Duration::ZERO).is_none());
         let empty = MovingWebp::new(format(4, 4), Pictures::Whole).unwrap();
         assert_eq!(empty.finish(Duration::from_secs(1)), None);
         let mut moving = MovingWebp::new(format(4, 4), Pictures::Whole).unwrap();
