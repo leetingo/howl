@@ -1094,6 +1094,8 @@ fn chat_row(row: &rusqlite::Row, i: usize) -> rusqlite::Result<Chat> {
             }),
             _ => None,
         },
+        recalled: None,
+        reply: None,
     })
 }
 
@@ -1852,6 +1854,8 @@ mod tests {
             file: None,
             bot: false,
             command: None,
+            recalled: None,
+            reply: None,
         }
     }
 

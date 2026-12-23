@@ -6,10 +6,11 @@ use crate::rev::{MIN_PEER_REV, WIRE_REV, released};
 use crate::{
     Availability, Ban, BanTarget, BlobRefusal, BlobReply, BlobReq, Candidate, ChannelId,
     ChannelInfo, ChannelRead, Chat, ChatFile, ClientMsg, CloseReason, Codec, Codecs, Color,
-    Command, Denied, ExtAct, ExtEvent, ExtensionInfo, Game, Hash, InviteInfo, Invoke, LaneId,
-    LaneSetup, MemberInfo, Mention, Open, Picture, Posted, Presence, Reach, Role, SayId, Scopes,
-    ServerInfo, ServerMsg, ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal, Spot, Token,
-    User, UserId, VoiceId, VoiceQuality, VoiceSetup, VoiceState, Wants,
+    Command, Denied, Excerpt, ExtAct, ExtEvent, ExtensionInfo, Game, Hash, InviteInfo, Invoke,
+    LaneId, LaneSetup, MemberInfo, Mention, Open, Picture, Posted, Presence, Quote, Reach, Recall,
+    RecalledBy, Role, SayId, Scopes, ServerInfo, ServerMsg, ShareEnd, ShareId, ShareInfo,
+    ShareKind, ShareRefusal, Spot, Token, User, UserId, VoiceId, VoiceQuality, VoiceSetup,
+    VoiceState, Wants,
 };
 
 /// A value of each root type the links carry.
@@ -128,6 +129,8 @@ fn chat(seq: u64) -> Chat {
         }),
         bot: false,
         command: None,
+        reply: None,
+        recalled: None,
     }
 }
 
@@ -188,6 +191,7 @@ fn samples() -> Vec<(String, Sample, u16)> {
             invite: Some(Token([7; 16])),
             off: false,
             channel: None,
+            recalled: 0,
         }),
         O(Open::Session {
             name: "Bob".into(),
@@ -195,6 +199,7 @@ fn samples() -> Vec<(String, Sample, u16)> {
             invite: None,
             off: true,
             channel: None,
+            recalled: 0,
         }),
         O(Open::Blobs),
         Client(C::Ping),
@@ -216,6 +221,7 @@ fn samples() -> Vec<(String, Sample, u16)> {
             file: None,
             channel: None,
             command: None,
+            reply: None,
         }),
         Client(C::Say {
             say_id: SayId([7; 6]),
@@ -225,6 +231,7 @@ fn samples() -> Vec<(String, Sample, u16)> {
             file: None,
             channel: Some(ChannelId(2)),
             command: None,
+            reply: None,
         }),
         Client(C::Rename("Ann Lee".into())),
         Client(C::Members),
@@ -676,6 +683,7 @@ fn samples() -> Vec<(String, Sample, u16)> {
             file: None,
             channel: Some(ChannelId(1)),
             command: invoke(),
+            reply: None,
         }),
         Server(S::Chat {
             channel: ChannelId(1),
@@ -748,6 +756,7 @@ fn samples() -> Vec<(String, Sample, u16)> {
             invite: None,
             off: false,
             channel: Some(ChannelId(70_000)),
+            recalled: 0,
         }),
         Server(S::Unread {
             channels: vec![ChannelRead {
@@ -832,6 +841,106 @@ fn samples() -> Vec<(String, Sample, u16)> {
             jpeg: None,
         }),
     ]);
+    // Revision 8: recalls and replies.
+    let from_8 = out.len();
+    let quote = |said| Some(Quote { seq: 41, said });
+    let excerpt = |picture, file: Option<&str>| Excerpt {
+        from: id(4),
+        name: "Bob".into(),
+        color: Color::new(2).unwrap(),
+        text: "几点开始".into(),
+        picture,
+        file: file.map(Into::into),
+    };
+    let recalled = |by| Chat {
+        text: String::new(),
+        mentions: vec![],
+        image: None,
+        file: None,
+        recalled: Some(by),
+        ..chat(46)
+    };
+    out.extend([
+        O(Open::Session {
+            name: "Ann".into(),
+            avatar: None,
+            invite: None,
+            off: false,
+            channel: None,
+            recalled: 1_766_325_480_000,
+        }),
+        Client(C::Say {
+            say_id: SayId([9; 6]),
+            text: "八点".into(),
+            mentions: vec![],
+            image: None,
+            file: None,
+            channel: Some(ChannelId(1)),
+            command: None,
+            reply: Some(41),
+        }),
+        Client(C::Recall {
+            channel: ChannelId(1),
+            seq: 46,
+        }),
+        Server(S::Chat {
+            channel: ChannelId(1),
+            chat: Chat {
+                reply: quote(Some(excerpt(false, None))),
+                ..chat(45)
+            },
+        }),
+        Server(S::Chat {
+            channel: ChannelId(1),
+            chat: recalled(RecalledBy::Author),
+        }),
+        Server(S::Page {
+            channel: ChannelId(1),
+            before: 50,
+            chats: vec![
+                Chat {
+                    reply: quote(None),
+                    ..chat(45)
+                },
+                recalled(RecalledBy::Admin),
+                Chat {
+                    reply: quote(Some(excerpt(true, Some("a.zip")))),
+                    ..chat(47)
+                },
+            ],
+            start: true,
+            events: Vec::new(),
+        }),
+        Server(S::Recalled {
+            recalls: vec![
+                Recall {
+                    channel: ChannelId(1),
+                    seq: 46,
+                    by: RecalledBy::Author,
+                },
+                Recall {
+                    channel: ChannelId(70_000),
+                    seq: 1_766_325_480_000,
+                    by: RecalledBy::Admin,
+                },
+            ],
+            newest: 1_766_325_480_001,
+            cut: false,
+        }),
+        Server(S::Recalled {
+            recalls: Vec::new(),
+            newest: 1_766_325_480_001,
+            cut: true,
+        }),
+        Server(S::Denied(D::Busy)),
+        Event(ExtEvent::Chat {
+            channel: ChannelId(1),
+            chat: Chat {
+                reply: quote(Some(excerpt(false, None))),
+                ..chat(48)
+            },
+        }),
+    ]);
     let mut named = Vec::new();
     for (i, sample) in out.into_iter().enumerate() {
         let n = named
@@ -843,7 +952,8 @@ fn samples() -> Vec<(String, Sample, u16)> {
             _ if i < from_5 => 4,
             _ if i < from_6 => 5,
             _ if i < from_7 => 6,
-            _ => 7,
+            _ if i < from_8 => 7,
+            _ => 8,
         };
         named.push((format!("{}.{n}", sample.root()), sample, first));
     }

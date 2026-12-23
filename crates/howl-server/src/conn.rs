@@ -125,6 +125,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             invite,
             off,
             channel,
+            recalled: _,
         }) => (name, avatar, invite, off, channel),
         Ok(Open::Blobs) => {
             blobs::serve(link, UserId(peer), hub, shared, handshake).await;
@@ -797,6 +798,7 @@ mod tests {
             invite: None,
             off: false,
             channel: None,
+            recalled: 0,
         }
     }
 
@@ -1046,6 +1048,7 @@ mod tests {
             image: None,
             file: None,
             command: None,
+            reply: None,
         }
     }
 
@@ -1815,6 +1818,7 @@ mod tests {
             image: None,
             file: None,
             command: None,
+            reply: None,
         };
         link.send(&empty).await.unwrap();
         let closed = link.recv::<ServerMsg>().await.unwrap();
@@ -1841,6 +1845,7 @@ mod tests {
             image: None,
             file: None,
             command: None,
+            reply: None,
         };
         link.send(&say).await.unwrap();
         assert_eq!(

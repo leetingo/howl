@@ -1240,6 +1240,7 @@ impl Model {
             | ServerMsg::History { .. }
             | ServerMsg::Unread { .. }
             | ServerMsg::Page { .. }
+            | ServerMsg::Recalled { .. }
             | ServerMsg::Presence { .. }
             | ServerMsg::NotSaid(_)
             | ServerMsg::SayBusy(_)

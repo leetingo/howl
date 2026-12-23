@@ -487,6 +487,7 @@ fn a_message_goes_to_the_channel_viewed_in_voice_or_out_of_it() {
         image: None,
         file: None,
         command: None,
+        reply: None,
     };
     t.m.updates();
     t.act(Action::ViewChat {

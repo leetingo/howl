@@ -801,6 +801,7 @@ impl Hub {
                 file,
                 channel,
                 command,
+                reply: _,
             } => {
                 // Any member may post in any channel, as each is open to
                 // all: a message sent again lands where it was written,
@@ -846,6 +847,8 @@ impl Hub {
                     file,
                     bot: false,
                     command,
+                    recalled: None,
+                    reply: None,
                 };
                 if !self.say(channel, chat, None) {
                     return self.send(To::User(id), ServerMsg::SayBusy(say_id));
@@ -2295,6 +2298,8 @@ impl Hub {
                         file: None,
                         bot: true,
                         command: None,
+                        recalled: None,
+                        reply: None,
                     };
                     if self.say(channel, chat, Some((conn, re))) {
                         return;
@@ -2615,6 +2620,7 @@ mod tests {
             image: None,
             file: None,
             command: None,
+            reply: None,
         });
         hub.act(first.id, 2, late);
         hub.leave(2, Ending::Lost);
@@ -2640,6 +2646,7 @@ mod tests {
             image: None,
             file: None,
             command: None,
+            reply: None,
         });
         hub.act(author.id, 2, say);
         hub.settle();
@@ -2685,6 +2692,7 @@ mod tests {
             image: None,
             file: None,
             command: None,
+            reply: None,
         });
         hub.act(ann.id, 1, at_bob);
         hub.unpark(Vec::new());
@@ -2718,6 +2726,7 @@ mod tests {
             image: None,
             file: None,
             command: None,
+            reply: None,
         })
     }
 
@@ -3008,6 +3017,7 @@ mod tests {
                 bot: UserId(bot),
                 name: name.into(),
             }),
+            reply: None,
         })
     }
 
@@ -3219,6 +3229,7 @@ mod tests {
                 image: None,
                 file: None,
                 command: None,
+                reply: None,
             })
         };
         let (lost, kept) = (SayId::generate(), SayId::generate());
@@ -3268,6 +3279,7 @@ mod tests {
                 image: None,
                 file: None,
                 command: None,
+                reply: None,
             })
         };
         // Its transaction holds no read mark, so it lands. Its post queues
@@ -4072,6 +4084,7 @@ mod tests {
             image: Some(picture),
             file: None,
             command: None,
+            reply: None,
         });
         hub.act(ann.id, 1, say);
         hub.settle();
@@ -4285,6 +4298,7 @@ mod tests {
                 image: None,
                 file: None,
                 command: None,
+                reply: None,
             }),
         );
         land(&mut hub);
@@ -4358,6 +4372,7 @@ mod tests {
                 image: None,
                 file: None,
                 command: None,
+                reply: None,
             }),
         );
         assert_eq!(ann.received(), vec![ServerMsg::SayBusy(say_id)]);
@@ -5113,6 +5128,7 @@ mod tests {
             image: None,
             file: None,
             command: None,
+            reply: None,
         })
     }
 

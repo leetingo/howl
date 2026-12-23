@@ -85,6 +85,7 @@ async fn member_says(who: &mut Session, text: &str, mentions: Vec<Mention>) {
         file: None,
         channel: None,
         command: None,
+        reply: None,
     })
     .await;
 }
@@ -723,6 +724,7 @@ async fn a_bot_says_what_it_does_and_hears_its_commands() {
                     bot: bot.id,
                     name: "roll".into(),
                 }),
+                reply: None,
             })
             .await;
         let invoked = loop {

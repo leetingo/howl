@@ -64,6 +64,7 @@ fn open(token: Token) -> Open {
         invite: Some(token),
         off: false,
         channel: None,
+        recalled: 0,
     }
 }
 
@@ -128,6 +129,7 @@ async fn sigterm_stops_the_server_with_the_chat_saved_and_reports_a_reader() {
         image: None,
         file: None,
         command: None,
+        reply: None,
     })
     .await
     .unwrap();
@@ -279,6 +281,7 @@ async fn a_backup_of_a_running_server_restores_its_members() {
         invite: None,
         off: false,
         channel: None,
+        recalled: 0,
     };
     let welcome = log_in(addr, &key, &ann, &back).await;
     assert!(matches!(welcome, ServerMsg::Welcome { .. }), "{welcome:?}");

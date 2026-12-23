@@ -39,6 +39,7 @@ async fn a_rename_reaches_everyone_and_later_messages_carry_it() {
             image: None,
             file: None,
             command: None,
+            reply: None,
         })
         .await;
         let ServerMsg::Chat { chat, .. } = ann.next().await else {

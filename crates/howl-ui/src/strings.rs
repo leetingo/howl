@@ -285,6 +285,7 @@ words! {
     DENIED_TOO_MANY_CHANNELS: "频道数量已达上限", "Too many channels";
     DENIED_CHANNEL_TAKEN: "频道名称已被使用", "Channel name is in use";
     DENIED_NOT_ONLINE: "该用户不在线", "This user is not online";
+    DENIED_BUSY: "服务器繁忙，请稍后重试", "The server is busy. Try again later.";
     /// What the user asked of a server as its link dropped did not reach
     /// it in the hold of the drop.
     NOT_DONE: "连接断开，操作未完成", "Connection lost. Request not sent.";

@@ -125,6 +125,7 @@ pub fn open(name: &str, invite: Option<Token>) -> Open {
         invite,
         off: false,
         channel: None,
+        recalled: 0,
     }
 }
 

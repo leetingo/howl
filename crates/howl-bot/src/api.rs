@@ -515,6 +515,8 @@ mod tests {
                 file: None,
                 bot: false,
                 command: None,
+                recalled: None,
+                reply: None,
             },
         }
     }

@@ -33,6 +33,7 @@ async fn says(who: &mut Session, text: &str) {
         image: None,
         file: None,
         command: None,
+        reply: None,
     })
     .await;
     loop {
