@@ -19,6 +19,9 @@ pub enum Position {
     Interrupt,
     Straddle,
     NearEnd,
+    /// The message under the recalled one has this many lines and starts this
+    /// far under the list's top; a long one starts 100 points higher.
+    Next(usize, f32),
 }
 
 pub fn check(app: &mut Headless, peer: &Peer, list: &str, position: Position, lines: usize) {
@@ -70,7 +73,12 @@ pub fn check(app: &mut Headless, peer: &Peer, list: &str, position: Position, li
     let near = matches!(position, Position::NearEnd);
     let end = near || matches!(position, Position::End);
     let last = if end { 41 } else { 70 };
-    for i in 37..=last {
+    let next = match position {
+        Position::Next(lines, _) => vec!["第37条"; lines].join("\n"),
+        _ => "第37条".to_owned(),
+    };
+    peer.say(&next);
+    for i in 38..=last {
         peer.say(&format!("第{i}条"));
     }
     wait(app, &format!("text:第{last}条"));
@@ -78,7 +86,12 @@ pub fn check(app: &mut Headless, peer: &Peer, list: &str, position: Position, li
     let bounds = app.screen().layout(list).unwrap().unwrap().bounds;
     let top = bounds.origin.y.0;
     let bottom = top + bounds.size.height.0;
+    let next = format!("text:{next}");
     let (at, to) = match position {
+        Position::Next(lines, by) => {
+            let cut = if lines == 1 { 0.0 } else { 100.0 };
+            (next.as_str(), top + by - cut)
+        }
         Position::Above | Position::Reduced => ("text:第37条", top - 54.0),
         Position::Below => ("text:第36条", bottom + 8.0),
         Position::Straddle => ("text:第37条", top + 100.0),
@@ -107,7 +120,9 @@ pub fn check(app: &mut Headless, peer: &Peer, list: &str, position: Position, li
         app.set_environment("reduced motion", |e| e.reduce_motion = true)
             .unwrap();
     }
-    let reading = if near {
+    let reading = if matches!(position, Position::Next(..)) {
+        next.clone()
+    } else if near {
         "text:第36条".to_owned()
     } else if end {
         format!("text:第{last}条")
@@ -124,7 +139,9 @@ pub fn check(app: &mut Headless, peer: &Peer, list: &str, position: Position, li
             .expect("a complete line in the viewport")
     };
     let before = y(app, &reading);
-    assert!((top..bottom).contains(&before), "{position:?}: {before}");
+    if !matches!(position, Position::Next(..)) {
+        assert!((top..bottom).contains(&before), "{position:?}: {before}");
+    }
     assert!(target(app), "{position:?} outside the render window");
     let old = super::nodes(app)
         .into_iter()
@@ -217,6 +234,10 @@ pub fn check(app: &mut Headless, peer: &Peer, list: &str, position: Position, li
     if lines == 0 {
         assert_eq!(app.screen().count("id:picture").unwrap(), 0);
     }
+    if matches!(position, Position::Next(..)) {
+        // How much of the recalled one shows, and moves, is the app's spacing.
+        return;
+    }
     let motion = changes.lock().unwrap();
     let visible = matches!(
         position,
@@ -246,10 +267,10 @@ pub fn check(app: &mut Headless, peer: &Peer, list: &str, position: Position, li
 }
 
 macro_rules! cases {
-    ($($test:ident: $position:ident, $lines:literal;)*) => {$(
+    ($($test:ident: $position:ident $(($($next:expr),*))?, $lines:literal;)*) => {$(
         #[test]
         fn $test() {
-            super::run_recall(Position::$position, $lines);
+            super::run_recall(Position::$position $(($($next),*))?, $lines);
         }
     )*};
 }
@@ -275,4 +296,11 @@ cases! {
     near_end_picture: NearEnd, 0;
     straddle_long: Straddle, 9;
     straddle_picture: Straddle, 0;
+    next_6_over_the_top: Next(1, -6.0), 1;
+    next_2_over_the_top: Next(1, -2.0), 1;
+    next_at_the_top: Next(1, 0.0), 1;
+    next_3_under_the_top: Next(1, 3.0), 1;
+    next_of_nine_lines: Next(9, 0.0), 1;
+    next_taller_than_the_list: Next(120, 0.0), 1;
+    next_under_a_long_one: Next(1, -2.0), 9;
 }

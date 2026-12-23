@@ -335,6 +335,13 @@ impl Timeline {
             && matches!(above, Some(RowKey::Message(id)) if self.animates(id))
     }
 
+    /// The list, away from its end, starts within the row or right at it.
+    fn cut_by_the_top(self, bounds: Signal<(f32, f32)>) -> bool {
+        let (top, _) = self.viewport.get_untracked();
+        let (y, bottom) = bounds.get_untracked();
+        !self.pinned.get() && y <= top && bottom > top
+    }
+
     fn message<M: IntoElement>(
         self,
         at: Position,
@@ -354,6 +361,13 @@ impl Timeline {
                 let had = shown.with_untracked(|v| v.first().and_then(same));
                 match (had, head.author) {
                     (Some(false), true) if self.under_a_recall(at, bounds) => motion::named(named),
+                    (Some(false), true) if self.cut_by_the_top(bounds) => {
+                        // The list would keep its top, and move the text and
+                        // all below it down by the author line.
+                        named.set(1.0);
+                        self.anchor.replace(Some((RowKey::Message(m.id), false)));
+                        self.expire();
+                    }
                     // The line may still be on its way.
                     (Some(true), true) => {}
                     _ => named.set(1.0),
