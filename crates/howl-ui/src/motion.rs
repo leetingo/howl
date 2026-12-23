@@ -436,26 +436,15 @@ pub fn symbol<E: IntoElement>(
     })
 }
 
-pub(crate) fn compensate(shift: AnimatedValue, by: f32) {
-    shift.set_offset(by);
-    shift.flatten_offset();
-    shift.timing(0.0, theme::DURATION_RELEASE, Easing::EaseOut);
-}
-
-pub(crate) fn recall(
-    list: ElementRef,
-    anchor: bool,
-    alpha: AnimatedValue,
-) -> nsh_core::element::AnimationEnd {
-    let close = LayoutTransition::new(LayoutCurve::EaseOut, theme::DURATION_RELEASE);
-    if anchor {
-        // NSH compensates an immediate ScrollBy only for a commit-wide transition.
-        animate_layout(LayoutAnimation {
-            update: Some(close),
-            ..Default::default()
-        });
-    } else {
-        list.animate_layout(close);
-    }
+pub(crate) fn recall(alpha: AnimatedValue) -> nsh_core::element::AnimationEnd {
+    // Measuring another cell can issue a ScrollBy even away from either
+    // edge. NSH compensates it only for a commit-wide layout animation.
+    animate_layout(LayoutAnimation {
+        update: Some(LayoutTransition::new(
+            LayoutCurve::EaseOut,
+            theme::DURATION_RELEASE,
+        )),
+        ..Default::default()
+    });
     alpha.timing(0.0, theme::DURATION_RELEASE, Easing::Linear)
 }

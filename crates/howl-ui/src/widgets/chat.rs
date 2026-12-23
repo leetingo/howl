@@ -20,7 +20,7 @@ pub struct Timeline {
     anchor: Stored<Option<(RowKey, bool)>>,
     pinned: Stored<bool>,
     closing: Stored<bool>,
-    shift: AnimatedValue,
+    shift: Signal<f32>,
     recalls: Stored<Vec<i64>>,
     pub jump: Jump,
 }
@@ -43,7 +43,7 @@ impl Timeline {
         let follow = stored(Follow::default());
         let anchor = stored(None);
         let pinned = stored(true);
-        let shift = animated_value(0.0);
+        let shift = signal(0.0);
         let closing = stored(false);
         watch_measure(
             move || list.node(),
@@ -66,7 +66,7 @@ impl Timeline {
                 // Further away the platform clamps without a ScrollBy.
                 pinned.replace(distance <= 2.0);
                 if closing.replace(false) && distance < 0.0 {
-                    motion::compensate(shift, distance);
+                    shift.update(|v| *v += distance);
                 }
             },
         );
@@ -155,25 +155,33 @@ impl Timeline {
                 let alpha = animated_value(0.0);
                 view()
                     .element_ref(&cell)
-                    .bind_translate_y(&self.shift)
-                    .child(dynamic(move || date.get().map(day)))
+                    // The platform applies the transform immediately. The
+                    // inverse frame moves with the other layout frames.
                     .child(
                         view()
                             .relative()
-                            .overflow_hidden()
-                            .child(self.message(at, bounds, item, alpha, message))
-                            .child(each(
-                                presence,
-                                |_| (),
-                                move |row, _| {
-                                    view()
-                                        .bind_opacity(
-                                            &alpha.interpolate(&[0.0, 0.5, 1.0], &[1.0, 0.0, 0.0]),
-                                        )
-                                        .child(person(row))
-                                },
-                            ))
-                            .child(each(folded, |_| (), move |row, _| fold(row))),
+                            .top(move || px(-self.shift.get()))
+                            .translate_y(move || px(self.shift.get()))
+                            .child(dynamic(move || date.get().map(day)))
+                            .child(
+                                view()
+                                    .relative()
+                                    .overflow_hidden()
+                                    .child(self.message(at, bounds, item, alpha, message))
+                                    .child(each(
+                                        presence,
+                                        |_| (),
+                                        move |row, _| {
+                                            view()
+                                                .bind_opacity(&alpha.interpolate(
+                                                    &[0.0, 0.5, 1.0],
+                                                    &[1.0, 0.0, 0.0],
+                                                ))
+                                                .child(person(row))
+                                        },
+                                    ))
+                                    .child(each(folded, |_| (), move |row, _| fold(row))),
+                            ),
                     )
             },
         )
@@ -231,7 +239,7 @@ impl Timeline {
                         false,
                     );
                     if animate {
-                        motion::compensate(self.shift, by);
+                        self.shift.update(|v| *v += by);
                     }
                 }
             },
@@ -282,9 +290,10 @@ impl Timeline {
                     shown.set(Vec::new());
                     return;
                 }
-                let end = motion::recall(self.list, pinned || self.anchor.get().is_some(), alpha);
+                let end = motion::recall(alpha);
                 crate::task::owned(async move {
                     if end.await {
+                        self.shift.set(0.0);
                         shown.set(Vec::new());
                     }
                 });

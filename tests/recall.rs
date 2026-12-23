@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use howl_client::harness::Peer;
-use nsh_core::animation::{AnimationOp, Driver, Easing};
+use nsh_core::TransformKind;
 use nsh_core::{MountItem, Points};
 use nsh_testing::Headless;
 
@@ -145,15 +145,15 @@ pub fn check(app: &mut Headless, peer: &Peer, list: &str, position: Position, li
     let recorded = shifts.clone();
     app.observe(move |_, batch| {
         for item in &batch.items {
-            if let MountItem::Animation(AnimationOp::SetOffset { node, offset }) = item
-                && batch.items.iter().any(|other| matches!(other,
-                    MountItem::Animation(AnimationOp::Start {
-                        node: target,
-                        driver: Driver::Timing {to: 0.0, duration_ms, easing: Easing::EaseOut, ..}, ..
-                    }) if target == node && *duration_ms == howl_ui::theme::DURATION_RELEASE
-                ))
+            if let MountItem::ViewStyle { id, style } = item
+                && parents.contains(id)
+                && let Some(op) = style
+                    .transform
+                    .ops()
+                    .iter()
+                    .find(|op| op.kind == TransformKind::TranslateY)
             {
-                recorded.lock().unwrap().push(*offset);
+                recorded.lock().unwrap().push(op.value);
             }
             if let MountItem::LayoutAnimation(a) = item
                 && let Some(t) = a.update
@@ -189,12 +189,12 @@ pub fn check(app: &mut Headless, peer: &Peer, list: &str, position: Position, li
         expected = y(app, &reading);
         let moved = expected - before;
         assert!(moved > 0.0);
-        // The headless host applies layout immediately. Check the starting
-        // translation sent to the compositor before it shows the new bounds.
         assert!(shifts.lock().unwrap().contains(&-moved), "{moved}");
     }
+    // Headless layout includes relative positions but omits transforms.
+    // The recorded translation applies to every row of this list.
     for frame in 0..=16 {
-        let actual = y(app, &reading);
+        let actual = y(app, &reading) + shifts.lock().unwrap().last().copied().unwrap_or_default();
         assert_eq!(actual, expected, "{position:?} {lines} frame {frame}");
         app.wait(Duration::from_millis(16)).unwrap();
     }
