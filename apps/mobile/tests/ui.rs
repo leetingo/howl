@@ -7962,6 +7962,37 @@ fn a_draft_goes_once_and_its_answer_outlives_the_page() {
     });
 }
 
+/// A phone's field holds the value the app sets while the input method
+/// composes a word, so a sent draft would stay and lead the next message.
+#[test]
+fn a_sent_draft_leaves_a_field_whose_word_is_not_finished() {
+    both_room(|os, mut app, _link, _dir| {
+        open_chat(&mut app);
+        app.wait_id("id:message");
+        for by_key in [true, false] {
+            app.type_text("id:message", "一次").unwrap();
+            app.compose("id:message", "hai").unwrap();
+            if by_key {
+                app.tap("id:send");
+            } else {
+                submit_now(&mut app);
+            }
+            let times = if by_key { 1 } else { 2 };
+            until(&mut app, "the message sent", |a| {
+                sent(a, "一次") == times && a.screen().input_text("id:message").unwrap() == Some("")
+            });
+            // A key goes to the input method while it composes.
+            app.press_char("新").unwrap();
+            assert_eq!(
+                app.screen().input_text("id:message").unwrap(),
+                Some("新"),
+                "{os:?}, by the key {by_key}: the field still composes"
+            );
+            app.clear("id:message").unwrap();
+        }
+    });
+}
+
 /// Lobby 加入 with an invalid saved name shows howl-ui's refusal reason
 /// instead of silently doing nothing, and clears once the name is fixed.
 #[test]
