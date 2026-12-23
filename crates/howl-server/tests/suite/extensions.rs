@@ -85,6 +85,7 @@ async fn member_says(who: &mut Session, text: &str, mentions: Vec<Mention>) {
         file: None,
         channel: None,
         command: None,
+        reply: None,
     })
     .await;
 }
@@ -196,6 +197,51 @@ async fn a_bot_hears_its_mentions_or_every_message_as_its_scopes_say() {
         member_says(&mut s.ann, "aside", Vec::new()).await;
         assert_eq!(heard(&mut log).await, (SIDE, "aside".into()));
         hears_no_chat(&mut dice).await;
+    })
+    .await;
+}
+
+/// A bot that hears only its mentions gets no words of the message a reply
+/// quotes; one with `CHAT_READ` does.
+#[tokio::test(start_paused = true)]
+async fn a_bot_hears_a_quote_only_with_chat_read() {
+    held(async {
+        let mut s = setup().await;
+        let (mut dice, _) = s.bot("Dice", MENTIONS, MENTIONS).await;
+        let (mut log, _) = s.bot("Log", READ, READ).await;
+        member_says(&mut s.ann, "between us", Vec::new()).await;
+        let original = loop {
+            if let ServerMsg::Chat { chat, .. } = s.ann.next().await {
+                break chat.seq;
+            }
+        };
+        assert_eq!(heard(&mut log).await, (LOBBY, "between us".into()));
+        s.ann
+            .send(ClientMsg::Say {
+                channel: Some(LOBBY),
+                say_id: SayId::generate(),
+                text: "@Dice roll".into(),
+                mentions: vec![Mention {
+                    user: dice.id,
+                    start: 0,
+                    end: 5,
+                }],
+                image: None,
+                file: None,
+                command: None,
+                reply: Some(original),
+            })
+            .await;
+        let mut quotes = Vec::new();
+        for bot in [&mut dice, &mut log] {
+            quotes.push(loop {
+                if let ExtEvent::Chat { chat, .. } = bot.next().await {
+                    assert_eq!(chat.text, "@Dice roll");
+                    break chat.reply.and_then(|q| q.said).map(|s| s.text);
+                }
+            });
+        }
+        assert_eq!(quotes, [None, Some("between us".into())]);
     })
     .await;
 }
@@ -723,6 +769,7 @@ async fn a_bot_says_what_it_does_and_hears_its_commands() {
                     bot: bot.id,
                     name: "roll".into(),
                 }),
+                reply: None,
             })
             .await;
         let invoked = loop {

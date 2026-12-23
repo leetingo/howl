@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use howl_proto::{
     ChannelInfo, ChannelRead, Chat as Said, ChatFile, ClientMsg, Invoke, KEPT_MENTIONS, Mention,
-    Picture, Posted, Presence, SayId, ServerMsg, User, now_ms, valid_say,
+    Picture, Posted, Presence, Quote, Recall, RecalledBy, SayId, ServerMsg, User, now_ms,
+    valid_say,
 };
 use tokio::time::Instant;
 
@@ -62,15 +63,16 @@ pub(super) struct Messages {
     /// By channel: the seq of the newest message this identity read
     /// there, on any device.
     reads: HashMap<ChannelId, u64>,
-    /// By channel: the seq of the newest message there, as the last login
-    /// and the messages since told it.
+    /// By channel: the seq of the newest message there that is not
+    /// recalled, as the last login, and the messages and recalls since,
+    /// told it.
     lasts: HashMap<ChannelId, u64>,
     /// By channel: the seq of the newest line of either kind there, as
     /// the last login and the lines since told it.
     tails: HashMap<ChannelId, u64>,
     /// The messages from others that mention this identity, by seq, the
     /// newest `KEPT_MENTIONS`; their read state is `reads`'.
-    mentions: VecDeque<Mentioned>,
+    mentions: VecDeque<Note>,
     /// A login's `Unread` came since the link last ended for good, so the
     /// mentions a later login adds came while the link was down: news.
     summed: bool,
@@ -81,6 +83,17 @@ pub(super) struct Messages {
     /// before wire revision 5 lands in the first channel, so its `History`
     /// there is no catch-up.
     followed: Option<(ChannelId, u64)>,
+    /// The blobs named by lines that lost them to a recall, until
+    /// `take_unnamed`.
+    unnamed: Vec<Hash>,
+}
+
+/// A message kept as it mentions this identity.
+struct Note {
+    said: Mentioned,
+    /// The message of theirs it replies to, when that alone makes it a
+    /// mention: with that recalled, it is none.
+    reply: Option<u64>,
 }
 
 /// What a session asked for and told the server of the chat.
@@ -102,6 +115,10 @@ pub(super) struct Sent {
     unread_news: Option<bool>,
     /// When the next read marks may go.
     read_at: Instant,
+    /// The recalls this session heard of, by the message's seq. A page the
+    /// server read before one of them may come after it, and still hold the
+    /// text.
+    recalled: HashMap<u64, RecalledBy>,
 }
 
 impl Sent {
@@ -113,6 +130,19 @@ impl Sent {
             sent_reads: None,
             unread_news: None,
             read_at: now,
+            recalled: HashMap::new(),
+        }
+    }
+
+    /// Takes from `said` what the recalls heard of took.
+    fn settle(&self, said: &mut Said) {
+        if let Some(by) = self.recalled.get(&said.seq) {
+            said.recall(*by);
+        }
+        if let Some(quote) = &mut said.reply
+            && self.recalled.contains_key(&quote.seq)
+        {
+            quote.said = None;
         }
     }
 }
@@ -125,6 +155,7 @@ pub(super) fn own(
     mentions: Vec<Mention>,
     (image, file): (Option<Picture>, Option<ChatFile>),
     command: Option<Invoke>,
+    reply: Option<Quote>,
 ) -> Line {
     // A server closes a link for a message it cannot take.
     assert!(
@@ -146,6 +177,8 @@ pub(super) fn own(
         delivery: Delivery::Failed,
         bot: false,
         command,
+        reply,
+        recalled: None,
         live: true,
     }
 }
@@ -184,10 +217,20 @@ impl Messages {
         self.reads.get(&channel).copied().unwrap_or(0)
     }
 
-    /// The seq of the newest message known in `channel`.
+    /// The seq of the newest message known in `channel`, but for those
+    /// recalled, which no one has left to read.
     fn last(&self, channel: ChannelId) -> u64 {
         let told = self.lasts.get(&channel).copied().unwrap_or(0);
-        told.max(self.chats.newest(channel).unwrap_or(0))
+        told.max(self.chats.newest_left(channel).unwrap_or(0))
+    }
+
+    /// What a reply in `channel` to its message `seq` quotes until its echo
+    /// brings the server's quote. One this device no longer holds quotes
+    /// nothing until then.
+    pub(super) fn quote(&self, channel: ChannelId, seq: u64) -> Quote {
+        let original = self.chats.lines(channel).find(|l| l.seq == Some(seq));
+        let said = original.and_then(Line::excerpt);
+        Quote { seq, said }
     }
 
     pub(super) fn is_unread(&self, channel: ChannelId) -> bool {
@@ -196,9 +239,9 @@ impl Messages {
 
     pub(super) fn mentions_view(&self) -> Vec<Mentioned> {
         (self.mentions.iter().rev())
-            .map(|m| Mentioned {
-                read: m.seq <= self.read(m.channel),
-                ..m.clone()
+            .map(|Note { said, .. }| Mentioned {
+                read: said.seq <= self.read(said.channel),
+                ..said.clone()
             })
             .collect()
     }
@@ -478,7 +521,8 @@ impl Messages {
         self.reads.retain(|c, _| room.channel(*c).is_some());
         self.lasts.retain(|c, _| room.channel(*c).is_some());
         self.tails.retain(|c, _| room.channel(*c).is_some());
-        self.mentions.retain(|m| room.channel(m.channel).is_some());
+        self.mentions
+            .retain(|m| room.channel(m.said.channel).is_some());
         fx.writes(removes(key, gone));
     }
 
@@ -546,7 +590,7 @@ impl Messages {
             .unread_news
             .get_or_insert_with(|| std::mem::replace(summed, true));
         for Posted { channel, chat } in mentions {
-            self.mentioned(channel, &chat, missed);
+            self.mentioned((channel, me), &chat, missed);
         }
         fx.chat_changed(key);
     }
@@ -593,7 +637,7 @@ impl Messages {
         &mut self,
         key: ServerKey,
         channel: ChannelId,
-        said: Said,
+        mut said: Said,
         came: Came,
         room: &RoomState,
         s: &mut Session,
@@ -604,8 +648,11 @@ impl Messages {
         let viewed = self.viewed(s.presence.going(), Some(room)) == Some(channel);
         let history = came != Came::Live;
         let mine = said.from == me;
-        let last = self.lasts.entry(channel).or_default();
-        *last = (*last).max(said.seq);
+        s.messages.settle(&mut said);
+        if said.recalled.is_none() {
+            let last = self.lasts.entry(channel).or_default();
+            *last = (*last).max(said.seq);
+        }
         let tail = self.tails.entry(channel).or_default();
         *tail = (*tail).max(said.seq);
         // The server marks its author's message read for them.
@@ -621,30 +668,36 @@ impl Messages {
                 seq: said.seq,
             });
         }
-        if !history && !mine && said.mentions.iter().any(|m| m.user == me) {
-            self.mentioned(channel, &said, true);
+        if !history && said.names(me) {
+            self.mentioned((channel, me), &said, true);
         }
         let waiting = match mine {
             true => self.chats.unsent(said.say_id).map(|l| l.id),
             false => None,
         };
         if waiting.is_none()
-            && let Some((id, kept)) =
-                (self.chats.numbered(said.seq)).map(|l| (l.id, (l.color, l.bot, l.command.clone())))
+            && let Some(kept) = self.chats.numbered(said.seq)
         {
             // A cache from before server colors holds a stand-in color,
             // and one from before the bot mark holds none. The sender's
-            // own line holds the command it asked for, which the server
-            // may have dropped: the server's word stands.
-            if kept != (said.color, said.bot, said.command.clone()) {
-                let (channel, line) = self.chats.take(id).unwrap();
-                let (color, bot, command) = (said.color, said.bot, said.command);
-                let line = Line {
-                    color,
-                    bot,
-                    command,
+            // own line holds the command and the quote it asked for, which
+            // the server may have dropped: the server's word stands.
+            let same = (kept.color, kept.bot) == (said.color, said.bot)
+                && (&kept.command, &kept.reply) == (&said.command, &said.reply)
+                && kept.recalled == said.recalled;
+            if !same {
+                let (channel, line) = self.chats.take(kept.id).unwrap();
+                let mut line = Line {
+                    color: said.color,
+                    bot: said.bot,
+                    command: said.command,
+                    reply: said.reply,
                     ..line
                 };
+                if let Some(by) = said.recalled {
+                    self.unnamed.extend(line.blobs());
+                    line.recall(by);
+                }
                 self.add_line(key, channel, line, fx);
             }
             return;
@@ -653,7 +706,7 @@ impl Messages {
             let pictured = said.image.iter().flat_map(|p| [p.full, p.thumb]);
             (s.outbox).renew(pictured.chain(said.file.as_ref().map(|f| f.hash)));
         }
-        let line = match waiting.and_then(|id| self.chats.take(id)) {
+        let mut line = match waiting.and_then(|id| self.chats.take(id)) {
             Some((_, line)) => Line {
                 seq: Some(said.seq),
                 name: said.name,
@@ -662,6 +715,7 @@ impl Messages {
                 mentions: said.mentions,
                 // The server keeps the command only if its bot takes it.
                 command: said.command,
+                reply: said.reply,
                 delivery: Delivery::Sent,
                 ..line
             },
@@ -680,21 +734,87 @@ impl Messages {
                 delivery: Delivery::Sent,
                 bot: said.bot,
                 command: said.command,
+                reply: said.reply,
+                recalled: None,
                 live: viewed && came != Came::Old,
             },
         };
+        // A line sent again after its recall comes back recalled.
+        if let Some(by) = said.recalled {
+            self.unnamed.extend(line.blobs());
+            line.recall(by);
+        }
         self.add_line(key, channel, line, fx);
     }
 
-    /// Keeps `said`, which mentions this user, once.
-    fn mentioned(&mut self, channel: ChannelId, said: &Said, live: bool) {
-        let at = self.mentions.partition_point(|m| m.seq < said.seq);
-        if self.mentions.get(at).is_some_and(|m| m.seq == said.seq) {
+    /// Takes what `recalls` took from the lines held, the quotes of them
+    /// and the notes.
+    fn recalled(&mut self, key: ServerKey, recalls: &[Recall], s: &mut Sent, fx: &mut Fx) {
+        for r in recalls {
+            s.recalled.insert(r.seq, r.by);
+            if let Some(last) = self.lasts.get_mut(&r.channel) {
+                *last = r.last;
+            }
+        }
+        let now: HashMap<u64, RecalledBy> = recalls.iter().map(|r| (r.seq, r.by)).collect();
+        let quoted = |l: &Line| l.reply.as_ref().is_some_and(|q| now.contains_key(&q.seq));
+        let own = |l: &Line| l.seq.and_then(|seq| now.get(&seq)).copied();
+        let touched: Vec<_> = (self.chats.all())
+            .filter(|(_, l)| own(l).is_some() || quoted(l))
+            .map(|(_, l)| l.id)
+            .collect();
+        for id in touched {
+            let (channel, mut line) = self.chats.take(id).unwrap();
+            if let Some(by) = own(&line) {
+                self.unnamed.extend(line.blobs());
+                line.recall(by);
+            } else if let Some(quote) = &mut line.reply {
+                quote.said = None;
+            }
+            self.add_line(key, channel, line, fx);
+        }
+        let gone = |seq: u64| now.contains_key(&seq);
+        (self.mentions).retain(|m| !gone(m.said.seq) && !m.reply.is_some_and(gone));
+    }
+
+    /// More recalls came than the server tells one by one: any line held,
+    /// quote or note may be of a recalled message. The numbered lines and
+    /// the notes go, to come back as they are now, and a line not sent yet
+    /// quotes nothing until its echo.
+    fn forget_recalled(&mut self, key: ServerKey, fx: &mut Fx) {
+        let numbered = (self.chats.all()).filter(|(_, l)| l.seq.is_some());
+        self.unnamed.extend(numbered.flat_map(|(_, l)| l.blobs()));
+        fx.writes(removes(key, self.chats.cut_all()));
+        let replies: Vec<_> = (self.chats.all())
+            .filter(|(_, l)| l.reply.as_ref().is_some_and(|q| q.said.is_some()))
+            .map(|(_, l)| l.id)
+            .collect();
+        for id in replies {
+            let (channel, mut line) = self.chats.take(id).unwrap();
+            line.reply = line.reply.map(|q| Quote { said: None, ..q });
+            self.add_line(key, channel, line, fx);
+        }
+        self.mentions.clear();
+    }
+
+    pub(super) fn take_unnamed(&mut self) -> Vec<Hash> {
+        std::mem::take(&mut self.unnamed)
+    }
+
+    /// Whether a line held names the blob.
+    pub(super) fn names(&self, blob: Hash) -> bool {
+        self.chats.all().any(|(_, l)| l.blobs().contains(&blob))
+    }
+
+    /// Keeps `said`, which mentions `me`, once.
+    fn mentioned(&mut self, (channel, me): (ChannelId, UserId), said: &Said, live: bool) {
+        let at = self.mentions.partition_point(|m| m.said.seq < said.seq);
+        if (self.mentions.get(at)).is_some_and(|m| m.said.seq == said.seq) {
             return;
         }
-        self.mentions.insert(
-            at,
-            Mentioned {
+        let by_text = said.mentions.iter().any(|m| m.user == me);
+        let note = Note {
+            said: Mentioned {
                 channel,
                 seq: said.seq,
                 author: said.from,
@@ -706,7 +826,9 @@ impl Messages {
                 live,
                 bot: said.bot,
             },
-        );
+            reply: (said.reply.as_ref().filter(|_| !by_text)).map(|q| q.seq),
+        };
+        self.mentions.insert(at, note);
         if self.mentions.len() > KEPT_MENTIONS {
             self.mentions.pop_front();
         }
@@ -753,6 +875,23 @@ fn removes(key: ServerKey, gone: Vec<Gone>) -> impl Iterator<Item = Write> {
 }
 
 impl Entry {
+    /// Takes the server's word that messages were recalled. The number goes
+    /// to the store with what it took, so a crash keeps both or neither.
+    pub(super) fn on_recalled(&mut self, recalls: &[Recall], newest: u64, cut: bool, fx: &mut Fx) {
+        let Some(s) = self.conn.session_mut() else {
+            return;
+        };
+        let key = self.saved.key;
+        match cut {
+            true => self.messages.forget_recalled(key, fx),
+            false => (self.messages).recalled(key, recalls, &mut s.messages, fx),
+        }
+        self.saved.recalled = newest;
+        fx.write(Write::Server(self.saved.clone()));
+        fx.chat_changed(key);
+        fx.server_changed();
+    }
+
     /// Takes the server's messages of the chat. Returns whether the outbox
     /// may send now.
     pub(super) fn on_chat(&mut self, msg: ServerMsg, ids: &mut LineIds, fx: &mut Fx) -> bool {

@@ -342,6 +342,7 @@ mod tests {
         let key = Keypair::generate();
         let dial = Dial {
             channel: None,
+            recalled: 0,
             addr: listener.local_addr().unwrap().to_string(),
             me: Keypair::generate(),
             server: *key.public(),
@@ -515,6 +516,7 @@ mod tests {
             let key = Keypair::generate();
             let dial = Dial {
                 channel: None,
+                recalled: 0,
                 addr: listener.local_addr().unwrap().to_string(),
                 me: Keypair::generate(),
                 server: *key.public(),
@@ -599,6 +601,7 @@ mod tests {
         let key = Keypair::generate();
         let dial = Dial {
             channel: None,
+            recalled: 0,
             addr: listener.local_addr().unwrap().to_string(),
             me: Keypair::generate(),
             server: *key.public(),

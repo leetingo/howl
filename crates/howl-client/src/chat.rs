@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 
 use howl_proto::{
-    ChannelId, ChatFile, ExtensionInfo, Hash, Invoke, MAX_MENTIONS, Mention, Picture, Presence,
-    SayId, Scopes, invoked,
+    ChannelId, ChatFile, Excerpt, ExtensionInfo, Hash, Invoke, MAX_MENTIONS, Mention, Picture,
+    Presence, Quote, RecalledBy, SayId, Scopes, invoked,
 };
 
 use crate::view::{Color, Delivery, Names, UserId, id_suffix};
@@ -41,11 +41,42 @@ pub struct Line {
     pub bot: bool,
     /// The bot command it invokes, as `Chat::command`.
     pub command: Option<Invoke>,
+    /// The message it replies to: as this device held that until the server
+    /// numbered the line, then as the server built it.
+    pub reply: Option<Quote>,
+    /// Who recalled it. Such a line holds nothing it said.
+    pub recalled: Option<RecalledBy>,
     /// As `Message::live`.
     pub live: bool,
 }
 
 impl Line {
+    /// Takes away all it says, as `Chat::recall`. It is no news then.
+    pub fn recall(&mut self, by: RecalledBy) {
+        self.text.clear();
+        self.mentions.clear();
+        self.image = None;
+        self.file = None;
+        self.command = None;
+        self.reply = None;
+        self.recalled = Some(by);
+        self.live = false;
+    }
+
+    /// What a reply to it shows; `None` once recalled.
+    pub fn excerpt(&self) -> Option<Excerpt> {
+        let file = self.file.as_ref().map(|f| f.name.as_str());
+        let author = (self.author, self.name.clone(), self.color);
+        let excerpt = || Excerpt::new(author, &self.text, self.image.is_some(), file);
+        self.recalled.is_none().then(excerpt)
+    }
+
+    /// Whether it is someone else's that calls on `user`, as `Chat::names`.
+    pub fn names(&self, user: UserId) -> bool {
+        let quotes = self.reply.as_ref().is_some_and(|q| q.names(user));
+        self.author != user && (quotes || self.mentions.iter().any(|m| m.user == user))
+    }
+
     /// The blobs it names, which the server must store before it goes.
     pub fn blobs(&self) -> Vec<Hash> {
         let picture = self.image.iter().flat_map(|p| [p.full, p.thumb]);
@@ -362,6 +393,12 @@ impl Chats {
         self.lines(channel).filter_map(|l| l.seq).max()
     }
 
+    /// The seq of the newest message the channel holds that is not recalled.
+    pub fn newest_left(&self, channel: ChannelId) -> Option<u64> {
+        let left = self.lines(channel).filter(|l| l.recalled.is_none());
+        left.filter_map(|l| l.seq).max()
+    }
+
     /// The newest seq of either kind the channel holds: one past it that
     /// the server has is a gap.
     pub fn tail(&self, channel: ChannelId) -> Option<u64> {
@@ -405,6 +442,14 @@ impl Chats {
         c.lines.retain(|l| !before(l));
         c.events.retain(|e| e.seq >= seq);
         gone
+    }
+
+    /// Drops every numbered line of both kinds, and returns those in the
+    /// window.
+    pub fn cut_all(&mut self) -> Vec<Gone> {
+        let channels: Vec<_> = self.channels.keys().copied().collect();
+        let cut = |c| self.cut(c, u64::MAX);
+        channels.into_iter().flat_map(cut).collect()
     }
 
     /// The line of the server's message `seq`, in whichever channel.
@@ -602,6 +647,8 @@ mod tests {
             delivery: Delivery::Sent,
             bot: false,
             command: None,
+            reply: None,
+            recalled: None,
             live: false,
         }
     }

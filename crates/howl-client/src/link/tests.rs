@@ -183,6 +183,8 @@ fn pictured(width: u16, height: u16) -> howl_proto::Chat {
         file: None,
         bot: false,
         command: None,
+        reply: None,
+        recalled: None,
     }
 }
 
@@ -242,6 +244,7 @@ async fn log_in_server(
     };
     let dial = Dial {
         channel: None,
+        recalled: 0,
         addr: addr.to_string(),
         me: me(),
         server: *key.public(),
@@ -637,6 +640,8 @@ async fn a_message_that_breaks_the_protocol_ends_the_link() {
                 file: None,
                 bot: false,
                 command: None,
+                reply: None,
+                recalled: None,
             },
         },
         // A picture's box needs sides a server keeps.
@@ -989,6 +994,7 @@ async fn a_login_that_gets_no_answer_times_out() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let dial = Dial {
             channel: None,
+            recalled: 0,
             addr: listener.local_addr().unwrap().to_string(),
             me: me(),
             server: *Keypair::generate().public(),
@@ -1030,6 +1036,7 @@ async fn a_write_the_server_never_takes_times_out() {
                 image: None,
                 file: None,
                 command: None,
+                reply: None,
             });
         }
         for _ in 0..1_000 {

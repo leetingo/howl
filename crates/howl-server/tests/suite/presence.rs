@@ -221,6 +221,7 @@ async fn a_login_lands_in_the_channel_it_names() {
             invite,
             off,
             channel: Some(side),
+            recalled: 0,
         };
         bob.send(&open).await.unwrap();
         let ServerMsg::Welcome { users, .. } = bob.recv().await.unwrap() else {

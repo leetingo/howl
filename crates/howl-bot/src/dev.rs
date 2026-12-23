@@ -200,6 +200,7 @@ impl Member {
             invite,
             off: false,
             channel: None,
+            recalled: 0,
         };
         link.send(&open).await.map_err(io::Error::other)?;
         loop {
@@ -238,6 +239,7 @@ impl Member {
             file: None,
             channel: None,
             command,
+            reply: None,
         };
         self.link.send(&say).await
     }

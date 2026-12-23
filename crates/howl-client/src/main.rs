@@ -393,7 +393,7 @@ fn run(args: Args, video: DeviceVideo) -> Result<(), Box<dyn std::error::Error>>
                 }
                 Some(Command::Say(text)) => {
                     if let Some(channel) = *here.lock().unwrap() {
-                        print_unsent(client.say(server, channel, text, None));
+                        print_unsent(client.say(server, channel, text, None, None));
                     }
                 }
                 Some(Command::Attach(name, path)) => {
@@ -1022,6 +1022,7 @@ mod tests {
             version: howl_client::VERSION,
             extensions: true,
             presence_lines: true,
+            replies: true,
             me: UserId([9; 32]),
             link: Default::default(),
             online_ms: None,
@@ -1144,6 +1145,9 @@ mod tests {
                     delivery: Delivery::Sent,
                     bot: false,
                     command: None,
+                    reply: None,
+                    recalled: None,
+                    may_recall: None,
                     live: true,
                 }],
             }),

@@ -28,6 +28,7 @@ mod messages;
 mod outbox;
 mod presence;
 mod probe;
+mod recall;
 mod room;
 mod settings;
 mod shares;
@@ -242,7 +243,7 @@ impl T {
     /// Says `text` in Lobby on A: whether the model kept it, and what it
     /// sent.
     fn say(&mut self, text: &str) -> (bool, Vec<Out>) {
-        let kept = self.m.say(A, LOBBY, text, None) == Ok(());
+        let kept = self.m.say(A, LOBBY, text, None, None) == Ok(());
         (kept, self.step())
     }
 
@@ -435,6 +436,8 @@ fn chat(from: UserId, at: u64, text: &str) -> howl_proto::Chat {
         file: None,
         bot: false,
         command: None,
+        reply: None,
+        recalled: None,
     }
 }
 

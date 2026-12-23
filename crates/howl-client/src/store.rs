@@ -8,7 +8,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use howl_audio::trigger::{Bindings, Button, Hotkey, Key, Trigger};
-use howl_proto::{ChannelId, ChatFile, Invoke, Mention, Picture, Presence, SayId, Spot};
+use howl_proto::{
+    ChannelId, ChatFile, Excerpt, Invoke, Mention, Picture, Presence, Quote, RecalledBy, SayId,
+    Spot,
+};
 use rusqlite::fallible_iterator::FallibleIterator;
 use rusqlite::{Batch, Connection, OptionalExtension, Row, params};
 
@@ -48,7 +51,7 @@ impl fmt::Display for NewerStore {
 
 impl std::error::Error for NewerStore {}
 /// The schema, in `PRAGMA user_version`, which SQLite keeps signed.
-const VERSION: i32 = 6;
+const VERSION: i32 = 7;
 /// The oldest schema `Store::open` brings up to `VERSION`.
 const OLDEST: i32 = 1;
 /// The newest message each identity of this device has read in each
@@ -109,6 +112,23 @@ const MIGRATIONS: [&[&str]; (VERSION - OLDEST) as usize] = [
     // not taken, and the read marks, stay.
     &[PRESENCE, "DELETE FROM message WHERE seq IS NOT NULL;"],
     &["ALTER TABLE setting ADD COLUMN share_game INTEGER NOT NULL DEFAULT 0;"],
+    // A build before schema 7 heard of no recall and of no reply, so its
+    // lines may hold what was recalled, lack a recalled message, or lack a
+    // quote. The server's lines go, to come back as they are now; this
+    // user's lines it has not taken, and the read marks, stay.
+    &[
+        "ALTER TABLE server ADD COLUMN recalled INTEGER NOT NULL DEFAULT 0;
+       ALTER TABLE message ADD COLUMN reply INTEGER;
+       ALTER TABLE message ADD COLUMN reply_from BLOB;
+       ALTER TABLE message ADD COLUMN reply_name TEXT;
+       ALTER TABLE message ADD COLUMN reply_color INTEGER;
+       ALTER TABLE message ADD COLUMN reply_text TEXT;
+       ALTER TABLE message ADD COLUMN reply_picture INTEGER;
+       ALTER TABLE message ADD COLUMN reply_file TEXT;
+       ALTER TABLE message ADD COLUMN recalled INTEGER;
+       DELETE FROM message WHERE seq IS NOT NULL;
+       DELETE FROM presence;",
+    ],
 ];
 
 /// The microphone and the sound as one state, so sound off without mute
@@ -151,6 +171,9 @@ pub struct Saved {
     /// start and a reconnect keep them out, until they join it again or
     /// connect again by hand.
     pub voice: bool,
+    /// The server's number of the newest recall that the lines kept have
+    /// lost their text to; 0 for none.
+    pub recalled: u64,
 }
 
 impl Saved {
@@ -166,6 +189,7 @@ impl Saved {
             avatar: None,
             color: None,
             voice: true,
+            recalled: 0,
         }
     }
 }
@@ -261,6 +285,10 @@ pub struct Kept {
 
 /// One change to what is kept.
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "nearly all of them are chat lines, and each goes to the disk at once"
+)]
 pub enum Write {
     /// Adds the server at the end, or updates it in place.
     Server(Saved),
@@ -357,7 +385,9 @@ impl Store {
                      invite BLOB,
                      avatar BLOB,
                      color INTEGER,
-                     voice INTEGER NOT NULL DEFAULT 1
+                     voice INTEGER NOT NULL DEFAULT 1,
+                     -- `Saved::recalled`.
+                     recalled INTEGER NOT NULL DEFAULT 0
                  ) STRICT;
                  CREATE TABLE setting (
                      id INTEGER PRIMARY KEY CHECK (id = 0),
@@ -420,7 +450,20 @@ impl Store {
                      bot INTEGER NOT NULL DEFAULT 0,
                      -- Both NULL for a line that invokes no command.
                      command_bot BLOB,
-                     command_name TEXT
+                     command_name TEXT,
+                     -- The seq of the message it replies to, NULL for a line
+                     -- that is no reply, and what is shown of that message,
+                     -- NULL once it is recalled.
+                     reply INTEGER,
+                     reply_from BLOB,
+                     reply_name TEXT,
+                     reply_color INTEGER,
+                     reply_text TEXT,
+                     reply_picture INTEGER,
+                     reply_file TEXT,
+                     -- 0 recalled by its author, 1 by an admin, NULL for
+                     -- not recalled.
+                     recalled INTEGER
                  ) STRICT;
                  {READ}
                  {PRESENCE}
@@ -435,7 +478,8 @@ impl Store {
     /// What the store holds, with the read marks of `me` only.
     pub fn load(&self, me: UserId) -> rusqlite::Result<Kept> {
         let mut servers = self.db.prepare(
-            "SELECT key, addr, label, name, connect, invite, avatar, color, voice FROM server
+            "SELECT key, addr, label, name, connect, invite, avatar, color, voice, recalled
+             FROM server
              ORDER BY id",
         )?;
         let servers = servers
@@ -450,6 +494,7 @@ impl Store {
                     avatar: row.get::<_, Option<[u8; 32]>>(6)?.map(Hash),
                     color: row.get::<_, Option<u8>>(7)?.and_then(Color::new),
                     voice: row.get(8)?,
+                    recalled: row.get::<_, i64>(9)? as u64,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -522,7 +567,9 @@ impl Store {
         let columns = "server, channel, id, author, name, at, text, delivery, seq, image, thumb,
              width, height, file, file_name, file_size, color";
         let sql = format!(
-            "SELECT {columns}, mentions, say_id, bot, command_bot, command_name FROM message
+            "SELECT {columns}, mentions, say_id, bot, command_bot, command_name, reply, reply_from,
+                 reply_name, reply_color, reply_text, reply_picture, reply_file, recalled
+             FROM message
              ORDER BY server, channel, at, id"
         );
         let lines = (self.db.prepare(&sql)?)
@@ -628,10 +675,12 @@ impl Store {
         for write in batch {
             match write {
                 Write::Server(s) => tx.execute(
-                    "INSERT INTO server (key, addr, label, name, connect, invite, avatar, color, voice)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                    "INSERT INTO server (key, addr, label, name, connect, invite, avatar, color, voice,
+                         recalled)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                      ON CONFLICT (key) DO UPDATE SET addr = ?2, label = ?3, name = ?4,
-                         connect = ?5, invite = ?6, avatar = ?7, color = ?8, voice = ?9",
+                         connect = ?5, invite = ?6, avatar = ?7, color = ?8, voice = ?9,
+                         recalled = ?10",
                     params![
                         s.key.0,
                         s.addr,
@@ -641,7 +690,8 @@ impl Store {
                         s.invite.map(|t| t.0),
                         s.avatar.map(|h| h.0),
                         s.color.map(Color::index),
-                        s.voice
+                        s.voice,
+                        s.recalled as i64
                     ],
                 )?,
                 Write::RemoveServer(key) => {
@@ -702,9 +752,11 @@ impl Store {
                     "INSERT OR REPLACE INTO message (id, server, channel, author, name, at,
                          text, delivery, seq, image, thumb, width, height,
                          file, file_name, file_size, color, mentions, say_id, bot, command_bot,
-                         command_name)
+                         command_name, reply, reply_from, reply_name, reply_color, reply_text,
+                         reply_picture, reply_file, recalled)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                         ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+                         ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27,
+                         ?28, ?29, ?30)",
                     params![
                         line.id,
                         server.0,
@@ -727,7 +779,15 @@ impl Store {
                         line.say_id.0,
                         line.bot,
                         line.command.as_ref().map(|c| c.bot.0),
-                        line.command.as_ref().map(|c| &c.name)
+                        line.command.as_ref().map(|c| &c.name),
+                        line.reply.as_ref().map(|q| q.seq as i64),
+                        quoted(line).map(|s| s.from.0),
+                        quoted(line).map(|s| &s.name),
+                        quoted(line).map(|s| s.color.index()),
+                        quoted(line).map(|s| &s.text),
+                        quoted(line).map(|s| s.picture),
+                        quoted(line).and_then(|s| s.file.as_ref()),
+                        line.recalled.map(recalled_to)
                     ],
                 )?,
                 Write::RemoveLine(id) => tx.execute("DELETE FROM message WHERE id = ?1", [id])?,
@@ -773,6 +833,11 @@ impl Store {
     }
 }
 
+/// What is shown of the message a line replies to.
+fn quoted(line: &Line) -> Option<&Excerpt> {
+    line.reply.as_ref()?.said.as_ref()
+}
+
 fn clear_server(tx: &rusqlite::Transaction, key: ServerKey) -> rusqlite::Result<()> {
     for table in ["read", "message", "presence"] {
         tx.execute(&format!("DELETE FROM {table} WHERE server = ?1"), [key.0])?;
@@ -812,6 +877,13 @@ code_enum!(
     1 => Availability::Away,
     2 => Availability::Busy
     => Availability::Online
+);
+
+code_enum!(
+    recalled_to, recalled_from, RecalledBy,
+    0 => RecalledBy::Author,
+    1 => RecalledBy::Admin
+    => RecalledBy::Author
 );
 
 code_enum!(
@@ -935,7 +1007,7 @@ fn copy_before_migration(db: &Connection, path: &Path, version: i32) -> io::Resu
         .map_err(|e| io::Error::other(format!("cannot write {}: {}", to.display(), e.error)))
 }
 
-/// A line from columns 2 to 21, as `Store::load` selects them.
+/// A line from columns 2 to 29, as `Store::load` selects them.
 fn line(row: &Row) -> rusqlite::Result<Line> {
     // A line still sending when the client stopped shows failed. A later
     // `History` or `Page` that holds the server's copy turns it sent, by
@@ -965,8 +1037,32 @@ fn line(row: &Row) -> rusqlite::Result<Line> {
             }),
             _ => None,
         },
+        reply: reply(row)?,
+        recalled: row.get::<_, Option<u8>>(29)?.map(recalled_from),
         live: false,
     })
+}
+
+/// The message a line replies to, from columns 22 to 28.
+fn reply(row: &Row) -> rusqlite::Result<Option<Quote>> {
+    let Some(seq) = row.get::<_, Option<i64>>(22)? else {
+        return Ok(None);
+    };
+    let said = match (row.get(23)?, row.get(24)?, row.get(26)?) {
+        (Some(from), Some(name), Some(text)) => Some(Excerpt {
+            from: UserId(from),
+            name,
+            color: (row.get::<_, Option<u8>>(25)?.and_then(Color::new)).unwrap_or_default(),
+            text,
+            picture: row.get::<_, Option<bool>>(27)?.unwrap_or_default(),
+            file: row.get(28)?,
+        }),
+        _ => None,
+    };
+    Ok(Some(Quote {
+        seq: seq as u64,
+        said,
+    }))
 }
 
 /// A message's picture, from columns 9 to 12.
@@ -1044,6 +1140,27 @@ fn is_transient(err: &rusqlite::Error) -> bool {
     )
 }
 
+/// Takes out of the store at `path` what schema 7 added, for a test that
+/// opens an older one.
+#[cfg(test)]
+pub(crate) fn before_schema_7(path: &Path) {
+    let file = Connection::open(path).unwrap();
+    for (table, column) in [
+        ("server", "recalled"),
+        ("message", "reply"),
+        ("message", "reply_from"),
+        ("message", "reply_name"),
+        ("message", "reply_color"),
+        ("message", "reply_text"),
+        ("message", "reply_picture"),
+        ("message", "reply_file"),
+        ("message", "recalled"),
+    ] {
+        let sql = format!("ALTER TABLE {table} DROP COLUMN {column}");
+        file.execute_batch(&sql).unwrap();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1081,12 +1198,14 @@ mod tests {
             avatar: None,
             color: None,
             voice: true,
+            recalled: 0,
         }
     }
 
     /// What is written reads back after a restart: a named server with
     /// its invite, avatar and this user's color there, an unnamed one,
-    /// every setting, and a line with its picture and its author's color.
+    /// every setting, and a line with its picture and its author's color, a
+    /// reply and a recalled one.
     #[test]
     fn what_is_written_reads_back_after_a_restart() {
         let dir = tempfile::tempdir().unwrap();
@@ -1099,6 +1218,7 @@ mod tests {
             avatar: Some(Hash([4; 32])),
             color: Color::new(9),
             voice: false,
+            recalled: 1_766_325_480_001,
             ..saved(1)
         };
         let prefs = Prefs {
@@ -1164,8 +1284,10 @@ mod tests {
             file: None,
             delivery: Delivery::Sent,
             bot: false,
-            live: false,
             command: None,
+            reply: None,
+            recalled: None,
+            live: false,
         };
         let filed = Line {
             id: 2,
@@ -1191,6 +1313,37 @@ mod tests {
             at: 2,
             ..line.clone()
         };
+        let replying = |id, said| Line {
+            id,
+            mentions: Vec::new(),
+            image: None,
+            reply: Some(Quote { seq: 7, said }),
+            at: 3,
+            ..line.clone()
+        };
+        let quoted = replying(
+            4,
+            Some(Excerpt {
+                from: UserId([2; 32]),
+                name: "Bob".into(),
+                color: Color::new(4).unwrap(),
+                text: String::new(),
+                picture: true,
+                file: Some("报告.pdf".into()),
+            }),
+        );
+        let lost = replying(5, None);
+        let mut recalled = Line {
+            id: 6,
+            at: 4,
+            ..line.clone()
+        };
+        recalled.recall(RecalledBy::Admin);
+        let rest = [&quoted, &lost, &recalled].map(|l| Write::Line {
+            server: server.key,
+            channel: ChannelId(1),
+            line: l.clone(),
+        });
         let writes = [
             Write::Server(server.clone()),
             Write::Server(saved(2)),
@@ -1211,13 +1364,16 @@ mod tests {
                 line: filed.clone(),
             },
         ];
-        Store::open(&path, ME).unwrap().write(&writes).unwrap();
+        let mut store = Store::open(&path, ME).unwrap();
+        store.write(writes.iter().chain(&rest)).unwrap();
+        drop(store);
         let kept = Store::open(&path, ME).unwrap().load(ME).unwrap();
         let lobby = |line| (server.key, ChannelId(1), line);
-        assert_eq!(kept.lines, [lobby(line), lobby(filed), lobby(invoking)]);
+        let lines = [line, filed, invoking, quoted, lost, recalled];
+        assert_eq!(kept.lines, lines.map(lobby));
         assert_eq!(kept.servers, [server, saved(2)]);
         assert_eq!(kept.prefs, prefs);
-        assert_eq!(kept.next_line, 4);
+        assert_eq!(kept.next_line, 7);
     }
 
     /// A schema 1 store, from before echo cancellation, availability,
@@ -1254,8 +1410,10 @@ mod tests {
             file: None,
             delivery: Delivery::Failed,
             bot: false,
-            live: false,
             command: None,
+            reply: None,
+            recalled: None,
+            live: false,
         };
         let out = Saved {
             voice: false,
@@ -1274,6 +1432,7 @@ mod tests {
         let tables =
             |db: &Connection| ["server", "setting", "message", "read"].map(|t| columns(db, t));
         let new = tables(&Connection::open(&path).unwrap());
+        before_schema_7(&path);
         let file = Connection::open(&path).unwrap();
         file.execute_batch(&format!(
             "ALTER TABLE setting DROP COLUMN echo_cancel;
@@ -1338,6 +1497,7 @@ mod tests {
         };
         let writes = [Write::Server(out), Write::Settings(busy)];
         Store::open(&path, ME).unwrap().write(&writes).unwrap();
+        before_schema_7(&path);
         let file = Connection::open(&path).unwrap();
         file.execute_batch(&format!(
             "ALTER TABLE setting DROP COLUMN availability;
@@ -1540,6 +1700,8 @@ mod tests {
             delivery: Delivery::Failed,
             bot: false,
             command: None,
+            reply: None,
+            recalled: None,
             live: false,
         };
         let write = Write::Line {
@@ -1550,6 +1712,7 @@ mod tests {
         let writes = [Write::Server(saved(1)), write];
         Store::open(&path, ME).unwrap().write(&writes).unwrap();
         let new = columns(&Connection::open(&path).unwrap(), "message");
+        before_schema_7(&path);
         Connection::open(&path)
             .unwrap()
             .execute_batch(
@@ -1654,6 +1817,8 @@ mod tests {
             delivery: Delivery::Sent,
             bot: false,
             command: None,
+            reply: None,
+            recalled: None,
             live: false,
         };
         let failed = Line {
@@ -1678,6 +1843,7 @@ mod tests {
         let writes = [Write::Server(saved(1)), write(&line), write(&failed), read];
         Store::open(&path, ME).unwrap().write(&writes).unwrap();
         let new = columns(&Connection::open(&path).unwrap(), "presence");
+        before_schema_7(&path);
         Connection::open(&path)
             .unwrap()
             .execute_batch(
@@ -1713,6 +1879,7 @@ mod tests {
         let writes = [Write::Settings(shared.clone())];
         Store::open(&path, ME).unwrap().write(&writes).unwrap();
         let new = columns(&Connection::open(&path).unwrap(), "setting");
+        before_schema_7(&path);
         Connection::open(&path)
             .unwrap()
             .execute_batch(
@@ -1729,6 +1896,89 @@ mod tests {
         assert_eq!(store.load(ME).unwrap().prefs, kept);
         assert_eq!(columns(&store.db, "setting"), new);
         assert!(!Prefs::default().share_game, "a new user's too");
+    }
+
+    /// A schema 6 store, from before replies and recalls, keeps a copy of
+    /// itself, this user's lines the server has not taken and the read
+    /// marks. The server's lines go: one of them may be recalled by now.
+    #[test]
+    fn a_schema_6_store_drops_the_servers_lines_and_knows_no_recall() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STORE_FILE);
+        let failed = Line {
+            id: 2,
+            seq: None,
+            say_id: SayId([8; 6]),
+            author: ME,
+            name: "Ann".into(),
+            color: Color::new(4).unwrap(),
+            at: 1,
+            text: "hi".into(),
+            mentions: Vec::new(),
+            image: None,
+            file: None,
+            delivery: Delivery::Failed,
+            bot: false,
+            command: None,
+            reply: None,
+            recalled: None,
+            live: false,
+        };
+        let sent = Line {
+            id: 1,
+            seq: Some(7),
+            delivery: Delivery::Sent,
+            ..failed.clone()
+        };
+        let (server, channel) = (saved(1).key, ChannelId(1));
+        let write = |line: &Line| Write::Line {
+            server,
+            channel,
+            line: line.clone(),
+        };
+        let presence = Presence {
+            seq: 8,
+            user: ME,
+            name: "Ann".into(),
+            color: Color::default(),
+            at: 1,
+            from: None,
+            to: None,
+        };
+        let writes = [
+            Write::Server(saved(1)),
+            write(&sent),
+            write(&failed),
+            Write::Presence {
+                server,
+                channel,
+                presence,
+            },
+            Write::Read {
+                user: ME,
+                server,
+                channel,
+                seq: 7,
+            },
+        ];
+        Store::open(&path, ME).unwrap().write(&writes).unwrap();
+        before_schema_7(&path);
+        let file = Connection::open(&path).unwrap();
+        file.pragma_update(None, "user_version", 6).unwrap();
+        drop(file);
+
+        let store = Store::open(&path, ME).unwrap();
+        let kept = store.load(ME).unwrap();
+        assert_eq!(kept.servers, [saved(1)]);
+        assert_eq!(kept.lines, [(server, channel, failed)]);
+        assert_eq!(kept.reads, [(server, channel, 7)]);
+        assert!(kept.events.is_empty(), "a gap would show in no tail");
+        let fresh = Store::open(":memory:".as_ref(), ME).unwrap();
+        for table in ["server", "message"] {
+            assert_eq!(columns(&store.db, table), columns(&fresh.db, table));
+        }
+        let copy = dir.path().join(format!("{STORE_FILE}.schema-6.bak"));
+        assert!(copy.exists());
     }
 
     /// A read mark is its identity's: another identity loads none of it,
@@ -1844,8 +2094,10 @@ mod tests {
             file: None,
             delivery: Delivery::Sent,
             bot: false,
-            live: false,
             command: None,
+            reply: None,
+            recalled: None,
+            live: false,
         };
         let server = ServerKey([1; 32]);
         let channel = ChannelId(1);
