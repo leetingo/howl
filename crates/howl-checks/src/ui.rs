@@ -468,3 +468,148 @@ fn the_phone_makes_menu_keys_with_parts_menu_key() {
         found,
     );
 }
+
+/// The desktop's popup module, which alone places a popup or sizes one.
+const POPUPS: &str = "apps/desktop/src/popup.rs";
+/// What places a popup by hand.
+const PLACES: &[&str] = &[
+    "anchor_to",
+    "anchor_content",
+    "on_press_outside",
+    "on_position",
+    "placement",
+];
+/// The views whose width the module's tables give.
+const MENU_KEYS: &[&str] = &["value_menu", "action_menu", "device_button", "more_key"];
+const WIDTHS: &[&str] = &[
+    "w",
+    "min_w",
+    "max_w",
+    "w_full",
+    "size",
+    "flex_1",
+    "flex_grow",
+];
+
+/// Finds what opens, places or sizes a popup outside [`POPUPS`].
+#[derive(Default)]
+struct Popups(Vec<(usize, String)>);
+
+impl Popups {
+    fn of(items: &[Item]) -> Vec<(usize, String)> {
+        let mut v = Self::default();
+        items.iter().for_each(|i| v.visit_item(i));
+        v.0
+    }
+}
+
+/// The function at the start of a chain of methods.
+fn made_by(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::MethodCall(m) => made_by(&m.receiver),
+        Expr::Call(c) => match &*c.func {
+            Expr::Path(p) => p.path.segments.last().map(|s| unraw(&s.ident)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+impl<'ast> Visit<'ast> for Popups {
+    fn visit_item_use(&mut self, u: &'ast syn::ItemUse) {
+        for (path, _) in use_leaves(&u.tree) {
+            if path.iter().any(|s| s == "OverlayAnchor") {
+                let at = span_line(u.use_token.span);
+                self.0.push((at, "`OverlayAnchor` (R6)".to_owned()));
+            }
+            if path.iter().any(|s| s.starts_with("popup_menu")) {
+                let at = span_line(u.use_token.span);
+                self.0.push((at, "`popup_menu` (R3, R4)".to_owned()));
+            }
+        }
+    }
+
+    fn visit_path(&mut self, p: &'ast Path) {
+        for s in &p.segments {
+            let (at, name) = (span_line(s.ident.span()), unraw(&s.ident));
+            if name == "popup_menu" || name == "popup_menu_at" {
+                self.0.push((at, format!("`{name}` (R3, R4)")));
+            } else if name == "OverlayAnchor" {
+                self.0.push((at, format!("`{name}` (R6)")));
+            }
+        }
+        visit::visit_path(self, p);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
+        let (at, name) = (span_line(call.method.span()), unraw(&call.method));
+        // An overlay's `anchor` borrows a view; the guide's takes its own.
+        let anchors = name == "anchor" && matches!(call.args.first(), Some(Expr::Reference(_)));
+        if anchors || PLACES.contains(&name.as_str()) {
+            self.0.push((at, format!("`.{name}(..)` (R5, R6)")));
+        }
+        if WIDTHS.contains(&name.as_str())
+            && let Some(key) = made_by(&call.receiver).filter(|k| MENU_KEYS.contains(&k.as_str()))
+        {
+            self.0
+                .push((at, format!("`.{name}(..)` on `{key}` (R1, R2)")));
+        }
+        visit::visit_expr_method_call(self, call);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast Macro) {
+        visit_macro_args(mac, self);
+    }
+}
+
+#[test]
+fn the_desktop_opens_every_popup_in_its_popup_module() {
+    let mut found = BTreeSet::new();
+    let modules: Vec<_> = ui_modules()
+        .into_iter()
+        .filter(|m| m.file.starts_with("apps/desktop"))
+        .collect();
+    assert!(
+        modules.iter().any(|m| m.file.ends_with(POPUPS)),
+        "{POPUPS} moved: name its new place here"
+    );
+    for m in modules.iter().filter(|m| !m.file.ends_with(POPUPS)) {
+        for (at, what) in Popups::of(&m.items) {
+            found.insert(format!("{}:{at} {what}", m.file.display()));
+        }
+    }
+    report(
+        "5e",
+        "Desktop popups: R1 a value menu is its button's width, R2 the buttons share a column, R3 an action menu opens inward, R4 a context menu is the system's, R5 a popup stays in its window, R6 it hangs on its key",
+        "Fix: open it with popup::{value_menu, action_menu, context_menu, popover}; add a new one to the tables there, which give its width and place.",
+        found,
+    );
+}
+
+#[test]
+fn popups_opened_by_hand_are_found() {
+    let bad = |body: &str| {
+        let file = syn::parse_file(&format!("fn f() {{ {body} }}")).unwrap();
+        Popups::of(&file.items).len()
+    };
+    for body in [
+        "popup_menu(items);",
+        "nsh_core::element::desktop::popup_menu_at(items, at);",
+        "overlay().anchor(&key);",
+        "overlay().anchor_to(move || at.get());",
+        "let at = OverlayAnchor::Point(p);",
+        "value_menu(a, b, c, d).w(px(theme::X));",
+        "device_button(a, b, c, d).test_id(\"x\").max_w(relative(1.0));",
+        "vec![popup_menu(items)];",
+    ] {
+        assert!(bad(body) > 0, "{body}");
+    }
+    for body in [
+        "guide.anchor(GuideTarget::Voice);",
+        "overlay().left(Points::ZERO).child(chip);",
+        "value_menu(a, b, c, d).test_id(\"x\");",
+        "view().w(px(theme::X)).child(value_menu(a, b, c, d));",
+    ] {
+        assert_eq!(bad(body), 0, "{body}");
+    }
+}
