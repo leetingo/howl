@@ -436,15 +436,26 @@ pub fn symbol<E: IntoElement>(
     })
 }
 
-pub(crate) fn recall(alpha: AnimatedValue) -> nsh_core::element::AnimationEnd {
-    let close = Some(LayoutTransition::new(
-        LayoutCurve::EaseOut,
-        theme::DURATION_RELEASE,
-    ));
-    animate_layout(LayoutAnimation {
-        create: close,
-        update: close,
-        delete: None,
-    });
-    alpha.timing(0.0, theme::DURATION_RELEASE, Easing::EaseOut)
+pub(crate) fn compensate(shift: AnimatedValue, by: f32) {
+    shift.set_offset(by);
+    shift.flatten_offset();
+    shift.timing(0.0, theme::DURATION_RELEASE, Easing::EaseOut);
+}
+
+pub(crate) fn recall(
+    list: ElementRef,
+    anchor: bool,
+    alpha: AnimatedValue,
+) -> nsh_core::element::AnimationEnd {
+    let close = LayoutTransition::new(LayoutCurve::EaseOut, theme::DURATION_RELEASE);
+    if anchor {
+        // NSH compensates an immediate ScrollBy only for a commit-wide transition.
+        animate_layout(LayoutAnimation {
+            update: Some(close),
+            ..Default::default()
+        });
+    } else {
+        list.animate_layout(close);
+    }
+    alpha.timing(0.0, theme::DURATION_RELEASE, Easing::Linear)
 }

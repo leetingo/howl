@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use howl_client::harness::Peer;
+use nsh_core::animation::{AnimationOp, Driver, Easing};
 use nsh_core::{MountItem, Points};
 use nsh_testing::Headless;
 
@@ -15,6 +16,8 @@ pub enum Position {
     Reduced,
     ReducedVisible,
     Interrupt,
+    Straddle,
+    NearEnd,
 }
 
 pub fn check(app: &mut Headless, peer: &Peer, list: &str, position: Position, lines: usize) {
@@ -63,7 +66,8 @@ pub fn check(app: &mut Headless, peer: &Peer, list: &str, position: Position, li
         assert!(std::time::Instant::now() < deadline, "{words}");
         app.wait(Duration::from_millis(16)).unwrap();
     }
-    let end = matches!(position, Position::End);
+    let near = matches!(position, Position::NearEnd);
+    let end = near || matches!(position, Position::End);
     let last = if end { 41 } else { 70 };
     for i in 37..=last {
         peer.say(&format!("第{i}条"));
@@ -76,12 +80,19 @@ pub fn check(app: &mut Headless, peer: &Peer, list: &str, position: Position, li
     let (at, to) = match position {
         Position::Above | Position::Reduced => ("text:第37条", top - 54.0),
         Position::Below => ("text:第36条", bottom + 8.0),
+        Position::Straddle => ("text:第37条", top + 100.0),
         Position::Inside | Position::Interrupt | Position::ReducedVisible => {
             ("text:第36条", top + 175.0)
         }
-        Position::End => ("", 0.0),
+        Position::NearEnd | Position::End => ("", 0.0),
     };
-    if !end {
+    let newest = format!("text:第{last}条");
+    let end_y = near.then(|| y(app, &newest));
+    if near {
+        app.scroll(list, Points(-30.0)).unwrap();
+        app.settle();
+        assert_eq!(y(app, &newest), end_y.unwrap() + 30.0);
+    } else if !end {
         app.scroll(list, Points(y(app, at) - to)).unwrap();
         app.settle();
         assert!(
@@ -95,7 +106,9 @@ pub fn check(app: &mut Headless, peer: &Peer, list: &str, position: Position, li
         app.set_environment("reduced motion", |e| e.reduce_motion = true)
             .unwrap();
     }
-    let reading = if end {
+    let reading = if near {
+        "text:第36条".to_owned()
+    } else if end {
         format!("text:第{last}条")
     } else {
         let screen = app.screen();
@@ -128,8 +141,20 @@ pub fn check(app: &mut Headless, peer: &Peer, list: &str, position: Position, li
     }
     let changes = Arc::new(Mutex::new(Vec::new()));
     let seen = changes.clone();
+    let shifts = Arc::new(Mutex::new(Vec::new()));
+    let recorded = shifts.clone();
     app.observe(move |_, batch| {
         for item in &batch.items {
+            if let MountItem::Animation(AnimationOp::SetOffset { node, offset }) = item
+                && batch.items.iter().any(|other| matches!(other,
+                    MountItem::Animation(AnimationOp::Start {
+                        node: target,
+                        driver: Driver::Timing {to: 0.0, duration_ms, easing: Easing::EaseOut, ..}, ..
+                    }) if target == node && *duration_ms == howl_ui::theme::DURATION_RELEASE
+                ))
+            {
+                recorded.lock().unwrap().push(*offset);
+            }
             if let MountItem::LayoutAnimation(a) = item
                 && let Some(t) = a.update
             {
@@ -158,6 +183,16 @@ pub fn check(app: &mut Headless, peer: &Peer, list: &str, position: Position, li
         expected += 40.0;
         wait(app, "text:后来");
     }
+    if near && lines != 1 {
+        app.settle();
+        assert_eq!(y(app, &newest), end_y.unwrap());
+        expected = y(app, &reading);
+        let moved = expected - before;
+        assert!(moved > 0.0);
+        // The headless host applies layout immediately. Check the starting
+        // translation sent to the compositor before it shows the new bounds.
+        assert!(shifts.lock().unwrap().contains(&-moved), "{moved}");
+    }
     for frame in 0..=16 {
         let actual = y(app, &reading);
         assert_eq!(actual, expected, "{position:?} {lines} frame {frame}");
@@ -172,7 +207,11 @@ pub fn check(app: &mut Headless, peer: &Peer, list: &str, position: Position, li
     let motion = changes.lock().unwrap();
     let visible = matches!(
         position,
-        Position::Inside | Position::End | Position::Interrupt
+        Position::Inside
+            | Position::End
+            | Position::Interrupt
+            | Position::Straddle
+            | Position::NearEnd
     );
     assert_eq!(
         motion.iter().any(|(ms, _)| (180.0..=250.0).contains(ms)),
@@ -211,4 +250,9 @@ cases! {
     reduced: Reduced, 9;
     reduced_visible: ReducedVisible, 9;
     interrupted: Interrupt, 9;
+    near_end_short: NearEnd, 1;
+    near_end_long: NearEnd, 9;
+    near_end_picture: NearEnd, 0;
+    straddle_long: Straddle, 9;
+    straddle_picture: Straddle, 0;
 }

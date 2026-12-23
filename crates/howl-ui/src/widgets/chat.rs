@@ -1,7 +1,6 @@
-//! A chat keeps the same list cell across a recall. NSH can then anchor
-//! both changes of height, including the next message's new author line.
+//! Shared scroll anchoring and transitions for the desktop and phone chats.
 
-use nsh_core::element::watch_measure;
+use nsh_core::element::{watch_measure, watch_scroll};
 use nsh_core::prelude::*;
 
 use crate::core::{Message, ServerKey};
@@ -17,7 +16,11 @@ pub struct Timeline {
     list: ElementRef,
     offset: Stored<f32>,
     follow: Stored<Follow>,
-    visible: Stored<ViewableItems>,
+    viewport: Stored<(f32, f32)>,
+    anchor: Stored<Option<(RowKey, bool)>>,
+    pinned: Stored<bool>,
+    closing: Stored<bool>,
+    shift: AnimatedValue,
     recalls: Stored<Vec<i64>>,
     pub jump: Jump,
 }
@@ -37,8 +40,11 @@ impl Timeline {
         });
         let list = element_ref();
         let viewport = stored((0.0, 0.0));
-        let visible = stored(ViewableItems::default());
         let follow = stored(Follow::default());
+        let anchor = stored(None);
+        let pinned = stored(true);
+        let shift = animated_value(0.0);
+        let closing = stored(false);
         watch_measure(
             move || list.node(),
             move |m, _| {
@@ -48,6 +54,19 @@ impl Timeline {
                 // Apply the wider threshold only when the viewport shrinks.
                 if height < was && follow.with(|f| f.at_end()) {
                     list.scroll_to_end(false);
+                }
+            },
+        );
+        watch_scroll(
+            move || list.node(),
+            move |e| {
+                let end = (e.content_size.height.0 - e.size.height.0).max(0.0);
+                let distance = end - e.offset.y.0;
+                // Within NSH's PIN_SLACK the list compensates its own ScrollBy.
+                // Further away the platform clamps without a ScrollBy.
+                pinned.replace(distance <= 2.0);
+                if closing.replace(false) && distance < 0.0 {
+                    motion::compensate(shift, distance);
                 }
             },
         );
@@ -88,7 +107,11 @@ impl Timeline {
             folds,
             list,
             offset,
-            visible,
+            viewport,
+            anchor,
+            pinned,
+            shift,
+            closing,
             recalls: live.recalls,
             jump,
             follow,
@@ -125,21 +148,39 @@ impl Timeline {
                     _ => Vec::new(),
                 };
                 let date = computed(move || row()?.day().map(str::to_owned));
-                view().child(dynamic(move || date.get().map(day))).child(
-                    view()
-                        .relative()
-                        .overflow_hidden()
-                        .child(self.message(at, item, message))
-                        .child(each(presence, |_| (), move |row, _| person(row)))
-                        .child(each(folded, |_| (), move |row, _| fold(row))),
-                )
+                let cell = element_ref();
+                let bounds = self.track(cell, at, item);
+                // The two opacity ranges meet at zero to keep the old
+                // timestamp and avatar out of the new text.
+                let alpha = animated_value(0.0);
+                view()
+                    .element_ref(&cell)
+                    .bind_translate_y(&self.shift)
+                    .child(dynamic(move || date.get().map(day)))
+                    .child(
+                        view()
+                            .relative()
+                            .overflow_hidden()
+                            .child(self.message(at, bounds, item, alpha, message))
+                            .child(each(
+                                presence,
+                                |_| (),
+                                move |row, _| {
+                                    view()
+                                        .bind_opacity(
+                                            &alpha.interpolate(&[0.0, 0.5, 1.0], &[1.0, 0.0, 0.0]),
+                                        )
+                                        .child(person(row))
+                                },
+                            ))
+                            .child(each(folded, |_| (), move |row, _| fold(row))),
+                    )
             },
         )
         .keys(move || rows.with(|r| r.iter().map(ChatRow::key).collect::<Vec<_>>()))
         .alignment(ListAlignment::Bottom)
         .element_ref(&self.list)
         .on_viewable_items_change(move |v: &ViewableItems| {
-            self.visible.replace(*v);
             // A short chat can show its entire first page without scrolling.
             if let Some((0, last)) = v.viewable
                 && v.previous.is_none()
@@ -160,14 +201,53 @@ impl Timeline {
         .flex_1()
     }
 
+    // The measure watch runs before the batch reaches the platform.
+    // A scroll after that point would expose one frame at the wrong offset.
+    fn track(
+        self,
+        cell: ElementRef,
+        at: Position,
+        item: Memo<Option<ChatRow>>,
+    ) -> Stored<(f32, f32)> {
+        let bounds = stored((0.0, 0.0));
+        watch_measure(
+            move || cell.node(),
+            move |m, _| {
+                let y = m.page.y.0;
+                let bottom = y + m.frame.size.height.0;
+                let (_, old) = bounds.replace((y, bottom));
+                if let Some((key, animate)) = self.anchor.get()
+                    && item.with_untracked(|r| r.as_ref().map(ChatRow::key)) == Some(key)
+                {
+                    // The row may gain an author line. Its bottom stays
+                    // with the text while its top moves to make room.
+                    self.anchor.replace(None);
+                    let by = (bottom - old).max(-self.offset.get());
+                    let (top, height) = self.viewport.get();
+                    self.list.scroll_to_index(
+                        at.index() as u32,
+                        percentage(1.0),
+                        px(old - top - height),
+                        false,
+                    );
+                    if animate {
+                        motion::compensate(self.shift, by);
+                    }
+                }
+            },
+        );
+        bounds
+    }
+
     fn message<M: IntoElement>(
         self,
         at: Position,
+        bounds: Stored<(f32, f32)>,
         item: Memo<Option<ChatRow>>,
+        alpha: AnimatedValue,
         draw: impl Fn(ReadSignal<(Head, Message)>) -> M + 'static,
     ) -> impl IntoElement {
         let shown = signal(Vec::<(Head, Message)>::new());
-        let alpha = animated_value(1.0);
         let retiring = computed(move || item.with(|r| matches!(r, Some(ChatRow::Presence(_)))));
         effect(move || {
             let row = item.get();
@@ -179,19 +259,37 @@ impl Timeline {
             // A recycled cell can have held an unrelated message. Only
             // the same message can leave its last frame here.
             let old = shown.with_untracked(|v| v.first().map(|(_, m)| m.id));
+            let (top, height) = self.viewport.get();
+            let (y, bottom) = bounds.get();
             if let Some(id) = old
                 && row.as_ref().map(ChatRow::key) == Some(RowKey::Message(id))
-                && self.visible.get().indices().contains(&at.index())
-                && self.recalls.with(|ids| ids.contains(&id))
-                && !untracked(reduce_motion)
+                && y < top + height
+                && bottom > top
             {
-                let end = motion::recall(alpha);
+                let animate =
+                    self.recalls.with(|ids| ids.contains(&id)) && !untracked(reduce_motion);
+                let pinned = self.pinned.get();
+                if !pinned && y < top && bottom < top + height {
+                    let next = self
+                        .rows
+                        .with_untracked(|rows| rows.get(at.index() + 1).map(ChatRow::key));
+                    self.anchor.replace(next.map(|k| (k, animate)));
+                } else if animate && !pinned {
+                    self.closing.replace(true);
+                }
+                if !animate {
+                    alpha.set(0.0);
+                    shown.set(Vec::new());
+                    return;
+                }
+                let end = motion::recall(self.list, pinned || self.anchor.get().is_some(), alpha);
                 crate::task::owned(async move {
                     if end.await {
                         shown.set(Vec::new());
                     }
                 });
             } else {
+                alpha.set(0.0);
                 shown.set(Vec::new());
             }
         });
@@ -218,7 +316,7 @@ impl Timeline {
                         }
                     })
                     .accessibility_elements_hidden(move || retiring.get())
-                    .bind_opacity(&alpha)
+                    .bind_opacity(&alpha.interpolate(&[0.0, 0.5, 1.0], &[0.0, 0.0, 1.0]))
                     .child(draw(row))
             },
         )
