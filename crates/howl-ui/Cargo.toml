@@ -8,7 +8,7 @@ license.workspace = true
 [dependencies]
 howl-client = { path = "../howl-client" }
 jiff = "1"
-nsh-core = "0.10.1"
+nsh-core = "0.11.0"
 pinyin = { version = "0.11", default-features = false, features = ["plain"] }
 tokio = { version = "1.54.1", features = ["sync"] }
 url = "2.5"

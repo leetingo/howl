@@ -68,7 +68,7 @@ fn a_file_goes_by_pick_and_drop_and_saves_where_the_user_chooses() {
     let theirs = row("数据.zip", bytes.len() as u64);
     until(&mut app, "their file", |a| named(a, &theirs).is_some());
     let to = dirs.path().join("saved.zip");
-    app.on_pick_save_path(Some(to.clone())).unwrap();
+    app.on_save_dialog(Some(to.clone())).unwrap();
     app.press(&format!("role:button[{theirs}]")).unwrap();
     until(&mut app, "the saved file", |_| {
         std::fs::read(&to).is_ok_and(|b| b == bytes)

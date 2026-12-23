@@ -8922,7 +8922,7 @@ fn a_tapped_file_goes_to_another_app() {
         let (link, _) = server("杭州");
         let dirs = tempfile::tempdir().unwrap();
         let mut app = enter(os, &dirs.path().join("me"), &link);
-        app.on_pick_paths(Vec::new()).unwrap();
+        app.on_open_dialog(Vec::new()).unwrap();
         let shared = JsonValue::from_iter([("action", JsonValue::from("shared"))]);
         app.call_fake(SHARE, "answer", &[shared]).unwrap();
         open_chat(&mut app);
@@ -9587,7 +9587,7 @@ fn page_top(
     }
     let fill = nodes
         .iter()
-        .find(|n| n.parent == screen && n.kind != nsh_core::ViewKind::HeaderItem)
+        .find(|n| n.parent == screen && n.kind == nsh_core::ViewKind::View)
         .expect("the page's content");
     let in_fill = |n: &nsh_testing::LayoutNode| {
         let mut at = n.parent;
