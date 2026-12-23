@@ -34,7 +34,7 @@ use crate::controls::{
     separator, switch,
 };
 use crate::look;
-use crate::parts::{self, Typeset, bad_image, icon, seen, sized_avatar, tip};
+use crate::parts::{self, Typeset, bad_image, icon, seen, sized_avatar, tip, width_of};
 use crate::playing::reads_games;
 use crate::popup::{ActionMenu, ValueMenu};
 use crate::state::{Page, State};
@@ -751,7 +751,7 @@ fn key_id(hotkey: Hotkey) -> &'static str {
     }
 }
 
-/// 清除 while a key is bound, then the key's button.
+/// The key's button, and over its end 清除 while a key is bound.
 fn key_control(state: State, hotkey: Hotkey) -> View {
     let can_clear = move || {
         let shown = state.talk_settings();
@@ -759,17 +759,29 @@ fn key_control(state: State, hotkey: Hotkey) -> View {
     };
     view()
         .w(px(theme::VALUE_WIDTH))
-        .flex_row()
-        .items_center()
-        .gap(px(theme::SPACE_5))
-        .child(when(can_clear, move || {
-            button(Button::Secondary, strings::CLEAR_KEY)
-                .test_id(&format!("clear-{}-key", key_id(hotkey)))
-                .on_press(move || {
-                    core(|c| c.clear_key(hotkey));
-                })
+        .child(key_button(state, hotkey).pr(move || {
+            let clear = width_of(theme::FONT_NOTE, strings::CLEAR_KEY.get());
+            px(if can_clear() {
+                theme::SPACE_5 + clear + 2.0 * theme::SPACE_2 + theme::SPACE_4
+            } else {
+                theme::SPACE_5
+            })
         }))
-        .child(key_button(state, hotkey))
+        .child(when(can_clear, move || {
+            view()
+                .absolute()
+                .top(px(0.0))
+                .bottom(px(0.0))
+                .right(px(theme::SPACE_4))
+                .justify_center()
+                .child(
+                    button(Button::Text, strings::CLEAR_KEY)
+                        .test_id(&format!("clear-{}-key", key_id(hotkey)))
+                        .on_press(move || {
+                            core(|c| c.clear_key(hotkey));
+                        }),
+                )
+        }))
 }
 
 /// Shows the hotkey's key; a press waits for the next key or mouse
@@ -784,10 +796,9 @@ fn key_button(state: State, hotkey: Hotkey) -> View {
     view()
         .flex_row()
         .items_center()
-        .flex_1()
-        .min_w(px(0.0))
+        .w_full()
         .h(px(theme::HIT_MIN))
-        .px(px(theme::SPACE_5))
+        .pl(px(theme::SPACE_5))
         .rounded(px(theme::RADIUS_CONTROL))
         .bg(move || colors().fill_key)
         .border(px(theme::SPACE_HAIRLINE))
