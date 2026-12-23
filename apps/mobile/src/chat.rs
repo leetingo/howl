@@ -186,6 +186,7 @@ fn timeline(state: State) -> impl IntoElement {
             if go == Some(Scroll::Open) {
                 seen.opened = false;
             }
+            seen.following = go == Some(Scroll::Follow);
             at.set(seen);
             if let Some(go) = go {
                 list.scroll_to_end(go == Scroll::Follow);
@@ -256,9 +257,13 @@ fn timeline(state: State) -> impl IntoElement {
                 .on_layout(move |b: &Bounds<Points>| {
                     let mut seen = at.get();
                     let content = b.size.height.0;
-                    // The phone turned and the messages wrap anew, or the
-                    // line of a recalled message came in its place.
-                    let changed = b.size.width.0 != seen.width || content < seen.content;
+                    // A new row comes into view by the scroll under way, and
+                    // a fold opens in place. Whatever else changes the
+                    // height, as the phone turned or a message was
+                    // recalled, leaves a user at the end there.
+                    let following = std::mem::take(&mut seen.following);
+                    let grows = b.size.width.0 == seen.width && content > seen.content;
+                    let stays = !(grows && (following || seen.folding));
                     seen.width = b.size.width.0;
                     if let Some(before) = seen.landing.take()
                         && content > before
@@ -270,7 +275,7 @@ fn timeline(state: State) -> impl IntoElement {
                         // Its end is known only now.
                         seen.opened = true;
                         list.scroll_to_end(false);
-                    } else if changed && follow.with_untracked(|f| f.at_end()) {
+                    } else if stays && follow.with_untracked(|f| f.at_end()) {
                         list.scroll_to_end(false);
                     }
                     seen.content = content;
@@ -346,6 +351,9 @@ struct Seen {
     landing: Option<f32>,
     /// The conversation went to its end once laid out.
     opened: bool,
+    /// The list is on its way to a new row at its end, until that row is
+    /// laid out.
+    following: bool,
     /// A fold was pressed: its rows move the content's end with no scroll,
     /// so the next layout says whether the user still reads at it.
     folding: bool,

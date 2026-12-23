@@ -7300,6 +7300,44 @@ fn the_chat_follows_a_new_message_only_at_its_end_or_for_ones_own() {
     });
 }
 
+/// The message after one recalled says again who wrote it, which makes the
+/// chat taller: a user who reads at its end still sees the newest message.
+#[test]
+fn a_recall_near_the_end_keeps_the_newest_message_in_view() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let lan = Peer::join(&dir.join("lan"), &link, "阿岚", 0, false);
+        let mut app = enter(os, &dir.join("me"), &link);
+        open_chat(&mut app);
+        app.wait_id("id:message");
+        for i in 1..=45 {
+            lan.say(&format!("第{i}条"));
+        }
+        let newest = said(&mut app, "第45条");
+        let below = |a: &Headless| {
+            let (_, y, _, h) = place(a, &newest);
+            let (_, top, _, high) = place(a, "id:messages");
+            y + h - (top + high)
+        };
+        until(&mut app, "the end", |a| below(a) <= 0.0);
+        app.settle();
+        for (gone, lines) in [("第43条", 1), ("第20条", 2), ("第44条", 3)] {
+            lan.recall(gone);
+            until(&mut app, gone, |a| {
+                let gray = |n: &&Node| n.name.starts_with("阿岚 撤回了一条消息，");
+                nodes(a).iter().filter(gray).count() == lines
+            });
+            app.settle();
+            let below = below(&app);
+            assert!(below <= 0.0, "{os:?}: {gone} left the newest {below} under");
+            assert!(
+                app.scroll("id:messages", px(10.0)).is_err(),
+                "{os:?}: {gone} left the list short of its end"
+            );
+        }
+    });
+}
+
 /// On the narrowest phone, a long name and long words of a message replied
 /// to end short: in the message's column over the reply, and before the ×
 /// over the field. A long name leaves the words half the line.
