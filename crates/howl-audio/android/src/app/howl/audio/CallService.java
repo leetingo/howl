@@ -64,6 +64,11 @@ public final class CallService extends Service {
     private static volatile boolean running = false;
     // Whether the running service has the microphone's type.
     private static volatile boolean records = false;
+    // A start that `onStartCommand` has not finished, and whether a stop
+    // came meanwhile. Android ends an app whose service, started with
+    // startForegroundService, stops before it is in the foreground, so a
+    // stop waits for the start. Both are read and set under the class's lock.
+    private static boolean pending, cancelled;
     // When the call began. Android's status-bar call timer counts from the
     // notification's `when`, so every update of one call keeps it.
     private static volatile long since = System.currentTimeMillis();
@@ -103,9 +108,13 @@ public final class CallService extends Service {
      * plays media until the user allows the microphone. The caller asks
      * again at each look, which moves the service to the microphone's type.
      */
-    public static boolean start(Context context) {
+    public static synchronized boolean start(Context context) {
         if (context == null) {
             return false;
+        }
+        cancelled = false;
+        if (pending) {
+            return true;
         }
         if (running && (records || !micAllowed(context))) {
             return true;
@@ -115,11 +124,12 @@ public final class CallService extends Service {
             if (running) {
                 // Android may refuse the new type, as in the background. It
                 // ends an app that fails after startForegroundService.
-                context.startService(intent);
+                pending = context.startService(intent) != null;
             } else {
-                context.startForegroundService(intent);
+                pending = context.startForegroundService(intent) != null;
             }
-            return true;
+            // Android can also refuse with null, and then runs nothing.
+            return pending;
         } catch (RuntimeException e) {
             return false;
         }
@@ -131,7 +141,11 @@ public final class CallService extends Service {
     }
 
     /** Stops the foreground service and clears the ongoing notification. */
-    public static void stop(Context context) {
+    public static synchronized void stop(Context context) {
+        if (pending) {
+            cancelled = true;
+            return;
+        }
         running = false;
         if (context == null) {
             return;
@@ -185,9 +199,13 @@ public final class CallService extends Service {
             }
             records = mic;
             running = true;
-        } catch (RuntimeException e) {
+        } catch (RuntimeException ignored) {
             // A running service keeps the type it has.
-            if (!running) {
+        }
+        synchronized (CallService.class) {
+            pending = false;
+            if (cancelled || !running) {
+                running = false;
                 stopSelf();
             }
         }
