@@ -7,7 +7,7 @@
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -48,6 +48,10 @@ use crate::{Codec, Error, Frame, annexb, obu};
 /// keyframe. A capture that gets ahead of it drops its newest picture.
 const PICTURES: u32 = 6;
 
+/// The longest an encoder that ends waits for the frames of the pictures
+/// it has: many times what they take, unless the GPU hangs.
+const LAST_FRAMES: Duration = Duration::from_millis(500);
+
 fn failed(e: windows::core::Error) -> Error {
     refused(e.code().0)
 }
@@ -73,6 +77,8 @@ struct Shared {
     output: Output,
     /// Held through each call into the encoder, which takes one at a time.
     feed: Mutex<Feed>,
+    /// Told when a frame of a picture in `feed.inside` comes out.
+    out: Condvar,
 }
 
 // SAFETY: the device is multithread protected, and an asynchronous
@@ -86,6 +92,8 @@ unsafe impl Sync for Shared {}
 struct Feed {
     /// Pictures the encoder asked for and has not had.
     wanted: u32,
+    /// Pictures the encoder has, whose frames have not come out.
+    inside: u32,
     /// The newest picture that the encoder has not had.
     pending: Option<IMFSample>,
     /// The last picture and its time, encoded again as a keyframe when one
@@ -156,6 +164,7 @@ impl Compressor {
             most,
             output,
             feed: Mutex::default(),
+            out: Condvar::new(),
         });
         let events = shared.clone();
         let events = std::thread::Builder::new()
@@ -245,8 +254,24 @@ impl Compressor {
 impl Drop for Compressor {
     fn drop(&mut self) {
         self.close();
+        let s = &self.shared;
+        // A shutdown with a picture inside goes wrong. NVIDIA's encoders
+        // finish each picture in a callback that holds no reference to the
+        // encoder: one that runs then uses an encoder that is gone. AMD's
+        // can wait for each other for good.
+        let mut feed = s.feed();
+        feed.pending = None;
+        let (feed, _) = (s.out)
+            .wait_timeout_while(feed, LAST_FRAMES, |feed| feed.inside > 0)
+            .unwrap_or_else(PoisonError::into_inner);
+        if feed.inside > 0 {
+            // The encoder failed or the GPU hangs: it stays as it is.
+            std::mem::forget(s.clone());
+            return;
+        }
+        drop(feed);
         // Its events end with the shutdown, and so does their thread.
-        shut_down(&self.shared.transform);
+        shut_down(&s.transform);
         if let Some(events) = self.events.take() {
             let _ = events.join();
         }
@@ -290,7 +315,10 @@ impl Shared {
             keyed.and_then(|()| self.transform.ProcessInput(0, &picture, 0))
         };
         match given {
-            Ok(()) => feed.wanted -= 1,
+            Ok(()) => {
+                feed.wanted -= 1;
+                feed.inside += 1;
+            }
             Err(e) => self.output.lost(e.code().0, forced),
         }
     }
@@ -332,8 +360,8 @@ impl Shared {
 
     /// Takes a frame the encoder has.
     fn take(&self) -> Option<Frame> {
-        let _feed = self.feed();
-        let result = self.process_output();
+        let mut feed = self.feed();
+        let result = self.process_output(&mut feed);
         match result {
             Ok(frame) => frame,
             Err(e) => {
@@ -343,7 +371,7 @@ impl Shared {
         }
     }
 
-    fn process_output(&self) -> windows::core::Result<Option<Frame>> {
+    fn process_output(&self, feed: &mut Feed) -> windows::core::Result<Option<Frame>> {
         let t = &self.transform;
         // SAFETY: plain calls on the live encoder; a sample this side
         // gives, or the one the encoder gives, comes back with a
@@ -368,11 +396,16 @@ impl Shared {
             let [buffer] = buffers;
             drop(ManuallyDrop::into_inner(buffer.pEvents));
             let sample = ManuallyDrop::into_inner(buffer.pSample);
+            if let Err(e) = &result
+                && e.code() == MF_E_TRANSFORM_STREAM_CHANGE
+            {
+                // The picture's frame comes after it.
+                t.SetOutputType(0, &t.GetOutputAvailableType(0, 0)?, 0)?;
+                return Ok(None);
+            }
+            feed.inside = feed.inside.saturating_sub(1);
+            self.out.notify_all();
             match result {
-                Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
-                    t.SetOutputType(0, &t.GetOutputAvailableType(0, 0)?, 0)?;
-                    Ok(None)
-                }
                 Err(e) => Err(e),
                 Ok(()) => {
                     let sample = made(sample)?;
