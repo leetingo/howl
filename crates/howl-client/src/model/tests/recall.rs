@@ -462,6 +462,21 @@ impl T {
         link
     }
 
+    /// The next start of the app, on the same store and files.
+    fn restart(self) -> Self {
+        let mut cache = Cache::empty("/images".into());
+        let blobs: Vec<Hash> = self.cache().blobs().into_iter().collect();
+        for blob in blobs {
+            cache.save(blob, Content::Bytes(vec![0; 100]));
+            cache.done(FileDone::Saved(blob, true));
+        }
+        let m = Model::new(ME, self.store.load(ME).unwrap(), cache);
+        let files = Vec::new();
+        let mut t = Self { m, files, ..self };
+        t.step();
+        t
+    }
+
     /// The names the store keeps, by blob.
     fn named(&self) -> Vec<Hash> {
         let mut blobs: Vec<_> = (self.store.load(ME).unwrap().named)
@@ -628,4 +643,35 @@ fn what_names_a_file_is_forgotten_with_the_file() {
     t.act(Action::RemoveServer(A));
     assert_eq!(t.deleted(), [thumb(3)]);
     assert_eq!(t.named(), []);
+}
+
+/// A start deletes the files nothing names, but not the picture of a line
+/// not sent yet, which no message names.
+#[test]
+fn a_start_keeps_the_picture_of_a_line_not_sent() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    let mine = picture(1);
+    t.show(mine);
+    t.blob(A, link, BlobEvent::Unstored(mine.full));
+    let mut t = t.restart();
+    assert_eq!(t.deleted(), []);
+    assert!(t.cache().has(mine.full) && t.cache().has(mine.thumb));
+}
+
+/// A recalled message names its file no more after a restart either, so the
+/// file goes with the other message that named it.
+#[test]
+fn a_recalled_message_names_no_file_after_a_restart() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    t.msg(A, link, heard(1, pictured(5, 1)));
+    t.blob(A, link, fetched(101, 100));
+    t.msg(A, link, heard(1, pictured(6, 1)));
+    t.msg(A, link, gone(5, RecalledBy::Author, 6, 7));
+    let mut t = t.restart();
+    assert_eq!(t.deleted(), []);
+    let link = t.online(A, vec![user(2, 1)]);
+    t.msg(A, link, gone(6, RecalledBy::Author, 0, 8));
+    assert_eq!(t.deleted(), [picture(1).thumb]);
 }
