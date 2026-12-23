@@ -7,7 +7,7 @@
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -29,10 +29,11 @@ use windows::Win32::Media::MediaFoundation::{
     MF_TRANSFORM_ASYNC_UNLOCK, MFMediaType_Video, MFNominalRange_16_235,
     MFSampleExtension_CleanPoint, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE,
     MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
-    MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES,
-    MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
-    MFVideoPrimaries_BT709, MFVideoTransFunc_709, MFVideoTransferMatrix_BT709,
-    eAVEncCommonRateControlMode_CBR, eAVEncH264VProfile_High, eAVEncH265VProfile_Main_420_8,
+    MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE,
+    MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFVideoFormat_NV12,
+    MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709,
+    MFVideoTransferMatrix_BT709, eAVEncCommonRateControlMode_CBR, eAVEncH264VProfile_High,
+    eAVEncH265VProfile_Main_420_8,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{GUID, Interface};
@@ -43,10 +44,13 @@ use crate::rate::within;
 use crate::wgc_rules::refused;
 use crate::{Codec, Error, Frame, annexb, obu};
 
-/// A share's frame rate, which the capture's pacer keeps to.
 /// Pictures the encoder may hold at once, and the last one kept for a
 /// keyframe. A capture that gets ahead of it drops its newest picture.
 const PICTURES: u32 = 6;
+
+/// The longest an encoder that ends waits for the frames of the pictures
+/// it has: many times what they take, unless the GPU hangs.
+const LAST_FRAMES: Duration = Duration::from_millis(500);
 
 fn failed(e: windows::core::Error) -> Error {
     refused(e.code().0)
@@ -73,6 +77,8 @@ struct Shared {
     output: Output,
     /// Held through each call into the encoder, which takes one at a time.
     feed: Mutex<Feed>,
+    /// Told when a frame of a picture in `feed.inside` comes out.
+    out: Condvar,
 }
 
 // SAFETY: the device is multithread protected, and an asynchronous
@@ -86,6 +92,8 @@ unsafe impl Sync for Shared {}
 struct Feed {
     /// Pictures the encoder asked for and has not had.
     wanted: u32,
+    /// Pictures the encoder has, whose frames have not come out.
+    inside: u32,
     /// The newest picture that the encoder has not had.
     pending: Option<IMFSample>,
     /// The last picture and its time, encoded again as a keyframe when one
@@ -156,6 +164,7 @@ impl Compressor {
             most,
             output,
             feed: Mutex::default(),
+            out: Condvar::new(),
         });
         let events = shared.clone();
         let events = std::thread::Builder::new()
@@ -245,8 +254,25 @@ impl Compressor {
 impl Drop for Compressor {
     fn drop(&mut self) {
         self.close();
+        let s = &self.shared;
+        // A shutdown with a picture inside goes wrong. NVIDIA's encoders
+        // finish each picture in a callback that holds no reference to the
+        // encoder: one that runs then uses an encoder that is gone. AMD's
+        // can wait for each other for good.
+        let mut feed = s.feed();
+        feed.pending = None;
+        let (feed, _) = (s.out)
+            .wait_timeout_while(feed, LAST_FRAMES, |feed| feed.inside > 0)
+            .unwrap_or_else(PoisonError::into_inner);
+        if feed.inside > 0 {
+            // The encoder failed, the GPU hangs, or an encoder gave fewer
+            // frames than it took pictures: it stays as it is.
+            std::mem::forget(s.clone());
+            return;
+        }
+        drop(feed);
         // Its events end with the shutdown, and so does their thread.
-        shut_down(&self.shared.transform);
+        shut_down(&s.transform);
         if let Some(events) = self.events.take() {
             let _ = events.join();
         }
@@ -290,7 +316,10 @@ impl Shared {
             keyed.and_then(|()| self.transform.ProcessInput(0, &picture, 0))
         };
         match given {
-            Ok(()) => feed.wanted -= 1,
+            Ok(()) => {
+                feed.wanted -= 1;
+                feed.inside += 1;
+            }
             Err(e) => self.output.lost(e.code().0, forced),
         }
     }
@@ -332,8 +361,8 @@ impl Shared {
 
     /// Takes a frame the encoder has.
     fn take(&self) -> Option<Frame> {
-        let _feed = self.feed();
-        let result = self.process_output();
+        let mut feed = self.feed();
+        let result = self.process_output(&mut feed);
         match result {
             Ok(frame) => frame,
             Err(e) => {
@@ -343,7 +372,7 @@ impl Shared {
         }
     }
 
-    fn process_output(&self) -> windows::core::Result<Option<Frame>> {
+    fn process_output(&self, feed: &mut Feed) -> windows::core::Result<Option<Frame>> {
         let t = &self.transform;
         // SAFETY: plain calls on the live encoder; a sample this side
         // gives, or the one the encoder gives, comes back with a
@@ -368,19 +397,27 @@ impl Shared {
             let [buffer] = buffers;
             drop(ManuallyDrop::into_inner(buffer.pEvents));
             let sample = ManuallyDrop::into_inner(buffer.pSample);
-            match result {
-                Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
+            if let Err(e) = result {
+                if e.code() == MF_E_TRANSFORM_STREAM_CHANGE {
+                    // The picture's frame comes after it.
                     t.SetOutputType(0, &t.GetOutputAvailableType(0, 0)?, 0)?;
-                    Ok(None)
+                    return Ok(None);
                 }
-                Err(e) => Err(e),
-                Ok(()) => {
-                    let sample = made(sample)?;
-                    Ok(frame_of(self.output.codec, &sample, || {
-                        sequence_header(&t.GetOutputCurrentType(0).ok()?)
-                    }))
-                }
+                // Its picture may still be inside, so it stays counted:
+                // the end then waits in vain, but never shuts down an
+                // encoder at work.
+                return Err(e);
             }
+            // An output may bring events alone, before the picture's frame.
+            let empty = MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE.0 as u32;
+            let Some(sample) = sample.filter(|_| buffer.dwStatus & empty != empty) else {
+                return Ok(None);
+            };
+            feed.inside = feed.inside.saturating_sub(1);
+            self.out.notify_all();
+            Ok(frame_of(self.output.codec, &sample, || {
+                sequence_header(&t.GetOutputCurrentType(0).ok()?)
+            }))
         }
     }
 }
@@ -701,5 +738,76 @@ fn sequence_header(kind: &IMFMediaType) -> Option<Vec<u8>> {
         kind.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut blob, None)
             .ok()?;
         Some(blob)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::channel;
+    use std::time::Instant;
+
+    use windows::Win32::Graphics::Direct3D11::D3D11_BIND_SHADER_RESOURCE;
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+
+    use super::*;
+
+    const SIZE: (u32, u32) = (1280, 720);
+
+    fn texture(gpu: &Gpu) -> ID3D11Texture2D {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: SIZE.0,
+            Height: SIZE.1,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+            ..Default::default()
+        };
+        let mut texture = None;
+        // SAFETY: the out pointer lives for the call.
+        unsafe { gpu.device.CreateTexture2D(&desc, None, Some(&mut texture)) }.unwrap();
+        texture.unwrap()
+    }
+
+    /// An encoder that ends too early takes the whole program down, so a
+    /// failure here is a crash. The moment that does it is a fraction of
+    /// a millisecond while a picture is encoded, so the end sweeps over
+    /// the time one takes.
+    #[test]
+    fn an_encoder_ends_at_any_moment_after_a_picture() {
+        let Some(gpu) = gpu() else {
+            eprintln!("skipped: no GPU here");
+            return;
+        };
+        let texture = texture(&gpu);
+        for n in 0..200 {
+            let (tx, frames) = channel();
+            let c = Compressor::new(Codec::H264, SIZE, 60, 8_000_000, move |f| {
+                let _ = tx.send(f.is_ok());
+            })
+            .expect("this PC encodes it");
+            let encode = |n: u64| c.encode(&texture, SIZE.0, SIZE.1, Duration::from_millis(16 * n));
+            let mut took = Duration::ZERO;
+            for n in 0..3 {
+                let given = Instant::now();
+                encode(n);
+                assert_eq!(frames.recv_timeout(Duration::from_secs(5)), Ok(true));
+                took = given.elapsed();
+            }
+            encode(3);
+            let end = Instant::now() + took * (n % 50) / 50;
+            while Instant::now() < end {
+                std::hint::spin_loop();
+            }
+            let ending = Instant::now();
+            drop(c);
+            let took = ending.elapsed();
+            assert!(took < Duration::from_millis(250), "at once: {took:?}");
+        }
     }
 }
