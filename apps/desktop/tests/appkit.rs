@@ -110,6 +110,8 @@ mod macos {
         Peer, members_only_server_with, named_server, server_with_history, stoppable_server,
     };
 
+    /// 上海's key.
+    static SHANGHAI: Mutex<Option<howl_client::ServerKey>> = Mutex::new(None);
     /// What the settings flow's media says next of its devices.
     static DEVICES: Mutex<Vec<AudioEvent>> = Mutex::new(Vec::new());
 
@@ -1023,7 +1025,13 @@ mod macos {
             shot_of(settings_window, "settings-identity-export").await;
 
             assert!(on_main(|| press("leave")).await, "AXPress on 离开语音");
+            until("out of voice", |t| has_heading(t, "不在语音")).await;
+            // Voice on any server takes the microphone from 试音.
+            let shanghai = SHANGHAI.lock().unwrap().expect("上海");
+            core(|c| c.leave_voice(shanghai)).expect("the core");
             press_in(settings_window, "语音").await;
+            // The page opens the devices again for its meter.
+            DEVICES.lock().unwrap().extend(devices(true));
             until_in(settings_elements, "试音", |t| has(t, "AXButton", "试音")).await;
             shot_of(settings_window, "settings-voice-idle").await;
             println!("ok");
@@ -1067,6 +1075,10 @@ mod macos {
         let Ok(dir) = std::env::var("HOWL_SHOTS") else {
             return;
         };
+        if locked() {
+            println!("no {state}: the screen is locked, so no key closes a menu");
+            return;
+        }
         on_main(|| {
             let mtm = MainThreadMarker::new().expect("main thread");
             NSApplication::sharedApplication(mtm).activate();
@@ -1990,6 +2002,7 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
         let mia = Peer::join(&dirs.path().join("Mia"), sh, sh_key, "Mia", 0, true);
         std::mem::forget(mia);
         save_joined_server(&dir, sh, sh_key);
+        *SHANGHAI.lock().unwrap() = Some(sh_key);
         *VIDEO.lock().unwrap() = Some(video.clone());
         let media: Box<dyn Media> = if flow == "settings" {
             *DEVICES.lock().unwrap() = devices(true);

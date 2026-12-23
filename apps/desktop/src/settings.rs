@@ -868,6 +868,8 @@ fn look(state: State) -> impl IntoElement {
     view()
         .flex_row()
         .gap(px(theme::SPACE_6))
+        // The chosen card grows a little: the page's edge must not cut it.
+        .pt(px(theme::SPACE_1))
         .role(AccessibilityRole::Radiogroup)
         .label(strings::LOOK)
         .children(Appearance::ALL.map(theme_card))
