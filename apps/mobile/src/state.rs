@@ -326,9 +326,6 @@ pub struct State {
     watch_asked: Signal<Option<WatchAsked>>,
     /// The last invite link the clipboard took, while the phone says so.
     pub copied: Signal<Option<Copied>>,
-    /// Whose the command the user held in a message is, and which hold,
-    /// so only the newest one's while ends it.
-    pub whose: Signal<Option<(String, u64)>>,
     /// A link opened outside the app, until the card that adds a server
     /// takes it into its field.
     pub opened: Signal<Option<String>>,
@@ -407,21 +404,6 @@ impl Shell for State {
 }
 
 impl State {
-    /// Says for a while whose a command in a message is, as
-    /// `strings::command_of` puts it; a later hold keeps it up for its own
-    /// while.
-    pub fn show_whose(self, whose: String) {
-        static HOLDS: AtomicU64 = AtomicU64::new(0);
-        let hold = HOLDS.fetch_add(1, Ordering::Relaxed);
-        self.whose.set(Some((whose, hold)));
-        outlive(async move {
-            timer(Duration::from_millis(DURATION_NOTICE as u64)).await;
-            if self.whose.get_untracked().is_some_and(|(_, h)| h == hold) {
-                self.whose.set(None);
-            }
-        });
-    }
-
     #[cfg(test)]
     fn new() -> State {
         State::with_dir(PathBuf::new())
@@ -439,7 +421,6 @@ impl State {
             corner: signal(Corner::default()),
             watch_asked: signal(None),
             copied: signal(None),
-            whose: signal(None),
             opened: signal(None),
             stats: signal(false),
             updater: Updater::new(dir),

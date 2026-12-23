@@ -2099,11 +2099,6 @@ pub fn audio_error_line(error: &AudioError, output_carries_mic: bool) -> Word {
     }
 }
 
-/// Whether 重新发送 can send `m`, a failed message of the chat shown.
-pub fn can_resend(server: Option<&Server>, m: &Message) -> bool {
-    ChatPowers::of(server).resends(m)
-}
-
 /// A message as assistive technology reads it: who, a bot's mark, when,
 /// what it answers, what it says, a picture if it has one, and whether it
 /// is still on its way or failed.

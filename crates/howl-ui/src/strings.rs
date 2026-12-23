@@ -336,7 +336,6 @@ words! {
     RESEND: "重新发送", "Resend";
     /// Forgets this user's failed message, or an admin takes another's away.
     DELETE: "删除", "Delete";
-    DISCARD: "删除", "Delete";
     /// The line over a reply whose original was recalled.
     ORIGINAL_RECALLED: "原消息已撤回", "Original message recalled";
     /// What a press on that line does, for a screen reader.

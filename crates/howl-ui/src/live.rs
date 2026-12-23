@@ -893,7 +893,7 @@ impl Live {
 
     /// Sends a failed message of the chat of `server` again; the line
     /// says why it stays failed, as for a new message.
-    pub fn resend(self, server: Option<&Server>, m: &Message) {
+    fn resend(self, server: Option<&Server>, m: &Message) {
         let Some(sent) = core(|c| c.resend(server, m)).flatten() else {
             return;
         };

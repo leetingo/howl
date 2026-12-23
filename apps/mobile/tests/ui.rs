@@ -266,6 +266,20 @@ fn choose(app: &mut Headless, selector: &str, choice: &str) {
 /// opens: the system's context menu beside it, as UIKit's
 /// `UIContextMenuInteraction` or Android's popup sends.
 fn choose_held(app: &mut Headless, selector: &str, choice: &str) {
+    let menu = held_menu(app, selector);
+    app.engine().control().dispatch_event(
+        menu,
+        nsh_core::EventKind::NativeEvent,
+        nsh_core::EventPayload::Native {
+            name: "select".into(),
+            data: nsh_core::JsonValue::from(choice),
+        },
+    );
+}
+
+/// The native view of the menu a long press on what `selector` names
+/// opens.
+fn held_menu(app: &Headless, selector: &str) -> nsh_core::NodeId {
     let at = app.screen().id(selector).expect(selector);
     let nodes = app.screen().layout_nodes();
     let parent = |id| nodes.iter().find(|n| n.id == id).map(|n| n.parent);
@@ -281,25 +295,17 @@ fn choose_held(app: &mut Headless, selector: &str, choice: &str) {
     // The nearest view around the trigger that holds the menu's native
     // component.
     let mut up = at;
-    let menu = loop {
+    loop {
         let native = nodes
             .iter()
             .find(|n| n.kind == nsh_core::ViewKind::Native && inside(n.id, up));
         if let Some(menu) = native {
-            break menu.id;
+            return menu.id;
         }
         let next = parent(up).expect("a context menu");
         assert_ne!(next, up, "a context menu");
         up = next;
-    };
-    app.engine().control().dispatch_event(
-        menu,
-        nsh_core::EventKind::NativeEvent,
-        nsh_core::EventPayload::Native {
-            name: "select".into(),
-            data: nsh_core::JsonValue::from(choice),
-        },
-    );
+    }
 }
 
 /// One item of a system menu, as the user sees it: its label, a
@@ -333,7 +339,7 @@ impl Menus {
                     continue;
                 };
                 for (name, value) in props {
-                    let Some(name) = ["items", "accessibilityLabel"]
+                    let Some(name) = ["items", "title", "accessibilityLabel"]
                         .into_iter()
                         .find(|n| *n == &**name)
                     else {
@@ -380,6 +386,19 @@ impl Menus {
             flatten(&items, "", &mut out);
         }
         out
+    }
+
+    /// The title and the items of the menu a long press on what
+    /// `selector` names opens.
+    fn held(&self, app: &Headless, selector: &str) -> (Option<String>, Vec<Item>) {
+        let menu = held_menu(app, selector);
+        let kept = self.0.lock().unwrap();
+        let title = kept.get(&(menu, "title")).and_then(|t| t.as_str());
+        let mut out = Vec::new();
+        if let Some(items) = kept.get(&(menu, "items")) {
+            flatten(items, "", &mut out);
+        }
+        (title.map(str::to_owned), out)
     }
 }
 
@@ -2758,6 +2777,10 @@ fn every_flow(os: Os) {
     covered.push(flows::COMMAND_LIST);
     bot_card(os);
     covered.push(flows::BOT_CARD);
+    reply(os);
+    covered.push(flows::REPLY);
+    recall(os);
+    covered.push(flows::RECALL);
     covered.sort_unstable();
     // The phone has no windows, no tray and no login item. Once it
     // drives one of these, this fails until the exception goes.
@@ -2858,7 +2881,7 @@ fn mention_list(os: Os) {
 /// `/` at the start of the chat's field lists the commands of the bots
 /// that hear them, each with its bot. A tap writes the command, and the
 /// message goes to the bot picked, though another declares the name too.
-/// The command shows as a chip, and a long press on it says whose it is.
+/// The command shows as a chip, and its message's menu says whose it is.
 fn command_list(os: Os) {
     let dirs = tempfile::tempdir().unwrap();
     let dir = dirs.path();
@@ -2891,6 +2914,7 @@ fn command_list(os: Os) {
     let dice = Extension::open_with(addr, key, dice, None, "Dice", wants());
     let toss = Extension::open_with(addr, key, toss, None, "Toss", wants());
     let mut app = start(os, &dir.join("me"));
+    let menus = Menus::keep(&mut app);
     welcome(&mut app, &link);
     open_chat(&mut app);
     let field = |a: &Headless| {
@@ -2916,12 +2940,8 @@ fn command_list(os: Os) {
         let chip = a.screen().span_style("id:command");
         chip.is_ok_and(|c| c.background.is_some())
     });
-    // The chip's padding is characters of its span, so no exact text
-    // names it.
-    app.long_press(r"text:/\/roll/").unwrap();
-    until(&mut app, "whose the command is", |a| {
-        a.screen().shows("Toss的命令")
-    });
+    let (title, _) = menus.held(&app, "id:said");
+    assert_eq!(title.as_deref(), Some("Toss的命令"), "{os:?}: whose it is");
 
     // A name two bots declare, typed whole, waits for a pick: send sends
     // nothing, and the list stays.
@@ -2942,6 +2962,194 @@ fn command_list(os: Os) {
     roll(&mut app, 0, "1d6");
     let heard = Some(("roll".to_owned(), "/roll 1d6".to_owned()));
     assert_eq!(dice.command(), heard, "{os:?}: Dice heard its own");
+}
+
+/// The selector of the message that says `text`, if it shows.
+fn message_of(app: &Headless, text: &str) -> Option<String> {
+    (nodes(app).into_iter())
+        .filter(|n| n.role == Some(AccessibilityRole::Text))
+        .map(|n| n.name)
+        .find(|n| n.ends_with(&format!("：{text}")) || n.ends_with(&format!("，{text}")))
+        .map(|n| format!("label:{n}"))
+}
+
+/// The selector of the message that says `text`, once it shows.
+fn said(app: &mut Headless, text: &str) -> String {
+    until(app, text, |a| message_of(a, text).is_some());
+    message_of(app, text).unwrap()
+}
+
+/// The menu a long press on a message opens, a red item with a `!`.
+fn held_items(menus: &Menus, app: &mut Headless, text: &str) -> Vec<String> {
+    let at = said(app, text);
+    let (_, items) = menus.held(app, &at);
+    let item = |i: Item| match i.destructive {
+        true => format!("{}!", i.label),
+        false => i.label,
+    };
+    items.into_iter().map(item).collect()
+}
+
+/// What the line over the field says the draft answers.
+fn answering(app: &Headless) -> Option<String> {
+    (nodes(app).into_iter())
+        .map(|n| n.name)
+        .find(|n| n.starts_with("正在回复 "))
+}
+
+/// A message held opens its menu; 回复 puts what it answers over the
+/// field, and the reply sent has it over its words. A press there pages
+/// back to the original and marks it for a while.
+fn reply(os: Os) {
+    let dirs = tempfile::tempdir().unwrap();
+    let dir = dirs.path();
+    let (link, _) = server("杭州");
+    let lan = Peer::join(&dir.join("lan"), &link, "阿岚", 0, false);
+    lan.say("人齐了吗？");
+    let mut app = start(os, &dir.join("me"));
+    let menus = Menus::keep(&mut app);
+    welcome(&mut app, &link);
+    open_chat(&mut app);
+
+    assert_eq!(
+        held_items(&menus, &mut app, "人齐了吗？"),
+        ["回复", "复制"],
+        "{os:?}"
+    );
+    let asked = said(&mut app, "人齐了吗？");
+    let field = place(&app, "id:message");
+    choose_held(&mut app, &asked, "reply");
+    app.wait_id("id:reply-bar");
+    let line = "正在回复 阿岚：人齐了吗？";
+    assert_eq!(answering(&app).as_deref(), Some(line), "{os:?}");
+    assert_eq!(place(&app, "id:message"), field, "{os:?}: the field stays");
+    let bar = place(&app, "id:reply-bar");
+    assert!(bar.1 + bar.3 <= field.1, "{os:?}: over the field");
+    // The × takes it back, and the draft stays.
+    app.type_text("id:message", "快了").unwrap();
+    app.tap("id:cancel-reply");
+    until(&mut app, "the reply dropped", |a| answering(a).is_none());
+    choose_held(&mut app, &asked, "reply");
+    app.wait_id("id:reply-bar");
+    app.submit("id:message").unwrap();
+    let answer = said(&mut app, "快了");
+    assert!(
+        answer.ends_with("：回复 阿岚：人齐了吗？，快了"),
+        "{os:?}: {answer}"
+    );
+    until(&mut app, "the reply gone with its draft", |a| {
+        answering(a).is_none()
+    });
+
+    // Then enough for a page more, and a reply to a line before it.
+    let line = |i: usize| format!("旧事{i}：{}", "很久以前的一段往事".repeat(5));
+    for i in 1..=40 {
+        lan.say(&line(i));
+    }
+    lan.reply(&line(5), "说的是这条");
+    said(&mut app, "说的是这条");
+    // A phone that joins now holds the last page alone.
+    drop(app);
+    let mut app = start(os, &dir.join("late"));
+    welcome(&mut app, &link);
+    open_chat(&mut app);
+    said(&mut app, "说的是这条");
+    let older = message_of(&app, &line(5));
+    assert_eq!(older, None, "{os:?}: older than the page");
+    let quote = (nodes(&app).into_iter())
+        .map(|n| n.name)
+        .find(|n| n.starts_with("回复 阿岚：旧事5：") && n.ends_with("，跳到原消息"));
+    app.tap(&format!("role:button[{}]", quote.expect("its quote")));
+    let original = said(&mut app, &line(5));
+    until(&mut app, "the original in the middle", |a| {
+        let (_, top, _, height) = place(a, "id:messages");
+        let (_, y, _, h) = place(a, &original);
+        ((y + h / 2.0) - (top + height / 2.0)).abs() < 2.0
+    });
+    let fill = |a: &Headless| {
+        let style = a.screen().view_style(&original).unwrap();
+        style.and_then(|s| s.background_color)
+    };
+    let flash = Some(
+        howl_ui::theme::Theme::Light
+            .palette()
+            .fill_mention
+            .to_packed()
+            .0,
+    );
+    until(&mut app, "the original marked", |a| fill(a) == flash);
+    until(&mut app, "as any other", |a| fill(a) != flash);
+
+    // A screen reader goes there with the reply's action.
+    app.scroll("id:messages", px(100_000.0)).unwrap();
+    let reply = said(&mut app, "说的是这条");
+    app.engine().control().dispatch_event(
+        app.screen().id(&reply).unwrap(),
+        nsh_core::EventKind::AccessibilityAction,
+        nsh_core::EventPayload::Map(vec![(
+            "actionName",
+            nsh_core::PayloadValue::Str("original".into()),
+        )]),
+    );
+    until(&mut app, "the original marked again", |a| fill(a) == flash);
+}
+
+/// 撤回 in a message's menu leaves a gray line in its place for all; a
+/// reply to it no longer says what it was, and an admin deletes others'.
+fn recall(os: Os) {
+    let dirs = tempfile::tempdir().unwrap();
+    let dir = dirs.path();
+    let (admin, mut links) = staffed_server(1);
+    let lan = Peer::join_by_link(&dir.join("lan"), &links.pop().unwrap(), "阿岚");
+    let mut app = start(os, &dir.join("me"));
+    let menus = Menus::keep(&mut app);
+    welcome(&mut app, &admin);
+    open_chat(&mut app);
+    app.type_text("id:message", "发错了").unwrap();
+    app.submit("id:message").unwrap();
+    lan.reply("发错了", "啥意思");
+    let theirs = said(&mut app, "啥意思");
+    assert_eq!(
+        held_items(&menus, &mut app, "啥意思"),
+        ["回复", "复制", "删除!"],
+        "{os:?}: an admin's"
+    );
+    choose_held(&mut app, &theirs, "reply");
+    app.wait_id("id:reply-bar");
+
+    let mine = "id:said >> nth=0";
+    assert_eq!(
+        held_items(&menus, &mut app, "发错了"),
+        ["回复", "复制", "撤回!"],
+        "{os:?}"
+    );
+    choose_held(&mut app, mine, "recall");
+    let line = |a: &Headless, words: &str| nodes(a).iter().any(|n| n.name.starts_with(words));
+    until(&mut app, "the gray line", |a| {
+        line(a, "林舟 撤回了一条消息，")
+    });
+    until(&mut app, "the quote without its words", |a| {
+        (nodes(a).iter()).any(|n| n.name.ends_with("：原消息已撤回，啥意思"))
+    });
+    assert_eq!(
+        app.count("text:发错了"),
+        0,
+        "{os:?}: gone from the quote too"
+    );
+
+    // The draft drops a reply to a message deleted while it is written.
+    app.type_text("id:message", "没事").unwrap();
+    let theirs = said(&mut app, "啥意思");
+    choose_held(&mut app, &theirs, "recall");
+    until(&mut app, "the admin's gray line", |a| {
+        line(a, "阿岚 的消息已被管理员删除，")
+    });
+    assert!(answering(&app).is_none(), "{os:?}");
+    assert_eq!(
+        app.screen().input_text("id:message").unwrap(),
+        Some("没事"),
+        "{os:?}"
+    );
 }
 
 /// The dice bot, which says what it does and has `/roll`, on the server
@@ -6896,6 +7104,7 @@ fn failed_chat_message_menu_resends_or_discards_and_offline_keeps_draft() {
         let (link, _) = server("杭州");
         let pipe = Pipe::to(&link);
         let mut app = enter(os, &dir.join("me"), &pipe.link);
+        let menus = Menus::keep(&mut app);
         open_chat(&mut app);
         app.wait_id("id:message");
 
@@ -6931,7 +7140,15 @@ fn failed_chat_message_menu_resends_or_discards_and_offline_keeps_draft() {
             Some("保留草稿"),
             "{os:?}: draft stays while offline"
         );
-        // Selecting resend while offline does nothing (can_resend is false).
+        let items = menus.of(&app, "id:failed").into_iter();
+        let items: Vec<_> = items.map(|i| (i.label, i.disabled)).collect();
+        assert_eq!(
+            items,
+            [("复制", false), ("重新发送", true), ("删除", false)]
+                .map(|(label, disabled)| (label.to_owned(), disabled)),
+            "{os:?}"
+        );
+        // Selecting resend while offline does nothing.
         choose_failed_menu(&mut app, "resend");
         app.tick(200);
         assert_eq!(
