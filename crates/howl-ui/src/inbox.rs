@@ -520,6 +520,7 @@ mod tests {
             read: false,
             live: true,
             bot: true,
+            sticker: false,
         };
         let mut s = online(vec![member(1, 1)]);
         s.room.as_mut().unwrap().mentions = vec![said];
@@ -545,6 +546,7 @@ mod tests {
             read,
             live: true,
             bot: false,
+            sticker: false,
         };
         let with = |mentions| {
             let mut s = online(vec![member(1, 1), member(2, 2)]);

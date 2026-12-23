@@ -149,6 +149,8 @@ pub fn room(members: Vec<Member>) -> Room {
             create_channel: true,
             delete_channel: true,
             drop_admin: true,
+            send_stickers: true,
+            manage_stickers: true,
         },
         notice: None,
         share: None,
@@ -231,6 +233,7 @@ pub fn message(id: i64, author: u8) -> Message {
         recalled: None,
         may_recall: None,
         live: false,
+        sticker: None,
     }
 }
 

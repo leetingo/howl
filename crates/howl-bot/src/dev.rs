@@ -88,7 +88,7 @@ pub async fn dev(
             line = lines.next_line() => match line {
                 Ok(Some(line)) => {
                     let text = line.trim();
-                    if !valid_say(text, false, None) {
+                    if !valid_say(text, false, None, None) {
                         continue;
                     }
                     let mentions = mentions(text, bot, &manifest.name);
@@ -240,6 +240,7 @@ impl Member {
             channel: None,
             command,
             reply: None,
+            sticker: None,
         };
         self.link.send(&say).await
     }

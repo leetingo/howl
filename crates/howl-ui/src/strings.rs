@@ -278,6 +278,7 @@ words! {
     DENIED_NO_CHANNEL: "频道不存在", "Channel does not exist";
     DENIED_LAST_CHANNEL: "无法删除最后一个频道", "Cannot delete the last channel";
     DENIED_TOO_MANY_CHANNELS: "频道数量已达上限", "Too many channels";
+    DENIED_TOO_MANY_STICKERS: "表情数量已达上限", "Too many stickers";
     DENIED_CHANNEL_TAKEN: "频道名称已被使用", "Channel name is in use";
     DENIED_NOT_ONLINE: "该用户不在线", "This user is not online";
     DENIED_BUSY: "服务器繁忙，请稍后重试", "The server is busy. Try again later.";

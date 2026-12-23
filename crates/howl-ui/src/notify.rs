@@ -592,6 +592,7 @@ mod tests {
             read,
             live,
             bot: false,
+            sticker: false,
         };
         let with = |mentions: Vec<Mentioned>| {
             let mut s = server(A, "杭州");
@@ -637,6 +638,7 @@ mod tests {
             read: false,
             live: true,
             bot: true,
+            sticker: false,
         };
         let mut s = server(A, "杭州");
         s.room.as_mut().unwrap().mentions = vec![mention];
@@ -707,6 +709,7 @@ mod tests {
             read: false,
             live: true,
             bot: false,
+            sticker: false,
         };
         let bots = Mentioned {
             seq: 5,
