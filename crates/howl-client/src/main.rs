@@ -759,6 +759,7 @@ impl Shown {
                 print_changed(&mut self.avatar, avatar, |a| println!("avatar: {a}"));
                 return;
             }
+            Update::Recalled { which, .. } => return println!("recalled: {which:?}"),
             Update::BadImage(why) => return println!("bad image: {why:?}"),
             Update::Fetched { file, got, .. } => match got {
                 Ok(path) => return println!("file {file} ready {}", path.display()),

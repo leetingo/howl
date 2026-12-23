@@ -828,6 +828,13 @@ pub enum Update {
         server: ServerKey,
         chat: Option<Chat>,
     },
+    /// Messages of `server` were recalled, in any channel, now or while this
+    /// device was away. It comes before the blocks that show them gone. Not
+    /// state: it comes once.
+    Recalled {
+        server: ServerKey,
+        which: Recalled,
+    },
     /// The platform's audio devices, what is running, and any failure.
     Audio(Audio),
     Talk(Talk),
@@ -904,6 +911,25 @@ pub enum Update {
         server: ServerKey,
         stats: ShareStats,
     },
+}
+
+/// The messages an `Update::Recalled` tells of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Recalled {
+    These(Vec<(ChannelId, u64)>),
+    /// More than the server tells one by one: any message from before this
+    /// session may be one.
+    Any,
+}
+
+impl Recalled {
+    /// Whether the message `seq` of `channel` is one, or may be.
+    pub fn takes(&self, channel: ChannelId, seq: u64) -> bool {
+        match self {
+            Recalled::These(all) => all.contains(&(channel, seq)),
+            Recalled::Any => true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

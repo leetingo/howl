@@ -715,11 +715,6 @@ impl Live {
             Update::Talk(talk) => self.talk.set(talk),
             Update::Meter(level) => self.meter.set(level),
             Update::Chat { server, chat } => {
-                if let Some(chat) = &chat
-                    && (self.drafts).with_untracked(|d| d.answers_recalled(server, chat))
-                {
-                    self.drafts.update(|d| d.recalled(server, chat));
-                }
                 self.chats.update(|all| match chat {
                     Some(chat) => {
                         all.insert(server, chat);
@@ -728,6 +723,11 @@ impl Live {
                         all.remove(&server);
                     }
                 });
+            }
+            Update::Recalled { server, which } => {
+                if (self.drafts).with_untracked(|d| !d.answering(server, &which).is_empty()) {
+                    self.drafts.update(|d| d.recalled(server, &which));
+                }
             }
             Update::Invite { server, .. } => {
                 // A list of the server's invites asked for before goes
@@ -2330,8 +2330,11 @@ mod tests {
             };
             assert_eq!(live.fill.get_untracked(), Some(fill), "in UTF-16 units");
 
-            live.apply(app, chat(Some(howl_client::RecalledBy::Author)));
+            // The chat may hold its line no longer.
+            let which = howl_client::Recalled::These(vec![(at.channel, 4)]);
+            live.apply(app, Update::Recalled { server: A, which });
             assert_eq!(answers(), None);
+            live.apply(app, chat(Some(howl_client::RecalledBy::Author)));
             live.message_action(&at, 4, MessageAction::Reply);
             assert_eq!(answers(), None, "recalled since the menu opened");
         });

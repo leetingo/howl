@@ -1,6 +1,7 @@
 use howl_proto::{Excerpt, Quote, RECALL_REV, Recall, RecalledBy};
 
 use super::*;
+use crate::view::{Recalled, Update};
 
 const BOB: UserId = UserId([2; 32]);
 const CY: UserId = UserId([3; 32]);
@@ -82,7 +83,7 @@ impl T {
 
 /// A recall takes the text from the line, from the quotes of it, held or
 /// not sent yet, and from the notes, on the screen and in the store alike,
-/// and the next login tells the server so.
+/// and the next login tells the server so. The front end hears of it first.
 #[test]
 fn a_recall_takes_the_text_from_every_copy_and_from_the_store() {
     let dir = tempfile::tempdir().unwrap();
@@ -110,7 +111,11 @@ fn a_recall_takes_the_text_from_every_copy_and_from_the_store() {
     assert_eq!(T::told(&out), 0);
     let link = T::dialed(&out, A);
     t.event(A, link, welcome(vec!["Lobby".into()], vec![user(2, 1)]));
+    t.m.updates();
     t.msg(A, link, gone(5, RecalledBy::Admin, 6, 9));
+    let which = Recalled::These(vec![(LOBBY, 5)]);
+    let told = Update::Recalled { server: A, which };
+    assert_eq!(t.m.updates().first(), Some(&told), "before the blocks");
     let check = |t: &mut T| {
         let quotes = [
             (String::new(), None),
@@ -160,7 +165,13 @@ fn a_cut_catch_up_drops_what_may_be_recalled() {
         newest: 900,
         cut: true,
     };
+    t.m.updates();
     t.msg(A, link, cut);
+    let told = Update::Recalled {
+        server: A,
+        which: Recalled::Any,
+    };
+    assert_eq!(t.m.updates().first(), Some(&told));
     assert_eq!(t.quotes(), [("mine".into(), Some(None))]);
     assert_eq!(t.kept(A), [s("mine", Delivery::Failed)]);
     assert_eq!((t.held(A, SIDE), t.notes()), (0, vec![]));

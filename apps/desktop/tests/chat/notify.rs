@@ -5,9 +5,9 @@
 //! own channel. Settings say when the system refuses, and 消息通知 turned
 //! on asks.
 
-use crate::support::drive::{named, nodes, open_chat, start, until};
+use crate::support::drive::{Driver, named, nodes, open_chat, start, until};
 use crate::support::notes::{answer, asked, closed};
-use crate::support::{Peer, server};
+use crate::support::{Peer, Pipe, server};
 use nsh_core::AccessibilityRole;
 use nsh_core::PayloadValue;
 use nsh_core::notifications::{Notification, NotificationCommand, NotificationEvent};
@@ -212,13 +212,10 @@ fn a_note_pressed_with_the_window_closed_opens_the_window() {
     assert_eq!(focused, Some(true), "the window has the focus");
 }
 
-/// A message recalled takes its note away.
-#[test]
-fn a_recalled_message_takes_its_note() {
-    let (addr, key) = server();
-    let dirs = tempfile::tempdir().unwrap();
-    let peer = Peer::join(&dirs.path().join("peer"), addr, key, "阿岚", 0, false);
-    let mut app = crate::support::drive::join_dir(dirs.path(), addr, key);
+/// The app in the back, in 大厅, with the note of 阿岚's 发错了 on screen,
+/// and that note's id.
+fn noted(config: howl_desktop::Config, peer: &Peer) -> (Driver, String) {
+    let mut app = start(config);
     open_chat(&mut app);
     app.set_environment("the window in the back", |e| {
         e.notifications = true;
@@ -248,8 +245,43 @@ fn a_recalled_message_takes_its_note() {
         panic!("{:?}", asked(&app));
     };
     assert_eq!(notification.body, "阿岚：发错了");
-    peer.recall("发错了");
-    until(&mut app, "the note closed", |a| {
-        closed(a) == [notification.id.clone()]
-    });
+    (app, notification.id)
+}
+
+/// A message recalled takes its note away: while its chat shows, while
+/// another channel's does, and at the login after a drop it missed the
+/// recall in.
+#[test]
+fn a_recalled_message_takes_its_note() {
+    for (switched, dropped) in [(false, false), (true, false), (true, true)] {
+        let (addr, key) = server();
+        let dirs = tempfile::tempdir().unwrap();
+        let peer = Peer::join(&dirs.path().join("peer"), addr, key, "阿岚", 0, false);
+        let pipe = Pipe::to(addr);
+        let config = crate::support::config(
+            dirs.path().join("me"),
+            pipe.addr,
+            key,
+            Some(crate::support::invite(addr)),
+        );
+        let (mut app, note) = noted(config, &peer);
+        if switched {
+            app.press("role:button[游戏开黑]").unwrap();
+            until(&mut app, "the other chat", |a| !a.screen().shows("发错了"));
+        }
+        if dropped {
+            pipe.cut(true);
+            until(&mut app, "offline", |a| {
+                !a.screen().enabled("id:message").unwrap()
+            });
+        }
+        assert_eq!(closed(&app), [""; 0], "it is still a message");
+        let said = peer.sent();
+        peer.recall("发错了");
+        // The server takes them in turn: the recall came before this.
+        peer.say("没事了");
+        until(&mut app, "the recall kept", |_| peer.sent() > said);
+        pipe.resume();
+        until(&mut app, "the note closed", |a| closed(a) == [note.clone()]);
+    }
 }

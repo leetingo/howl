@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use howl_client::{
-    ChannelId, Chat, Invoke, NotSent, Sent, Server, ServerKey, chat_text, command_char, invoked,
+    ChannelId, Invoke, NotSent, Recalled, Sent, Server, ServerKey, chat_text, command_char, invoked,
 };
 
 use crate::scene::{self, Original, Phase};
@@ -148,27 +148,27 @@ impl Drafts {
         self.tidy(&at);
     }
 
-    /// Drops what the draft in `chat` of `server` answers once that is
-    /// recalled. The version stays: a draft on its way still leaves with
-    /// the core's answer.
-    pub(crate) fn recalled(&mut self, server: ServerKey, chat: &Chat) {
-        let at = Place {
-            server,
-            channel: chat.channel,
-        };
-        if let Some(draft) = self.all.get_mut(&at) {
-            draft.reply.take_if(|o| recalled_in(chat, o.seq));
+    /// Drops what each draft on `server` answers that is one of `which`.
+    /// The version stays: a draft on its way still leaves with the core's
+    /// answer.
+    pub(crate) fn recalled(&mut self, server: ServerKey, which: &Recalled) {
+        for at in self.answering(server, which) {
+            if let Some(draft) = self.all.get_mut(&at) {
+                draft.reply = None;
+            }
             self.tidy(&at);
         }
     }
 
-    /// Whether `recalled` would drop anything.
-    pub(crate) fn answers_recalled(&self, server: ServerKey, chat: &Chat) -> bool {
-        let at = Place {
-            server,
-            channel: chat.channel,
-        };
-        (self.reply(&at)).is_some_and(|o| recalled_in(chat, o.seq))
+    /// Where on `server` a draft answers one of `which`.
+    pub(crate) fn answering(&self, server: ServerKey, which: &Recalled) -> Vec<Place> {
+        (self.all.iter())
+            .filter(|(at, d)| {
+                at.server == server
+                    && (d.reply.as_ref()).is_some_and(|o| which.takes(at.channel, o.seq))
+            })
+            .map(|(at, _)| at.clone())
+            .collect()
     }
 
     /// Forgets the draft at `at` if nothing is left of it.
@@ -254,10 +254,6 @@ impl Drafts {
     pub fn retain(&mut self, servers: &[Server]) {
         self.all.retain(|at, _| at.saved_in(servers));
     }
-}
-
-fn recalled_in(chat: &Chat, seq: u64) -> bool {
-    (chat.messages.iter()).any(|m| m.seq == Some(seq) && m.recalled.is_some())
 }
 
 /// `text` with `/` and `name` and a space in place of the command it
@@ -437,30 +433,34 @@ mod tests {
     fn a_reply_goes_once_its_original_is_recalled() {
         let mut drafts = Drafts::default();
         let at = Place::of(&server(&["大厅"], 1)).unwrap();
-        let chat = |seqs: &[i64], recalled: i64| Chat {
-            channel: at.channel,
-            older: Default::default(),
-            events: Vec::new(),
-            messages: (seqs.iter())
-                .map(|&seq| howl_client::Message {
-                    recalled: (seq == recalled).then_some(howl_client::RecalledBy::Author),
-                    ..fixture::message(seq, 2)
-                })
-                .collect(),
-        };
+        let these = |channel, seq| Recalled::These(vec![(channel, seq)]);
         drafts.write(at.clone(), "来了");
         drafts.answers(at.clone(), Some(original(4)));
-        for other in [chat(&[3, 4], 3), chat(&[5], 5)] {
-            assert!(!drafts.answers_recalled(at.server, &other));
-            drafts.recalled(at.server, &other);
-            assert_eq!(drafts.reply(&at), Some(&original(4)));
+        let elsewhere = ServerKey([2; 32]);
+        for (server, which) in [
+            (at.server, these(at.channel, 3)),
+            (at.server, these(ChannelId(9), 4)),
+            (elsewhere, these(at.channel, 4)),
+            (elsewhere, Recalled::Any),
+        ] {
+            drafts.recalled(server, &which);
+            assert_eq!(drafts.reply(&at), Some(&original(4)), "{which:?}");
         }
         let sent = drafts.submit(&at).unwrap();
-        assert!(drafts.answers_recalled(at.server, &chat(&[4], 4)));
-        drafts.recalled(at.server, &chat(&[4], 4));
+        drafts.recalled(at.server, &these(at.channel, 4));
         assert_eq!((drafts.get(&at), drafts.reply(&at)), ("来了", None));
         drafts.answer(answer(sent, true));
         assert_eq!(drafts.get(&at), "", "what was on its way still leaves");
+        // One that may be recalled goes too.
+        drafts.answers(at.clone(), Some(original(5)));
+        drafts.recalled(at.server, &Recalled::Any);
+        assert_eq!(
+            drafts,
+            Drafts {
+                edits: drafts.edits,
+                ..Default::default()
+            }
+        );
     }
 
     #[test]

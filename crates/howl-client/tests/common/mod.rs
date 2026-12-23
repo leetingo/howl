@@ -505,6 +505,7 @@ impl User {
             Update::Chat { server, chat } => {
                 self.chats.insert(server, chat);
             }
+            Update::Recalled { .. } => {}
             Update::Audio(audio) => self.audio = audio,
             Update::Talk(talk) => self.talk = talk,
             Update::Meter(level) => self.meter = Some(level),

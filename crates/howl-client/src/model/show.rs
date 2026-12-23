@@ -32,7 +32,10 @@ impl Model {
     /// The blocks whose value changed since the last call. The flags only
     /// say which blocks to build and compare.
     pub fn updates(&mut self) -> Vec<Update> {
-        let mut updates = Vec::new();
+        // The recalls go first: the blocks after them hold none of what they
+        // took, and may bring messages said since.
+        let (mut updates, answers): (Vec<_>, Vec<_>) = (self.fx.take_answers().into_iter())
+            .partition(|u| matches!(u, Update::Recalled { .. }));
         let settings = Some(self.settings());
         if settings != self.shown.settings {
             self.shown.settings.clone_from(&settings);
@@ -47,7 +50,7 @@ impl Model {
         }
         let chats = self.fx.take_chats();
         let members_keys = self.fx.take_members();
-        updates.append(&mut self.fx.take_answers());
+        updates.extend(answers);
         for server in members_keys {
             let list = self
                 .servers

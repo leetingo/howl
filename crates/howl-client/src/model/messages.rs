@@ -18,7 +18,9 @@ use super::{Entry, RoomState, Session, Want};
 use crate::chat::{Added, Chats, Gone, Line};
 use crate::send::file_fits;
 use crate::store::{NamedBy, Write};
-use crate::view::{ChannelId, Delivery, Hash, Mentioned, NotSent, Older, ServerKey, UserId};
+use crate::view::{
+    ChannelId, Delivery, Hash, Mentioned, NotSent, Older, Recalled, ServerKey, Update, UserId,
+};
 
 /// Read marks go to a server at most this often: one that comes with each
 /// message read would spend the link's message budget.
@@ -929,6 +931,11 @@ impl Entry {
             true => self.messages.forget_recalled(key, names, fx),
             false => (self.messages).recalled(key, recalls, &mut s.messages, names, fx),
         }
+        let which = match cut {
+            true => Recalled::Any,
+            false => Recalled::These(recalls.iter().map(|r| (r.channel, r.seq)).collect()),
+        };
+        fx.answer(Update::Recalled { server: key, which });
         self.saved.recalled = newest;
         fx.write(Write::Server(self.saved.clone()));
         fx.chat_changed(key);

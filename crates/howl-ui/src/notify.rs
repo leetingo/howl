@@ -8,14 +8,15 @@
 //! mention neither. A reply says whom it answers.
 //! Each conversation has one notification, which its newest message
 //! replaces and which goes once the user sees that conversation or the
-//! message is recalled; a press opens it, once its server is online. The system's permission is asked
-//! when the user turns 消息通知 on and before the first notification
-//! shows, never for the launch alone. On Android a call asks too, until
-//! the user answered, once its room shows this user in voice, also a
-//! call the launch brings back: Android 13 shows a call's notification,
-//! with its keys, only with that permission. A request the system could
-//! not put to the user, as Android's in the back, is asked again as the
-//! app comes to the front, and its notes wait until then.
+//! message is recalled; a press opens it, once its server is online.
+//! The system's permission is asked when the user turns 消息通知 on and
+//! before the first notification shows, never for the launch alone. On
+//! Android a call asks too, until the user answered, once its room shows
+//! this user in voice, also a call the launch brings back: Android 13
+//! shows a call's notification, with its keys, only with that permission.
+//! A request the system could not put to the user, as Android's in the
+//! back, is asked again as the app comes to the front, and its notes wait
+//! until then.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -71,43 +72,20 @@ pub(crate) struct Note {
     pub title: String,
     /// Who wrote what.
     pub body: String,
-    pub about: About,
+    /// The message it tells of.
+    pub seq: u64,
 }
 
-/// The message a note tells of, and which of the core's blocks shows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum About {
-    /// Of this seq, in the chat that showed.
-    Said(u64),
-    /// Of this seq, one of `Room::mentions`.
-    Mention(u64),
-}
-
-impl About {
-    /// Whether `blocks` tell that the message, in the conversation of the
-    /// note `id`, was recalled.
-    fn recalled(self, id: &str, blocks: &[Update]) -> bool {
-        let Some(place) = pressed(id) else {
-            return false;
-        };
-        blocks.iter().any(|block| match (self, block) {
-            (
-                About::Said(seq),
-                Update::Chat {
-                    server,
-                    chat: Some(chat),
-                },
-            ) => {
-                (*server, chat.channel) == (place.server, place.channel)
-                    && (chat.messages.iter()).any(|m| m.seq == Some(seq) && m.recalled.is_some())
-            }
-            (About::Mention(seq), Update::Servers(all)) => (all.iter())
-                .find(|s| s.key == place.server)
-                .and_then(|s| s.room.as_ref())
-                .is_some_and(|r| r.mentions.iter().all(|m| m.seq != seq)),
-            _ => false,
-        })
-    }
+/// Whether `blocks` tell that the message `seq`, in the conversation of the
+/// note `id`, was recalled or may be.
+fn recalled(id: &str, seq: u64, blocks: &[Update]) -> bool {
+    let Some(place) = pressed(id) else {
+        return false;
+    };
+    blocks.iter().any(|block| {
+        matches!(block, Update::Recalled { server, which }
+            if *server == place.server && which.takes(place.channel, seq))
+    })
 }
 
 /// The newest message each conversation had, and the newest mention on
@@ -130,8 +108,13 @@ impl Notifier {
         looking: Looking,
     ) -> Vec<Note> {
         let mut notes = Vec::new();
-        for block in blocks {
+        for (at, block) in blocks.iter().enumerate() {
             match block {
+                // Several steps of the core may come at once: a message is
+                // said in one and recalled in a later one.
+                Update::Recalled { .. } => {
+                    notes.retain(|n: &Note| !recalled(&n.id, n.seq, &blocks[at..=at]));
+                }
                 Update::Servers(all) => {
                     servers = all;
                     let mentions = self.mentions(servers, looking);
@@ -170,7 +153,7 @@ impl Notifier {
                                 &wrote(name, last, me),
                                 &scene::message_words(last),
                             ),
-                            about: About::Said(seq),
+                            seq,
                         });
                     }
                 }
@@ -227,7 +210,7 @@ impl Notifier {
                         };
                         strings::said(&who, &m.text)
                     },
-                    about: About::Mention(m.seq),
+                    seq: m.seq,
                 });
             }
         }
@@ -298,8 +281,8 @@ struct Shown {
     front: bool,
     /// Notes the system has not let show yet: one per conversation.
     waiting: Vec<Note>,
-    /// The notes on screen, by id.
-    shown: HashMap<String, About>,
+    /// The message each note on screen tells of, by the note's id.
+    shown: HashMap<String, u64>,
     /// A request for the system's permission is out.
     asking: bool,
     /// The system's answer to the last request. `Default`: the system
@@ -378,26 +361,25 @@ impl Notes {
         }
     }
 
-    /// Takes in the core's `blocks` before they land: their new messages
-    /// that this user does not see wait to show as notes, which
-    /// [`Notes::settle`] shows once they landed, and the notes of messages
-    /// recalled go.
+    /// Takes in the core's `blocks` before they land: the notes of messages
+    /// recalled go, and new messages that this user does not see wait to
+    /// show as notes, which [`Notes::settle`] shows once they landed.
     pub(crate) fn pass(&self, blocks: &[Update]) {
         let mut s = self.0.borrow_mut();
+        s.waiting.retain(|n| !recalled(&n.id, n.seq, blocks));
+        s.shown.retain(|id, seq| {
+            let gone = recalled(id, *seq, blocks);
+            if gone {
+                close_notification(id.clone());
+            }
+            !gone
+        });
         let (on, looking, servers) = (s.on(), s.looking, s.servers);
         let notes = servers.with_untracked(|all| s.rule.notes(all, on, blocks, looking));
         for note in notes {
             s.waiting.retain(|n| n.id != note.id);
             s.waiting.push(note);
         }
-        s.waiting.retain(|n| !n.about.recalled(&n.id, blocks));
-        s.shown.retain(|id, about| {
-            let gone = about.recalled(id, blocks);
-            if gone {
-                close_notification(id.clone());
-            }
-            !gone
-        });
     }
 
     fn look(&self, front: bool, looking: Looking) {
@@ -462,7 +444,7 @@ impl Notes {
         match answer {
             Permission::Granted => {
                 for note in std::mem::take(&mut s.waiting) {
-                    s.shown.insert(note.id.clone(), note.about);
+                    s.shown.insert(note.id.clone(), note.seq);
                     drop(show_notification(Notification::new(
                         note.id, note.title, note.body,
                     )));
@@ -563,7 +545,7 @@ pub fn permission_line(on: bool, permission: Permission) -> Option<Word> {
 
 #[cfg(test)]
 mod tests {
-    use howl_client::{ChannelId, Chat, Message, Status};
+    use howl_client::{ChannelId, Chat, Message, Recalled, Status};
 
     use super::*;
     use crate::fixture;
@@ -623,7 +605,7 @@ mod tests {
             id: format!("{}/2", hex(&A.0)),
             title: "游戏 / 杭州".into(),
             body: "m2：你好".into(),
-            about: About::Said(3),
+            seq: 3,
         };
         assert_eq!(
             notes(&mut n, std::slice::from_ref(&new), AWAY),
@@ -634,7 +616,7 @@ mod tests {
         let two = chat(A, vec![msg(4, 2, true, "一"), msg(5, 3, true, "二")]);
         let newest = Note {
             body: "m3：二".into(),
-            about: About::Said(5),
+            seq: 5,
             ..note.clone()
         };
         assert_eq!(notes(&mut n, &[two], AWAY), [newest]);
@@ -684,7 +666,7 @@ mod tests {
             id: format!("{}/1", hex(&A.0)),
             title: "大厅 / 杭州".into(),
             body: "m2：@m1 6".into(),
-            about: About::Mention(6),
+            seq: 6,
         };
         assert_eq!(notes(&mut n, std::slice::from_ref(&new), AWAY), [note]);
         assert_eq!(notes(&mut n, &[new], AWAY), [], "the same again");
@@ -850,31 +832,34 @@ mod tests {
         assert_eq!(notes(&mut n, &blocks, AWAY)[0].body, "m2 回复了你：快了");
     }
 
-    /// A note goes with its message: one of the chat by the chat's word,
-    /// one of another channel as the core no longer lists its mention. A
-    /// message already recalled notifies no one.
+    /// A note goes with its message, of whichever channel; one the core said
+    /// and took back in the same blocks shows none. One said after a recall
+    /// that names no message shows, as the recall is older.
     #[test]
     fn a_recalled_message_takes_its_note() {
-        let gone = |id| Message {
-            recalled: Some(howl_client::RecalledBy::Author),
-            ..msg(id, 2, true, "")
-        };
         let mut n = Notifier::default();
-        assert_eq!(notes(&mut n, &[chat(A, vec![gone(1)])], AWAY), []);
-        let note = &notes(&mut n, &[chat(A, vec![msg(3, 2, true, "嗨")])], AWAY)[0];
-        let recalled = |blocks: &[Update]| note.about.recalled(&note.id, blocks);
-        assert!(!recalled(&[chat(A, vec![gone(2), msg(3, 2, true, "嗨")])]));
-        assert!(!recalled(&[chat(B, vec![gone(3)])]), "another server's 3");
-        assert!(!recalled(&[Update::Servers(vec![server(A, "杭州")])]));
-        assert!(recalled(&[chat(A, vec![gone(3)])]));
+        let said = |id| chat(A, vec![msg(id, 2, true, "嗨")]);
+        let gone = |server, which| Update::Recalled { server, which };
+        let these = |channel, seq| Recalled::These(vec![(ChannelId(channel), seq)]);
+        let note = &notes(&mut n, &[said(3)], AWAY)[0];
+        let taken = |block| recalled(&note.id, note.seq, &[block]);
+        assert!(taken(gone(A, these(2, 3))));
+        assert!(taken(gone(A, Recalled::Any)));
+        assert!(!taken(gone(A, these(2, 2))), "another message");
+        assert!(!taken(gone(A, these(1, 3))), "another channel's");
+        assert!(!taken(gone(B, these(2, 3))), "another server's");
+        assert!(!taken(gone(B, Recalled::Any)));
+        assert!(!taken(said(3)));
 
-        let id = format!("{}/1", hex(&A.0));
-        let of = |servers| About::Mention(4).recalled(&id, &[Update::Servers(servers)]);
-        assert!(of(vec![server(A, "杭州")]), "no longer listed");
-        assert!(!of(vec![server(B, "上海")]));
-        let mut offline = server(A, "杭州");
-        offline.room = None;
-        assert!(!of(vec![offline]), "the core lists nothing yet");
+        let both = [said(4), gone(A, these(2, 4))];
+        assert_eq!(notes(&mut n, &both, AWAY), []);
+        let after = [gone(A, Recalled::Any), said(5)];
+        assert_eq!(notes(&mut n, &after, AWAY)[0].seq, 5);
+        let blank = Message {
+            recalled: Some(howl_client::RecalledBy::Author),
+            ..msg(6, 2, true, "")
+        };
+        assert_eq!(notes(&mut n, &[chat(A, vec![blank])], AWAY), []);
     }
 
     /// A picture sent alone says so, as the chat reads it out.
