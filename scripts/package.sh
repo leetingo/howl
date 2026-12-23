@@ -666,11 +666,13 @@ package_bot() {
                 check_glibc "$bin" "$platform"
                 ;;
             macos-arm64)
-                bin=$(cargo_bin howl-bot build --locked --release -p howl-bot --target aarch64-apple-darwin)
+                target=aarch64-apple-darwin
+                bin=$(cargo_bin howl-bot build --locked --release -p howl-bot --target "$target")
                 ;;
             windows-x64)
                 exe=howl-bot.exe
-                bin=$(cargo_bin howl-bot build --locked --release -p howl-bot --target x86_64-pc-windows-gnu)
+                target=x86_64-pc-windows-gnu
+                bin=$(cargo_bin howl-bot build --locked --release -p howl-bot --target "$target")
                 check_mingw_runtime "$bin"
                 ;;
         esac
