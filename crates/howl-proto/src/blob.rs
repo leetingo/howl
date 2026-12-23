@@ -401,6 +401,8 @@ pub fn webp_dimensions(bytes: &[u8]) -> Option<(u16, u16)> {
     while !rest.is_empty() {
         let (kind, data, after) = chunk(rest)?;
         match kind {
+            // The colour of its ground and its loops.
+            b"ANIM" if data.len() < 6 => return None,
             b"ANIM" => plays = true,
             b"ANMF" if moving && plays => {
                 let (place, picture) = data.split_first_chunk::<16>()?;
@@ -776,6 +778,10 @@ mod tests {
             (webp(&[extended(0, 64, 32), whole()]), "a still that moves"),
             (webp(&[extended(2, 64, 32), anim()]), "moving, no picture"),
             (webp(&[extended(2, 64, 32), whole()]), "it plays nohow"),
+            (
+                webp(&[extended(2, 64, 32), riff(b"ANIM", &[]), whole()]),
+                "it does not say how it plays",
+            ),
             (
                 webp(&[extended(2, 64, 32), anim(), lossy(64, 32)]),
                 "a still among moving ones",
