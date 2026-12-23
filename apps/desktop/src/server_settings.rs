@@ -602,6 +602,7 @@ fn channels(state: State, key: ServerKey) -> impl IntoElement {
 /// A name's field, `what` it is, its border red while `problem` holds.
 fn name_input(what: Word, id: &str, problem: Signal<Option<Word>>) -> Input {
     theme::field()
+        .auto_correct(false)
         .placeholder(what)
         .label(what)
         .test_id(id)
