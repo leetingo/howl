@@ -1613,9 +1613,11 @@ mod macos {
         until("five of mine", move |t| cells(t) == 5).await;
         shot("sticker-mine").await;
         // A press sends one and closes the picker.
+        let sent = |t: &[Element]| t.iter().filter(|e| e.label.ends_with("：表情")).count();
+        let before = sent(&on_main(tree).await);
         assert!(on_main(|| press("sticker-cell")).await, "AXPress on one");
-        until("the picker closed", |t| {
-            !t.iter().any(|e| e.id == "popover")
+        until("it sent and the picker closed", move |t| {
+            sent(t) == before + 1 && !t.iter().any(|e| e.id == "popover")
         })
         .await;
 

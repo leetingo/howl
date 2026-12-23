@@ -309,15 +309,18 @@ mod tests {
 
     #[test]
     fn each_refusal_has_its_line() {
-        let all = [
-            NotAdded::Image(ImageError::TooLarge),
-            NotAdded::Full,
-            NotAdded::NotAdmin,
-            NotAdded::Unavailable,
-            NotAdded::NoFile,
-        ];
-        let lines: std::collections::HashSet<_> = all.map(|why| not_added_line(why).get()).into();
-        assert_eq!(lines.len(), all.len());
+        for (why, line) in [
+            (
+                NotAdded::Image(ImageError::TooLarge),
+                strings::IMAGE_TOO_LARGE,
+            ),
+            (NotAdded::Full, strings::DENIED_TOO_MANY_STICKERS),
+            (NotAdded::NotAdmin, strings::DENIED_NOT_ADMIN),
+            (NotAdded::Unavailable, strings::NOT_DONE),
+            (NotAdded::NoFile, strings::STICKER_NOT_HERE),
+        ] {
+            assert_eq!(not_added_line(why).get(), line.get());
+        }
     }
 
     /// The line counts what did not join, with the last reason, beside a pick
@@ -354,9 +357,14 @@ mod tests {
         std::fs::write(&file, fixture::MOVING_WEBP).unwrap();
         let art = Art::of(&file);
         assert_eq!(art.src(true), ImageSrc::from(art.file.clone()));
-        assert_ne!(art.src(false), art.src(true));
-        assert!(art.still.unwrap().starts_with("data:image/webp;base64,"));
-        std::fs::write(&file, b"no webp").unwrap();
+        // A test of `webp_still` decodes what it gives.
+        let still = webp_still(fixture::MOVING_WEBP).unwrap();
+        let shown = ImageSrc::from(data_uri("image/webp", &still));
+        assert_eq!(art.src(false), shown);
+        // The first picture of the moving one, as a file of its own.
+        let one =
+            b"RIFF\x1c\0\0\0WEBPVP8L\x0f\0\0\0/\0\0\0\0\x07\x10\xfd\x8f\xfe\x07\x22\xa2\xff\x01\0";
+        std::fs::write(&file, one).unwrap();
         let art = Art::of(&file);
         assert_eq!(art.src(false), art.src(true), "one that does not move");
         std::fs::remove_dir_all(&dir).unwrap();
