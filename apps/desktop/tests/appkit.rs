@@ -1858,11 +1858,8 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
             // paper is no system appearance.
             std::fs::write(dir.join("appearance"), &picked).unwrap();
         }
-        // The app applies its pick as it starts, as the real app does. An
-        // appearance here would make that pick a no-op in NSH 0.8.1, and
-        // the app's window, which copies the root view's, would keep the
-        // system's: native glass and controls drawn light under a dark
-        // theme.
+        // No appearance here: the app applies its pick as it starts, as the
+        // real app does.
         let options = AppOptions {
             title: "Howl".to_owned(),
             size: (1280, 800),
