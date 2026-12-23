@@ -63,7 +63,7 @@ fn an_identity_file_exports_and_another_replaces_this_users_key() {
     press(&mut app, strings::EXPORT.get());
     assert!(shows(&app, strings::PASSPHRASE_MISMATCH.get()));
     let saved = dirs.path().join("saved.howlid");
-    app.on_pick_save_path(Some(saved.clone())).unwrap();
+    app.on_save_dialog(Some(saved.clone())).unwrap();
     type_in(&mut app, again, "correct horse");
     press(&mut app, strings::EXPORT.get());
     until(&mut app, "exported", |a| {

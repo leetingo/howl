@@ -15,7 +15,6 @@ use std::time::Duration;
 
 use howl_client::{CallControl, CallNotice, ImgState, MicNotice, NewerStore, ShareNotice};
 use nsh_core::element::set_clipboard_text;
-use nsh_core::file_dialog::SaveDialog;
 use nsh_core::platform::{Lifecycle, NetworkKind};
 use nsh_core::prelude::*;
 
@@ -255,7 +254,9 @@ pub trait Shell: Copy + 'static {
     /// `Kept::Shared` the app the user chose still reads `path`.
     fn keep_file(self, path: PathBuf) -> impl Future<Output = Kept> + 'static {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-        let asking = pick_save_path(SaveDialog::new().file_name(name.unwrap_or_default()));
+        let asking = file_dialog()
+            .file_name(name.unwrap_or_default())
+            .save_file();
         async move {
             match asking.await {
                 Ok(Some(to)) if std::fs::copy(&path, &to).is_ok() => Kept::Kept,
@@ -1193,7 +1194,7 @@ impl Live {
             return self.refuse_file(FileProblem::Expired);
         }
         core(|c| c.fetch_file(server, &file));
-        let asking = pick_save_path(SaveDialog::new().file_name(&file.name));
+        let asking = file_dialog().file_name(&file.name).save_file();
         outlive(async move {
             match asking.await {
                 Ok(Some(to)) => self.fetch_file(server, &file, Some(to)),

@@ -253,7 +253,14 @@ fn Scrolled() -> impl IntoElement {
             move || opened.mounted(),
             move || {
                 let close = move || card.set(false);
-                popover(Popover::Person, opened, Trigger::Key(at), close, content())
+                popover(
+                    Popover::Person,
+                    opened,
+                    Trigger::Key(at),
+                    close,
+                    None,
+                    content(),
+                )
             },
         );
         let (draft, editing) = (signal(String::new()), signal(false));

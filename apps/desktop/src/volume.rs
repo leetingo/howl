@@ -149,6 +149,7 @@ pub fn popover(state: State) -> impl IntoElement {
                 visible,
                 Trigger::At(|(_, anchor)| anchor),
                 close,
+                None,
                 view()
                     .child(
                         view()

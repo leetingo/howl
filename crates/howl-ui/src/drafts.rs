@@ -131,6 +131,12 @@ impl Drafts {
         self.all.get(at)?.command.as_ref()
     }
 
+    /// Whether the draft at `at` starts with a bot command, as `invoked`
+    /// reads it, picked or typed: none of it is a word to correct.
+    pub fn invokes(&self, at: &Place) -> bool {
+        invoked(self.get(at)).is_some()
+    }
+
     /// The message the draft at `at` answers.
     pub fn reply(&self, at: &Place) -> Option<&Original> {
         self.all.get(at)?.reply.as_ref()
@@ -599,6 +605,23 @@ mod tests {
 
     /// A pick writes `/`, the name and a space in place of the command the
     /// text starts with, and keeps the rest.
+    #[test]
+    fn a_draft_invokes_while_it_starts_with_a_command() {
+        let mut drafts = Drafts::default();
+        let at = Place::of(&server(&["大厅"], 1)).unwrap();
+        assert!(!drafts.invokes(&at));
+        for (text, invokes) in [
+            ("/", false),
+            ("/ro", true),
+            ("/roll 2d20 \"hi\"", true),
+            ("say /roll", false),
+            ("hello", false),
+        ] {
+            drafts.write(at.clone(), text);
+            assert_eq!(drafts.invokes(&at), invokes, "{text}");
+        }
+    }
+
     #[test]
     fn a_pick_writes_the_command_and_a_space() {
         assert_eq!(with_command("/", "roll"), ("/roll ".into(), 6));

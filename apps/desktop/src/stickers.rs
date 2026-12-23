@@ -117,6 +117,7 @@ fn place_key(state: State, place: Place) -> impl IntoElement {
                     visible,
                     Trigger::Key(at),
                     move || open.set(false),
+                    Some(strings::STICKERS.into_reactive()),
                     picker(state, place.clone(), open),
                 )
             },
@@ -144,8 +145,6 @@ fn picker(state: State, place: Place, open: Signal<bool>) -> View {
     view()
         .p(px(theme::SPACE_5))
         .gap(px(theme::SPACE_4))
-        .role(AccessibilityRole::Dialog)
-        .label(strings::STICKERS)
         .child(segmented(
             Segments::Wide,
             strings::STICKERS,

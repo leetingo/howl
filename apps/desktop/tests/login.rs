@@ -8,6 +8,7 @@
 mod support;
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use howl_desktop::Config;
 use nsh_core::Checked;
@@ -169,7 +170,7 @@ fn a_launch_at_login_runs_with_no_window_until_asked() {
     let peer = Peer::join(&dirs.path().join("peer"), addr, key, "小周", 0, false);
     for (os, dir) in [(Os::MacOs, "mac"), (Os::Windows, "win")] {
         let config = Config {
-            at_login: || true,
+            at_login: Box::pin(std::future::ready(true)),
             ..support::config(
                 dirs.path().join(dir),
                 addr,
@@ -192,5 +193,33 @@ fn a_launch_at_login_runs_with_no_window_until_asked() {
         until(&mut app, "the call in it", |a| {
             named(a, "离开语音").is_some()
         });
+    }
+}
+
+/// macOS says how it opened the app only after the app started.
+#[test]
+fn the_window_waits_for_how_the_app_was_opened() {
+    for (at_login, dir) in [(false, "by hand"), (true, "at login")] {
+        let dirs = tempfile::tempdir().unwrap();
+        let (say, said) = tokio::sync::oneshot::channel();
+        let config = Config {
+            at_login: Box::pin(async move { said.await.unwrap() }),
+            ..support::first_launch(dirs.path().join(dir))
+        };
+        let mut app = open(Os::MacOs, config, None);
+        let icon = Icon::watch(&mut app);
+        until(&mut app, "in the menu", |_| !icon.labels().is_empty());
+        assert!(app.window_ids().unwrap().is_empty(), "{dir}: too early");
+        say.send(at_login).unwrap();
+        if at_login {
+            for _ in 0..5 {
+                app.wait(Duration::from_millis(50)).unwrap();
+                assert!(app.window_ids().unwrap().is_empty(), "{dir}");
+            }
+        } else {
+            until_step(&mut app, "the window", |a| {
+                a.window_ids().unwrap().iter().any(|w| w == "main")
+            });
+        }
     }
 }
