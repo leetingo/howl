@@ -1,7 +1,7 @@
 //! Sharing from this PC: its hardware encoders, end to end through its
 //! decoders on stamped test pictures, and a share of a window. Each needs
-//! a GPU and Windows 11, so they run on a PC, not in CI; the window share
-//! needs the desktop session: cross-build with `cargo test -p howl-video
+//! a GPU and Windows 11, so they run on a PC, not in CI; the window shares
+//! need the desktop session: cross-build with `cargo test -p howl-video
 //! --target x86_64-pc-windows-gnu --test share_win --no-run` and run the
 //! test program there.
 #![cfg(target_os = "windows")]
@@ -10,11 +10,16 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use howl_video::{
-    Codec, Decoder, Encoder, Frame, Layout, Shows, Source, decodes, encodes, sources, still_of,
+    Codec, Decoder, Encoder, Error, Frame, Layout, Shows, Source, decodes, encodes, still_of,
 };
+use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_MINIMIZE, SW_RESTORE};
 
 mod common;
 use common::assert_pixel;
+#[allow(unsafe_code)]
+#[path = "common/window_win.rs"]
+mod window;
+use window::Window;
 
 const SOURCE: Source = Source::Synthetic {
     width: 1280,
@@ -23,14 +28,17 @@ const SOURCE: Source = Source::Synthetic {
 };
 const WAIT: Duration = Duration::from_secs(5);
 
-fn frames(source: &Source, codec: Codec) -> (Encoder, Receiver<Frame>) {
-    let (tx, rx) = channel();
-    let layout = Layout {
+fn layout() -> Layout {
+    Layout {
         fps: 60,
         bitrate: None,
         boxes: vec![None],
-    };
-    let encoder = Encoder::start(source, codec, &layout, move |made| {
+    }
+}
+
+fn frames(source: &Source, codec: Codec) -> (Encoder, Receiver<Frame>) {
+    let (tx, rx) = channel();
+    let encoder = Encoder::start(source, codec, &layout(), move |made| {
         if let Ok(made) = made {
             let _ = tx.send(made.frame);
         }
@@ -200,10 +208,8 @@ fn a_shares_keyframe_gives_the_picture_it_was_made_from() {
 /// watcher asks for cannot wait for the next one.
 #[test]
 fn a_window_share_starts_with_a_keyframe_and_gives_one_when_asked() {
-    let window = (sources().unwrap().into_iter())
-        .find(|s| matches!(s.source, Source::Window(_)))
-        .expect("a window on the desktop");
-    let (encoder, frames) = frames(&window.source, Codec::H264);
+    let window = Window::open();
+    let (encoder, frames) = frames(&window.source(), Codec::H264);
     let first = frames.recv_timeout(WAIT).unwrap();
     assert!(first.keyframe);
     while frames.try_recv().is_ok() {}
@@ -233,4 +239,90 @@ fn h264_pictures_come_out_with_their_frames() {
         assert_eq!(pictures.try_recv(), Ok(true), "frame {n}");
     }
     drop(encoder);
+}
+
+/// Shares `window` and gives what the share says once its first picture
+/// is out: `None` for a picture.
+fn shared(window: &Window) -> (Encoder, Receiver<Option<Error>>) {
+    let (tx, said) = channel();
+    let encoder = Encoder::start(&window.source(), Codec::H264, &layout(), move |made| {
+        let _ = tx.send(made.err());
+    })
+    .expect("this PC encodes it");
+    assert!(said.recv_timeout(WAIT).unwrap().is_none(), "a picture");
+    (encoder, said)
+}
+
+/// Whether the share says within `wait` that its window closed. Any other
+/// end fails the test.
+fn window_closed(said: &Receiver<Option<Error>>, wait: Duration) -> bool {
+    let until = Instant::now() + wait;
+    while let Some(left) = until.checked_duration_since(Instant::now()) {
+        match said.recv_timeout(left) {
+            Ok(None) => {}
+            Ok(Some(Error::NoWindow)) => return true,
+            Ok(Some(other)) => panic!("ended with {other}"),
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// The window's last picture may be long out when it closes, so no
+/// picture tells of it.
+#[test]
+fn a_share_ends_at_once_when_its_window_closes() {
+    let ends = |end: fn(&mut Window)| {
+        let mut window = Window::open();
+        let (_encoder, said) = shared(&window);
+        end(&mut window);
+        window_closed(&said, Duration::from_secs(1))
+    };
+    assert!(ends(|w| w.close()), "its close button");
+    assert!(ends(Window::end_process), "the end of its process");
+}
+
+/// A start takes a while, and the window may close at any moment of it.
+#[test]
+fn a_window_that_closes_as_its_share_starts_ends_it() {
+    for ms in (0..=120).step_by(10) {
+        let window = Window::open();
+        let (tx, said) = channel();
+        let closer = window.closer();
+        let closing = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(ms));
+            closer();
+        });
+        let encoder = Encoder::start(&window.source(), Codec::H264, &layout(), move |made| {
+            let _ = tx.send(made.err());
+        });
+        closing.join().unwrap();
+        // A start that fails told the user already.
+        if encoder.is_ok() {
+            let ended = window_closed(&said, Duration::from_secs(1));
+            assert!(ended, "closed {ms} ms into the start");
+        }
+    }
+}
+
+/// It comes back with its next picture.
+#[test]
+fn a_share_goes_on_while_its_window_is_minimized_or_hidden() {
+    for away in [SW_MINIMIZE, SW_HIDE] {
+        let window = Window::open();
+        let (_encoder, said) = shared(&window);
+        window.show(away);
+        assert!(!window_closed(&said, Duration::from_secs(1)), "{away:?}");
+        window.show(SW_RESTORE);
+        let back = said.recv_timeout(WAIT).unwrap();
+        assert!(back.is_none(), "{away:?}");
+    }
+}
+
+/// Not a test: the window that `Window::open` opens, in a process of its
+/// own.
+#[test]
+#[ignore = "opens a window for the other tests"]
+fn window_of_its_own_process() {
+    window::run();
 }
