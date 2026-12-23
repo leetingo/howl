@@ -845,6 +845,37 @@ async fn a_blob_the_disk_fails_to_read_is_not_missing() {
     assert!(ends(&mut up).await);
 }
 
+/// A file of `bytes`, as a message names it.
+fn named(bytes: &[u8]) -> ChatFile {
+    ChatFile {
+        hash: Hash::of(bytes),
+        name: "a.bin".into(),
+        size: bytes.len() as u32,
+    }
+}
+
+fn say(say_id: SayId, text: &str, file: Option<ChatFile>) -> ClientMsg {
+    ClientMsg::Say {
+        channel: None,
+        say_id,
+        text: text.into(),
+        mentions: Vec::new(),
+        image: None,
+        file,
+        command: None,
+    }
+}
+
+/// Whether the server ends the link once it has the whole of a `Put`.
+async fn put_ends(up: &mut Link<TcpStream>, bytes: &[u8]) -> bool {
+    let (hash, size) = (Hash::of(bytes), bytes.len() as u32);
+    up.send(&BlobReq::Put { hash, size }).await.unwrap();
+    for part in bytes.chunks(PART) {
+        up.send(&BlobReq::Data(part.to_vec())).await.unwrap();
+    }
+    ends(up).await
+}
+
 /// A file the disk has no room for ends its own link, as one past the
 /// quota does, and costs no one else: chat and logins go on, the server
 /// keeps no message that names the file, and smaller blobs still land. A
@@ -861,27 +892,10 @@ async fn a_file_a_full_disk_refuses_fails_alone() {
     let mut a = log_in((addr, key), &ann, None, invites.pop()).await;
     let bytes = vec![7; 4 << 20];
     let hash = Hash::of(&bytes);
-    let mut up = blob_link(addr, &key, &ann).await;
-    let size = bytes.len() as u32;
-    up.send(&BlobReq::Put { hash, size }).await.unwrap();
-    for part in bytes.chunks(PART) {
-        up.send(&BlobReq::Data(part.to_vec())).await.unwrap();
-    }
-    assert!(ends(&mut up).await);
+    assert!(put_ends(&mut blob_link(addr, &key, &ann).await, &bytes).await);
 
-    let say = |say_id, text: &str, file| ClientMsg::Say {
-        channel: None,
-        say_id,
-        text: text.into(),
-        mentions: Vec::new(),
-        image: None,
-        file,
-        command: None,
-    };
     let (gone, kept) = (SayId::generate(), SayId::generate());
-    let name = "a.bin".into();
-    a.send(say(gone, "", Some(ChatFile { hash, name, size })))
-        .await;
+    a.send(say(gone, "", Some(named(&bytes)))).await;
     assert_eq!(a.answer().await, ServerMsg::NotSaid(gone));
 
     // A login waits for the disk to keep the new member.
@@ -897,4 +911,68 @@ async fn a_file_a_full_disk_refuses_fails_alone() {
     assert_eq!(put(&mut up, &small).await, BlobReply::Stored);
     assert_eq!(get(&mut up, hash).await, None);
     running.stop().await.unwrap();
+}
+
+/// Stores each file and says it, so nothing but the quota keeps it.
+async fn share(a: &mut Session, up: &mut Link<TcpStream>, files: &[Vec<u8>]) {
+    for bytes in files {
+        assert_eq!(put(up, bytes).await, BlobReply::Stored);
+        a.send(say(SayId::generate(), "", Some(named(bytes)))).await;
+        assert!(matches!(a.answer().await, ServerMsg::Chat { .. }));
+    }
+}
+
+/// At the quota on a nearly full disk, a new file takes the room of the
+/// one that goes for it.
+#[tokio::test]
+async fn a_file_takes_the_room_of_those_it_evicts_on_a_full_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = bind(&["Lobby"], &dir.path().join("chat.db")).await;
+    let mut invites = server.member_invites(1).unwrap();
+    server.set_blob_quota(5 << 19);
+    server.leave_room(5 << 19).unwrap();
+    let (addr, key, _running) = run(server);
+    let ann = Keypair::generate();
+    let mut a = log_in((addr, key), &ann, None, invites.pop()).await;
+    let mut up = blob_link(addr, &key, &ann).await;
+    let files: Vec<_> = (1..=3).map(|n| vec![n; 1 << 20]).collect();
+    share(&mut a, &mut up, &files).await;
+    assert_eq!(get(&mut up, Hash::of(&files[0])).await, None);
+    for bytes in &files[1..] {
+        assert!(get(&mut up, Hash::of(bytes)).await.as_ref() == Some(bytes));
+    }
+}
+
+/// A file that a full disk refuses, even with the room of those that go for
+/// it, costs none of them, also after a restart.
+#[tokio::test]
+async fn a_file_a_full_disk_refuses_costs_no_stored_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("chat.db");
+    let mut server = bind(&["Lobby"], &db).await;
+    let mut invites = server.member_invites(1).unwrap();
+    server.set_blob_quota(7 << 19);
+    server.leave_room(5 << 19).unwrap();
+    let (addr, key, running) = run(server);
+    let ann = Keypair::generate();
+    let mut a = log_in((addr, key), &ann, None, invites.pop()).await;
+    let mut up = blob_link(addr, &key, &ann).await;
+    let files: Vec<_> = (1..=2).map(|n| vec![n; 1 << 20]).collect();
+    share(&mut a, &mut up, &files).await;
+    let large = vec![3; 3 << 20];
+    assert!(put_ends(&mut blob_link(addr, &key, &ann).await, &large).await);
+    for bytes in &files {
+        assert!(get(&mut up, Hash::of(bytes)).await.as_ref() == Some(bytes));
+    }
+    share(&mut a, &mut up, &files[..1]).await;
+    drop((a, up));
+    running.stop().await.unwrap();
+
+    let (addr, key, _running) = run(bind(&["Lobby"], &db).await);
+    let _a = log_in((addr, key), &ann, None, None).await;
+    let mut up = blob_link(addr, &key, &ann).await;
+    for bytes in &files {
+        assert!(get(&mut up, Hash::of(bytes)).await.as_ref() == Some(bytes));
+    }
+    assert_eq!(get(&mut up, Hash::of(&large)).await, None);
 }
