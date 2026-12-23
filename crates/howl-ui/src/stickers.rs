@@ -284,6 +284,9 @@ pub fn art(
                             covered.try_set(false);
                         });
                         image(src)
+                            // It loads whole: Android fades an image in for
+                            // 300 ms unless told, with the still one hidden.
+                            .fade_duration(0.0_f32)
                             .object_fit(ResizeMode::Contain)
                             .absolute()
                             .inset_0()
