@@ -225,7 +225,7 @@ pub use dcomp::{Mount, Place, Screen, Shown};
 pub use loopback::{Hearing, hear, hears};
 #[cfg(target_os = "windows")]
 pub use mf::{Decoder, Picture, decodes};
-pub use webp::{MovingWebp, Pictures, WebpFormat, webp};
+pub use webp::{MovingWebp, Pictures, WebpFormat, say_alpha, webp};
 #[cfg(target_os = "windows")]
 use wgc::listed;
 #[cfg(target_os = "windows")]

@@ -146,8 +146,8 @@ pub fn make(shape: Shape, source: Source, dir: &Path) -> Result<Made, ImageError
             Err(_) => file(&bytes[..], dir),
         },
         (Shape::Attachment, Source::Path(path)) => attachment(&path, dir),
-        (Shape::Sticker, Source::Bytes(bytes)) => sticker::make(&bytes, dir),
-        (Shape::Sticker, Source::Path(path)) => sticker::make(&read_image(&path)?, dir),
+        (Shape::Sticker, Source::Bytes(mut bytes)) => sticker::make(&mut bytes, dir),
+        (Shape::Sticker, Source::Path(path)) => sticker::make(&mut read_image(&path)?, dir),
     }
 }
 

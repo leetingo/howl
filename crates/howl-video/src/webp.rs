@@ -10,6 +10,8 @@ use libwebp_sys as sys;
 
 /// In the first byte of a VP8X chunk's data, at 20 in the file.
 const ALPHA_FLAG: u8 = 0x10;
+/// In the same byte.
+const MOVING_FLAG: u8 = 0x02;
 const MUX_ABI: c_int = sys::WEBP_MUX_ABI_VERSION as c_int;
 const ENCODER_ABI: c_int = sys::WEBP_ENCODER_ABI_VERSION as c_int;
 
@@ -60,6 +62,23 @@ pub fn webp(format: WebpFormat, rgba: &[u8]) -> Option<Vec<u8>> {
     match format.icc {
         Some(icc) => with_profile(bytes, icc),
         None => Some(bytes.to_vec()),
+    }
+}
+
+/// Has the header of a moving WebP say that it has alpha. Any other file
+/// stays as it is.
+///
+/// libwebp says so only if a part it encoded has alpha, and an opaque part
+/// may move over ground no part was drawn on. The image crate, and with it
+/// the Windows app, then shows that ground black. Of a file whose every
+/// pixel was drawn opaque, the flag changes nothing that is shown.
+pub fn say_alpha(file: &mut [u8]) {
+    let extended = file.starts_with(b"RIFF") && file.get(8..16) == Some(b"WEBPVP8X");
+    if let Some(flags) = file.get_mut(20)
+        && extended
+        && *flags & MOVING_FLAG != 0
+    {
+        *flags |= ALPHA_FLAG;
     }
 }
 
@@ -145,12 +164,8 @@ impl<'a> MovingWebp<'a> {
                 && sys::WebPAnimEncoderAssemble(self.raw.as_ptr(), &mut out.0) != 0
         };
         let mut out = done.then(|| out.to_vec())?;
-        // libwebp encodes only what changes, and says the file has alpha
-        // only if a part it encoded has. The image crate, and with it the
-        // Windows app, shows a file without the flag as opaque, also where
-        // no part was drawn.
-        if self.clear && out.get(12..16) == Some(b"VP8X") {
-            out[20] |= ALPHA_FLAG;
+        if self.clear {
+            say_alpha(&mut out);
         }
         Some(out)
     }
@@ -376,5 +391,16 @@ mod tests {
         let file = moving.finish(Duration::from_millis(150)).unwrap();
         assert_eq!(file[12..16], *b"VP8X");
         assert_eq!(file[20] & ALPHA_FLAG, ALPHA_FLAG);
+        // Not so a still, whose decoder then looks for the alpha.
+        let icc = [7; 500];
+        let format = WebpFormat {
+            icc: Some(&icc),
+            ..format(4, 4)
+        };
+        let still = webp(format, &pixels(16, RED)).unwrap();
+        let mut said = still.clone();
+        say_alpha(&mut said);
+        assert_eq!(said, still);
+        say_alpha(&mut []);
     }
 }

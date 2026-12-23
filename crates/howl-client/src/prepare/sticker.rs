@@ -16,7 +16,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use howl_proto::{Hash, MAX_STICKER, STICKER_FRAME, STICKER_SIDE, STICKER_TIME};
-use howl_video::{MovingWebp, Pictures, WebpFormat, webp};
+use howl_video::{MovingWebp, Pictures, WebpFormat, say_alpha, webp};
 use image::codecs::gif::GifDecoder;
 use image::codecs::png::PngDecoder;
 use image::codecs::webp::WebPDecoder;
@@ -67,7 +67,7 @@ const fn step(side: u16, quality: u8, frames: u32) -> Step {
 
 /// The sticker made of `bytes`. The file its pictures wait in is in `dir`
 /// and gone when this returns.
-pub fn make(bytes: &[u8], dir: &Path) -> Result<Made, ImageError> {
+pub fn make(bytes: &mut [u8], dir: &Path) -> Result<Made, ImageError> {
     let reel = Reel::of(bytes, dir)?;
     let made = |cut: &Cut, webp: Vec<u8>| {
         let sticker = Sticker {
@@ -164,10 +164,12 @@ struct Cut {
 }
 
 impl Reel {
-    fn of(bytes: &[u8], dir: &Path) -> Result<Self, ImageError> {
+    fn of(bytes: &mut [u8], dir: &Path) -> Result<Self, ImageError> {
         if bytes.len() as u64 > MAX_IMAGE_BYTES {
             return Err(ImageError::TooLarge);
         }
+        // Else its decoder gives clear pixels as black.
+        say_alpha(bytes);
         let mut reel = Self {
             file: tempfile::tempfile_in(dir).map_err(|_| ImageError::NotSaved)?,
             width: 0,
@@ -715,6 +717,39 @@ mod tests {
         let (count, time) = shown_of(apng(&images, (1, 60)));
         assert!((19..=20).contains(&count), "{count}");
         assert!(time.abs_diff(ms(1000)) <= ms(1), "{time:?}");
+    }
+
+    /// An opaque bar over clear ground, each picture as what changed, in a
+    /// file that does not say it has alpha, as img2webp writes it.
+    #[test]
+    fn a_moving_webp_that_hides_its_alpha_keeps_it() {
+        let hidden = |back| {
+            let format = WebpFormat {
+                width: 200,
+                height: 100,
+                quality: 90,
+                icc: None,
+            };
+            let mut webp = MovingWebp::new(format, Pictures::Changes).unwrap();
+            for n in 0..5 {
+                let at = ms(100 * n as u64);
+                webp.push(&bar(200, 100, n, back), at).unwrap();
+            }
+            let mut file = webp.finish(ms(500)).unwrap();
+            assert_eq!(file[12..16], *b"VP8X");
+            file[20] &= !0x10;
+            file
+        };
+        for back in [CLEAR, BLUE] {
+            let shown = shown(hidden(back));
+            assert_eq!(shown.len(), 5);
+            for (n, (image, _)) in shown.iter().enumerate() {
+                assert_eq!(tenth(image), n);
+                let ground = *image.get_pixel(190, 50);
+                assert_eq!(ground.0[3], back.0[3]);
+                assert!(back == CLEAR || near(ground, BLUE), "{ground:?}");
+            }
+        }
     }
 
     /// As in browsers: a delay of 10 ms or less, which many files have
