@@ -3,12 +3,12 @@
 //! answers, the quote over a reply and the way back to its original, and
 //! the gray line in place of a message recalled.
 
-use howl_ui::flows;
-use nsh_core::prelude::{AccessibilityRole, Points};
+use howl_ui::{flows, theme};
+use nsh_core::prelude::{AccessibilityRole, Points, px, size};
 use nsh_testing::Headless;
 
 use crate::support::drive::{
-    Driver, join_dir, named, nodes, open_chat, packed, palette, place, until, until_step,
+    Driver, HEIGHT, join_dir, named, nodes, open_chat, packed, palette, place, until, until_step,
 };
 use crate::support::{Peer, Pipe, drives, server, server_with_history};
 
@@ -181,6 +181,86 @@ fn a_recalled_message_leaves_a_gray_line_and_no_quote() {
     });
     assert!(reply_bar(&app).is_none());
     assert_eq!(app.screen().input_text("id:message").unwrap(), Some("没事"));
+}
+
+/// In the narrowest window the app asks for and a narrower one, a long
+/// name and long words of a message replied to end short: in the message's
+/// column over the reply, and before the × over the field. A long name
+/// leaves the words half the line.
+#[test]
+fn a_long_quote_ends_in_its_column() {
+    let (addr, key) = server();
+    let dirs = tempfile::tempdir().unwrap();
+    let mut app = join_dir(dirs.path(), addr, key);
+    open_chat(&mut app);
+    let long_name = "岚".repeat(32);
+    let long_words = "很长的一段话".repeat(20);
+    let cases = [
+        ("阿岚", &*long_words),
+        ("小林小林小林小林", "短"),
+        (&*long_name, "短"),
+        (&*long_name, &*long_words),
+    ];
+    // How wide a quote draws one character of a name.
+    let mut one = 0.0;
+    for (i, (name, words)) in cases.into_iter().enumerate() {
+        let peer = Peer::join(
+            &dirs.path().join(format!("peer{i}")),
+            addr,
+            key,
+            name,
+            0,
+            false,
+        );
+        let words = format!("{words}{i}");
+        // As much of them as a quote holds.
+        let shown: String = words.chars().take(64).collect();
+        let answer = format!("收到{i}");
+        peer.say(&words);
+        menu(&mut app, &words);
+        app.choose_menu_item("回复").unwrap();
+        peer.reply(&words, &answer);
+        let reply = rows(&mut app, &answer);
+        app.wait_id("id:reply-bar");
+        let narrowest =
+            theme::SIDEBAR_WIDTH + theme::STAGE_MIN + theme::CHAT_WIDTH + theme::CARD_INSET;
+        for width in [narrowest, 853.0] {
+            app.set_viewport(size(px(width), px(HEIGHT))).unwrap();
+            let quote = format!("{reply} >> id:quote");
+            until(&mut app, "the window laid out", |a| {
+                let (x, _, w, _) = place(a, "label:消息");
+                x + w <= width && a.screen().count(&quote).unwrap() == 1
+            });
+            let at = format!("case {i} at {width}");
+            let (x, _, w, _) = place(&app, "label:消息");
+            let column = x + w - theme::SPACE_8;
+            let (x, _, w, _) = place(&app, &quote);
+            assert!(x + w <= column, "{at}: {} past {column}", x + w);
+            for (line, most) in [
+                (&*quote, column),
+                ("id:reply-bar", place(&app, "id:cancel-reply").0),
+            ] {
+                let who = place(&app, &format!("{line} >> text:{name}"));
+                let what = place(&app, &format!("{line} >> text:{shown}"));
+                assert!(who.0 + who.2 <= what.0, "{at}: {who:?} over {what:?}");
+                assert!(what.0 + what.2 <= most, "{at}: {what:?} past {most}");
+                match i {
+                    0 => one = who.2 / 2.0,
+                    1 if line == quote => {
+                        assert!(
+                            who.2 > 7.0 * one,
+                            "{at}: {who:?}, a name cut with room left"
+                        );
+                    }
+                    _ => {}
+                }
+                if shown.chars().count() > 20 {
+                    let gap = what.0 - who.0 - who.2;
+                    assert!(what.2 + gap + 1.0 >= who.2, "{at}: {who:?} over {what:?}");
+                }
+            }
+        }
+    }
 }
 
 /// Offline, what needs the server waits in the menu and on the keys.

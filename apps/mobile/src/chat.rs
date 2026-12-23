@@ -817,6 +817,7 @@ fn quote(chat: Around, row: ReadSignal<Row>) -> impl IntoElement {
             .flex_row()
             .items_center()
             .gap(px(l.tag_gap))
+            .flex_shrink(1.0)
             .min_w(px(0.0))
             .text_color(|| colors().text_tertiary)
             .test_id("quote")
@@ -829,6 +830,7 @@ fn quote(chat: Around, row: ReadSignal<Row>) -> impl IntoElement {
             move || {
                 let spoken = move || original().map(|o| o.spoken()).unwrap_or_default();
                 original_line(line(), original)
+                    .flex_1()
                     .hit_slop(reach(l.footnote))
                     .key_feedback()
                     .role(AccessibilityRole::Button)
@@ -850,32 +852,36 @@ fn quote(chat: Around, row: ReadSignal<Row>) -> impl IntoElement {
         ))
 }
 
-/// `line` with the author and the words of a message replied to.
+/// `line` with the author and the words of a message replied to, in the
+/// width the rest of it leaves: `QUOTED_NAME_MOST` is of that width.
 fn original_line(line: View, original: impl Fn() -> Option<Original> + Copy + 'static) -> View {
     let l = &PHONE;
-    line.child(
-        label(
-            move || original().map(|o| o.name().to_owned()).unwrap_or_default(),
-            l.footnote,
+    let said = view().flex_1().min_w(px(0.0)).flex_row().gap(px(l.tag_gap));
+    let said = said
+        .child(
+            label(
+                move || original().map(|o| o.name().to_owned()).unwrap_or_default(),
+                l.footnote,
+            )
+            .font_weight(weight(l.semibold))
+            .text_color(|| colors().text_secondary)
+            .truncate()
+            .flex_none()
+            .max_w(relative(scene::QUOTED_NAME_MOST))
+            .accessibility_elements_hidden(true),
         )
-        .font_weight(weight(l.semibold))
-        .text_color(|| colors().text_secondary)
-        .truncate()
-        .flex_none()
-        .max_w(relative(scene::QUOTED_NAME_MOST))
-        .accessibility_elements_hidden(true),
-    )
-    .child(
-        label(
-            move || original().map(|o| o.words()).unwrap_or_default(),
-            l.footnote,
-        )
-        .text_color(|| colors().text_tertiary)
-        .truncate()
-        .flex_shrink(1.0)
-        .min_w(px(0.0))
-        .accessibility_elements_hidden(true),
-    )
+        .child(
+            label(
+                move || original().map(|o| o.words()).unwrap_or_default(),
+                l.footnote,
+            )
+            .text_color(|| colors().text_tertiary)
+            .truncate()
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
+            .accessibility_elements_hidden(true),
+        );
+    line.child(said)
 }
 
 /// A message's text, each mention and bot command bold on its own fill
@@ -1157,7 +1163,7 @@ fn reply_bar(
                 .flex_none()
                 .accessibility_elements_hidden(true),
         );
-    original_line(line, original).child(view().flex_1()).child(
+    original_line(line, original).child(
         view()
             .w(px(l.hit))
             .h(px(l.reply_bar))

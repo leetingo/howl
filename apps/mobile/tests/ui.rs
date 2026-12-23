@@ -7300,6 +7300,75 @@ fn the_chat_follows_a_new_message_only_at_its_end_or_for_ones_own() {
     });
 }
 
+/// On the narrowest phone, a long name and long words of a message replied
+/// to end short: in the message's column over the reply, and before the ×
+/// over the field. A long name leaves the words half the line.
+#[test]
+fn a_long_quote_ends_in_its_column() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let mut app = enter(os, &dir.join("me"), &link);
+        open_chat(&mut app);
+        app.wait_id("id:message");
+        Phone::upright(320.0, 568.0, 20.0, 0.0).apply(&mut app);
+        let long_name = "岚".repeat(32);
+        let long_words = "很长的一段话".repeat(20);
+        let cases = [
+            ("阿岚", &*long_words),
+            ("小林小林小林小林", "短"),
+            (&*long_name, "短"),
+            (&*long_name, &*long_words),
+        ];
+        // How wide a quote draws one character of a name.
+        let mut one = 0.0;
+        for (i, (name, words)) in cases.into_iter().enumerate() {
+            let peer = Peer::join(&dir.join(format!("peer{i}")), &link, name, 0, false);
+            let words = format!("{words}{i}");
+            // As much of them as a quote holds.
+            let shown: String = words.chars().take(64).collect();
+            let answer = format!("收到{i}");
+            peer.say(&words);
+            let at = said(&mut app, &words);
+            peer.reply(&words, &answer);
+            let reply = said(&mut app, &answer);
+            choose_held(&mut app, &at, "reply");
+            app.wait_id("id:reply-bar");
+            app.settle();
+            let at = format!("{os:?}, case {i}");
+            let end = |a: &Headless, at: &str| {
+                let (x, _, w, _) = place(a, at);
+                x + w
+            };
+            let quote = format!("{reply} >> id:quote");
+            let column = 320.0 - howl_ui::theme::PHONE.page;
+            assert!(end(&app, &quote) <= column, "{at}: {}", end(&app, &quote));
+            for (line, most) in [
+                (&*quote, column),
+                ("id:reply-bar", place(&app, "id:cancel-reply").0),
+            ] {
+                let who = place(&app, &format!("{line} >> text:{name}"));
+                let what = place(&app, &format!("{line} >> text:{shown}"));
+                assert!(who.0 + who.2 <= what.0, "{at}: {who:?} over {what:?}");
+                assert!(what.0 + what.2 <= most, "{at}: {what:?} past {most}");
+                match i {
+                    0 => one = who.2 / 2.0,
+                    1 if line == quote => {
+                        assert!(
+                            who.2 > 7.0 * one,
+                            "{at}: {who:?}, a name cut with room left"
+                        );
+                    }
+                    _ => {}
+                }
+                if shown.chars().count() > 20 {
+                    let gap = what.0 - who.0 - who.2;
+                    assert!(what.2 + gap + 1.0 >= who.2, "{at}: {who:?} over {what:?}");
+                }
+            }
+        }
+    });
+}
+
 /// A fold opened at the chat's end opens in place: its key stays under the
 /// finger and pushes the rows below out of view. The user then reads there,
 /// so someone else's message leaves the list where it is, and once the fold

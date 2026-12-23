@@ -624,6 +624,7 @@ fn quote(chat: Around, get: impl Fn() -> Message + Copy + 'static) -> impl IntoE
             .flex_row()
             .items_center()
             .gap(px(theme::SPACE_3))
+            .flex_shrink(1.0)
             .min_w(px(0.0))
             .test_id("quote")
             .child(icon("reply", theme::ICON_XS, card_tertiary))
@@ -635,6 +636,7 @@ fn quote(chat: Around, get: impl Fn() -> Message + Copy + 'static) -> impl IntoE
             move || {
                 let spoken = move || original().map(|o| o.spoken()).unwrap_or_default();
                 original_line(line(), original)
+                    .flex_1()
                     .focusable(true)
                     .key_feedback()
                     .role(AccessibilityRole::Button)
@@ -660,27 +662,33 @@ fn quote(chat: Around, get: impl Fn() -> Message + Copy + 'static) -> impl IntoE
         ))
 }
 
-/// `line` with the author and the words of a message replied to.
+/// `line` with the author and the words of a message replied to, in the
+/// width the rest of it leaves: `QUOTED_NAME_MOST` is of that width.
 fn original_line(line: View, original: impl Fn() -> Option<Original> + Copy + 'static) -> View {
-    line.child(
-        text(move || original().map(|o| o.name().to_owned()).unwrap_or_default())
-            .font(theme::FONT_NOTE)
-            .font_weight(theme::weight(theme::WEIGHT_STRONG))
-            .text_color(move || colors().text_secondary)
-            .one_line()
-            .flex_none()
-            .max_w(relative(scene::QUOTED_NAME_MOST))
-            .accessibility_elements_hidden(true),
-    )
-    .child(
-        text(move || original().map(|o| o.words()).unwrap_or_default())
-            .font(theme::FONT_NOTE)
-            .text_color(card_tertiary)
-            .one_line()
-            .flex_shrink(1.0)
-            .min_w(px(0.0))
-            .accessibility_elements_hidden(true),
-    )
+    let said = (view().flex_1().min_w(px(0.0)))
+        .flex_row()
+        .gap(px(theme::SPACE_3));
+    let said = said
+        .child(
+            text(move || original().map(|o| o.name().to_owned()).unwrap_or_default())
+                .font(theme::FONT_NOTE)
+                .font_weight(theme::weight(theme::WEIGHT_STRONG))
+                .text_color(move || colors().text_secondary)
+                .one_line()
+                .flex_none()
+                .max_w(relative(scene::QUOTED_NAME_MOST))
+                .accessibility_elements_hidden(true),
+        )
+        .child(
+            text(move || original().map(|o| o.words()).unwrap_or_default())
+                .font(theme::FONT_NOTE)
+                .text_color(card_tertiary)
+                .one_line()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .accessibility_elements_hidden(true),
+        );
+    line.child(said)
 }
 
 /// A bot's avatar or name, as `make` builds it, opens its card at it,
@@ -1267,7 +1275,7 @@ fn reply_bar(
                 .flex_none()
                 .accessibility_elements_hidden(true),
         );
-    original_line(line, original).child(view().flex_1()).child(
+    original_line(line, original).child(
         view()
             .w(px(theme::HIT_MIN))
             .h(px(theme::HIT_MIN))
