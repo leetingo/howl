@@ -786,6 +786,7 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
             .map(|at| drafts.with(|d| d.get(&at).to_owned()))
             .unwrap_or_default()
     };
+    input.follow(draft);
     let send = move || {
         // A name two bots declare goes nowhere until the user picks one
         // in the / list, which shows it: Return picks there on a desktop.
@@ -895,6 +896,7 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
                 .test_id("message")
                 .return_key_type(ReturnKeyType::Send)
                 .on_change(move |t: &str| {
+                    input.typed(t);
                     if let Some(at) = untracked(|| state.chat_place()) {
                         drafts.update(|d| d.write(at, t));
                     }
