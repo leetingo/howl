@@ -40,12 +40,13 @@
       "android.permission.RECORD_AUDIO",
       "android.permission.FOREGROUND_SERVICE",
       "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+      "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
       "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
       "android.permission.CAMERA",
       "android.permission.REQUEST_INSTALL_PACKAGES"
     ],
     "application": [
-      "<service android:name=\"app.howl.audio.CallService\" android:exported=\"false\" android:foregroundServiceType=\"microphone\" />",
+      "<service android:name=\"app.howl.audio.CallService\" android:exported=\"false\" android:foregroundServiceType=\"microphone|mediaPlayback\" />",
       "<service android:name=\"app.howl.video.Projection\" android:exported=\"false\" android:foregroundServiceType=\"mediaProjection\" />",
       "<activity android:name=\"app.howl.video.Consent\" android:exported=\"false\" android:excludeFromRecents=\"true\" android:theme=\"@android:style/Theme.Translucent.NoTitleBar\" android:configChanges=\"orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden\" />"
     ],
