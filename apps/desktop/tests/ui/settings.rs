@@ -7,10 +7,11 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::support::drive::{named, picked, start, start_with, until};
+use crate::support::drive::{named, picked, start, start_on, start_with, until};
 use crate::support::{Peer, members_only_server, server};
 use howl_client::{Action, AdminChange, Choice};
 use howl_ui::core::{AudioDevice, AudioDirection, AudioError, AudioEvent, Cue, Media};
+use nsh_core::platform::Os;
 use nsh_core::{AccessibilityRole, Checked};
 use nsh_testing::Headless;
 
@@ -94,6 +95,50 @@ fn dev(uid: &str, name: &str, default: bool) -> AudioDevice {
         name: howl_ui::core::DeviceName::Given(name.into()),
         default,
         playback: howl_ui::core::AudioPlayback::Unknown,
+    }
+}
+
+/// A Mac or PC whose microphone the user denied: the call says so in place
+/// of the mic key, and 语音 opens the system's page for it until it is
+/// allowed.
+#[test]
+fn a_denied_microphone_shows_in_the_call_and_opens_the_system_settings() {
+    for (os, url) in [
+        (
+            Os::MacOs,
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+        ),
+        (Os::Windows, "ms-settings:privacy-microphone"),
+    ] {
+        let (addr, key) = server();
+        let dirs = tempfile::tempdir().unwrap();
+        let fake = FakeAudio::with_events(vec![]);
+        let invite = Some(crate::support::invite(addr));
+        let mut config = crate::support::config(dirs.path().join("me"), addr, key, invite);
+        config.media = Some(Box::new(fake.clone()));
+        let mut app = start_on(os, config);
+        until(&mut app, "the room", |a| named(a, "离开语音").is_some());
+        fake.push(AudioEvent::Switched {
+            input: dev("mic", "麦克风阵列", true),
+            output: dev("spk", "扬声器", true),
+        });
+        fake.push(AudioEvent::Microphone { allowed: false });
+        until(&mut app, "the denial in the call", |a| {
+            named(a, "未允许使用麦克风").is_some() && named(a, "闭麦").is_none()
+        });
+
+        app.press("id:mic").unwrap();
+        app.wait_id("id:allow-mic");
+        app.press("id:allow-mic").unwrap();
+        until(&mut app, "the system's page", |a| {
+            a.screen().opened_urls().iter().any(|u| u == url)
+        });
+
+        fake.push(AudioEvent::Microphone { allowed: true });
+        until(&mut app, "the microphone back", |a| {
+            named(a, "未允许使用麦克风").is_none() && named(a, "打开系统设置").is_none()
+        });
+        assert!(named(&app, "闭麦").is_some(), "{os:?}");
     }
 }
 

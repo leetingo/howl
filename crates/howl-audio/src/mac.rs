@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use objc2::rc::autoreleasepool;
+use objc2_avf_audio::{AVAudioApplication, AVAudioApplicationRecordPermission};
 use objc2_core_audio::{
     AudioObjectAddPropertyListener, AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize,
     AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyScope,
@@ -73,10 +75,13 @@ impl Platform for Mac {
     type Look = Look;
     type Pick = Picked;
     type Unit = Unit;
-    const POLL: Option<Duration> = None;
+    /// macOS announces no change of the user's answer on the microphone.
+    const POLL: Option<Duration> = Some(Duration::from_secs(1));
 
     fn look(&self) -> Result<Look, DeviceError> {
-        Look::read()
+        let mut look = Look::read()?;
+        look.allowed = permission();
+        Ok(look)
     }
 
     fn list(look: &Look, direction: Direction) -> Vec<Device> {
@@ -127,8 +132,21 @@ impl Platform for Mac {
         Ok(())
     }
 
-    fn allowed(_: &Look, _: Option<DeviceError>) -> Option<bool> {
-        None
+    fn allowed(look: &Look, _: Option<DeviceError>) -> Option<bool> {
+        look.allowed
+    }
+}
+
+/// The user's answer on the microphone; `None` until they give one. Reading
+/// it shows no prompt: the first unit with a microphone does.
+fn permission() -> Option<bool> {
+    // SAFETY: the shared instance is thread-safe.
+    let answer =
+        autoreleasepool(|_| unsafe { AVAudioApplication::sharedInstance().recordPermission() });
+    match answer {
+        AVAudioApplicationRecordPermission::Granted => Some(true),
+        AVAudioApplicationRecordPermission::Denied => Some(false),
+        _ => None,
     }
 }
 
@@ -260,6 +278,8 @@ struct Look {
     all: Vec<Info>,
     input: Option<AudioObjectID>,
     output: Option<AudioObjectID>,
+    /// The user's answer on the microphone, where the follower looks.
+    allowed: Option<bool>,
 }
 
 impl Look {
@@ -268,6 +288,7 @@ impl Look {
             all: snapshot()?,
             input: default_id(Direction::Input),
             output: default_id(Direction::Output),
+            allowed: None,
         })
     }
 
@@ -816,6 +837,7 @@ mod tests {
             all: mac(),
             input: Some(1),
             output: Some(2),
+            allowed: None,
         }
     }
 

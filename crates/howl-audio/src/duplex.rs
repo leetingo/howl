@@ -34,7 +34,8 @@ pub(crate) const DROP_WAIT: Duration = Duration::from_secs(2);
 /// the Choice turns echo cancellation off. When a device comes or goes, or
 /// the default changes, the Duplex builds a unit on the new devices and
 /// keeps the callback. Without a microphone that opens, an output unit plays
-/// on the speaker alone.
+/// on the speaker alone. While the user denies the microphone, VPIO gives
+/// silence; the Duplex asks for the answer every second.
 ///
 /// # Windows
 ///

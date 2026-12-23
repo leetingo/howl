@@ -589,10 +589,10 @@ words! {
     /// A phone call or Siri holds the audio; voice comes back after it.
     AUDIO_INTERRUPTED: "系统正在使用音频", "The system is using the audio";
     MIC_DENIED: "未允许使用麦克风", "Microphone access is not allowed";
-    /// Opens Howl's page in the system's settings, where the user allows the
-    /// microphone.
+    /// Opens the system's settings where the user allows what Howl lacks,
+    /// such as the microphone.
     OPEN_SYSTEM_SETTINGS: "打开系统设置", "Open System Settings";
-    /// The system did not open Howl's page in its settings.
+    /// The system did not open its settings.
     SYSTEM_SETTINGS_UNOPENED: "无法打开系统设置", "Cannot open System Settings";
 
     // The desktop's menu bar or tray icon, and how Howl runs in the
