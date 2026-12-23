@@ -5,7 +5,7 @@ use howl_client::harness::moving_face;
 use howl_client::{Action, AdminChange};
 use howl_ui::flows;
 use nsh_core::prelude::{Point, px, size};
-use nsh_testing::Headless;
+use nsh_testing::{Headless, TouchAction, TouchPointer};
 
 use crate::support::drive::{Driver, named, nodes, open_chat, place, start, until};
 use crate::support::pictures::{picked, png, sources};
@@ -148,6 +148,44 @@ fn another_s_sticker_joins_mine_and_goes_by_its_menu() {
     until(&mut app, "it gone", |a| count(a, "sticker-cell") == 0);
     let hers = |a: &Headless| nodes(a).iter().any(|n| n.name.ends_with("：表情"));
     assert!(hers(&app), "her message says it");
+}
+
+fn press_outside(app: &mut Driver) {
+    let down = TouchAction::Down {
+        target: "id:message".into(),
+        position: None,
+    };
+    app.touch(&[TouchPointer::new(1, vec![down, TouchAction::Up])])
+        .unwrap();
+}
+
+/// The system's file picker takes the window's focus and the presses, which
+/// count as presses outside the stickers: they stay, and show what joined.
+#[test]
+fn the_picker_stays_while_files_are_chosen() {
+    let dirs = tempfile::tempdir().unwrap();
+    let (_peer, mut app) = joined(dirs.path());
+    open_picker(&mut app, "我的");
+    until(&mut app, "no sticker of mine", |a| {
+        a.screen().texts().contains(&"没有表情")
+    });
+    let choose = |app: &mut Driver| {
+        app.press("id:add-stickers").unwrap();
+        until(app, "the picker of files", |a| a.pending_pick().is_some());
+        press_outside(app);
+        app.press("id:add-stickers").unwrap();
+        assert_eq!(app.picks().len(), 1, "one picker of files at a time");
+    };
+    choose(&mut app);
+    app.answer_pick(vec![picked(png(80, 80))]).unwrap();
+    until(&mut app, "the new sticker under 我的", |a| {
+        count(a, "sticker-cell") == 1
+    });
+
+    press_outside(&mut app);
+    until(&mut app, "the picker closed by a press outside", |a| {
+        count(a, "sticker-picker") == 0
+    });
 }
 
 /// An admin moves this user while the picker is open: it closes, as it

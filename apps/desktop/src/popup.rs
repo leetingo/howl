@@ -347,11 +347,11 @@ fn panel<T: Copy + PartialEq + 'static>(
         _ => key,
     };
     let position = signal(None::<OverlayPosition>);
-    // Its height with nothing in the way.
-    let height = signal(0.0_f32);
+    // Its height with nothing in the way, once it was laid out so.
+    let height = signal(None::<f32>);
     let wide = move || width().min(window.get().width.0 - 2.0 * theme::POPUP_MARGIN);
     let fit = computed(move || {
-        let extent = size(px(wide()), px(height.get()));
+        let extent = size(px(wide()), px(height.get().unwrap_or(0.0)));
         anchor
             .get()
             .map(|at| fitted(at, extent, window.get(), spot))
@@ -393,6 +393,11 @@ fn panel<T: Copy + PartialEq + 'static>(
     let align = move || fit.get().map_or(Align::Start, |f| f.align);
     let most = move || {
         let window = window.get().height.0 - 2.0 * theme::POPUP_MARGIN;
+        // The side is a guess until the height is known. A layout in the
+        // room there would pass for the height.
+        if height.get().is_none() {
+            return window;
+        }
         let in_window = fit.get().map_or(window, |f| f.room);
         let on_screen = position.get().map_or(window, |p| p.available.height.0);
         in_window.min(on_screen).min(window)
@@ -425,7 +430,7 @@ fn panel<T: Copy + PartialEq + 'static>(
             // At its greatest it says nothing of what it would be.
             let now = b.size.height.0;
             let cut = now >= untracked(most) - 0.5;
-            height.update(|h| *h = if cut { h.max(now) } else { now });
+            height.update(|h| *h = Some(h.filter(|_| cut).map_or(now, |h| h.max(now))));
         })
         .style_with(move |s| {
             let pos = position.get();

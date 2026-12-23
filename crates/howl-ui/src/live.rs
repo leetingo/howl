@@ -325,6 +325,8 @@ pub struct Live {
     pub stickers: Signal<HashMap<Set, Vec<ShownSticker>>>,
     /// What became of the images the user chose for each set.
     adding_stickers: Signal<HashMap<Set, stickers::Adding>>,
+    /// The system's picker of stickers is open.
+    picking_stickers: Signal<bool>,
     /// The extension link 添加扩展 asked for, until its sheet closes.
     pub extension_link: Signal<Option<ExtensionLinkAsk>>,
     /// A command a bot's card wrote into a draft, until its composer
@@ -404,6 +406,7 @@ impl Default for Live {
             extensions: signal(HashMap::new()),
             stickers: signal(HashMap::new()),
             adding_stickers: signal(HashMap::new()),
+            picking_stickers: signal(false),
             extension_link: signal(None),
             fill: signal(None),
             now: signal(now_ms()),
@@ -1122,17 +1125,30 @@ impl Live {
     /// Shows the system's picker of files, and adds what the user picks to
     /// `set`.
     pub fn pick_sticker_files(self, set: Set) {
-        let picking = pick_files(stickers::files());
-        outlive(async move {
-            self.add_stickers(set, files::picked(picking.await, stickers::AT_ONCE));
-        });
+        self.pick_stickers(set, pick_files(stickers::files()));
     }
 
     /// Shows the system's photo picker, as `pick_sticker_files` does.
     pub fn pick_sticker_photos(self, set: Set) {
-        let picking = pick_images(stickers::photos());
+        self.pick_stickers(set, pick_images(stickers::photos()));
+    }
+
+    /// Whether the system's picker of stickers is open.
+    pub fn picking_stickers(&self) -> bool {
+        self.picking_stickers.get()
+    }
+
+    fn pick_stickers(
+        self,
+        set: Set,
+        picking: impl Future<Output = Vec<nsh_core::picker::PickedFile>> + 'static,
+    ) {
+        let open = self.picking_stickers;
+        open.set(true);
         outlive(async move {
-            self.add_stickers(set, files::picked(picking.await, stickers::AT_ONCE));
+            let picked = picking.await;
+            open.set(false);
+            self.add_stickers(set, files::picked(picked, stickers::AT_ONCE));
         });
     }
 

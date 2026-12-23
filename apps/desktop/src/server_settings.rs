@@ -30,8 +30,8 @@ use nsh_core::prelude::*;
 use crate::column::{delete_channel, name_channel};
 use crate::controls::{
     self, Button, Field, ICON_WORDS, banner, boxes, button, edited, empty_note, form_row, group,
-    image_menu, more_key, nav_tab, note, noted, pane_body, pane_header, pane_title, separator,
-    switch,
+    image_menu, kept_in_view, more_key, nav_tab, note, noted, pane_body, pane_header, pane_title,
+    separator, switch,
 };
 use crate::extensions;
 use crate::look::bare_key;
@@ -660,7 +660,7 @@ fn new_channel(state: State, key: ServerKey) -> impl IntoElement {
             Err(why) => problem.set(Some(why.line())),
         }
     };
-    group()
+    let row = group()
         .child(form_row(
             text(strings::NEW_CHANNEL).font(theme::FONT_BODY),
             view()
@@ -684,7 +684,8 @@ fn new_channel(state: State, key: ServerKey) -> impl IntoElement {
                         .on_press(create),
                 ),
         ))
-        .child(field_problem(problem, "channel-new-error"))
+        .child(field_problem(problem, "channel-new-error"));
+    kept_in_view(row, move || problem.get())
 }
 
 /// 成员: the members this user may see, online first, with what they may do
