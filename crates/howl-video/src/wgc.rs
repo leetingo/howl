@@ -264,6 +264,11 @@ impl Capture {
             ))
             .map_err(failed)?;
         capture.closed = Some(closed);
+        // The event does not come again for a source that went before the
+        // handler was there.
+        if !target.present() {
+            return Err(Error::NoWindow);
+        }
         capture.session.StartCapture().map_err(failed)?;
         Ok(capture)
     }
