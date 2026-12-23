@@ -3,9 +3,10 @@
 //! toggles what the call bar's keys toggle, and a key chosen for one row
 //! leaves the other.
 
-use crate::support::drive::{named, picked, pressed, until};
+use crate::support::drive::{named, picked, place, pressed, until};
 use crate::support::keys::{Fake, bind, in_room, open_voice_settings};
 use howl_client::trigger::{Access, Hotkey, Key, Report, Trigger};
+use howl_ui::theme;
 use nsh_core::Checked;
 use nsh_core::platform::Os;
 
@@ -40,6 +41,20 @@ fn the_mute_and_deafen_keys_bind_in_the_voice_mode_and_toggle() {
     until(&mut app, "F14 mutes", |a| {
         picked(a, "闭麦快捷键").as_deref() == Some("F14")
     });
+    // Bound or not, a field is as wide as the column, 清除 inside it.
+    let (bound, unbound) = (place(&app, "id:mute-key"), place(&app, "id:deafen-key"));
+    assert_eq!((bound.0, bound.2), (unbound.0, unbound.2));
+    assert_eq!(bound.2, theme::VALUE_WIDTH);
+    let (key, clear) = (
+        place(&app, "id:mute-key >> text:F14"),
+        place(&app, "id:clear-mute-key"),
+    );
+    assert!(key.0 + key.2 <= clear.0, "{key:?} before {clear:?}");
+    assert!(
+        clear.0 + clear.2 < bound.0 + bound.2,
+        "{clear:?} in {bound:?}"
+    );
+    assert!(bound.1 <= clear.1 && clear.1 + clear.3 <= bound.1 + bound.3);
 
     app.press_window_close("settings").unwrap();
     fake.report(Report::Down(Hotkey::Mute));

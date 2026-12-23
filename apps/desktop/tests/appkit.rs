@@ -8,7 +8,7 @@
 //! AppKit runs one app per process, so each flow runs in a process of its
 //! own: the first launch, a call, the settings window's pages, the
 //! network, an admin dragging a person onto another channel with the
-//! mouse, voice and status, then the server's extensions
+//! mouse, voice and status, the server's extensions, then the popups
 //! (`HOWL_APPKIT_FLOW` runs one).
 //! The states saved: first, first-muted, inbox-empty (no note yet), room (the chat
 //! closed), chat (presence lines over the peers' messages),
@@ -31,8 +31,10 @@
 //! ext-page-active, ext-page-disabled, ext-wants-more (请求新权限) and
 //! ext-members (成员's extensions), ext-channels (频道), ext-channel-more (a
 //! channel's ⋯, with the screen whole), then ext-remove (移除扩展's
-//! question). The
-//! network flow bends the path to its server, a ping each 10 s, for about
+//! question). The popups flow saves popup-large-<what> and
+//! popup-small-<what>, the menus over the main window and the settings
+//! windows, with a long device name, at the opening size and at the least.
+//! The network flow bends the path to its server, a ping each 10 s, for about
 //! three minutes: net-good, net-poor and net-reconnecting (the dock's
 //! signal), then 网络 over the dock as net-10m, net-tip (two more poor
 //! pings, the pointer on one), net-1h and net-slow (one ping of 3 s).
@@ -64,6 +66,7 @@ fn main() -> std::process::ExitCode {
         "drag",
         "presence",
         "extensions",
+        "popups",
     ] {
         let ok = std::process::Command::new(std::env::current_exe().unwrap())
             .env("HOWL_APPKIT_FLOW", flow)
@@ -92,13 +95,15 @@ mod macos {
     use nsh_core::prelude::*;
     use nsh_platform_macos::objc2::rc::Retained;
     use nsh_platform_macos::objc2::runtime::AnyObject;
-    use nsh_platform_macos::objc2::{MainThreadMarker, Message};
+    use nsh_platform_macos::objc2::{MainThreadMarker, Message, sel};
     use nsh_platform_macos::objc2_app_kit::NSObjectNSAccessibility;
     use nsh_platform_macos::objc2_app_kit::{
         NSAccessibility, NSAccessibilityElement, NSApplication, NSButton, NSCell, NSEvent,
         NSEventModifierFlags, NSEventType, NSScreen, NSView, NSWindow, NSWindowStyleMask,
     };
-    use nsh_platform_macos::objc2_foundation::{NSNumber, NSPoint, NSRect, NSString};
+    use nsh_platform_macos::objc2_foundation::{
+        NSNumber, NSObjectProtocol, NSPoint, NSRect, NSString,
+    };
     use nsh_platform_macos::{AppOptions, AppSource, Root, run_app};
 
     use howl_client::Scopes;
@@ -148,6 +153,24 @@ mod macos {
                 output: speaker,
             },
         ]
+    }
+
+    /// The popups flow's devices: one name short, one long.
+    fn long_devices() -> Vec<AudioEvent> {
+        let mut events = devices(true);
+        let long = AudioDevice {
+            uid: "long".into(),
+            name: DeviceName::Given(
+                "Studio Display Speakers, USB Audio Class 2.0, Front Left and Right (Meeting Room)"
+                    .into(),
+            ),
+            default: false,
+            playback: howl_ui::core::AudioPlayback::Unknown,
+        };
+        if let AudioEvent::Devices { outputs, .. } = &mut events[0] {
+            outputs.push(long);
+        }
+        events
     }
 
     /// Stops the server, once the room has been checked.
@@ -318,26 +341,34 @@ mod macos {
 
     /// Clicks the middle of `view`, in window `w`, as [`click`] does.
     fn click_on(w: &NSWindow, view: &NSView) {
+        let at = middle_of(view);
+        for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
+            w.sendEvent(&mouse_event(kind, at, w.windowNumber()));
+        }
+    }
+
+    /// The middle of `view`, in its window.
+    fn middle_of(view: &NSView) -> NSPoint {
         let f = view.convertRect_toView(view.bounds(), None);
-        let at = NSPoint::new(
+        NSPoint::new(
             f.origin.x + f.size.width / 2.0,
             f.origin.y + f.size.height / 2.0,
-        );
-        for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
-            let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
-                kind,
-                at,
-                NSEventModifierFlags::empty(),
-                0.0,
-                w.windowNumber(),
-                None,
-                0,
-                1,
-                1.0,
-            )
-            .expect("a mouse event");
-            w.sendEvent(&event);
-        }
+        )
+    }
+
+    fn mouse_event(kind: NSEventType, at: NSPoint, window: isize) -> Retained<NSEvent> {
+        NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind,
+            at,
+            NSEventModifierFlags::empty(),
+            0.0,
+            window,
+            None,
+            0,
+            1,
+            1.0,
+        )
+        .expect("a mouse event")
     }
 
     /// The watched share's own window, once AppKit shows it.
@@ -1068,10 +1099,77 @@ mod macos {
         panic!("{id} never showed");
     }
 
-    /// Saves the screen whole while the menu `open` opens shows, then
-    /// closes it with Esc. The menu holds the main thread, so another
-    /// thread does both; the app's thread, which opens the menu, runs on.
+    /// The window that holds the app's own open menu.
+    fn drawn_menu() -> Option<Retained<NSWindow>> {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        NSApplication::sharedApplication(mtm)
+            .windows()
+            .iter()
+            .find(|w| w.isVisible() && w.contentView().is_some_and(|v| find(&v, "menu").is_some()))
+    }
+
+    /// The open menu's panel could go past the window, as far as the screen
+    /// has room; the menu does not.
+    fn menu_is_in_its_window() {
+        let panel = drawn_menu().expect("the menu");
+        let view = find(&panel.contentView().expect("content"), "menu").expect("the menu");
+        let menu = panel.convertRectToScreen(view.convertRect_toView(view.bounds(), None));
+        let around = panel.parentWindow().expect("its window").frame();
+        println!("menu {menu:?} in {around:?}");
+        let far = |v: f64| v >= f64::from(howl_ui::theme::POPUP_MARGIN) - 0.5;
+        assert!(
+            far(menu.origin.x - around.origin.x)
+                && far(menu.origin.y - around.origin.y)
+                && far((around.origin.x + around.size.width) - (menu.origin.x + menu.size.width))
+                && far((around.origin.y + around.size.height) - (menu.origin.y + menu.size.height)),
+            "{menu:?} in {around:?}"
+        );
+    }
+
+    /// Waits up to ten seconds for the app's own menu to show, or to go.
+    async fn until_menu(shows: bool) {
+        for _ in 0..100 {
+            if on_main(|| drawn_menu().is_some()).await == shows {
+                return;
+            }
+            timer(Duration::from_millis(100)).await;
+        }
+        panic!("the menu shows: {}", !shows);
+    }
+
+    /// Saves the screen whole while the app's own menu `open` opens
+    /// shows, then closes it with Esc.
     async fn menu_shot(state: &str, open: impl AsyncFnOnce()) {
+        let Ok(dir) = std::env::var("HOWL_SHOTS") else {
+            return;
+        };
+        if locked() {
+            println!("no {state}: the screen is locked, so no key closes a menu");
+            return;
+        }
+        on_main(|| {
+            let mtm = MainThreadMarker::new().expect("main thread");
+            NSApplication::sharedApplication(mtm).activate();
+        })
+        .await;
+        open().await;
+        until_menu(true).await;
+        // The menu fades in.
+        timer(Duration::from_millis(400)).await;
+        on_main(menu_is_in_its_window).await;
+        let name = std::env::var("HOWL_APPEARANCE").unwrap_or_else(|_| "system".into());
+        let saved = std::process::Command::new("screencapture")
+            .args(["-x", &format!("{dir}/{name}-{state}.png")])
+            .status();
+        assert!(saved.is_ok_and(|s| s.success()), "the menu, saved");
+        key_press(53);
+        until_menu(false).await;
+    }
+
+    /// [`menu_shot`] of a system menu, which holds the main thread: another
+    /// thread saves the screen and closes the menu, while the app's thread,
+    /// which opens it, runs on.
+    async fn system_menu_shot(state: &str, open: impl AsyncFnOnce()) {
         let Ok(dir) = std::env::var("HOWL_SHOTS") else {
             return;
         };
@@ -1621,6 +1719,250 @@ mod macos {
         std::process::exit(0);
     }
 
+    /// Every popup that a press on a key opens, over the main window and
+    /// the settings windows, each at the size it opens with and at the
+    /// smallest the system lets a user make it.
+    #[component]
+    fn Popups() -> impl IntoElement {
+        spawn(popups_check());
+        app()
+    }
+
+    /// Makes the window `finds` finds as small as a user can.
+    async fn smallest(finds: Finds) {
+        on_main(move || {
+            let w = finds(MainThreadMarker::new().unwrap()).expect("the window");
+            let (min, content) = (w.minSize(), w.contentMinSize());
+            println!("smallest: {min:?} {content:?}");
+            let least = |v: f64, least: f64| if v > 1.0 { v } else { least };
+            w.setContentSize(nsh_platform_macos::objc2_foundation::NSSize::new(
+                least(content.width, 640.0),
+                least(content.height, 420.0),
+            ));
+        })
+        .await;
+        // The new size reaches the app in a later turn, and would close a
+        // menu opened before it.
+        timer(Duration::from_millis(300)).await;
+    }
+
+    async fn popups_check() {
+        until("the room", |t| has(t, "AXButton", "离开语音")).await;
+        if on_main(|| press("跳过引导")).await {
+            until("the guide gone", |t| !has(t, "AXButton", "跳过引导")).await;
+        }
+        a_menu_leaves_the_draft_as_it_was().await;
+        core(|c| c.set_output_device(Some("long".into()))).expect("the core");
+        for size in ["large", "small"] {
+            if size == "small" {
+                smallest(window).await;
+            }
+            let name = |what: &str| format!("popup-{size}-{what}");
+            menu_shot(&name("dock"), async || {
+                assert!(on_main(|| click("dock-avatar")).await);
+            })
+            .await;
+            menu_shot(&name("server"), async || {
+                assert!(on_main(|| click("server")).await);
+            })
+            .await;
+            system_menu_shot(&name("rail"), async || {
+                on_main(|| {
+                    let mtm = MainThreadMarker::new().unwrap();
+                    let w = window(mtm).unwrap();
+                    let root = w.contentView().unwrap();
+                    let mut tiles = Vec::new();
+                    tiles_in(&root, &mut tiles);
+                    right_click_on(&w, tiles.first().expect("a server's tile"));
+                })
+                .await;
+            })
+            .await;
+            assert!(on_main(|| press("audio")).await, "AXPress on 音频设置");
+            until_shown("audio-output").await;
+            shot(&name("audio")).await;
+            menu_shot(&name("audio-output"), async || {
+                assert!(on_main(|| press("audio-output")).await);
+            })
+            .await;
+            on_main(|| press("audio")).await;
+        }
+        assert!(on_main(|| press("settings")).await, "AXPress on 设置");
+        press_in(settings_window, "语音").await;
+        for size in ["large", "small"] {
+            if size == "small" {
+                smallest(settings_window).await;
+            }
+            shot_of(settings_window, &format!("popup-{size}-voice")).await;
+            menu_shot(&format!("popup-{size}-voice-output"), async || {
+                press_in(settings_window, "output-device").await;
+            })
+            .await;
+        }
+        drag_to_an_item().await;
+        on_main(|| {
+            let w = settings_window(MainThreadMarker::new().unwrap()).unwrap();
+            w.performClose(None);
+        })
+        .await;
+        open_server_settings().await;
+        press_setting("频道").await;
+        until_in(settings_tree, "the channels", |t| {
+            has(t, "AXButton", "大厅，更多")
+        })
+        .await;
+        for size in ["large", "small"] {
+            if size == "small" {
+                smallest(server_settings).await;
+            }
+            settings_shot(&format!("popup-{size}-channels")).await;
+            menu_shot(&format!("popup-{size}-channel-more"), async || {
+                press_in(server_settings, "大厅，更多").await;
+            })
+            .await;
+            menu_shot(&format!("popup-{size}-voice-quality"), async || {
+                press_setting("大厅的音质").await;
+            })
+            .await;
+        }
+        println!("ok");
+        std::process::exit(0);
+    }
+
+    /// What a menu opened by the mouse hears stays out of the message being
+    /// written, whose caret is where it was once the menu closes. Digits, as
+    /// an input method would keep letters to itself.
+    async fn a_menu_leaves_the_draft_as_it_was() {
+        assert!(on_main(|| press("chat-toggle")).await);
+        until("the chat", |t| has(t, "AXCheckBox", "隐藏聊天")).await;
+        until_shown("message").await;
+        assert!(on_main(edit_message).await);
+        for (typed, code) in [("1", 18), ("2", 19), ("\u{f702}", 123)] {
+            on_main(move || type_key(typed, code)).await;
+        }
+        until("the draft", |t| {
+            value_of(t, "发消息").as_deref() == Some("12")
+        })
+        .await;
+        on_main(|| {
+            let w = window(MainThreadMarker::new().unwrap()).unwrap();
+            let key = find(&w.contentView().unwrap(), "server").unwrap();
+            let at = middle_of(&key);
+            for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
+                post(&mouse_event(kind, at, w.windowNumber()));
+            }
+        })
+        .await;
+        until_menu(true).await;
+        for (typed, code) in [("4", 21), ("\u{1b}", 53)] {
+            on_main(move || type_key(typed, code)).await;
+        }
+        until_menu(false).await;
+        on_main(|| type_key("3", 20)).await;
+        until("the draft's caret", |t| {
+            value_of(t, "发消息").as_deref() == Some("132")
+        })
+        .await;
+        assert!(on_main(|| press("chat-toggle")).await);
+        until("the chat closed", |t| has(t, "AXCheckBox", "显示聊天")).await;
+    }
+
+    /// Gives the message's field the focus. A click would wait for its own
+    /// release, which AppKit's text takes from the queue.
+    fn edit_message() -> bool {
+        fn field(view: &NSView) -> Option<Retained<NSView>> {
+            if view.respondsToSelector(sel!(stringValue)) {
+                return Some(view.retain());
+            }
+            view.subviews().iter().find_map(|v| field(&v))
+        }
+        let w = window(MainThreadMarker::new().expect("main thread")).expect("the window");
+        let message = find(&w.contentView().expect("content"), "message");
+        (message.and_then(|m| field(&m))).is_some_and(|f| w.makeFirstResponder(Some(&f)))
+    }
+
+    /// Puts `event` in the app's queue, where the system's come: a click so
+    /// ends no editing that a real one does not, and a key is a shortcut
+    /// first. Unlike [`key_press`] it also works with the screen locked.
+    fn post(event: &NSEvent) {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        NSApplication::sharedApplication(mtm).postEvent_atStart(event, false);
+    }
+
+    /// A key pressed in the main window.
+    fn type_key(typed: &str, code: u16) {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        let w = window(mtm).expect("the window");
+        let text = NSString::from_str(typed);
+        let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown,
+            NSPoint::ZERO,
+            NSEventModifierFlags::empty(),
+            0.0,
+            w.windowNumber(),
+            None,
+            &text,
+            &text,
+            false,
+            code,
+        );
+        post(&event.expect("a key event"));
+    }
+
+    /// One press from 输出设备 to its menu's second item and up chooses it.
+    async fn drag_to_an_item() {
+        let mouse = |kind, by: f64| {
+            on_main(move || {
+                let w = settings_window(MainThreadMarker::new().unwrap()).unwrap();
+                let view = find(&w.contentView().unwrap(), "output-device").unwrap();
+                let f = view.convertRect_toView(view.bounds(), None);
+                let at = NSPoint::new(f.origin.x + 40.0, f.origin.y + f.size.height / 2.0 - by);
+                w.sendEvent(&mouse_event(kind, at, w.windowNumber()));
+            })
+        };
+        let row = f64::from(howl_ui::theme::ROW_MENU);
+        let second = f64::from(howl_ui::theme::HIT_MIN) / 2.0 + row * 1.5 + 10.0;
+        mouse(NSEventType::LeftMouseDown, 0.0).await;
+        until_menu(true).await;
+        for step in 1..=10 {
+            mouse(
+                NSEventType::LeftMouseDragged,
+                second * f64::from(step) / 10.0,
+            )
+            .await;
+            timer(Duration::from_millis(20)).await;
+        }
+        mouse(NSEventType::LeftMouseUp, second).await;
+        until_menu(false).await;
+        until_in(settings_elements, "the item under the release", |t| {
+            value_of(t, "输出设备").as_deref() == Some("MacBook Pro 扬声器")
+        })
+        .await;
+    }
+
+    /// The servers' tiles: buttons whose label is a server's.
+    fn tiles_in(view: &NSView, out: &mut Vec<Retained<NSView>>) {
+        if view
+            .accessibilityLabel()
+            .is_some_and(|l| l.to_string().starts_with("127."))
+        {
+            out.push(view.retain());
+        }
+        view.subviews().iter().for_each(|c| tiles_in(&c, out));
+    }
+
+    /// Clicks the middle of `view` with the right button.
+    fn right_click_on(w: &NSWindow, view: &NSView) {
+        let f = view.convertRect_toView(view.bounds(), None);
+        let at = NSPoint::new(
+            f.origin.x + f.size.width / 2.0,
+            f.origin.y + f.size.height / 2.0,
+        );
+        for kind in [NSEventType::RightMouseDown, NSEventType::RightMouseUp] {
+            w.sendEvent(&mouse_event(kind, at, w.windowNumber()));
+        }
+    }
+
     /// What Dice's program asks for as the flow starts.
     const DICE_ASKS: Scopes = Scopes(Scopes::PRESENCE.0 | Scopes::CHAT_WRITE.0);
 
@@ -1701,9 +2043,7 @@ mod macos {
         panic!("{label} never showed in the server settings");
     }
 
-    /// Opens 服务器设置… from the server's menu: a click on the server's
-    /// name opens it, then the keyboard picks the third item, under
-    /// 复制管理员邀请链接 and 邀请链接…, as an admin's menu lists them.
+    /// Opens 服务器设置… from the menu under the server's name.
     async fn open_server_settings() {
         on_main(|| {
             let mtm = MainThreadMarker::new().expect("main thread");
@@ -1711,17 +2051,13 @@ mod macos {
         })
         .await;
         assert!(on_main(|| click("server")).await, "a click on the server");
-        for _ in 0..100 {
-            if menu_shown() {
-                break;
-            }
-            timer(Duration::from_millis(100)).await;
-        }
-        assert!(menu_shown(), "the server's menu");
-        // ↓ three times, then Return.
-        for code in [125, 125, 125, 36] {
-            key_press(code);
-        }
+        until_menu(true).await;
+        let chosen = on_main(|| {
+            let menu = drawn_menu().and_then(|w| w.contentView());
+            menu.and_then(|v| find(&v, "服务器设置…"))
+                .is_some_and(|item| item.accessibilityPerformPress())
+        });
+        assert!(chosen.await, "AXPress on 服务器设置…");
         for _ in 0..100 {
             if on_main(|| server_settings(MainThreadMarker::new().unwrap()).is_some()).await {
                 return;
@@ -1904,7 +2240,7 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
             });
             return run_app(AppSource::Rust(Root::of::<First>()), options);
         }
-        if flow == "extensions" {
+        if flow == "extensions" || flow == "popups" {
             // Dice, which the server's operator granted a place in a
             // channel and messages, waits in 大厅; Echo, registered with
             // a link, waits for an admin. This user is the admin.
@@ -1929,10 +2265,19 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
             });
             reopen_dice(DICE_ASKS);
             let mut config = crate::support::config(dir, addr, server, Some(admin));
-            config.media = Some(Box::new(crate::support::drive::Silent::default()));
+            config.media = Some(if flow == "popups" {
+                *DEVICES.lock().unwrap() = long_devices();
+                Box::new(Listed)
+            } else {
+                Box::new(crate::support::drive::Silent::default())
+            });
             config.video = Some(Arc::new(FakeVideo::default()));
             configure(config);
-            return run_app(AppSource::Rust(Root::of::<Extensions>()), options);
+            let root = match flow {
+                "popups" => Root::of::<Popups>(),
+                _ => Root::of::<Extensions>(),
+            };
+            return run_app(AppSource::Rust(root), options);
         }
         if flow == "drag" {
             // This user is the admin; Bob, a member, waits in 大厅.

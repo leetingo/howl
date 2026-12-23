@@ -2,13 +2,13 @@
 //! and 码率 before and during a share, and 共享声音 only where the device
 //! carries a share's sound.
 
-use crate::support::drive::{named, start, until};
+use crate::support::drive::{Driver, named, start, until};
 use crate::support::video::{FakeVideo, config};
 use crate::support::{Peer, server};
 use howl_client::{ShareBitrate, ShareSource};
 
 /// Opens the popover unless it is open.
-fn open(app: &mut nsh_testing::Headless) {
+fn open(app: &mut Driver) {
     if app.screen().layout("id:my-live").unwrap().is_none() {
         app.press("id:share").unwrap();
     }
@@ -17,7 +17,7 @@ fn open(app: &mut nsh_testing::Headless) {
 }
 
 /// The menu `id` opens: its items, and the one checked.
-fn menu(app: &mut nsh_testing::Headless, id: &str) -> (Vec<String>, Option<String>) {
+fn menu(app: &mut Driver, id: &str) -> (Vec<String>, Option<String>) {
     open(app);
     app.press(&format!("id:{id}")).unwrap();
     let items = app.menu().expect("the menu");
