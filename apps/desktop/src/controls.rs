@@ -670,6 +670,7 @@ pub fn menu_button(
     view()
         .flex_row()
         .flex_shrink(1.0)
+        .min_w(px(0.0))
         .items_center()
         .gap(px(theme::SPACE_3))
         .h(px(theme::HIT_MIN))

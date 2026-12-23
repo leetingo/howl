@@ -4,6 +4,7 @@ use crate::support::drive::{Driver, engine, named, place, start, until};
 use crate::support::server;
 use howl_desktop::Invite;
 use howl_ui::core::{AudioDevice, AudioEvent, DeviceName, Media};
+use howl_ui::strings;
 use nsh_core::platform::Os;
 use nsh_core::prelude::{Bounds, Points, px, size};
 use nsh_core::time::Clock;
@@ -221,8 +222,15 @@ fn first_launch_checks_the_form_and_joins_muted_on_enter() {
     app.wait_id("id:guide-veil");
     points_to(&app, "id:own");
     app.press("id:settings").unwrap();
-    for page in ["语音", "通知", "外观", "个人资料", "通用"] {
+    for (page, words) in [
+        ("语音", strings::GUIDE_VOICE),
+        ("通知", strings::GUIDE_NOTIFICATIONS),
+        ("外观", strings::GUIDE_LOOK),
+        ("个人资料", strings::GUIDE_IDENTITY),
+        ("通用", strings::GUIDE_GENERAL),
+    ] {
         app.wait_id(&format!("role:header[{page}]"));
+        until(&mut app, page, |a| a.screen().shows(words.get()));
         assert_eq!(app.count("id:guide-veil"), 1);
         assert_eq!(app.count("id:guide-cursor"), 1);
         app.press("id:guide-next").unwrap();

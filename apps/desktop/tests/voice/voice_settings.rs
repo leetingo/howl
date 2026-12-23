@@ -10,6 +10,7 @@ use howl_client::Choice;
 use howl_ui::core::{AudioDevice, AudioEvent, Media};
 use howl_ui::theme;
 use nsh_core::Checked;
+use nsh_core::prelude::{px, size};
 
 #[derive(Default)]
 struct FakeState {
@@ -225,6 +226,35 @@ fn a_long_device_name_stays_in_its_row() {
     let (x, _, w, _) = place(&app, "id:input-device");
     let (tx, _, tw, _) = place(&app, &format!("id:input-device >> text:{long}"));
     assert!(tx >= x && tx + tw <= x + w, "{tx}+{tw} in {x}+{w}");
+}
+
+/// In a narrow window a long device name ends short, and the row's name
+/// stays whole on its line.
+#[test]
+fn a_long_device_name_leaves_the_row_its_name() {
+    let (addr, key) = server();
+    let dirs = tempfile::tempdir().unwrap();
+    let mic = dev("mic", &"Headset Microphone ".repeat(4), true);
+    let fake = FakeAudio::with_events(vec![AudioEvent::Devices {
+        inputs: vec![mic.clone()],
+        outputs: vec![mic],
+    }]);
+    let token = Some(crate::support::invite(addr));
+    let config = crate::support::config(dirs.path().join("me"), addr, key, token);
+    let mut app = start_with(config, fake);
+    until(&mut app, "the room", |a| named(a, "离开语音").is_some());
+    app.press("id:settings").unwrap();
+    app.wait_id("id:input-device");
+    let names = ["text:输入设备", "text:输出设备"];
+    let whole = names.map(|n| place(&app, n));
+    app.set_viewport(size(px(560.0), px(640.0))).unwrap();
+    app.settle();
+    for (name, whole) in names.into_iter().zip(whole) {
+        let (_, _, w, h) = place(&app, name);
+        assert_eq!((w, h), (whole.2, whole.3), "{name}");
+    }
+    let (x, _, w, _) = place(&app, "id:input-device");
+    assert!(x + w <= 560.0, "the button ends at {}", x + w);
 }
 
 /// The menu stays open while a device comes, and a pick from it holds.

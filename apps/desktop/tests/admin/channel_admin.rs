@@ -5,8 +5,9 @@
 //! A name the core refuses shows under its field; one the server refuses
 //! shows its notice.
 
-use crate::support::drive::{WAIT, named, start, until};
+use crate::support::drive::{WAIT, named, place, start, start_speaking, until};
 use crate::support::members_only_server;
+use nsh_core::prelude::{px, size};
 use nsh_testing::{DialogAnswer, Headless};
 
 /// The channels in the column, top to bottom.
@@ -233,4 +234,26 @@ fn desktop_server_settings_hides_create_at_limit_and_delete_for_one_channel() {
     let labels: Vec<_> = items.iter().map(|e| e.label.as_str()).collect();
     assert_eq!(labels, ["上移", "下移"], "the last channel stays");
     assert!(items.iter().all(|e| e.disabled));
+}
+
+/// In a narrow window, with the longer English words, a row's name gives
+/// way and its ⋯ stays in the window.
+#[test]
+fn a_narrow_window_keeps_each_channel_s_menu() {
+    let (addr, key, admin) = members_only_server();
+    let dirs = tempfile::tempdir().unwrap();
+    let config = crate::support::config(dirs.path().join("me"), addr, key, Some(admin));
+    let mut app = start_speaking("en-US", config);
+    app.wait_id("role:button[Leave voice]");
+    app.press("id:server").unwrap();
+    app.choose_menu_item("Server settings…").unwrap();
+    app.wait_id("id:server-name");
+    app.press("role:tab[Channels]").unwrap();
+    app.wait_id("id:channel-name-2");
+    app.set_viewport(size(px(640.0), px(460.0))).unwrap();
+    app.settle();
+    let (x, _, w, _) = place(&app, "role:button[游戏开黑, More]");
+    assert!(x + w <= 640.0, "⋯ ends at {}", x + w);
+    let (_, _, w, _) = place(&app, "id:channel-name-2");
+    assert!(w > 40.0, "the name's field is {w} wide");
 }

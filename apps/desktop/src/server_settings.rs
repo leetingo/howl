@@ -538,8 +538,10 @@ fn channels(state: State, key: ServerKey) -> impl IntoElement {
                         core(|c| c.set_channel_icon(key, untracked(id), None));
                     },
                 );
+                // In a narrow window the name's field gives way, and ⋯ stays.
                 let controls = view()
                     .flex_row()
+                    .flex_none()
                     .items_center()
                     .gap(px(theme::SPACE_4))
                     .child(menu_button(
@@ -567,6 +569,8 @@ fn channels(state: State, key: ServerKey) -> impl IntoElement {
                     .child(form_row(
                         view()
                             .flex_row()
+                            .flex_1()
+                            .min_w(px(0.0))
                             .items_center()
                             .gap(px(theme::SPACE_6))
                             .child(icon)
@@ -602,6 +606,8 @@ fn name_input(what: Word, id: &str, problem: Signal<Option<Word>>) -> Input {
         .label(what)
         .test_id(id)
         .w(px(theme::FIELD_WIDTH))
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
         .field()
         .border_color(move || {
             if problem.get().is_some() {

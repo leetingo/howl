@@ -575,7 +575,10 @@ fn device_row(state: State, input: bool) -> impl IntoElement {
                         .child(note(line)),
                 )
             }),
-        ),
+        )
+        // As wide as its words: a long device name gives way to them.
+        .flex_auto()
+        .flex_none(),
         device_button(input, id, control, running),
     )
 }
@@ -970,14 +973,18 @@ fn profile(state: State) -> impl IntoElement {
         .child(card(state))
         .child(
             group()
-                .child(form_row(
-                    text(strings::NAME).font(theme::FONT_BODY),
-                    // A name the core would refuse is dropped, and the field
-                    // shows the kept one again.
-                    name_field(strings::NAME, global, strings::NAME, |name| {
-                        core(|c| c.set_name(name))
-                    }),
-                ))
+                .child(
+                    form_row(
+                        text(strings::NAME).font(theme::FONT_BODY),
+                        // A name the core would refuse is dropped, and the
+                        // field shows the kept one again.
+                        name_field(strings::NAME, global, strings::NAME, |name| {
+                            core(|c| c.set_name(name))
+                        }),
+                    )
+                    // A lower row would leave the guide's words no room.
+                    .map(state.guide.anchor(GuideTarget::Identity)),
+                )
                 .child(when(
                     move || state.live.shows_status(),
                     move || {
@@ -1097,8 +1104,7 @@ fn server_names(state: State) -> impl IntoElement {
             })
             .accessibility_state(move || a11y_expanded(open.get()))
             .test_id("server-names")
-            .on_press(move || open.update(|o| *o = !*o))
-            .map(state.guide.anchor(GuideTarget::Identity)),
+            .on_press(move || open.update(|o| *o = !*o)),
         )
         .child(when(
             move || open.get(),
