@@ -31,8 +31,6 @@ pub fn popover(state: State) -> View {
     view()
         .pt(px(theme::SPACE_3))
         .pb(px(theme::SPACE_4))
-        .role(AccessibilityRole::Dialog)
-        .label(strings::NOTIFICATIONS)
         .child(
             view()
                 .h(px(theme::ROW_SETTING))

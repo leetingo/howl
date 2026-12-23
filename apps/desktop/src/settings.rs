@@ -1329,6 +1329,7 @@ fn status_field(state: State) -> impl IntoElement {
     name_field(strings::STATUS_TEXT, note, strings::STATUS_TEXT, |note| {
         core(|c| c.set_note(note))
     })
+    .auto_correct(true)
     .max_length(STATUS_TEXT_CHARS)
     .element_ref(&at)
     .test_id("status-text")
@@ -1344,6 +1345,8 @@ fn name_field(
     apply: impl Fn(&str) -> Option<Result<(), FieldProblem>> + 'static,
 ) -> Input {
     let input = theme::field()
+        // A name is no misspelled word.
+        .auto_correct(false)
         .placeholder(placeholder)
         .label(label)
         .w(px(theme::VALUE_WIDTH))

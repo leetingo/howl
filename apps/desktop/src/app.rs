@@ -2,6 +2,7 @@
 //! main window.
 
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use howl_ui::core::{Media, Video};
@@ -11,6 +12,7 @@ use howl_ui::live::{self, NotStarted, core, end_core};
 use howl_ui::media;
 use howl_ui::onboarding::{Layout, Target};
 use howl_ui::strings;
+use howl_ui::task;
 use howl_ui::theme::{self, colors};
 use nsh_core::desktop::{
     Backdrop, QuitMode, QuitRequestOptions, TitleBarOptions, TitleBarStyle, WindowAttributes,
@@ -29,21 +31,24 @@ use crate::player::{Place, player};
 use crate::state::State;
 use crate::{chat, column, dock, drag, kept, rail, stage, tray, volume, welcome};
 
+/// Whether the system opened the app as the user logged in. macOS says so
+/// only as it finishes the launch, when the app already runs.
+pub type AtLogin = Pin<Box<dyn Future<Output = bool> + Send>>;
+
 /// Where the client keeps its files, the name to set, a server to add at
 /// start, and optional media: `None` runs silent `()` so tests never open real
 /// audio devices; `Config::from_env()` wires the platform's voice media.
 /// `video` shares and watches; `None` runs `()`, which does neither, and
-/// the platform entry sets the device's. `at_login`, asked as the app
-/// starts: the system opened the app as the user logged in, so it starts
-/// with no window, in the menu bar or the tray; the platform entry sets
-/// it.
+/// the platform entry sets the device's. `at_login`: the system opened the
+/// app as the user logged in, so it starts with no window, in the menu bar
+/// or the tray; the platform entry sets it. The main window waits for it.
 pub struct Config {
     pub dir: PathBuf,
     pub name: Option<String>,
     pub server: Option<Invite>,
     pub media: Option<Box<dyn Media>>,
     pub video: Option<Arc<dyn Video>>,
-    pub at_login: fn() -> bool,
+    pub at_login: AtLogin,
     pub check_updates: bool,
 }
 
@@ -60,7 +65,7 @@ impl Config {
                 media::Voice::new().expect("audio media initializes"),
             )),
             video: None,
-            at_login: || false,
+            at_login: Box::pin(std::future::ready(false)),
             check_updates: true,
         }
     }
@@ -125,9 +130,13 @@ fn start() -> Option<State> {
     let state = State::new(
         kept::chat_open(&config.dir),
         kept::keep_running(&config.dir),
-        !(config.at_login)(),
         config.dir.clone(),
     );
+    task::owned(async move {
+        if !config.at_login.await {
+            state.window_open.set(true);
+        }
+    });
     state.updater.start_silent_check(config.check_updates);
     // The client makes the identity when the window first starts.
     let audio_media: Box<dyn Media> = config.media.unwrap_or_else(|| Box::new(()));

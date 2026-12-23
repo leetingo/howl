@@ -13,6 +13,9 @@ mod idle;
 #[allow(unsafe_code)]
 #[path = "mac/login.rs"]
 mod login;
+#[allow(unsafe_code)]
+#[path = "mac/reopen.rs"]
+pub mod reopen;
 
 use std::cell::OnceCell;
 use std::fs;
@@ -55,13 +58,13 @@ pub fn run() -> std::process::ExitCode {
     });
     let mut config = howl_desktop::Config::from_env();
     config.video = Some(Arc::new(video()));
-    config.at_login = login::at_login;
+    config.at_login = login::listen();
     howl_desktop::configure(config);
     howl_desktop::use_display_hold(awake::hold);
     howl_desktop::use_input_mark(idle::input_mark);
     use_sf_symbols();
     howl_desktop::use_screens();
-    login::listen();
+    reopen::keep_host_hidden();
     run_app(
         AppSource::Rust(howl_desktop::root()),
         AppOptions {

@@ -45,6 +45,7 @@ pub fn popover(
                 visible,
                 Trigger::At(|(_, _, anchor)| anchor),
                 close,
+                None,
                 view()
                     .child(head(card))
                     .child(when(
