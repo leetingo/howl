@@ -1,4 +1,4 @@
-//! In 身份, the picker sets this user's avatar, which shows as their
+//! In 个人资料, the picker sets this user's avatar, which shows as their
 //! face; 移除头像 takes it away.
 
 use crate::support::drive::until;
@@ -9,7 +9,7 @@ use nsh_testing::Headless;
 
 /// Drives `flows::AVATAR`.
 #[test]
-fn an_avatar_chosen_in_identity_shows_as_this_users_face() {
+fn an_avatar_chosen_in_the_profile_shows_as_this_users_face() {
     crate::support::drives(&[howl_ui::flows::AVATAR]);
     let dirs = tempfile::tempdir().unwrap();
     let mut app = online_app(dirs.path());
@@ -17,24 +17,27 @@ fn an_avatar_chosen_in_identity_shows_as_this_users_face() {
     assert_eq!(faces(&app), 0, "no one has a picture yet");
 
     app.press("id:settings").unwrap();
-    app.press("role:tab[身份]").unwrap();
-    app.press(&format!("role:button[{}]", strings::AVATAR))
-        .unwrap();
-    app.choose_menu_item(strings::CHOOSE_AVATAR.get()).unwrap();
+    app.press("role:tab[个人资料]").unwrap();
+    let choose = format!("role:button[{}]", strings::CHOOSE_AVATAR);
+    let remove = format!("role:button[{}]", strings::REMOVE_AVATAR);
+    assert_eq!(app.count(&remove), 0, "no picture to remove");
+    app.press(&choose).unwrap();
     let Some(Pick::Images(request)) = app.pending_pick() else {
         panic!("the picker shows");
     };
     assert!(!request.multiple(), "one avatar");
     app.answer_pick(vec![picked(png(400, 300))]).unwrap();
-    // 身份's own face, this user's row and panel.
+    // 个人资料's own face, this user's row and panel.
     until(&mut app, "this user's face shows the picture", |a| {
         faces(a) >= 2
     });
 
-    app.press(&format!("role:button[{}]", strings::AVATAR))
-        .unwrap();
-    app.choose_menu_item(strings::REMOVE_AVATAR.get()).unwrap();
+    app.press(&remove).unwrap();
     until(&mut app, "the avatar removed", |a| faces(a) == 0);
+    assert_eq!(app.count(&remove), 0, "no picture to remove again");
+    // A press on the avatar itself opens the picker too.
+    app.press("id:avatar").unwrap();
+    assert!(matches!(app.pending_pick(), Some(Pick::Images(_))));
 }
 
 /// The dock keeps the server's own avatar once the call ends,
@@ -45,7 +48,8 @@ fn the_dock_keeps_the_servers_avatar_after_the_call() {
     let mut app = online_app(dirs.path());
     let dock = |a: &Headless| a.screen().count("id:own >> id:face-picture").unwrap();
     app.press("id:settings").unwrap();
-    app.press("role:tab[身份]").unwrap();
+    app.press("role:tab[个人资料]").unwrap();
+    app.press("id:server-names").unwrap();
     app.press(&format!("role:button[{}]", strings::avatar_on("杭州")))
         .unwrap();
     app.choose_menu_item(strings::CHOOSE_AVATAR.get()).unwrap();

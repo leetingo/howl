@@ -33,11 +33,11 @@ pub enum DockPopover {
 /// A page of the settings window.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
-    General,
+    Profile,
     Voice,
     Notifications,
     Look,
-    Identity,
+    General,
 }
 
 #[derive(Clone, Copy)]
@@ -99,7 +99,7 @@ pub struct State {
     /// The preview of this user's share shows big on the stage, not in
     /// their card.
     pub preview_big: Signal<bool>,
-    /// 设置状态文字… asked for the status text's field: 身份 focuses it.
+    /// 设置状态文字… asked for the status text's field: 个人资料 focuses it.
     pub note_asked: Signal<bool>,
     pub updater: Updater,
     /// A person dragged onto a channel.

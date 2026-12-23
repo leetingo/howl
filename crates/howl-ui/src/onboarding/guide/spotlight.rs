@@ -156,10 +156,11 @@ pub(super) fn layer(
                         && screen.width.0 > 0.0
                     {
                         let focus = Bounds::new(m.page, m.frame.size);
-                        // A page's room ends its scroll, so it can hide a
-                        // focus near the page's end: scroll it out once for
-                        // each step and room, never against the user's scroll.
-                        if !focus.intersect(&room).is_empty()
+                        // A page's room ends its scroll, so a focus lower on
+                        // the page is hidden, under the room or past it:
+                        // scroll it out once for each step and room, never
+                        // against the user's scroll.
+                        if focus.origin.y + focus.size.height > room.origin.y
                             && revealed.replace(Some((s.target, room))) != Some((s.target, room))
                         {
                             at.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));

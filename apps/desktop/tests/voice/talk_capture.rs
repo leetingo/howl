@@ -91,7 +91,7 @@ fn howl_keeps_its_own_keys_while_a_binding_waits() {
 fn leaving_the_voice_tab_or_the_window_ends_a_binding(app: &mut Headless, fake: &Fake) {
     open_voice_settings(app);
     let request = capture(app, fake);
-    app.press("role:tab[身份]").unwrap();
+    app.press("role:tab[个人资料]").unwrap();
     until(app, "the capture ended", |_| fake.capturing().is_none());
     fake.report(Report::Captured {
         request,
