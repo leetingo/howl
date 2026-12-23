@@ -29,10 +29,11 @@ use windows::Win32::Media::MediaFoundation::{
     MF_TRANSFORM_ASYNC_UNLOCK, MFMediaType_Video, MFNominalRange_16_235,
     MFSampleExtension_CleanPoint, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE,
     MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
-    MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES,
-    MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
-    MFVideoPrimaries_BT709, MFVideoTransFunc_709, MFVideoTransferMatrix_BT709,
-    eAVEncCommonRateControlMode_CBR, eAVEncH264VProfile_High, eAVEncH265VProfile_Main_420_8,
+    MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE,
+    MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFVideoFormat_NV12,
+    MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709,
+    MFVideoTransferMatrix_BT709, eAVEncCommonRateControlMode_CBR, eAVEncH264VProfile_High,
+    eAVEncH265VProfile_Main_420_8,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{GUID, Interface};
@@ -264,7 +265,8 @@ impl Drop for Compressor {
             .wait_timeout_while(feed, LAST_FRAMES, |feed| feed.inside > 0)
             .unwrap_or_else(PoisonError::into_inner);
         if feed.inside > 0 {
-            // The encoder failed or the GPU hangs: it stays as it is.
+            // The encoder failed, the GPU hangs, or an encoder gave fewer
+            // frames than it took pictures: it stays as it is.
             std::mem::forget(s.clone());
             return;
         }
@@ -395,24 +397,27 @@ impl Shared {
             let [buffer] = buffers;
             drop(ManuallyDrop::into_inner(buffer.pEvents));
             let sample = ManuallyDrop::into_inner(buffer.pSample);
-            if let Err(e) = &result
-                && e.code() == MF_E_TRANSFORM_STREAM_CHANGE
-            {
-                // The picture's frame comes after it.
-                t.SetOutputType(0, &t.GetOutputAvailableType(0, 0)?, 0)?;
-                return Ok(None);
+            if let Err(e) = result {
+                if e.code() == MF_E_TRANSFORM_STREAM_CHANGE {
+                    // The picture's frame comes after it.
+                    t.SetOutputType(0, &t.GetOutputAvailableType(0, 0)?, 0)?;
+                    return Ok(None);
+                }
+                // Its picture may still be inside, so it stays counted:
+                // the end then waits in vain, but never shuts down an
+                // encoder at work.
+                return Err(e);
             }
+            // An output may bring events alone, before the picture's frame.
+            let empty = MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE.0 as u32;
+            let Some(sample) = sample.filter(|_| buffer.dwStatus & empty != empty) else {
+                return Ok(None);
+            };
             feed.inside = feed.inside.saturating_sub(1);
             self.out.notify_all();
-            match result {
-                Err(e) => Err(e),
-                Ok(()) => {
-                    let sample = made(sample)?;
-                    Ok(frame_of(self.output.codec, &sample, || {
-                        sequence_header(&t.GetOutputCurrentType(0).ok()?)
-                    }))
-                }
-            }
+            Ok(frame_of(self.output.codec, &sample, || {
+                sequence_header(&t.GetOutputCurrentType(0).ok()?)
+            }))
         }
     }
 }
