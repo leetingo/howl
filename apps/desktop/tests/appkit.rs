@@ -8,8 +8,8 @@
 //! AppKit runs one app per process, so each flow runs in a process of its
 //! own: the first launch, a call, the settings window's pages, the
 //! network, an admin dragging a person onto another channel with the
-//! mouse, voice and status, then the server's extensions
-//! (`HOWL_APPKIT_FLOW` runs one).
+//! mouse, voice and status, the server's extensions, then replies and
+//! recalls (`HOWL_APPKIT_FLOW` runs one).
 //! The states saved: first, first-muted, inbox-empty (no note yet), room (the chat
 //! closed), chat (presence rows, folded, over the peers' messages),
 //! chat-fold (the fold open), watch, watch-full and
@@ -26,7 +26,9 @@
 //! waiting over Dice approved), ext-page (Echo's page, waiting),
 //! ext-page-active, ext-page-disabled, ext-wants-more (请求新权限) and
 //! ext-members (成员's extensions), then ext-remove (移除扩展's
-//! question). The
+//! question). The reply flow saves reply (quotes, recalled messages and
+//! the keys over a message), reply-menu (a message's menu, with the screen
+//! whole) and reply-bar (a reply being written). The
 //! network flow bends the path to its server, a ping each 10 s, for about
 //! three minutes: net-good, net-poor and net-reconnecting (the dock's
 //! signal), then 网络 over the dock as net-10m, net-tip (two more poor
@@ -59,6 +61,7 @@ fn main() -> std::process::ExitCode {
         "drag",
         "presence",
         "extensions",
+        "reply",
     ] {
         let ok = std::process::Command::new(std::env::current_exe().unwrap())
             .env("HOWL_APPKIT_FLOW", flow)
@@ -271,12 +274,21 @@ mod macos {
 
     /// Clicks the middle of `view`, in window `w`, as [`click`] does.
     fn click_on(w: &NSWindow, view: &NSView) {
+        click_with(
+            w,
+            view,
+            [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp],
+        );
+    }
+
+    /// A button's press and release, `kinds`, in the middle of `view`.
+    fn click_with(w: &NSWindow, view: &NSView, kinds: [NSEventType; 2]) {
         let f = view.convertRect_toView(view.bounds(), None);
         let at = NSPoint::new(
             f.origin.x + f.size.width / 2.0,
             f.origin.y + f.size.height / 2.0,
         );
-        for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
+        for kind in kinds {
             let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
                 kind,
                 at,
@@ -291,6 +303,23 @@ mod macos {
             .expect("a mouse event");
             w.sendEvent(&event);
         }
+    }
+
+    /// A right click in the middle of the view with this identifier or
+    /// label. It returns once the menu closed.
+    fn right_click(id: &'static str) -> bool {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        let w = window(mtm).expect("the window");
+        let root = w.contentView().expect("content");
+        let Some(view) = find(&root, id) else {
+            return false;
+        };
+        click_with(
+            &w,
+            &view,
+            [NSEventType::RightMouseDown, NSEventType::RightMouseUp],
+        );
+        true
     }
 
     /// The watched share's own window, once AppKit shows it.
@@ -1310,6 +1339,84 @@ mod macos {
         std::process::exit(0);
     }
 
+    /// Replies and recalls as another member sees them, then a reply of
+    /// this user's as they write it.
+    #[component]
+    fn Reply() -> impl IntoElement {
+        spawn(reply_check());
+        app()
+    }
+
+    async fn reply_check() {
+        until("the room", |t| has(t, "AXButton", "离开语音")).await;
+        if on_main(|| press("跳过引导")).await {
+            until("the guide gone", |t| !has(t, "AXButton", "跳过引导")).await;
+        }
+        assert!(
+            on_main(|| press("chat-toggle")).await,
+            "AXPress on 显示聊天"
+        );
+        let last = until("the last message", |t| {
+            has(t, "AXButton", "回复 老陈：人齐了吗？，跳到原消息")
+                && t.iter().any(|e| e.value.contains(" 撤回了一条消息，"))
+                && t.iter()
+                    .any(|e| e.value.contains(" 的消息已被管理员删除，"))
+                && t.iter().any(|e| e.label.contains("：原消息已撤回，"))
+                && t.iter().any(|e| e.label.ends_with("：来了，开吧"))
+        })
+        .await;
+        let row = last.iter().find(|e| e.label.ends_with("：来了，开吧"));
+        let row: &'static str = Box::leak(row.unwrap().label.clone().into_boxed_str());
+        if let Ok(dir) = std::env::var("HOWL_SHOTS") {
+            on_main(|| {
+                let mtm = MainThreadMarker::new().expect("main thread");
+                NSApplication::sharedApplication(mtm).activate();
+            })
+            .await;
+            // The chat slides in: the pointer goes to the row once it rests.
+            let mut at = on_main(move || screen_frame(row)).await;
+            loop {
+                timer(Duration::from_millis(100)).await;
+                let now = on_main(move || screen_frame(row)).await;
+                if std::mem::replace(&mut at, now) == now {
+                    break;
+                }
+            }
+            hover(at.expect("the row")).await;
+            until("the keys over it", |t| {
+                has(t, "AXButton", "回复") && has(t, "AXButton", "复制")
+            })
+            .await;
+            shot("reply").await;
+            // As the status menu's: the menu holds the main thread.
+            let name = std::env::var("HOWL_APPEARANCE").unwrap_or_else(|_| "system".into());
+            let path = format!("{dir}/{name}-reply-menu.png");
+            let closer = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(1500));
+                let saved = std::process::Command::new("screencapture")
+                    .args(["-x", &path])
+                    .status()
+                    .is_ok_and(|s| s.success());
+                key_press(53);
+                saved
+            });
+            assert!(
+                on_main(move || right_click(row)).await,
+                "a right click on it"
+            );
+            assert!(closer.join().unwrap(), "the screen saved");
+            assert!(on_main(|| press("reply-key")).await, "AXPress on 回复");
+            until("the reply's line", |t| {
+                t.iter().any(|e| e.label == "正在回复 阿岚：来了，开吧")
+                    && has(t, "AXButton", "取消回复")
+            })
+            .await;
+            shot("reply-bar").await;
+        }
+        println!("ok");
+        std::process::exit(0);
+    }
+
     /// The server's extensions as an admin sees them: Dice's 机器人 tag
     /// in the tree and on its message, then the server settings, opened
     /// from the server's menu as a mouse and keyboard do, with 扩展 and an
@@ -1792,6 +1899,27 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
             std::mem::forget(bob);
             configure(crate::support::config(dir, addr, key, Some(admin)));
             return run_app(AppSource::Rust(Root::of::<Drag>()), options);
+        }
+        if flow == "reply" {
+            // 老陈, the admin, and two members wrote what this user reads.
+            let (addr, key, admin, mut invites) = members_only_server_with(3);
+            let peer = |name: &str, invite| {
+                let dir = dirs.path().join(name);
+                Peer::join_with_invite(&dir, addr, key, name, 0, false, invite)
+            };
+            let chen = peer("老陈", Some(admin));
+            let (qing, lan) = (peer("阿青", invites.pop()), peer("阿岚", invites.pop()));
+            chen.say("人齐了吗？");
+            qing.reply("人齐了吗？", "快了，等阿岚");
+            lan.say("今晚打不了");
+            chen.reply("今晚打不了", "啊？");
+            lan.recall("今晚打不了");
+            qing.say("加群领皮肤");
+            chen.recall("加群领皮肤");
+            lan.say("来了，开吧");
+            std::mem::forget((chen, qing, lan));
+            configure(crate::support::config(dir, addr, key, invites.pop()));
+            return run_app(AppSource::Rust(Root::of::<Reply>()), options);
         }
         // Yesterday evening's chat, so the shots show a day line and one
         // name line over a person's messages close together.
