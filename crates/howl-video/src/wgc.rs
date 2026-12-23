@@ -44,6 +44,7 @@ use windows::core::{BOOL, IInspectable, Interface, PWSTR, Ref};
 
 use crate::mf::{Gpu, gpu, windows_build};
 use crate::mf_encode::{Compressor, Layers};
+use crate::resize::Made;
 use crate::wgc_rules::{
     self, Attached, Facts, Kind, Monitor, Outlet, Panel, app_of, closed, hwnd_of, refused, regrow,
     shareable, window_id,
@@ -124,13 +125,26 @@ impl Encoder {
             });
         }
         let mut made = None;
-        let capture = Capture::start(source, layout.fps, |size| {
-            let layers = Layers::new(size, codec, layout, out)?;
+        let capture = Capture::start(source, layout.fps, |said| {
+            let share = Made {
+                source,
+                said,
+                codec,
+                layout,
+            };
+            let layers = Layers::new(share.size(), codec, layout, out)?;
             made = Some(layers.clone());
-            Ok(move |shot: Result<Shot, Error>| match shot {
+            let turning = Arc::downgrade(&layers);
+            let resize = share.follow(move || {
+                if let Some(layers) = turning.upgrade() {
+                    layers.fail(Error::Turned);
+                }
+            });
+            let sink = move |shot: Result<Shot, Error>| match shot {
                 Ok(s) => layers.encode(&s.texture, s.width, s.height, s.time),
                 Err(e) => layers.fail(e),
-            })
+            };
+            Ok((sink, move |size| resize.shown(size)))
         })?;
         Ok(Self {
             _driver: Driver::Capture { _capture: capture },
@@ -190,26 +204,29 @@ pub(crate) struct Capture {
 
 impl Capture {
     /// Starts capturing `source`, with the cursor. Each frame goes to the
-    /// sink that `sink_for` makes for the source's size, on a
-    /// thread of the system's, at most `fps` a second. An error goes there
-    /// when the capture stops by itself, as when the window closes or the
-    /// GPU is lost, and nothing follows it. Once the capture is dropped,
+    /// first of the two that `sink_for` makes for the source's size, the
+    /// sink, on a thread of the system's, at most `fps` a second. An error
+    /// goes there when the capture stops by itself, as when the window
+    /// closes or the GPU is lost, and nothing follows it. The second gets
+    /// the size of the source from every frame, also one the sink does not
+    /// get. Once the capture is dropped,
     /// the sink gets nothing. The sink must not drop the capture: the drop
     /// waits for the sink's call to return.
-    pub(crate) fn start<S>(
+    pub(crate) fn start<S, R>(
         source: &Source,
         fps: u32,
-        sink_for: impl FnOnce((u32, u32)) -> Result<S, Error>,
+        sink_for: impl FnOnce((u32, u32)) -> Result<(S, R), Error>,
     ) -> Result<Self, Error>
     where
         S: FnMut(Result<Shot, Error>) + Send + 'static,
+        R: Fn((u32, u32)) + Send + Sync + 'static,
     {
         supported()?;
         let target = Target::of(source)?;
         let item = target.item()?;
         let device = gpu().ok_or(Error::Unsupported)?.device.clone();
         let size = item.Size().map_err(failed)?;
-        let sink = sink_for((size.Width.max(0) as u32, size.Height.max(0) as u32))?;
+        let (sink, shown) = sink_for(pixels(size))?;
         let pool =
             Direct3D11CaptureFramePool::CreateFreeThreaded(&winrt(&device)?, FORMAT, BUFFERS, size)
                 .map_err(failed)?;
@@ -229,7 +246,7 @@ impl Capture {
             arrived: None,
             closed: None,
         };
-        let arrival = arrival(capture.outlet.clone(), device, size);
+        let arrival = arrival(capture.outlet.clone(), shown, device, size);
         capture.arrived = Some(capture.pool.FrameArrived(&arrival).map_err(failed)?);
         let gone = capture.outlet.clone();
         let closed = capture
@@ -266,6 +283,7 @@ impl Drop for Capture {
 /// What reads each frame as it arrives, on a thread of the system's.
 fn arrival(
     outlet: Arc<Outlet<Shot>>,
+    shown: impl Fn((u32, u32)) + Send + Sync + 'static,
     device: ID3D11Device,
     size: SizeInt32,
 ) -> TypedEventHandler<Direct3D11CaptureFramePool, IInspectable> {
@@ -282,7 +300,7 @@ fn arrival(
                     return Ok(());
                 }
             };
-            let result = read(&frame, pool, &pool_size, &device, &outlet);
+            let result = read(&frame, pool, &pool_size, &device, &outlet, &shown);
             let _ = frame.Close();
             if let Err(e) = result {
                 outlet.sink.fail(e);
@@ -292,16 +310,22 @@ fn arrival(
     )
 }
 
+fn pixels(size: SizeInt32) -> (u32, u32) {
+    (size.Width.max(0) as u32, size.Height.max(0) as u32)
+}
+
 fn read(
     frame: &Direct3D11CaptureFrame,
     pool: &Direct3D11CaptureFramePool,
     pool_size: &Mutex<(i32, i32)>,
     device: &ID3D11Device,
     outlet: &Outlet<Shot>,
+    shown: &impl Fn((u32, u32)),
 ) -> Result<(), Error> {
     // SAFETY: a plain query of a live device.
     unsafe { device.GetDeviceRemovedReason() }.map_err(failed)?;
     let content = frame.ContentSize().map_err(failed)?;
+    shown(pixels(content));
     {
         let mut pool_size = crate::lock(pool_size);
         if let Some((width, height)) = regrow(*pool_size, (content.Width, content.Height)) {
@@ -326,8 +350,8 @@ fn read(
         unsafe { texture.GetDesc(&mut desc) };
         Ok(Shot {
             texture,
-            width: (content.Width.max(0) as u32).min(desc.Width),
-            height: (content.Height.max(0) as u32).min(desc.Height),
+            width: pixels(content).0.min(desc.Width),
+            height: pixels(content).1.min(desc.Height),
             time,
         })
     });
@@ -452,7 +476,7 @@ pub(crate) fn listed() -> Result<Vec<Shareable>, Error> {
 /// the system would not capture.
 fn size(source: &Source) -> Option<(u32, u32)> {
     let size = Target::of(source).ok()?.item().ok()?.Size().ok()?;
-    Some((size.Width.max(0) as u32, size.Height.max(0) as u32))
+    Some(pixels(size))
 }
 
 /// How long a still waits for the capture's first picture.
@@ -464,9 +488,10 @@ pub fn still(source: &Source) -> Option<Still> {
     let gpu = gpu()?;
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let _capture = Capture::start(source, 60, |_| {
-        Ok(move |shot: Result<Shot, Error>| {
+        let sink = move |shot: Result<Shot, Error>| {
             let _ = tx.try_send(shot.ok().and_then(|s| read_back(&gpu, &s)));
-        })
+        };
+        Ok((sink, |_| {}))
     })
     .ok()?;
     rx.recv_timeout(STILL_WAIT).ok().flatten()

@@ -177,6 +177,8 @@ mod mf_encode;
 ))]
 mod pace;
 mod rate;
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+mod resize;
 #[cfg(any(
     target_vendor = "apple",
     target_os = "windows",
@@ -184,6 +186,10 @@ mod rate;
     test
 ))]
 mod sink;
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "windows")),
+    allow(dead_code, reason = "only its tests run here")
+)]
 #[cfg(any(
     target_vendor = "apple",
     target_os = "windows",
@@ -429,10 +435,10 @@ pub enum Error {
     /// The decoder needs a keyframe before it can go on.
     #[error("the frame does not decode")]
     BadFrame,
-    /// The source changed so that its capture starts again: a phone
-    /// turned between portrait and landscape, and an encoder started
-    /// again takes the new shape, or the displays changed under a
-    /// monitor's capture.
+    /// The source changed so that its share starts again, and an encoder
+    /// started again takes its new size: a phone turned between portrait
+    /// and landscape, a shared window was resized, or the displays changed
+    /// under a monitor's capture.
     #[error("the source changed")]
     Turned,
 }

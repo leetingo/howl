@@ -170,15 +170,21 @@ mod mac {
 
     use super::*;
     use objc2::DefinedClass;
+    use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFString, CFType, CGRect};
+    use objc2_core_graphics::CGRectMakeWithDictionaryRepresentation;
     use objc2_core_media::CMSampleBuffer;
     use objc2_screen_capture_kit::{
-        SCStreamConfiguration, SCStreamDelegate, SCStreamOutput, SCStreamOutputType,
+        SCStreamConfiguration, SCStreamDelegate, SCStreamFrameInfo, SCStreamFrameInfoContentRect,
+        SCStreamFrameInfoContentScale, SCStreamFrameInfoScaleFactor, SCStreamOutput,
+        SCStreamOutputType,
     };
 
     use crate::encode::Layers;
+    use crate::resize::Resize;
 
     struct Tap {
         layers: Arc<Layers>,
+        resize: Resize,
     }
 
     define_class!(
@@ -207,6 +213,9 @@ mod mac {
                     unsafe { (sample.image_buffer(), sample.presentation_time_stamp()) };
                 // A frame with no change carries no picture.
                 if let Some(image) = image {
+                    if let Some(size) = shown(sample) {
+                        self.ivars().resize.shown(size);
+                    }
                     self.ivars().layers.encode(&image, pts);
                 }
             }
@@ -220,6 +229,31 @@ mod mac {
         }
     );
 
+    /// The size in pixels of the whole source that `sample` shows, which a
+    /// larger source is scaled down from; `None` where the system does not
+    /// say.
+    pub(crate) fn shown(sample: &CMSampleBuffer) -> Option<(u32, u32)> {
+        // SAFETY: the sample is alive, and its attachments are dictionaries
+        // with CFString keys, as the frame info's names are.
+        unsafe {
+            let all = sample.sample_attachments_array(false)?;
+            let all: &CFArray<CFDictionary<CFString, CFType>> = all.cast_unchecked();
+            let info = all.get(0)?;
+            let of = |key: &SCStreamFrameInfo| info.get(&*(&raw const *key).cast::<CFString>());
+            let number = |key| of(key)?.downcast::<CFNumber>().ok()?.as_f64();
+            let rect = of(SCStreamFrameInfoContentRect)?;
+            let rect = rect.downcast::<CFDictionary>().ok()?;
+            let mut shown = CGRect::default();
+            if !CGRectMakeWithDictionaryRepresentation(Some(&rect), &mut shown) {
+                return None;
+            }
+            let scale = number(SCStreamFrameInfoScaleFactor)?;
+            let shrunk = number(SCStreamFrameInfoContentScale).filter(|s| *s > 0.0)?;
+            let pixels = |points: f64| (points / shrunk * scale).round() as u32;
+            Some((pixels(shown.size.width), pixels(shown.size.height)))
+        }
+    }
+
     pub(crate) struct Capture {
         stream: Retained<SCStream>,
         /// The stream does not retain its output, so the capture does, until
@@ -232,12 +266,14 @@ mod mac {
 
     impl Capture {
         /// Starts capturing what `filter` shows at `width` x `height`, at
-        /// most `fps` pictures a second, into `layers`.
+        /// most `fps` pictures a second, into `layers`, and tells
+        /// `resize` the size of what each one shows.
         pub(crate) fn start(
             filter: &SCContentFilter,
             (width, height): (u32, u32),
             fps: u32,
             layers: Arc<Layers>,
+            resize: Resize,
         ) -> Result<Self, Error> {
             // SAFETY: each object is alive and used as ScreenCaptureKit says.
             unsafe {
@@ -250,7 +286,7 @@ mod mac {
                 // One more than the fewest it takes, as the encoder keeps the
                 // last picture.
                 config.setQueueDepth(4);
-                let tap = TapObject::alloc().set_ivars(Tap { layers });
+                let tap = TapObject::alloc().set_ivars(Tap { layers, resize });
                 let tap: Retained<TapObject> = msg_send![super(tap), init];
                 let stream = SCStream::initWithFilter_configuration_delegate(
                     SCStream::alloc(),
@@ -511,6 +547,7 @@ mod tests {
 
     use super::*;
     use crate::encode::Compressor;
+    use crate::resize::Resize;
     use crate::size::fit;
     use crate::{Codec, sources};
 
@@ -526,6 +563,45 @@ mod tests {
             if let Ok(filter) = filter_of(&s.source) {
                 assert_eq!(s.size, size_of(&filter.0), "{s:?}");
                 assert!(s.size.0 > 0 && s.size.1 > 0, "{s:?}");
+            }
+        }
+    }
+
+    /// A frame tells the size of the whole source, whatever the size of the
+    /// stream it was scaled to, as the stream keeps the size it began with
+    /// while the source changes its own.
+    #[test]
+    fn a_frame_tells_the_size_of_its_source_at_any_size_of_the_stream() {
+        let sources = sources().expect("this process may record the screen");
+        let layout = crate::Layout {
+            fps: 60,
+            bitrate: None,
+            boxes: vec![None],
+        };
+        let screen = (sources.iter()).find(|s| matches!(s.source, Source::Screen(_)));
+        let window = (sources.iter()).find(|s| {
+            // Larger than the smallest a stream is scaled to below.
+            matches!(s.source, Source::Window(_)) && s.size.0 > 400 && s.size.1 > 400
+        });
+        let listed = [screen, window].map(|s| s.expect("a display and a window on screen"));
+        for s in listed {
+            let filter = filter_of(&s.source).unwrap();
+            let (width, height) = s.size;
+            for stream in [
+                (width, height),
+                (width / 2, height / 2),
+                (width / 2, height),
+                (width + 200, height + 400),
+            ] {
+                let layers = Compressor::layers((640, 360), Codec::H264, &layout, |_| {}).unwrap();
+                let (tx, sizes) = channel();
+                let resize = Resize::told(move |size| {
+                    let _ = tx.send(size);
+                });
+                let _capture = Capture::start(&filter.0, stream, 60, layers, resize).unwrap();
+                let (w, h) = sizes.recv_timeout(ANSWER).expect("a frame");
+                let near = w.abs_diff(width) <= 8 && h.abs_diff(height) <= 8;
+                assert!(near, "{:?} {:?} in {stream:?}: {w}x{h}", s.source, s.size);
             }
         }
     }
@@ -547,7 +623,9 @@ mod tests {
             boxes: vec![None],
         };
         let layers = Compressor::layers((width, height), Codec::H264, &layout, |_| {}).unwrap();
-        let capture = Capture::start(&filter.0, (width, height), 60, layers.clone()).unwrap();
+        let resize = Resize::nothing();
+        let capture =
+            Capture::start(&filter.0, (width, height), 60, layers.clone(), resize).unwrap();
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(Arc::strong_count(&layers), 2, "the output lives on");
         drop(capture);
