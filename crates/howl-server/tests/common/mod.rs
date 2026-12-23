@@ -630,7 +630,20 @@ impl Bot {
         link: Option<Token>,
         wants: Wants,
     ) -> Result<Self, CloseReason> {
-        let mut conn = handshake(server, key, me).await;
+        Self::connect_as(server, key, me, name, link, wants, Hello::ours()).await
+    }
+
+    /// As `connect_with`, by a bot of another build.
+    pub async fn connect_as(
+        server: SocketAddr,
+        key: &PublicKey,
+        me: &Keypair,
+        name: &str,
+        link: Option<Token>,
+        wants: Wants,
+        hello: Hello,
+    ) -> Result<Self, CloseReason> {
+        let mut conn = handshake_as(server, key, me, hello).await;
         let open = Open::Extension {
             name: name.into(),
             avatar: None,

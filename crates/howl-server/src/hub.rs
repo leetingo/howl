@@ -2181,20 +2181,21 @@ impl Hub {
     /// Queues `msg` for each session in `to`, and returns those whose queue
     /// is full.
     fn post(&self, to: To, msg: ServerMsg) -> Vec<UserId> {
-        let queued = |id: UserId, out: &Out| match out {
+        let queued = |id: UserId, rev, out: &Out| match out {
             Out::Session(o, stills) => {
                 if let ServerMsg::ShareEnded { id, .. } = msg {
                     stills.forget(id);
                 }
                 o.tx.try_send(msg.clone()).is_ok()
             }
-            Out::Extension(o) => {
-                event(&msg, id, self.scopes(id)).is_none_or(|e| o.tx.try_send(e).is_ok())
-            }
+            // As `conn::send` does for a session.
+            Out::Extension(o) => (msg.readable_at(rev))
+                .and_then(|msg| event(&msg, id, self.scopes(id)))
+                .is_none_or(|e| o.tx.try_send(e).is_ok()),
         };
         (self.online.iter())
             .filter(|(id, _)| to.has(**id))
-            .filter(|(id, s)| !queued(**id, &s.out))
+            .filter(|(id, s)| !queued(**id, s.rev, &s.out))
             .map(|(id, _)| *id)
             .collect()
     }

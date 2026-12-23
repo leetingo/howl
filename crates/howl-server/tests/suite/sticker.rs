@@ -7,8 +7,8 @@ use crate::common::{
     webp,
 };
 use howl_proto::{
-    BlobReply, ChannelId, Chat, ClientMsg, Denied, ExtEvent, HISTORY, Hash, Keypair, Picture,
-    PublicKey, RATE_WINDOW, STICKERS_REV, SayId, Scopes, ServerMsg, Sticker,
+    BlobReply, ChannelId, Chat, ClientMsg, Denied, ExtEvent, HISTORY, Hash, Hello, Keypair,
+    Picture, PublicKey, RATE_WINDOW, STICKERS_REV, SayId, Scopes, ServerMsg, Sticker, Wants,
 };
 use howl_server::Server;
 use tokio::net::TcpStream;
@@ -357,23 +357,39 @@ async fn an_older_peer_pages_past_the_stickers() {
 }
 
 /// A bot that reads the chat hears of a sticker as of a picture alone: a
-/// message with no text.
+/// message with no text. One before `STICKERS_REV` hears nothing of it.
 #[tokio::test]
 async fn a_bot_hears_a_sticker_as_a_message_with_no_text() {
     let mut t = start(None).await;
-    let link = t.ann.extension_link().await;
-    let me = Keypair::generate();
     let (addr, key) = t.server;
-    let mut bot = Bot::connect(addr, &key, &me, "bot", Some(link), Scopes::CHAT_READ)
-        .await
-        .unwrap();
-    t.ann.grant(bot.id, Scopes::CHAT_READ).await;
     let sticker = sticker(&mut t.ann_up, (320, 200), 1).await;
-    t.ann.send(stuck(sticker)).await;
-    let chat = loop {
-        if let ExtEvent::Chat { chat, .. } = bot.next().await {
-            break chat;
+    for (name, hello) in [("new", Hello::ours()), ("old", released(STICKERS_REV - 1))] {
+        let old = hello.rev < STICKERS_REV;
+        let link = Some(t.ann.extension_link().await);
+        let me = Keypair::generate();
+        let wants = Wants {
+            api: 1,
+            version: "0.1.0".into(),
+            scopes: Scopes::CHAT_READ,
+            about: String::new(),
+            commands: Vec::new(),
+        };
+        let bot = Bot::connect_as(addr, &key, &me, name, link, wants, hello).await;
+        let mut bot = bot.unwrap();
+        t.ann.grant(bot.id, Scopes::CHAT_READ).await;
+        t.ann.send(stuck(sticker)).await;
+        t.ann.send(say(None, "last", None)).await;
+        let mut heard = Vec::new();
+        while heard.last().is_none_or(|c: &Chat| c.text != "last") {
+            if let ExtEvent::Chat { chat, .. } = bot.next().await {
+                heard.push(chat);
+            }
         }
-    };
-    assert_eq!((chat.text.as_str(), chat.sticker), ("", Some(sticker)));
+        let heard: Vec<_> = heard.iter().map(|c| (&*c.text, c.sticker)).collect();
+        let (stuck, last) = (("", Some(sticker)), ("last", None));
+        match old {
+            true => assert_eq!(heard, [last]),
+            false => assert_eq!(heard, [stuck, last]),
+        }
+    }
 }
