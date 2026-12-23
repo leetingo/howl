@@ -111,6 +111,8 @@ pub struct Field {
     /// `None` while a range is selected, which writes no query.
     caret: Signal<Option<usize>>,
     focused: Signal<bool>,
+    /// What it reported last, or the app gave it since.
+    holds: Signal<String>,
     pub at: ElementRef,
 }
 
@@ -119,8 +121,31 @@ impl Field {
         Field {
             caret: signal(None),
             focused: signal(false),
+            holds: signal(String::new()),
             at: element_ref(),
         }
+    }
+
+    /// The field's `on_change`, before the app takes `text`.
+    pub fn typed(&self, text: &str) {
+        self.holds.set(text.to_owned());
+    }
+
+    /// Makes the field show `value`, its value, at once when the app and
+    /// not the user changed it, as a draft that was sent. A phone holds a
+    /// value set while the input method composes a word until the word
+    /// ends, and drops it at the next key.
+    pub fn follow(&self, value: impl Fn() -> String + 'static) {
+        let Field { holds, at, .. } = *self;
+        effect(move || {
+            let value = value();
+            untracked(|| {
+                if holds.with(|h| *h != value) {
+                    holds.set(value);
+                    at.commit_composition();
+                }
+            });
+        });
     }
 
     /// The field's `on_selection_change`.
@@ -144,8 +169,8 @@ impl Field {
 
     /// Puts the caret at `caret`, after a pick wrote the draft.
     pub fn put_caret(&self, caret: usize) {
-        // A phone holds a value set while the input method composes, and
-        // drops it at the next key: pinyin typed to filter is composing.
+        // Before the caret moves, not after as `follow` would: pinyin typed
+        // to filter is composing.
         self.at.commit_composition();
         self.caret.set(Some(caret));
         let caret = u32::try_from(caret).unwrap_or(u32::MAX);
