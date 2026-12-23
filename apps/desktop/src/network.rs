@@ -12,7 +12,7 @@ use howl_ui::trend::{LinkTrend, Span};
 use nsh_core::prelude::*;
 
 use crate::controls::{Segments, segmented};
-use crate::look::{self, floating};
+use crate::look;
 use crate::parts::Typeset;
 use crate::state::State;
 
@@ -38,22 +38,16 @@ pub fn popover(state: State) -> View {
         })
     });
     let signal = move || server.with(|s| s.as_ref().map_or(scene::Signal::Off, scene::Signal::of));
-    floating(
-        view()
-            .w(px(theme::NET_PANEL_WIDTH))
-            .p(px(theme::NET_PAD))
-            .gap(px(theme::SPACE_6))
-            .rounded(px(look::radius_float())),
-    )
-    .text_color(move || colors().text_primary)
-    .role(AccessibilityRole::Dialog)
-    .label(strings::NETWORK)
-    .test_id("network")
-    .child(head(server))
-    .child(hero(state, server, trend, signal))
-    .child(card(state, trend, span))
-    .child(stats(trend))
-    .child(foot(server))
+    view()
+        .p(px(theme::NET_PAD))
+        .gap(px(theme::SPACE_6))
+        .role(AccessibilityRole::Dialog)
+        .label(strings::NETWORK)
+        .child(head(server))
+        .child(hero(state, server, trend, signal))
+        .child(card(state, trend, span))
+        .child(stats(trend))
+        .child(foot(server))
 }
 
 fn line(content: impl Fn() -> String + 'static, font: Font) -> Text {

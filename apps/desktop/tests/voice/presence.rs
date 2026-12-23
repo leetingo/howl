@@ -5,7 +5,7 @@
 //! call stays. Out of voice a channel pressed joins its voice. The dock's avatar sets 在线, 暂离 or 请勿打扰 and opens the
 //! status text; a person's row shows the dot and, on hover, the text.
 
-use crate::support::drive::{named, nodes, packed, palette, start, until};
+use crate::support::drive::{Driver, named, nodes, packed, palette, start, until};
 use crate::support::{Peer, server};
 use howl_client::{Action, Availability};
 use nsh_core::prelude::AccessibilityRole;
@@ -187,7 +187,7 @@ fn a_status_shows_as_a_dot_with_its_text_on_hover() {
 
     // This user's own: the dock's avatar offers the three, the one chosen
     // checked, then the text and 个人资料.
-    let menu = |a: &mut Headless| {
+    let menu = |a: &mut Driver| {
         a.press("id:dock-avatar").unwrap();
         a.menu().expect("the status menu")
     };
@@ -195,7 +195,13 @@ fn a_status_shows_as_a_dot_with_its_text_on_hover() {
     let labels: Vec<_> = entries.iter().map(|e| e.label.as_str()).collect();
     assert_eq!(
         labels,
-        ["在线", "暂离", "请勿打扰", "设置状态文字…", "个人资料…"]
+        [
+            "在线",
+            "暂离",
+            "请勿打扰，不显示消息通知",
+            "设置状态文字…",
+            "个人资料…"
+        ]
     );
     assert_eq!(entries[0].checked, Some(true));
     assert_eq!(entries[2].checked, Some(false));

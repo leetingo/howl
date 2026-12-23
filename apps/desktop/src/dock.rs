@@ -13,12 +13,11 @@ use howl_ui::scene::{self, Phase, Signal};
 use howl_ui::strings;
 use howl_ui::theme::{self, colors};
 use nsh_core::AccessibilityValue;
-use nsh_core::element::desktop::{MenuItem, popup_menu};
-use nsh_core::overlay::{Align, Placement};
 use nsh_core::prelude::*;
 
 use crate::look::{self, floating};
 use crate::parts::{Face, Typeset, avatar, base_ring, fluent, icon, sized_avatar, tip};
+use crate::popup::{self, ActionMenu, MenuItem, Popover, Trigger, action_menu};
 use crate::state::{DockPopover, Page, State};
 use crate::{inbox, network};
 
@@ -52,7 +51,7 @@ pub fn dock(state: State) -> View {
         .test_id("own")
         .child(capsule(state, trigger, signal))
         .child(face(state))
-        .child(notes(state, at, trigger, Placement::Top, Align::Start))
+        .child(notes(state, Popover::Inbox, at, trigger))
         .child(net(state, at, signal))
 }
 
@@ -100,18 +99,12 @@ pub fn welcome_tools(state: State) -> View {
                     colors().text_secondary
                 })),
         )
-        .child(notes(state, at, trigger, Placement::Bottom, Align::End))
+        .child(notes(state, Popover::WelcomeInbox, at, trigger))
 }
 
-fn notes(
-    state: State,
-    at: ElementRef,
-    trigger: ElementRef,
-    place: Placement,
-    align: Align,
-) -> impl IntoElement {
+fn notes(state: State, which: Popover, at: ElementRef, trigger: ElementRef) -> impl IntoElement {
     let open = move || state.dock_popover.get() == Some(DockPopover::Inbox);
-    over_dock(state, at, trigger, open, place, align, move || {
+    over_dock(state, which, at, trigger, open, move || {
         inbox::popover(state)
     })
 }
@@ -129,43 +122,29 @@ fn net(state: State, at: ElementRef, trigger: ElementRef) -> impl IntoElement {
     let open = move || {
         state.dock_popover.get() == Some(DockPopover::Network) && state.live.call().is_some()
     };
-    over_dock(
-        state,
-        at,
-        trigger,
-        open,
-        Placement::Top,
-        Align::Start,
-        move || network::popover(state),
-    )
+    over_dock(state, Popover::Network, at, trigger, open, move || {
+        network::popover(state)
+    })
 }
 
-/// A popover of the dock's, against `at`, opened by `trigger`; a press
-/// outside or Escape closes it.
+/// A popover of the dock's, against `at`, opened by `trigger`.
 fn over_dock(
     state: State,
+    which: Popover,
     at: ElementRef,
     trigger: ElementRef,
     open: impl Fn() -> bool + 'static,
-    place: Placement,
-    align: Align,
     content: impl Fn() -> View + 'static,
 ) -> impl IntoElement {
     let visible = Presence::while_open(open);
     when(
         move || visible.mounted(),
         move || {
-            let layer = overlay()
-                .anchor_content(&at)
-                .offset(px(theme::SPACE_6))
-                .on_press_outside(move |_: &Point<Points>| state.dock_popover.set(None))
-                .on_cancel(move || state.dock_popover.set(None));
-            look::popup(
-                layer,
+            popup::popover(
+                which,
                 visible,
-                place,
-                align,
-                look::Trigger::Button(trigger),
+                Trigger::Within(at, trigger),
+                move || state.dock_popover.set(None),
                 content(),
             )
         },
@@ -205,54 +184,63 @@ fn face(state: State) -> impl IntoElement {
         }
     };
     let speaking = move || state.live.call_phase().connected() && state.live.sending();
-    let status = move || state.live.shows_status();
-    view()
-        .absolute()
-        .left(px(-theme::DOCK_RING))
-        .top(px(-theme::DOCK_RING))
-        .p(px(theme::DOCK_RING))
-        .rounded_full()
-        .bg(base_ring)
-        // Where no server knows a status, the adjacent name is the
-        // keyboard and accessibility target.
-        .focusable(status)
-        .key_feedback()
-        .accessible(status)
-        .role(AccessibilityRole::Button)
-        .label(strings::STATUS)
-        .accessibility_value(move || {
-            let word = state
-                .live
-                .settings
-                .with(|s| scene::status_value(s.as_ref()));
-            Some(AccessibilityValue {
-                text: Some(word.get().into()),
-                ..AccessibilityValue::default()
+    let key = move || {
+        view()
+            .absolute()
+            .left(px(-theme::DOCK_RING))
+            .top(px(-theme::DOCK_RING))
+            .p(px(theme::DOCK_RING))
+            .rounded_full()
+            .bg(base_ring)
+            .key_feedback()
+            .test_id("dock-avatar")
+            .child(sized_avatar(
+                face,
+                || theme::DOCK_AVATAR,
+                speaking,
+                base_ring,
+            ))
+    };
+    let status = move || {
+        let word = state
+            .live
+            .settings
+            .with(|s| scene::status_value(s.as_ref()));
+        Some(AccessibilityValue {
+            text: Some(word.get().into()),
+            ..AccessibilityValue::default()
+        })
+    };
+    when(
+        move || state.live.shows_status(),
+        move || {
+            let key = key()
+                .accessible(true)
+                .role(AccessibilityRole::Button)
+                .label(strings::STATUS)
+                .accessibility_value(status);
+            action_menu(ActionMenu::Status, signal(false), key, move || {
+                status_menu(state)
             })
-        })
-        .test_id("dock-avatar")
-        .on_press(move || {
-            if untracked(status) {
-                status_menu(state);
-            } else {
-                state.open_profile(Page::Profile);
-            }
-        })
-        .child(sized_avatar(
-            face,
-            || theme::DOCK_AVATAR,
-            speaking,
-            base_ring,
-        ))
+        },
+    )
+    // Where no server knows a status, the adjacent name is the keyboard and
+    // accessibility target.
+    .otherwise(move || {
+        key()
+            .focusable(false)
+            .accessible(false)
+            .on_press(move || state.open_profile(Page::Profile))
+    })
 }
 
 /// 在线, 暂离 and 请勿打扰, the user's choice checked, then the status
 /// text's field and 个人资料.
-fn status_menu(state: State) {
+fn status_menu(state: State) -> Vec<MenuItem> {
     let chosen = state
         .live
         .settings
-        .with_untracked(|s| scene::status_choices(s.as_ref()));
+        .with(|s| scene::status_choices(s.as_ref()));
     let mut items: Vec<_> = (chosen.into_iter())
         .map(|choice| {
             let item = MenuItem::new(choice.label.get()).checked(choice.chosen);
@@ -276,7 +264,7 @@ fn status_menu(state: State) {
         MenuItem::new(strings::PROFILE_MENU.get())
             .on_select(move || state.open_profile(Page::Profile)),
     );
-    drop(popup_menu(items));
+    items
 }
 
 /// The capsule: the name, which opens settings, and under it the voice

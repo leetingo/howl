@@ -8,13 +8,12 @@ use howl_ui::live::{self, core};
 use howl_ui::motion::{self, Feedback, Highlight};
 use howl_ui::scene::{self, Phase, Signal};
 use howl_ui::theme::{self, colors};
-use howl_ui::{icons, images, strings};
+use howl_ui::{images, strings};
 use nsh_core::AccessibilityValue;
-use nsh_core::element::ImageSrc;
-use nsh_core::element::desktop::{MenuItem, popup_menu};
 use nsh_core::prelude::*;
 
-use crate::parts::{Typeset, base, base_ring, dot, fluent, icon, icon_picture, mica, tip};
+use crate::parts::{Typeset, base, base_ring, dot, icon, icon_picture, mica, tip};
+use crate::popup::{self, At, MenuItem};
 use crate::state::State;
 use crate::volume;
 
@@ -94,10 +93,18 @@ fn add_key(state: State, adding: impl Fn() -> bool + Copy + 'static) -> impl Int
             selected: adding(),
             ..AccessibilityState::default()
         })
-        .tooltip(tip(strings::ADD_SERVER))
+        .tooltip(side_tip(strings::ADD_SERVER))
         .test_id("add")
         .on_press(move || state.add_server())
         .child(icon("plus", theme::ICON_LG, move || colors().action))
+}
+
+/// A hint beside the rail: over a key this near the window's edge, a long
+/// one would leave the window.
+fn side_tip(hint: impl IntoReactive<SharedString>) -> impl IntoTooltip {
+    nsh_base::tooltip()
+        .placement(Placement::Right)
+        .child(tip(hint))
 }
 
 fn marker(height: f32) -> View {
@@ -177,14 +184,15 @@ fn server_tile(
                     selected: shown(),
                     ..AccessibilityState::default()
                 })
-                .tooltip(tip(move || s.with(|s| s.label.clone())))
+                .tooltip(side_tip(move || s.with(|s| s.label.clone())))
                 .on_press(move || state.view(key))
-                .on_context_menu(move |_: &ContextMenuEvent| {
-                    if untracked(shown) {
-                        server_menu(state, &s.get_untracked());
+                .on_context_menu(move |e: &ContextMenuEvent| {
+                    let items = if untracked(shown) {
+                        server_menu(state, &s.get_untracked())
                     } else {
-                        remove_menu(&s.get_untracked());
-                    }
+                        remove_menu(&s.get_untracked())
+                    };
+                    popup::context_menu(items, At::Pointer(e.page_position));
                 })
                 // The icon clips to the tile; the marks sit over its edge.
                 .child(
@@ -245,22 +253,17 @@ fn voice_badge() -> impl IntoElement {
         )
 }
 
-/// A menu item; Windows' flyouts show its icon, macOS's menus none.
-pub fn item(label: Word, icon_name: &'static str) -> MenuItem {
-    let item = MenuItem::new(label.get());
-    match icons::svg(icon_name).filter(|_| fluent()) {
-        Some(svg) => item.icon(ImageSrc::svg_markup(svg)),
-        None => item,
-    }
+fn item(label: Word, icon: &'static str) -> MenuItem {
+    MenuItem::new(label.get()).icon(icon)
 }
 
 /// 移除服务器 for a server not in view.
-fn remove_menu(server: &Server) {
+fn remove_menu(server: &Server) -> Vec<MenuItem> {
     let server = server.clone();
     let remove = item(strings::REMOVE_SERVER, "x")
         .destructive(true)
         .on_select(move || live::remove_server(&server, volume::ask));
-    drop(popup_menu(vec![remove]));
+    vec![remove]
 }
 
 /// Copies a new invite link of `key`: an admin's if `admin`.
@@ -277,7 +280,7 @@ pub fn copy_invite(state: State, key: ServerKey, admin: bool) {
 /// and remove it; last, the server's address and version, which no one
 /// chooses. The column's
 /// invite key copies a member's link, so the menu does not.
-pub fn server_menu(state: State, server: &Server) {
+pub fn server_menu(state: State, server: &Server) -> Vec<MenuItem> {
     let menu = scene::server_menu(Some(server));
     let key = server.key;
     let mut items = Vec::new();
@@ -327,5 +330,5 @@ pub fn server_menu(state: State, server: &Server) {
     items.push(MenuItem::separator());
     let info = scene::server_info(server).into_iter();
     items.extend(info.map(|line| MenuItem::new(line).disabled(true)));
-    drop(popup_menu(items));
+    items
 }

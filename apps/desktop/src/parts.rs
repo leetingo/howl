@@ -11,7 +11,7 @@ use howl_ui::scene::{self, Dot, Mark};
 use howl_ui::strings;
 use howl_ui::theme::{self, Font, box_shadow, colors, shadows};
 use howl_ui::{icons, images};
-use nsh_core::element::desktop::{MenuItem, current_window, popup_menu};
+use nsh_core::element::desktop::current_window;
 use nsh_core::element::{ImageSrc, IntoReactive};
 use nsh_core::platform::{Lifecycle, Os};
 use nsh_core::prelude::*;
@@ -141,6 +141,7 @@ pub fn tip_of(content: impl IntoElement) -> AnyElement {
         theme::RADIUS_ROW
     };
     view()
+        .max_w(px(theme::TIP_WIDTH))
         .px(px(theme::SPACE_4))
         .py(px(theme::SPACE_2))
         .rounded(px(radius))
@@ -457,49 +458,6 @@ fn status_dot(
                 .h(px(side()))
         })
         .test_id("status-dot")
-}
-
-/// What an image's menu says: choose another, and remove the one set.
-pub struct ImageWords {
-    pub choose: Word,
-    pub remove: Word,
-}
-
-pub const AVATAR_WORDS: ImageWords = ImageWords {
-    choose: strings::CHOOSE_AVATAR,
-    remove: strings::REMOVE_AVATAR,
-};
-
-pub const ICON_WORDS: ImageWords = ImageWords {
-    choose: strings::CHOOSE_ICON,
-    remove: strings::REMOVE_ICON,
-};
-
-/// A face that, pressed, offers to choose another image and, while one is
-/// set, to remove it.
-pub fn image_menu(
-    face: impl Fn() -> Face + Clone + 'static,
-    label: impl Fn() -> String + 'static,
-    words: ImageWords,
-    set: impl Fn() -> bool + Copy + 'static,
-    choose: impl Fn() + Copy + 'static,
-    remove: impl Fn() + Copy + 'static,
-) -> impl IntoElement {
-    view()
-        .rounded_full()
-        .key_feedback()
-        .role(AccessibilityRole::Button)
-        .label(label)
-        .tooltip(tip(words.choose))
-        .on_press(move || {
-            let mut items = vec![MenuItem::new(words.choose.get()).on_select(choose)];
-            if untracked(set) {
-                let item = MenuItem::new(words.remove.get()).destructive(true);
-                items.push(item.on_select(remove));
-            }
-            drop(popup_menu(items));
-        })
-        .child(avatar(face, theme::AVATAR_SELF, || false))
 }
 
 /// Why an image the user chose was of no use.
