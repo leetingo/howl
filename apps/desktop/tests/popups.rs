@@ -12,6 +12,7 @@ use howl_server::Keypair;
 use howl_ui::core::{AudioDevice, AudioEvent, AudioPlayback, DeviceName, Media};
 use howl_ui::theme;
 use nsh_core::EllipsizeMode;
+use nsh_core::platform::Os;
 use nsh_core::prelude::{AccessibilityRole, Bounds, Points, Size, point, px, size};
 
 use support::drive::{Driver, open_chat, place, point_at_picture, start_speaking, until};
@@ -650,5 +651,60 @@ fn the_settings_menus_keep_the_rules() {
                 "{create:?} under {more:?}"
             );
         }
+    }
+}
+
+/// The menu has room over its button and not under it: every row shows, at
+/// 150%, where the room under it rounds one way or the other by the window's
+/// height.
+#[test]
+fn a_menu_opens_where_it_shows_whole_at_any_height_of_the_window() {
+    let device = |n: usize| AudioDevice {
+        uid: format!("out-{n}"),
+        name: DeviceName::Given(format!("Device {n}")),
+        default: n == 0,
+        playback: AudioPlayback::Unknown,
+    };
+    let media = Devices(vec![AudioEvent::Devices {
+        inputs: vec![device(0)],
+        outputs: (0..6).map(device).collect(),
+    }]);
+    let (addr, key) = support::server();
+    let dirs = tempfile::tempdir().unwrap();
+    let mut engine = support::drive::engine(
+        Os::Windows,
+        Config {
+            media: Some(Box::new(media)),
+            ..config(
+                dirs.path().join("me"),
+                addr,
+                key,
+                Some(support::invite(addr)),
+            )
+        },
+    );
+    engine.environment.pixel_ratio = 1.5;
+    let mut app = Driver::launch(engine);
+    app.wait_id("id:audio");
+    skip_guide(&mut app);
+    on_a_screen(&app, "id:server");
+    for pixels in [1180.0, 1181.0, 1182.0, 1183.0] {
+        let window = size(px(LEAST_WIDTH), px(pixels / 1.5));
+        app.set_viewport(window).unwrap();
+        app.settle();
+        app.press("id:audio").unwrap();
+        app.wait_id("id:audio-output");
+        app.settle();
+        let what = format!("{pixels} pixels high");
+        with_menu(&mut app, "id:audio-output", &what, |app, menu, key| {
+            let last = app.count("id:menu-item") - 1;
+            let last = Sides::of(app, &format!("id:menu-item >> nth={last}"));
+            assert!(last.bottom < menu.bottom, "{what}: {last:?} in {menu:?}");
+            hangs_on(menu, key, false, window, &what);
+            stays_in(menu, window, &what);
+        });
+        app.press_key("escape").unwrap();
+        app.wait_for_gone("id:audio-settings", support::drive::WAIT)
+            .unwrap();
     }
 }

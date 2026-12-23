@@ -210,6 +210,7 @@ impl Timeline {
                 // The two opacity ranges meet at zero to keep the old
                 // timestamp and avatar out of the new text.
                 let alpha = animated_value(0.0);
+                let (said, resizes) = self.message(at, bounds, item, alpha, message);
                 view()
                     .element_ref(&cell)
                     // The platform applies the transform immediately. The
@@ -223,8 +224,16 @@ impl Timeline {
                             .child(
                                 view()
                                     .relative()
-                                    .overflow_hidden()
-                                    .child(self.message(at, bounds, item, alpha, message))
+                                    // At rest it shows what stands out of
+                                    // it, as the keys over a message do.
+                                    .style_with(move |s| {
+                                        if resizes.get() {
+                                            s.overflow_hidden()
+                                        } else {
+                                            s
+                                        }
+                                    })
+                                    .child(said)
                                     .child(each(
                                         presence,
                                         |_| (),
@@ -342,6 +351,8 @@ impl Timeline {
         !self.pinned.get() && y <= top && bottom > top
     }
 
+    /// The message of a cell, and whether the cell's height moves for a
+    /// recall, its own or that of the row over it.
     fn message<M: IntoElement>(
         self,
         at: Position,
@@ -349,10 +360,31 @@ impl Timeline {
         item: Memo<Option<ChatRow>>,
         alpha: AnimatedValue,
         draw: impl Fn(ReadSignal<(Head, Message)>, AnimatedValue, InView) -> M + 'static,
-    ) -> impl IntoElement {
+    ) -> (impl IntoElement, Memo<bool>) {
         let shown = signal(Vec::<(Head, Message)>::new());
         let named = animated_value(1.0);
         let retiring = computed(move || item.with(|r| matches!(r, Some(ChatRow::Presence(_)))));
+        let opens = signal(false);
+        let resizes =
+            computed(move || opens.get() || retiring.get() && shown.with(|v| !v.is_empty()));
+        // The task outlives a change of the message meanwhile.
+        let owner = Owner::current();
+        let open = move || {
+            opens.set(true);
+            let end = motion::named(named);
+            owner.run(|| {
+                crate::task::owned(async move {
+                    // Else a later one still runs, or `named` was set.
+                    if end.await {
+                        opens.set(false);
+                    }
+                })
+            });
+        };
+        let named_at_once = move || {
+            named.set(1.0);
+            opens.set(false);
+        };
         effect(move || {
             let row = item.get();
             if let Some(ChatRow::Message(head, m)) = row {
@@ -360,17 +392,17 @@ impl Timeline {
                 let same = |(h, was): &(Head, Message)| (was.id == m.id).then_some(h.author);
                 let had = shown.with_untracked(|v| v.first().and_then(same));
                 match (had, head.author) {
-                    (Some(false), true) if self.under_a_recall(at, bounds) => motion::named(named),
+                    (Some(false), true) if self.under_a_recall(at, bounds) => open(),
                     (Some(false), true) if self.cut_by_the_top(bounds) => {
                         // The list would keep its top, and move the text and
                         // all below it down by the author line.
-                        named.set(1.0);
+                        named_at_once();
                         self.anchor.replace(Some((RowKey::Message(m.id), false)));
                         self.expire();
                     }
                     // The line may still be on its way.
                     (Some(true), true) => {}
-                    _ => named.set(1.0),
+                    _ => named_at_once(),
                 }
                 shown.set(vec![(head, m)]);
                 return;
@@ -422,7 +454,7 @@ impl Timeline {
 
         // UIKit drops deleted views immediately. The fading layer must
         // neither contribute height nor expose its controls.
-        each(
+        let layers = each(
             shown,
             |_| (),
             move |row, _| {
@@ -452,6 +484,7 @@ impl Timeline {
                         },
                     ))
             },
-        )
+        );
+        (layers, resizes)
     }
 }

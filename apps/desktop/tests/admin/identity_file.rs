@@ -2,12 +2,14 @@
 //! passphrase typed twice; 导入身份… opens another one and, once confirmed,
 //! makes this device that user.
 
-use crate::support::drive::{open_chat, sends, start, until};
+use crate::support::drive::{WAIT, open_chat, place, sends, start, until};
 use crate::support::{Peer, config, invite, server};
 use howl_server::Keypair;
-use howl_ui::strings;
+use howl_ui::language::Word;
+use howl_ui::{strings, theme};
 use nsh_core::ImageData;
 use nsh_core::picker::PickedFile;
+use nsh_core::prelude::{point, px, size};
 use nsh_testing::{DialogAnswer, Headless};
 
 fn shows(app: &Headless, line: &str) -> bool {
@@ -119,6 +121,76 @@ fn an_identity_file_exports_and_another_replaces_this_users_key() {
         shows(a, strings::IDENTITY_SAME.get())
     });
     assert!(app.pending_dialog().is_none());
+}
+
+/// In the least and the usual size of the window, what a press opens at the
+/// foot of 个人资料 comes into view whole, the first field ready to type in.
+#[test]
+fn a_form_opens_in_view() {
+    let dirs = tempfile::tempdir().unwrap();
+    let (addr, key) = server();
+    let mut app = start(config(
+        dirs.path().join("me"),
+        addr,
+        key,
+        Some(invite(addr)),
+    ));
+    app.answer_picks_myself();
+    open_chat(&mut app);
+    until(&mut app, "online", sends);
+    app.press("id:settings").unwrap();
+    app.press("role:tab[个人资料]").unwrap();
+    app.on_pick(|_| {
+        let data = ImageData::new(vec![0]);
+        vec![PickedFile::new(
+            "a.howlid",
+            "application/octet-stream",
+            data,
+        )]
+    });
+    let button = |word: Word| format!("role:button[{}]", word.get());
+    let (pass, cancel) = (strings::PASSPHRASE.get(), button(strings::CANCEL));
+    for (width, height) in [
+        (theme::SETTINGS_MIN_WIDTH, theme::SETTINGS_MIN_HEIGHT),
+        (theme::SETTINGS_WIDTH, theme::SETTINGS_HEIGHT),
+    ] {
+        app.set_viewport(size(px(width), px(height))).unwrap();
+        let names = "id:server-names".to_owned();
+        let avatar = "role:button[/的头像$/]".to_owned();
+        let field = format!("label:{pass}");
+        for (key, opens) in [
+            (&button(strings::EXPORT_IDENTITY), [&field, &cancel]),
+            (&button(strings::IMPORT_IDENTITY), [&field, &cancel]),
+            (&names, [&avatar, &avatar]),
+        ] {
+            // The key at the window's lower edge.
+            app.settle();
+            let (_, y, _, h) = place(&app, key);
+            let by = y + h + theme::SPACE_4 - height;
+            app.wheel("id:profile-name", point(px(0.0), px(by)))
+                .unwrap();
+            app.settle();
+            app.press(key).unwrap();
+            app.wait_id(opens[0]);
+            app.settle();
+            for part in opens {
+                let (_, y, _, h) = place(&app, part);
+                assert!(
+                    y > 0.0 && y + h <= height,
+                    "{key} in {height}: {part} at {y}, {h} high"
+                );
+            }
+            if *key == names {
+                app.press(key).unwrap();
+                app.wait_for_gone(&avatar, WAIT).unwrap();
+                continue;
+            }
+            app.press_keys(&["a"]).unwrap();
+            assert_eq!(app.screen().input_text(&field).unwrap(), Some("a"));
+            app.press(&cancel).unwrap();
+            app.wait_for_gone(&cancel, WAIT).unwrap();
+        }
+    }
 }
 
 /// The public key of the private key at `path`.

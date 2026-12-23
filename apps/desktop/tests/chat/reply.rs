@@ -138,6 +138,37 @@ fn a_reply_says_what_it_answers_while_written_and_once_sent() {
     );
 }
 
+/// The keys stand over the top edge of their row. No row cuts them: the
+/// chat's first message, one between others, and one that a recall over it
+/// gave an author line, in a row used again too.
+#[test]
+fn the_keys_over_a_message_show_whole() {
+    let dirs = tempfile::tempdir().unwrap();
+    let (peer, mut app) = joined(dirs.path());
+    for text in ["第一条", "第二条", "第三条", "第四条"] {
+        peer.say(text);
+    }
+    rows(&mut app, "第四条");
+    let whole = |app: &mut Driver, text: &str| {
+        let over = rows(app, text);
+        app.hover(&over).unwrap();
+        app.settle();
+        let keys = app.screen().layout("id:message-keys").unwrap().unwrap();
+        let row = place(app, &over);
+        assert!(keys.bounds.origin.y.0 < row.1, "{text}: {keys:?}");
+        assert!(!keys.clipped, "{text}: {keys:?} on {row:?}");
+    };
+    whole(&mut app, "第一条");
+    whole(&mut app, "第三条");
+    peer.recall("第二条");
+    until(&mut app, "the outgoing layer gone", |a| {
+        !a.screen().shows("第二条")
+    });
+    whole(&mut app, "第三条");
+    whole(&mut app, "第一条");
+    whole(&mut app, "第四条");
+}
+
 /// Drives `flows::RECALL`.
 #[test]
 fn a_recalled_message_leaves_a_gray_line_and_no_quote() {

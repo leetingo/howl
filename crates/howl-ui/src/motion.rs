@@ -452,14 +452,14 @@ pub(crate) fn recall(alpha: AnimatedValue) -> nsh_core::element::AnimationEnd {
 /// The author over the message under a recalled one shows in the second
 /// half of [`recall`], as the gray line does: before, the room for it is
 /// still closed and it would lie over the message.
-pub(crate) fn named(alpha: AnimatedValue) {
+pub(crate) fn named(alpha: AnimatedValue) -> nsh_core::element::AnimationEnd {
     let half = theme::half(theme::DURATION_RELEASE);
     alpha.set(0.0);
-    drop(alpha.timing_with(
+    alpha.timing_with(
         1.0,
         Timing {
             delay_ms: half,
             ..Timing::new(half, Easing::Linear)
         },
-    ));
+    )
 }
