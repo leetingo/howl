@@ -89,8 +89,9 @@ pub enum Out {
         addr: String,
     },
     /// Makes the image into the blobs of this shape, or names a file by its
-    /// hash, off the core's thread; `Model::made` takes the result. One at
-    /// a time, as each takes the memory of a whole photo.
+    /// hash, off the core's thread; `Model::made` takes the result. One
+    /// sticker and one of the rest at a time, as each takes the memory of a
+    /// whole photo.
     Make {
         job: u64,
         shape: Shape,
@@ -189,19 +190,12 @@ pub enum BlobEvent {
     Unwritten(Hash),
 }
 
-/// The answer to `Model::attach` or `Model::add_sticker`.
+/// The answer to `Model::attach`.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Answer<T> {
-    Now(T),
+pub enum Answer {
+    Now(Sent),
     /// Once the job's image or file is made, from `Model::made`.
     Later(u64),
-}
-
-/// The answer that `Answer::Later` left for later, by what was asked.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Told {
-    Sent(Sent),
-    Added(Added),
 }
 
 /// What a message of this user's holds besides its text: a bot command
@@ -1069,10 +1063,6 @@ impl Model {
     pub fn on_file(&mut self, done: FileDone, now: Instant) {
         if let FileDone::Saved(hash, false) = done {
             self.unwritten(hash, now);
-            // 我的表情 loses it with its file.
-            if self.images.names().mine().iter().any(|s| s.hash == hash) {
-                self.fx.answer(Update::BadImage(ImageError::NotSaved));
-            }
         }
         self.fx.stickers_changed();
         self.images.done(done, &mut self.fx);
@@ -1082,8 +1072,8 @@ impl Model {
         self.reconcile();
     }
 
-    /// Ends the messages that cannot go: a line fails, and an image
-    /// setting says it was not saved.
+    /// Ends the messages that cannot go: a line fails, and an avatar or an
+    /// icon says it was not saved.
     fn unsent(&mut self, key: ServerKey, unsent: outbox::Unsent) {
         for image in unsent.images {
             match image {
@@ -1094,6 +1084,8 @@ impl Model {
                         self.fx.answer(Update::BadImage(ImageError::NotSaved));
                     }
                 }
+                // Answered by `Images::settle_added`.
+                (Setting::Sticker(_), _) => {}
                 _ => self.fx.answer(Update::BadImage(ImageError::NotSaved)),
             }
         }
@@ -1151,8 +1143,15 @@ impl Model {
             s.outbox.retry_images(&mut self.fx);
             return self.reconcile();
         }
-        if let ServerMsg::Denied(Denied::TooManyStickers | Denied::NotAdmin) = msg {
-            s.outbox.sticker_refused();
+        let refused = match msg {
+            ServerMsg::Denied(Denied::TooManyStickers) => Some(NotAdded::Full),
+            ServerMsg::Denied(Denied::NotAdmin) => Some(NotAdded::NotAdmin),
+            _ => None,
+        };
+        if let Some(why) = refused
+            && let Some(sticker) = s.outbox.sticker_refused()
+        {
+            self.images.refused(key, sticker, why, &mut self.fx);
         }
         // A message that names a blob again asks for it again.
         let named: Vec<Hash> = match &msg {
@@ -1384,7 +1383,7 @@ impl Model {
         name: String,
         source: Source,
         reply: Option<u64>,
-    ) -> Answer<Sent> {
+    ) -> Answer {
         let checked = match source {
             Source::Bytes(ref bytes) if bytes.is_empty() => Err(NotSent::EmptyFile),
             _ => self.here(key, channel),
@@ -1420,27 +1419,33 @@ impl Model {
         self.say_now(key, channel, String::new(), Said::Sticker(sticker), reply)
     }
 
-    /// Adds a sticker to the set of server `to`, or to 我的表情. The server
-    /// has the last word on its set: a refusal shows in its room's notice.
-    pub fn add_sticker(&mut self, to: Option<ServerKey>, new: NewSticker) -> Answer<Added> {
-        let added = match new {
+    /// Adds a sticker to the set of server `to`, or to 我的表情. Returns the
+    /// number its answer comes with, from `take_added`, once the set has it
+    /// or never will.
+    pub fn add_sticker(&mut self, to: Option<ServerKey>, new: NewSticker) -> u64 {
+        let job = self.images.number();
+        let refused = match new {
             NewSticker::Shown(sticker) if !sticker.valid() => {
                 Err(NotAdded::Image(ImageError::Unreadable))
             }
             NewSticker::Shown(sticker) if !self.images.cache().has(sticker.hash) => {
                 Err(NotAdded::NoFile)
             }
-            NewSticker::Shown(sticker) => self.put_in_set(to, sticker, None),
-            NewSticker::Image(source) => match self.takes_sticker(to) {
-                Ok(()) => {
-                    let job = self.images.make(Job::Sticker(to), source, &mut self.fx);
-                    return Answer::Later(job);
-                }
-                refused => refused,
-            },
+            NewSticker::Shown(sticker) => self.put_in_set(job, to, sticker, None),
+            NewSticker::Image(source) => self.takes_sticker(to).map(|()| {
+                (self.images).make_as(job, Job::Sticker(to), source, &mut self.fx);
+            }),
         };
+        if refused.is_err() {
+            self.fx.added(job, refused);
+        }
         self.reconcile();
-        Answer::Now(added)
+        job
+    }
+
+    /// The answers to `add_sticker` since the last call.
+    pub fn take_added(&mut self) -> Vec<(u64, Added)> {
+        self.fx.take_added()
     }
 
     /// Whether the set, as this device knows it, takes one more sticker of
@@ -1465,10 +1470,12 @@ impl Model {
         }
     }
 
-    /// Puts the sticker in the set, unless that has it. `webp` is its bytes
-    /// when it was just made.
+    /// Starts to put the sticker in the set, unless that has it, for `job`,
+    /// which `Images::settle_added` answers, or says why it cannot. `webp` is
+    /// its bytes when it was just made.
     fn put_in_set(
         &mut self,
+        job: u64,
         to: Option<ServerKey>,
         sticker: Sticker,
         webp: Option<Vec<u8>>,
@@ -1481,9 +1488,11 @@ impl Model {
             Some(_) => room.is_some_and(|r| has(&r.set)),
         };
         if there {
+            self.images.add(job, to, sticker.hash);
             return Ok(());
         }
         self.takes_sticker(to)?;
+        self.images.add(job, to, sticker.hash);
         if let Some(webp) = webp {
             self.save(sticker.hash, Content::Bytes(webp));
         }
@@ -1602,23 +1611,29 @@ impl Model {
     }
 
     /// What the job's image made, or why it made nothing. For a chat
-    /// message or a sticker, the answer left for later.
-    pub fn made(&mut self, job: u64, made: Result<Made, ImageError>) -> Option<Told> {
-        let job = self.images.made(job, &mut self.fx)?;
+    /// message, the answer left for later.
+    pub fn made(&mut self, id: u64, made: Result<Made, ImageError>) -> Option<Sent> {
+        let job = self.images.made(id, &mut self.fx)?;
         let answer = match (job, made) {
             // A later change made it moot.
             (None, _) => None,
             // Neither a picture nor within `MAX_FILE`, or not read or kept.
-            (Some(Job::Attach { server, .. }), Err(e)) => Some(Told::Sent(Err(match e {
+            (Some(Job::Attach { server, .. }), Err(e)) => Some(Err(match e {
                 ImageError::TooLarge => NotSent::TooLarge {
                     max: self.max_file(server) as u64,
                 },
                 ImageError::Unreadable => NotSent::Unreadable,
                 ImageError::NotSaved => NotSent::NotSaved,
-            }))),
-            (Some(Job::Sticker(_)), Err(e)) => Some(Told::Added(Err(NotAdded::Image(e)))),
+            })),
+            (Some(Job::Sticker(_)), Err(e)) => {
+                self.fx.added(id, Err(NotAdded::Image(e)));
+                None
+            }
             (Some(Job::Sticker(to)), Ok(Made::Sticker(sticker, webp))) => {
-                Some(Told::Added(self.put_in_set(to, sticker, Some(webp))))
+                if let Err(why) = self.put_in_set(id, to, sticker, Some(webp)) {
+                    self.fx.added(id, Err(why));
+                }
+                None
             }
             (Some(_), Err(e)) => {
                 self.fx.answer(Update::BadImage(e));
@@ -1636,13 +1651,7 @@ impl Model {
                 self.save(picture.full, Content::Bytes(full));
                 self.save(picture.thumb, Content::Bytes(thumb));
                 let said = Said::Picture(picture);
-                Some(Told::Sent(self.say_now(
-                    server,
-                    channel,
-                    String::new(),
-                    said,
-                    reply,
-                )))
+                Some(self.say_now(server, channel, String::new(), said, reply))
             }
             (
                 Some(Job::Attach {
@@ -1658,7 +1667,7 @@ impl Model {
                     self.save(hash, content);
                 }
                 let said = |f| self.say_now(server, channel, String::new(), Said::File(f), reply);
-                Some(Told::Sent(file.and_then(said)))
+                Some(file.and_then(said))
             }
             (Some(Job::Set(target)), Ok(Made::Avatar(hash, bytes))) => {
                 self.save(hash, Content::Bytes(bytes));
@@ -1728,6 +1737,24 @@ impl Model {
         }
         let not_saved = Update::BadImage(ImageError::NotSaved);
         self.fx.answers(std::iter::repeat_n(not_saved, lost));
+    }
+
+    /// Answers each sticker added that its set has now, or never will: the
+    /// link it was on its way over ended, or its file is lost.
+    fn settle_added(&mut self) {
+        let servers = &self.servers;
+        let online = |key| {
+            let e = servers.iter().find(|e| e.saved.key == key);
+            e.and_then(|e| Some((e.conn.session()?, e.room.as_ref()?)))
+        };
+        (self.images).drop_unaddable(|key| online(key).is_some(), &mut self.fx);
+        let there = |key, sticker| match online(key) {
+            None => Some(Err(NotAdded::Unavailable)),
+            Some((_, room)) if room.set.iter().any(|s| s.hash == sticker) => Some(Ok(())),
+            Some((c, _)) if c.outbox.adds(sticker) => None,
+            Some(_) => Some(Err(NotAdded::Image(ImageError::NotSaved))),
+        };
+        self.images.settle_added(there, &mut self.fx);
     }
 
     /// An admin's icon change: a new one is made first, and goes once the
@@ -2247,6 +2274,7 @@ impl Model {
             self.flush(key);
         }
         self.settle_avatars();
+        self.settle_added();
         let bitrate = self.voice_quality().bitrate();
         self.media.bitrate(bitrate, &mut self.fx);
         // Before the mic opens, so the key mode never starts by voice.

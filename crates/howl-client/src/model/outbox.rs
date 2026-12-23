@@ -103,7 +103,7 @@ impl Unseen {
     }
 }
 
-/// The messages that cannot go: each line fails, and each image setting
+/// The messages that cannot go: each line fails, and each avatar and icon
 /// says it was not saved.
 #[derive(Default)]
 pub(super) struct Unsent {
@@ -183,24 +183,28 @@ impl Outbox {
         self.queue.iter().flat_map(|q| q.blobs.iter().copied())
     }
 
-    /// The images that the link lost: an avatar goes with the next login,
-    /// an icon or a sticker is lost, a sticker also where the server had not
-    /// answered yet.
+    /// The icons that the link lost: an avatar goes with the next login.
     pub(super) fn lost_icons(&self) -> usize {
         let icon = |q: &&Queued| match q.msg {
-            Queue::Image(Setting::Avatar, _) | Queue::Line(_) => false,
+            Queue::Image(Setting::Avatar | Setting::Sticker(_), _) | Queue::Line(_) => false,
             Queue::Image(_, image) => image.is_some(),
         };
-        let asked = self.unseen.iter().filter(|u| u.is_sticker());
-        self.queue.iter().filter(icon).count() + asked.count()
+        self.queue.iter().filter(icon).count()
+    }
+
+    /// Whether the sticker is on its way to the server's set: it waits for
+    /// its upload, or the server has not answered.
+    pub(super) fn adds(&self, sticker: Hash) -> bool {
+        let sticker = Setting::Sticker(sticker);
+        let queued = |q: &Queued| matches!(q.msg, Queue::Image(s, _) if s == sticker);
+        self.queue.iter().any(queued) || self.unseen.iter().any(|u| u.setting == sticker)
     }
 
     /// The server refused a sticker for its set. It answers in order, so that
-    /// was the first one asked for, which goes no more.
-    pub(super) fn sticker_refused(&mut self) {
-        if let Some(refused) = self.unseen.iter().position(Unseen::is_sticker) {
-            self.unseen.remove(refused);
-        }
+    /// was the first one asked for, which goes no more; returns it.
+    pub(super) fn sticker_refused(&mut self) -> Option<Hash> {
+        let refused = self.unseen.iter().position(Unseen::is_sticker)?;
+        self.unseen.remove(refused).image
     }
 
     /// The image settings the room shows now need no retry.
@@ -415,7 +419,8 @@ impl Outbox {
                 continue;
             }
             if u.retried {
-                lost += 1;
+                // A sticker is answered: `Images::settle_added`.
+                lost += usize::from(!u.is_sticker());
                 continue;
             }
             self.queue.push_back(Queued {

@@ -70,24 +70,32 @@ impl T {
         mine.collect()
     }
 
-    /// Adds the image that makes the sticker `n`.
-    fn add(&mut self, to: Option<ServerKey>, n: u8) -> (Added, Vec<Out>) {
-        let answer = self.m.add_sticker(to, picked());
-        assert!(matches!(answer, Answer::Later(_)), "{answer:?}");
+    /// Adds the image that makes the sticker `n`. No answer yet while it is
+    /// on its way.
+    fn add(&mut self, to: Option<ServerKey>, n: u8) -> (Option<Added>, Vec<Out>) {
+        self.m.add_sticker(to, picked());
+        assert_eq!(self.added(), [], "to be made first");
         let out = self.step();
-        let (told, out) = self.answered(&out, made(n));
-        let Some(Told::Added(added)) = told else {
-            panic!("{told:?}")
-        };
-        (added, out)
+        let out = self.made(&out, made(n)).1;
+        (self.added().pop(), out)
     }
 
     /// Adds `new`, which the model refuses or takes at once.
     fn add_now(&mut self, to: Option<ServerKey>, new: NewSticker) -> (Added, Vec<Out>) {
-        let Answer::Now(added) = self.m.add_sticker(to, new) else {
-            panic!("to be made first")
+        let job = self.m.add_sticker(to, new);
+        let out = self.step();
+        let added = self.m.take_added();
+        let [(answered, added)] = added[..] else {
+            panic!("{added:?}")
         };
-        (added, self.step())
+        assert_eq!(answered, job);
+        (added, out)
+    }
+
+    /// The answers since the last call.
+    fn added(&mut self) -> Vec<Added> {
+        let added = self.m.take_added().into_iter();
+        added.map(|(_, added)| added).collect()
     }
 
     /// Puts the sticker `n`, which a message or a set shows, in 我的表情.
@@ -115,36 +123,36 @@ impl T {
 fn ones_own_stickers_last_newest_first_up_to_the_bound() {
     let mut t = T::new();
     let link = t.online(A, vec![user(2, 1)]);
-    assert_eq!(t.add(None, 1).0, Ok(()));
-    assert_eq!(t.add(None, 2).0, Ok(()));
+    assert_eq!(t.add(None, 1).0, Some(Ok(())));
+    assert_eq!(t.add(None, 2).0, Some(Ok(())));
     let shown = NewSticker::Shown(sticker(3));
     let (added, _) = t.add_now(None, NewSticker::Shown(sticker(3)));
     assert_eq!(added, Err(NotAdded::NoFile), "not shown yet");
     t.msg(A, link, heard(1, stuck(5, 3)));
     t.blob(A, link, fetched(3, 100));
     assert_eq!(t.add_now(None, shown).0, Ok(()));
-    assert_eq!(t.add(None, 1).0, Ok(()), "there already");
+    assert_eq!(t.add(None, 1).0, Some(Ok(())), "there already");
     assert_eq!(t.mine(), [3, 2, 1].map(sticker));
 
     t.m.add_sticker(None, picked());
     let out = t.step();
-    let (told, _) = t.answered(&out, Err(ImageError::TooLarge));
+    t.made(&out, Err(ImageError::TooLarge));
     let too_large = Err(NotAdded::Image(ImageError::TooLarge));
-    assert_eq!(told, Some(Told::Added(too_large)));
-    t.m.updates();
+    assert_eq!(t.added(), [too_large]);
     t.bad_files.insert(hash(4));
-    assert_eq!(t.add(None, 4).0, Ok(()));
-    assert_eq!(t.bad_images(), [ImageError::NotSaved]);
+    let not_saved = Err(NotAdded::Image(ImageError::NotSaved));
+    assert_eq!(t.add(None, 4).0, Some(not_saved));
+    assert_eq!(t.bad_images(), [], "no avatar's");
 
     let mut t = t.restart();
     t.act(Action::OpenStickers(A));
     assert_eq!(t.mine(), [3, 2, 1].map(sticker));
     t.act(Action::RemoveSticker(hash(2)));
-    assert_eq!(t.add(None, 5).0, Ok(()));
+    assert_eq!(t.add(None, 5).0, Some(Ok(())));
     assert_eq!(t.mine(), [5, 3, 1].map(sticker));
 
     for n in 6..=202 {
-        assert_eq!(t.add(None, n).0, Ok(()), "{n}");
+        assert_eq!(t.add(None, n).0, Some(Ok(())), "{n}");
     }
     assert_eq!(t.mine().len(), MAX_STICKERS);
     assert_eq!(t.add_now(None, picked()).0, Err(NotAdded::Full));
@@ -170,7 +178,7 @@ fn ones_own_sticker_keeps_its_file_until_taken_out() {
     t.act(Action::RemoveServer(B));
     let mut t = t.restart();
     t.cache_mut().set_quota(50);
-    assert_eq!(t.add(None, 3).0, Ok(()));
+    assert_eq!(t.add(None, 3).0, Some(Ok(())));
     assert_eq!(t.deleted(), [], "over the quota");
     t.act(Action::OpenStickers(A));
     assert_eq!(t.mine(), [3, 2, 1].map(sticker));
@@ -189,7 +197,7 @@ fn ones_own_sticker_keeps_its_file_until_taken_out() {
 fn a_sticker_is_uploaded_only_to_a_server_that_lacks_it() {
     let mut t = T::new();
     let link = t.online(A, vec![user(2, 1)]);
-    assert_eq!(t.add(None, 1).0, Ok(()));
+    assert_eq!(t.add(None, 1).0, Some(Ok(())));
     let (sent, out) = t.stick(1);
     assert_eq!((sent, says(&out)), (Ok(()), vec![Some(sticker(1))]));
     assert_eq!(out.len(), 1, "no upload: {out:?}");
@@ -247,14 +255,15 @@ fn an_admin_adds_to_the_servers_set() {
 
     let ask = || Out::Send(A, ClientMsg::AddSticker(hash(1)));
     let (added, out) = t.add(Some(A), 1);
-    assert_eq!((added, out), (Ok(()), vec![Out::Put(A, hash(1))]));
+    assert_eq!((added, out), (None, vec![Out::Put(A, hash(1))]));
     let out = t.blob(A, link, BlobEvent::Stored(hash(1)));
     assert_eq!(out, [ask()]);
     let gone = ServerMsg::Denied(Denied::NoImage);
     assert_eq!(t.msg(A, link, gone), [Out::Put(A, hash(1))]);
     assert_eq!(t.blob(A, link, BlobEvent::Stored(hash(1))), [ask()]);
-    assert_eq!(t.set_of(Some(A)), [], "until the server says so");
+    assert_eq!((t.set_of(Some(A)), t.added()), (vec![], vec![]));
     t.msg(A, link, set([1]));
+    assert_eq!(t.added(), [Ok(())], "once the server says so");
     assert_eq!(t.set_of(Some(A)), [(sticker(1), ready(&t, 1))]);
     let shown = || NewSticker::Shown(sticker(1));
     assert_eq!(t.add_now(Some(A), shown()), (Ok(()), vec![]));
@@ -274,46 +283,106 @@ fn an_admin_adds_to_the_servers_set() {
 }
 
 /// The link that drops takes the additions on their way with it, asked for
-/// or not yet, and the user hears so of each. One the set shows is there.
+/// or not yet, made or not yet, and each is answered so. One the set shows is
+/// there, and one for 我的表情 goes on.
 #[test]
-fn a_sticker_lost_on_its_way_to_the_set_is_told() {
+fn a_sticker_lost_on_its_way_to_the_set_is_answered() {
     let mut t = T::new();
     let link = t.online(A, vec![]);
     t.admin(link);
     for n in 1..=3 {
-        assert_eq!(t.add(Some(A), n).0, Ok(()));
+        assert_eq!(t.add(Some(A), n).0, None);
     }
     for n in 1..=2 {
         let out = t.blob(A, link, BlobEvent::Stored(hash(n)));
         assert_eq!(out, [Out::Send(A, ClientMsg::AddSticker(hash(n)))]);
     }
     t.msg(A, link, set([1]));
-    t.m.updates();
+    assert_eq!(t.added(), [Ok(())]);
+    t.m.add_sticker(Some(A), picked());
+    let making = t.step();
+    t.m.add_sticker(Some(A), picked());
+    t.m.add_sticker(None, picked());
+    assert_eq!(t.step(), [], "one sticker is made at a time");
     t.event(A, link, LinkEvent::Lost(Failure::Dropped));
-    assert_eq!(t.bad_images(), [ImageError::NotSaved; 2]);
+    assert_eq!(t.added(), [Err(NotAdded::Unavailable); 4]);
+    assert_eq!(t.bad_images(), [], "no avatar's");
+    let out = t.made(&making, made(4)).1;
+    assert_eq!(t.added(), [], "answered already");
+    t.made(&out, made(5));
+    assert_eq!((t.added(), t.mine()), (vec![Ok(())], vec![sticker(5)]));
 }
 
-/// A sticker the server refused for its set stays refused: neither another
-/// one's lost blob nor the end of the link brings it up again. One it has not
-/// answered yet goes on.
+/// One the server did not store, or whose bytes it lost twice, is answered
+/// too.
+#[test]
+fn a_sticker_the_server_does_not_store_is_answered() {
+    let mut t = T::new();
+    let link = t.online(A, vec![]);
+    t.admin(link);
+    let not_saved = [Err(NotAdded::Image(ImageError::NotSaved))];
+    t.add(Some(A), 1);
+    t.blob(A, link, BlobEvent::Unstored(hash(1)));
+    assert_eq!(t.added(), not_saved);
+    t.add(Some(A), 2);
+    for _ in 0..2 {
+        assert_eq!(t.added(), []);
+        t.blob(A, link, BlobEvent::Stored(hash(2)));
+        t.msg(A, link, ServerMsg::Denied(Denied::NoImage));
+    }
+    assert_eq!(t.added(), not_saved);
+    assert_eq!(t.bad_images(), []);
+}
+
+/// A picture for the chat is made beside a sticker, and before the stickers
+/// that wait.
+#[test]
+fn a_picture_does_not_wait_for_the_stickers() {
+    let mut t = T::new();
+    t.online(A, vec![]);
+    t.m.add_sticker(None, picked());
+    t.m.add_sticker(None, picked());
+    let shapes = |out: Vec<Out>| -> Vec<Shape> {
+        (out.into_iter())
+            .filter_map(|o| match o {
+                Out::Make { shape, .. } => Some(shape),
+                _ => None,
+            })
+            .collect()
+    };
+    let stickers = t.step();
+    let picture = t.ask();
+    assert_eq!(shapes(picture), [Shape::Attachment]);
+    assert_eq!(shapes(t.ask()), [], "one picture at a time");
+    assert_eq!(shapes(stickers), [Shape::Sticker]);
+}
+
+/// A sticker the server refused for its set is answered with the reason, and
+/// stays refused: neither another one's lost blob nor the end of the link
+/// brings it up again. One it has not answered yet goes on.
 #[test]
 fn a_sticker_the_set_refused_is_done() {
-    for why in [Denied::TooManyStickers, Denied::NotAdmin] {
+    let whys = [
+        (Denied::TooManyStickers, NotAdded::Full),
+        (Denied::NotAdmin, NotAdded::NotAdmin),
+    ];
+    for (why, answer) in whys {
         let mut t = T::new();
         let link = t.online(A, vec![]);
         t.admin(link);
         for n in 1..=2 {
-            assert_eq!(t.add(Some(A), n).0, Ok(()));
+            assert_eq!(t.add(Some(A), n).0, None);
             t.blob(A, link, BlobEvent::Stored(hash(n)));
         }
         assert_eq!(t.msg(A, link, ServerMsg::Denied(why)), []);
+        assert_eq!(t.added(), [Err(answer)]);
         let gone = ServerMsg::Denied(Denied::NoImage);
         assert_eq!(t.msg(A, link, gone), [Out::Put(A, hash(2))]);
         t.blob(A, link, BlobEvent::Stored(hash(2)));
         t.msg(A, link, ServerMsg::Denied(why));
-        t.m.updates();
+        assert_eq!(t.added(), [Err(answer)]);
         t.event(A, link, LinkEvent::Lost(Failure::Dropped));
-        assert_eq!(t.bad_images(), []);
+        assert_eq!((t.added(), t.bad_images()), (vec![], vec![]));
     }
 }
 
@@ -322,7 +391,7 @@ fn a_sticker_the_set_refused_is_done() {
 fn a_sticker_out_of_bounds_is_refused() {
     let mut t = T::new();
     t.online(A, vec![user(2, 1)]);
-    assert_eq!(t.add(None, 1).0, Ok(()));
+    assert_eq!(t.add(None, 1).0, Some(Ok(())));
     for (width, height) in [(0, 240), (320, 321)] {
         let bad = Sticker {
             width,
@@ -358,7 +427,7 @@ fn the_files_of_a_servers_set_stay_while_it_holds_them() {
         t.msg(A, link, heard(1, stuck(5 + u64::from(n), n)));
     }
     t.cache_mut().set_quota(50);
-    assert_eq!(t.add(None, 5).0, Ok(()));
+    assert_eq!(t.add(None, 5).0, Some(Ok(())));
     assert_eq!(t.deleted(), []);
 
     // The recall comes before the set does at the next login.
@@ -401,7 +470,7 @@ fn each_set_is_told_as_it_changes() {
     let mut both = told(&mut t);
     both.sort_by_key(|(_, len)| *len);
     assert_eq!(both, [(Some(B), 1), (Some(A), 2)]);
-    assert_eq!(t.add(None, 1).0, Ok(()));
+    assert_eq!(t.add(None, 1).0, Some(Ok(())));
     let mut mine = told(&mut t);
     mine.retain(|(server, _)| server.is_none());
     assert_eq!(mine, [(None, 1)]);
@@ -416,7 +485,7 @@ fn each_set_is_told_as_it_changes() {
 fn a_sticker_may_reply() {
     let mut t = T::new();
     let link = t.online(A, vec![user(2, 1)]);
-    assert_eq!(t.add(None, 1).0, Ok(()));
+    assert_eq!(t.add(None, 1).0, Some(Ok(())));
     t.msg(A, link, heard(1, chat(BOB, 5, "who?")));
     t.m.say_sticker(A, LOBBY, sticker(1), Some(5)).unwrap();
     let out = t.step();

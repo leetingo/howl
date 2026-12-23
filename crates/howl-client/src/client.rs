@@ -21,7 +21,7 @@ use crate::blobs::Blobs;
 use crate::cache::{self, Cache, FileDone, IMAGES_DIR};
 use crate::identity::{IdentityError, Imported, Opened, passphrase_bytes, passphrase_fits};
 use crate::link::{BYE_WAIT, Dial, FromLink, Handle, probe};
-use crate::model::{Answer, LinkEvent, Model, Out, Told};
+use crate::model::{Answer, LinkEvent, Model, Out};
 use crate::platform::keep_private;
 use crate::prepare::{Made, make};
 use crate::store::{STORE_FILE, Store, Write};
@@ -222,7 +222,7 @@ enum Request {
     },
 }
 
-/// Who waits for the image or the file of each job.
+/// Who waits for each job.
 #[derive(Default)]
 struct Answers {
     sent: HashMap<u64, oneshot::Sender<Sent>>,
@@ -230,18 +230,12 @@ struct Answers {
 }
 
 impl Answers {
-    fn tell(&mut self, job: u64, told: Option<Told>) {
-        match told {
-            Some(Told::Sent(sent)) => {
-                let kept = self.sent.remove(&job);
-                kept.map(|kept| kept.send(sent));
-            }
-            Some(Told::Added(added)) => {
-                let waits = self.added.remove(&job);
-                waits.map(|waits| waits.send(added));
-            }
-            None => {}
-        }
+    fn sent(&mut self, job: u64, sent: Sent) {
+        self.sent.remove(&job).map(|kept| kept.send(sent));
+    }
+
+    fn added(&mut self, job: u64, added: Added) {
+        self.added.remove(&job).map(|waits| waits.send(added));
     }
 }
 
@@ -419,11 +413,10 @@ impl Client {
 
     /// Adds a sticker to 我的表情, for `to` `None`, else to that server's set
     /// as an admin. One the set has already changes nothing. The answer
-    /// comes once the core made the sticker, which takes several seconds for
-    /// a long moving image. `Ok` for a server's set means it is on its way:
-    /// the server's refusal shows in `Room::notice`, and one the set did
-    /// not show as the link dropped comes as `Update::BadImage`. So does one
-    /// of 我的表情 that the disk did not take. Never blocks.
+    /// comes once the set has it or never will: the core makes the sticker
+    /// first, which takes several seconds for a long moving image, and a
+    /// server's set has it once the server says so. The server's refusal shows
+    /// in `Room::notice` too. Never blocks.
     pub fn add_sticker(
         &self,
         to: Option<ServerKey>,
@@ -831,6 +824,9 @@ async fn run(
         if !updates.is_empty() {
             sink(updates);
         }
+        for (job, added) in model.take_added() {
+            answers.added(job, added);
+        }
         let deadline = model.deadline();
         tokio::select! {
             // First, so a stop never waits behind a queue.
@@ -845,7 +841,9 @@ async fn run(
             },
             Some(report) = keys.recv() => model.on_key(report),
             Some((job, made)) = made_rx.recv() => {
-                answers.tell(job, model.made(job, made));
+                if let Some(sent) = model.made(job, made) {
+                    answers.sent(job, sent);
+                }
             }
             Some(done) = files_done.recv() => model.on_file(done, Instant::now()),
             Some((request, found)) = probed_rx.recv() => model.probed(request, found),
@@ -970,14 +968,9 @@ fn take(
         } => {
             let _ = kept.send(model.say_sticker(server, channel, sticker, reply));
         }
-        Request::AddSticker { to, new, added } => match model.add_sticker(to, new) {
-            Answer::Now(told) => {
-                let _ = added.send(told);
-            }
-            Answer::Later(job) => {
-                answers.added.insert(job, added);
-            }
-        },
+        Request::AddSticker { to, new, added } => {
+            answers.added.insert(model.add_sticker(to, new), added);
+        }
         Request::Resend { id, kept } => {
             let _ = kept.send(model.resend(id));
         }

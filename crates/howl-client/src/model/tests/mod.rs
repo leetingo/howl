@@ -739,20 +739,6 @@ fn fetched(n: u8, size: usize) -> BlobEvent {
 impl T {
     /// The image the step started to make, made as `made` says.
     fn made(&mut self, out: &[Out], made: Result<Made, ImageError>) -> (Option<Sent>, Vec<Out>) {
-        let (told, out) = self.answered(out, made);
-        let sent = told.map(|told| match told {
-            Told::Sent(sent) => sent,
-            Told::Added(_) => panic!("no message"),
-        });
-        (sent, out)
-    }
-
-    /// As `made`, with the answer to a message or to a sticker added.
-    fn answered(
-        &mut self,
-        out: &[Out],
-        made: Result<Made, ImageError>,
-    ) -> (Option<Told>, Vec<Out>) {
         let job = (out.iter())
             .find_map(|o| match o {
                 Out::Make { job, .. } => Some(*job),

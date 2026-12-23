@@ -14,7 +14,8 @@ use crate::cache::{Cache, Content, FileDone, FileJob};
 use crate::prepare::Shape;
 use crate::store::NamedBy;
 use crate::view::{
-    ChannelId, FileState, Hash, Img, ImgState, MessageFile, ServerKey, Source, Unfetched,
+    Added, ChannelId, FileState, Hash, ImageError, Img, ImgState, MessageFile, NotAdded, ServerKey,
+    Source, Unfetched,
 };
 
 /// What to do with an image or a file once it is made.
@@ -41,6 +42,22 @@ impl Job {
             Self::Sticker(_) => Shape::Sticker,
         }
     }
+
+    fn lane(&self) -> usize {
+        usize::from(matches!(self, Self::Sticker(_)))
+    }
+}
+
+/// How many are made at once: one sticker, which may take seconds, and one
+/// of the rest, so that no picture or file of the chat waits for a sticker.
+const LANES: usize = 2;
+
+/// A sticker of this user's that no set shows yet.
+struct Adding {
+    /// The job whose answer waits.
+    job: u64,
+    to: Option<ServerKey>,
+    sticker: Hash,
 }
 
 /// The avatar or icon a made image becomes. A later job for the same
@@ -81,11 +98,13 @@ pub(super) struct Images {
     /// The images and files to make, in the order asked, with their job's
     /// number.
     jobs: VecDeque<(u64, Job, Source)>,
-    /// The one being made; `None` once a later change made it moot.
-    making: Option<(u64, Option<Job>)>,
+    /// The one being made in each lane; its job is `None` once a later change
+    /// made it moot.
+    making: [Option<(u64, Option<Job>)>; LANES],
     next_job: u64,
     /// Avatars made that are not the setting yet, one for each scope.
     avatars: Vec<NewAvatar>,
+    adding: Vec<Adding>,
 }
 
 impl Images {
@@ -94,9 +113,10 @@ impl Images {
             names: Names::new(named, &cache, fx),
             cache,
             jobs: VecDeque::new(),
-            making: None,
+            making: Default::default(),
             next_job: 0,
             avatars: Vec::new(),
+            adding: Vec::new(),
         }
     }
 
@@ -118,33 +138,46 @@ impl Images {
     }
 
     /// Starts making `source` for the job off the core's thread, once the
-    /// jobs asked before are made. An avatar or icon makes moot any job for
+    /// jobs asked before in its lane are made. An avatar or icon makes moot any job for
     /// the same one not made yet. Returns the job's number.
     pub(super) fn make(&mut self, job: Job, source: Source, fx: &mut Fx) -> u64 {
         if let Job::Set(target) = job {
             self.cancel(target);
         }
-        let id = self.next_job;
-        self.next_job += 1;
-        self.jobs.push_back((id, job, source));
-        self.next_make(fx);
+        let id = self.number();
+        self.make_as(id, job, source, fx);
         id
     }
 
-    fn next_make(&mut self, fx: &mut Fx) {
-        if self.making.is_some() {
-            return;
+    /// As `make`, for a job that has its number.
+    pub(super) fn make_as(&mut self, id: u64, job: Job, source: Source, fx: &mut Fx) {
+        self.jobs.push_back((id, job, source));
+        self.next_makes(fx);
+    }
+
+    /// The number of a new job.
+    pub(super) fn number(&mut self) -> u64 {
+        self.next_job += 1;
+        self.next_job - 1
+    }
+
+    fn next_makes(&mut self, fx: &mut Fx) {
+        for lane in 0..LANES {
+            if self.making[lane].is_some() {
+                continue;
+            }
+            let next = self.jobs.iter().position(|(_, job, _)| job.lane() == lane);
+            let Some((id, job, source)) = next.and_then(|at| self.jobs.remove(at)) else {
+                continue;
+            };
+            let shape = job.shape();
+            self.making[lane] = Some((id, Some(job)));
+            fx.out(Out::Make {
+                job: id,
+                shape,
+                source,
+            });
         }
-        let Some((id, job, source)) = self.jobs.pop_front() else {
-            return;
-        };
-        let shape = job.shape();
-        self.making = Some((id, Some(job)));
-        fx.out(Out::Make {
-            job: id,
-            shape,
-            source,
-        });
     }
 
     /// A later change to the same avatar or icon: what an earlier one still
@@ -152,7 +185,7 @@ impl Images {
     pub(super) fn cancel(&mut self, target: Target) {
         let moot = |job: &Job| matches!(job, Job::Set(t) if *t == target);
         self.jobs.retain(|(_, job, _)| !moot(job));
-        if let Some((_, making)) = &mut self.making {
+        for (_, making) in self.making.iter_mut().flatten() {
             making.take_if(|job| moot(job));
         }
         if let Target::Avatar(scope) = target {
@@ -163,9 +196,63 @@ impl Images {
     /// The job `id` made, which starts the next; `Some(None)` for one a
     /// later change made moot.
     pub(super) fn made(&mut self, id: u64, fx: &mut Fx) -> Option<Option<Job>> {
-        let (_, job) = self.making.take_if(|(made, _)| *made == id)?;
-        self.next_make(fx);
+        let mut lanes = self.making.iter_mut();
+        let (_, job) = lanes.find_map(|lane| lane.take_if(|(made, _)| *made == id))?;
+        self.next_makes(fx);
         Some(job)
+    }
+
+    /// The sticker is on its way to the set `to`: `job` is answered once it is
+    /// there or cannot be.
+    pub(super) fn add(&mut self, job: u64, to: Option<ServerKey>, sticker: Hash) {
+        self.adding.push(Adding { job, to, sticker });
+    }
+
+    /// The server refused the sticker for its set.
+    pub(super) fn refused(&mut self, key: ServerKey, sticker: Hash, why: NotAdded, fx: &mut Fx) {
+        let refused = |a: &Adding| a.to == Some(key) && a.sticker == sticker;
+        if let Some(at) = self.adding.iter().position(refused) {
+            fx.added(self.adding.remove(at).job, Err(why));
+        }
+    }
+
+    /// Answers each sticker added whose set has it now, or never will.
+    /// `server` tells of one for a server's set, `None` while it is on its
+    /// way. One of 我的表情 is there once its file is written.
+    pub(super) fn settle_added(
+        &mut self,
+        server: impl Fn(ServerKey, Hash) -> Option<Added>,
+        fx: &mut Fx,
+    ) {
+        let cache = &self.cache;
+        self.adding.retain(|a| {
+            let settled = match a.to {
+                Some(key) => server(key, a.sticker),
+                None if cache.ready(a.sticker) => Some(Ok(())),
+                None if cache.has(a.sticker) => None,
+                None => Some(Err(NotAdded::Image(ImageError::NotSaved))),
+            };
+            settled.map(|added| fx.added(a.job, added)).is_none()
+        });
+    }
+
+    /// Drops the stickers not made yet for the set of a server that is not
+    /// `online`: none of them can join it now.
+    pub(super) fn drop_unaddable(&mut self, online: impl Fn(ServerKey) -> bool, fx: &mut Fx) {
+        let lost = |job: &Job| matches!(job, Job::Sticker(Some(key)) if !online(*key));
+        let mut drop = |id| fx.added(id, Err(NotAdded::Unavailable));
+        self.jobs.retain(|(id, job, _)| match lost(job) {
+            true => {
+                drop(*id);
+                false
+            }
+            false => true,
+        });
+        for (id, making) in self.making.iter_mut().flatten() {
+            if making.take_if(|job| lost(job)).is_some() {
+                drop(*id);
+            }
+        }
     }
 
     /// Keeps the image or file in the cache, written off the core's thread.
