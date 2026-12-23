@@ -263,6 +263,7 @@ fn pane(
     };
     let opened = computed(move || extension().map(|(id, _)| id));
     let denied = move || state.live.server().as_ref().and_then(scene::denied);
+    let pointed = stickers::Pointed::new();
     // How many the page shows, right after its title.
     let count = move || match page() {
         _ if opened.get().is_some() => None,
@@ -315,18 +316,21 @@ fn pane(
                     ))
             },
         ))
-        .child(pane_body(dynamic(move || match opened.get() {
-            Some(id) => extensions::sheet(state, id).into_element(),
-            None => controls::page(page, &Page::ALL, move |p| match p {
-                Page::Overview => overview(state, key).into_element(),
-                Page::Channels => channels(state, key).into_element(),
-                Page::Members => members(state, open).into_element(),
-                Page::Stickers => stickers::page(state, key).into_element(),
-                Page::Extensions => extensions::page(state, open).into_element(),
-                Page::Bans => bans(state).into_element(),
-            })
-            .into_element(),
-        })))
+        .child(
+            pane_body(dynamic(move || match opened.get() {
+                Some(id) => extensions::sheet(state, id).into_element(),
+                None => controls::page(page, &Page::ALL, move |p| match p {
+                    Page::Overview => overview(state, key).into_element(),
+                    Page::Channels => channels(state, key).into_element(),
+                    Page::Members => members(state, open).into_element(),
+                    Page::Stickers => stickers::page(state, key, pointed).into_element(),
+                    Page::Extensions => extensions::page(state, open).into_element(),
+                    Page::Bans => bans(state).into_element(),
+                })
+                .into_element(),
+            }))
+            .on_scroll(move |_: &ScrollEvent| pointed.clear()),
+        )
 }
 
 /// 概览: the server's name, its icon and the relay's bitrate, then

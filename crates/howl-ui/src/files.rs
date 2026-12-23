@@ -29,6 +29,8 @@ pub enum FileProblem {
     NotSaved,
     /// No app on the phone took it.
     NotOpened,
+    /// The user chose more than this many at once, and only the first went.
+    TooMany(usize),
 }
 
 /// A file's name and its bytes or path, or why the app could not take it.
@@ -57,13 +59,22 @@ pub fn photos() -> PickRequest {
     PickRequest::new(true, AT_ONCE as u32)
 }
 
+/// The first `most` of what the user chose, then that there were more.
+fn first(most: usize, mut chosen: impl Iterator<Item = Chosen>) -> Vec<Chosen> {
+    let mut first: Vec<_> = chosen.by_ref().take(most).collect();
+    if chosen.next().is_some() {
+        first.push(Err(FileProblem::TooMany(most)));
+    }
+    first
+}
+
 /// The files the system's picker gave, at most `most`.
 pub(crate) fn picked(files: Vec<PickedFile>, most: usize) -> Vec<Chosen> {
     let chosen = files.into_iter().map(|f| {
         let read = (f.status == PickedStatus::Read).then(|| f.data.bytes().to_vec());
         file(f.name, f.len, read)
     });
-    chosen.take(most).collect()
+    first(most, chosen)
 }
 
 /// The files dropped on the chat.
@@ -71,7 +82,7 @@ pub fn dropped(drop: &FileDropEvent) -> Vec<Chosen> {
     let given =
         (drop.files.iter()).map(|f| file(f.name.clone(), f.len, Some(f.data.bytes().to_vec())));
     let named = drop.uris.iter().map(|u| read(u));
-    given.chain(named).take(AT_ONCE).collect()
+    first(AT_ONCE, given.chain(named))
 }
 
 /// The files in a paste: a screenshot or an image copied from a page or
@@ -80,11 +91,10 @@ pub fn dropped(drop: &FileDropEvent) -> Vec<Chosen> {
 pub fn pasted(paste: &PasteEvent) -> Vec<Chosen> {
     let given = |f: &PastedFile| file(f.name.clone(), f.len, Some(f.data.clone()));
     let large = |f: &PastedFile| file(f.name.clone(), f.len, None);
-    (paste.files.iter().map(given))
+    let chosen = (paste.files.iter().map(given))
         .chain(paste.too_large.iter().map(large))
-        .chain(paste.uris.iter().map(|u| read(u)))
-        .take(AT_ONCE)
-        .collect()
+        .chain(paste.uris.iter().map(|u| read(u)));
+    first(AT_ONCE, chosen)
 }
 
 /// A file of `len` bytes by its name, with its bytes if they were read.
@@ -123,6 +133,7 @@ pub fn problem_line(why: FileProblem) -> String {
         FileProblem::TooLarge => {
             return strings::file_too_large(&strings::file_size(MAX_FILE as u64));
         }
+        FileProblem::TooMany(most) => return strings::only_first(most),
         FileProblem::Unreadable => strings::FILE_UNREADABLE,
         FileProblem::Expired => strings::FILE_EXPIRED,
         FileProblem::NotSaved => strings::FILE_NOT_SAVED,
@@ -212,7 +223,15 @@ mod tests {
             Err(FileProblem::TooLarge),
         ];
         assert_eq!(picked(files, AT_ONCE), chosen);
-        assert_eq!(picked(vec![given("a.txt", b"a"); 12], AT_ONCE).len(), 10);
+        let of = |n| picked(vec![given("a.txt", b"a"); n], AT_ONCE);
+        assert_eq!(of(10).iter().filter(|c| c.is_ok()).count(), 10);
+        let (last, taken) = of(12)
+            .split_last()
+            .map(|(l, t)| (l.clone(), t.len()))
+            .unwrap();
+        assert_eq!((last, taken), (Err(FileProblem::TooMany(10)), 10));
+        let line = problem_line(FileProblem::TooMany(10));
+        assert_eq!(line, "一次最多 10 个，只取前 10 个");
     }
 
     /// A drop names its files by their paths, which the core reads only
@@ -265,7 +284,9 @@ mod tests {
         ];
         assert_eq!(pasted(&paste), chosen);
         paste.files = vec![PastedFile::image(PNG.to_vec()); 12];
-        assert_eq!(pasted(&paste).len(), 10);
+        let pasted = pasted(&paste);
+        let more = Err(FileProblem::TooMany(10));
+        assert_eq!((pasted.len(), pasted.last()), (11, Some(&more)));
     }
 
     #[test]

@@ -1,7 +1,10 @@
 //! Stickers: one in a message, the picker its key in the field opens, and
 //! the server settings page of the server's set.
 
-use howl_ui::core::{ImgState, MAX_STICKERS, Message, ServerKey, Set, ShownSticker};
+use std::rc::Rc;
+
+use howl_ui::core::{Hash, ImgState, MAX_STICKERS, Message, ServerKey, Set, ShownSticker};
+use howl_ui::drafts::Place;
 use howl_ui::live::{Shell, core};
 use howl_ui::motion::{self, Feedback, Presence};
 use howl_ui::stickers::{self, Cell, Tab};
@@ -59,13 +62,16 @@ pub fn message(get: impl Fn() -> Message + Copy + 'static) -> impl IntoElement {
 /// the server in view takes stickers. It stays, disabled, when the link
 /// drops, so that the field keeps its width.
 pub fn key(state: State) -> impl IntoElement {
-    let server = computed(move || Shell::chat_shown(state).filter(|_| state.live.sends_stickers()));
-    // Made again for another server, so that the picker closes with the one
-    // it opened for.
-    dynamic(move || server.get().map(|server| server_key(state, server)))
+    let place = computed(move || {
+        let shown = Shell::chat_shown(state).filter(|_| state.live.sends_stickers());
+        shown.and_then(|_| state.conversation())
+    });
+    // Made again for another conversation, so that the picker closes with
+    // the one it opened for: an admin may move this user meanwhile.
+    dynamic(move || place.get().map(|place| place_key(state, place)))
 }
 
-fn server_key(state: State, server: ServerKey) -> impl IntoElement {
+fn place_key(state: State, place: Place) -> impl IntoElement {
     let open = signal(false);
     let at = element_ref();
     let visible = Presence::while_open(move || open.get());
@@ -118,26 +124,30 @@ fn server_key(state: State, server: ServerKey) -> impl IntoElement {
                     Placement::Top,
                     Align::End,
                     look::Trigger::Button(at),
-                    picker(state, server, open),
+                    picker(state, place.clone(), open),
                 )
             },
         ))
 }
 
 /// The server's stickers and this user's own, one tab each. A press on one
-/// sends it and closes the picker.
-fn picker(state: State, server: ServerKey, open: Signal<bool>) -> View {
+/// sends it to `place`, whose chat it is, and closes the picker; on one whose
+/// picture is not here yet it does nothing.
+fn picker(state: State, place: Place, open: Signal<bool>) -> View {
     let tab = state.sticker_tab;
+    let server = place.server;
     let set = move || tab.get().set(server);
     core(|c| c.open_stickers(server));
     let cells =
         computed(move || stickers::cells(tab.get() == Tab::Mine, state.live.stickers_in(set())));
-    let send = move |shown: ShownSticker| {
-        if let Some(at) = untracked(|| state.conversation().filter(|_| state.live.online())) {
-            state.live.send_sticker(&at, shown.sticker);
+    let pointed = Pointed::new();
+    let send: Rc<dyn Fn(ShownSticker)> = Rc::new(move |shown| {
+        let here =
+            untracked(|| state.live.online() && state.conversation().as_ref() == Some(&place));
+        if !here || state.live.send_sticker(&place, &shown) {
+            open.set(false);
         }
-        open.set(false);
-    };
+    });
     popover(theme::STICKER_PICKER)
         .p(px(theme::SPACE_5))
         .gap(px(theme::SPACE_4))
@@ -161,13 +171,16 @@ fn picker(state: State, server: ServerKey, open: Signal<bool>) -> View {
                         // Another set starts at its top.
                         .child(dynamic(move || {
                             tab.get();
+                            pointed.clear();
+                            let send = send.clone();
                             stickers::grid(
                                 cells,
                                 PICKER_COLUMNS,
                                 (theme::STICKER_CELL, theme::SPACE_2),
                                 ListViewport::Own,
-                                move |cell| picker_cell(state, cell, send),
+                                move |cell| picker_cell(state, cell, pointed, send.clone()),
                             )
+                            .on_scroll(move |_: &ScrollEvent| pointed.clear())
                             .flex_1()
                             .test_id("sticker-grid")
                         }))
@@ -179,29 +192,68 @@ fn picker(state: State, server: ServerKey, open: Signal<bool>) -> View {
         )
 }
 
+/// The sticker of a grid that the pointer is on, which alone plays. A cell
+/// used again for another sticker is not the one pointed at, and a scroll
+/// ends it: the cell may have left the pointer without a word.
+#[derive(Clone, Copy)]
+pub struct Pointed(Signal<Option<Hash>>);
+
+impl Pointed {
+    pub fn new() -> Pointed {
+        Pointed(signal(None))
+    }
+
+    pub fn clear(self) {
+        if self.0.with_untracked(Option::is_some) {
+            self.0.set(None);
+        }
+    }
+
+    fn at(self, shown: Option<ShownSticker>) -> bool {
+        shown.is_some_and(|s| self.0.get() == Some(s.sticker.hash))
+    }
+
+    /// `cell`, which shows `shown`, tells of the pointer on it.
+    fn follows(
+        self,
+        cell: View,
+        shown: impl Fn() -> Option<ShownSticker> + Copy + 'static,
+    ) -> View {
+        let on = move |_: &MouseEvent| {
+            let sticker = untracked(shown).map(|s| s.sticker.hash);
+            if self.0.with_untracked(|p| *p != sticker) {
+                self.0.set(sticker);
+            }
+        };
+        cell.on_mouse_enter(on)
+            .on_mouse_move(on)
+            .on_mouse_leave(move |_: &MouseEvent| self.clear())
+    }
+}
+
 fn picker_cell(
     state: State,
     cell: Memo<Option<Cell>>,
-    send: impl Fn(ShownSticker) + Copy + 'static,
+    pointed: Pointed,
+    send: Rc<dyn Fn(ShownSticker)>,
 ) -> impl IntoElement {
     let shown = move || cell.with(|c| c.as_ref().and_then(|c| c.sticker().cloned()));
-    let pointed = signal(false);
     when(
         move || cell.with(|c| *c == Some(Cell::Add)),
         move || add_key(state, || None, false),
     )
     .otherwise(move || {
-        view()
+        let send = send.clone();
+        pointed
+            .follows(view(), shown)
             .flex_1()
             .items_center()
             .justify_center()
             .rounded(px(theme::RADIUS_WINDOW))
             .tile_feedback()
             .hover(move |s| s.bg(colors().fill_pressed))
-            .on_mouse_enter(move |_: &MouseEvent| pointed.set(true))
-            .on_mouse_leave(move |_: &MouseEvent| pointed.set(false))
             .role(AccessibilityRole::Button)
-            .label(strings::STICKER)
+            .label(move || cell.with(|c| Cell::label(c, strings::sticker_at)))
             .test_id("sticker-cell")
             .on_press(move || {
                 if let Some(shown) = untracked(shown) {
@@ -214,7 +266,9 @@ fn picker_cell(
                     remove_menu(None, shown, e.page_position);
                 }
             })
-            .child(framed(shown, theme::STICKER_ART, move || pointed.get()))
+            .child(framed(shown, theme::STICKER_ART, move || {
+                pointed.at(shown())
+            }))
     })
 }
 
@@ -295,45 +349,47 @@ fn nothing(empty: impl Fn() -> bool + 'static) -> impl IntoElement {
     })
 }
 
-/// How many images are still to join the set, then why the last one did
-/// not; nothing otherwise.
+/// Why not all the images chosen for the set join it, over how many have not
+/// joined yet; nothing otherwise.
 fn under_way(state: State, set: impl Fn() -> Set + Copy + 'static) -> impl IntoElement {
-    let left = move || state.live.adding_to(set());
     let refused = move || state.live.sticker_line(set());
-    let words = move || match (refused(), left()) {
-        (Some(why), _) => why.get().to_owned(),
-        (None, 0) => String::new(),
-        (None, left) => strings::adding_stickers(left),
+    let left = move || state.live.adding_to(set());
+    let why = move || {
+        let sign = icon("alert", theme::ICON_SM, move || colors().danger);
+        line(sign, move || refused().unwrap_or_default()).test_id("sticker-line")
+    };
+    let adding = move || {
+        let words = move || strings::adding_stickers(left());
+        line(spinner(theme::ICON_SM), words).test_id("stickers-left")
     };
     when(
         move || refused().is_some() || left() > 0,
         move || {
             view()
-                .flex_row()
                 .flex_none()
-                .items_center()
-                .gap(px(theme::SPACE_3))
-                .min_h(px(theme::HIT_MIN))
-                .px(px(theme::SPACE_1))
-                .accessible(true)
-                .label(words)
-                .accessibility_live_region(|| LiveRegion::Polite)
-                .test_id("sticker-line")
-                .child(
-                    when(
-                        move || refused().is_some(),
-                        || icon("alert", theme::ICON_SM, move || colors().danger),
-                    )
-                    .otherwise(|| spinner(theme::ICON_SM)),
-                )
-                .child(
-                    text(words)
-                        .font(theme::FONT_NOTE)
-                        .text_color(move || colors().text_secondary)
-                        .flex_1(),
-                )
+                .child(when(move || refused().is_some(), why))
+                .child(when(move || left() > 0, adding))
         },
     )
+}
+
+fn line(sign: impl IntoElement, words: impl Fn() -> String + Copy + 'static) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(theme::SPACE_3))
+        .min_h(px(theme::HIT_MIN))
+        .px(px(theme::SPACE_1))
+        .accessible(true)
+        .label(words)
+        .accessibility_live_region(|| LiveRegion::Polite)
+        .child(sign)
+        .child(
+            text(words)
+                .font(theme::FONT_NOTE)
+                .text_color(move || colors().text_secondary)
+                .flex_1(),
+        )
 }
 
 /// How many stickers the server's set holds, of the most it may.
@@ -343,8 +399,9 @@ pub fn held(state: State, server: ServerKey) -> String {
 }
 
 /// The server's set, for its admins: the key that adds, then each sticker
-/// with the key that takes it out while the pointer is on it.
-pub fn page(state: State, server: ServerKey) -> impl IntoElement {
+/// with the key that takes it out while the pointer is on it. What scrolls
+/// the page clears `pointed`.
+pub fn page(state: State, server: ServerKey, pointed: Pointed) -> impl IntoElement {
     core(|c| c.open_stickers(server));
     let set = move || Some(server);
     let cells = computed(move || stickers::cells(true, state.live.stickers_in(set())));
@@ -359,16 +416,21 @@ pub fn page(state: State, server: ServerKey) -> impl IntoElement {
                     PAGE_COLUMNS,
                     (theme::STICKER_TILE, theme::SPACE_5),
                     ListViewport::Parent,
-                    move |cell| page_cell(state, server, cell),
+                    move |cell| page_cell(state, server, cell, pointed),
                 )
                 .test_id("sticker-set"),
             ),
         )
 }
 
-fn page_cell(state: State, server: ServerKey, cell: Memo<Option<Cell>>) -> impl IntoElement {
+fn page_cell(
+    state: State,
+    server: ServerKey,
+    cell: Memo<Option<Cell>>,
+    pointed: Pointed,
+) -> impl IntoElement {
     let shown = move || cell.with(|c| c.as_ref().and_then(|c| c.sticker().cloned()));
-    let pointed = signal(false);
+    let label = move || cell.with(|c| Cell::label(c, strings::remove_sticker_at));
     let take_out = move || {
         if let Some(shown) = untracked(shown) {
             remove(Some(server), &shown);
@@ -379,14 +441,13 @@ fn page_cell(state: State, server: ServerKey, cell: Memo<Option<Cell>>) -> impl 
         move || add_key(state, move || Some(server), true),
     )
     .otherwise(move || {
-        view()
+        pointed
+            .follows(view(), shown)
             .flex_1()
             .items_center()
             .justify_center()
             .rounded(px(theme::RADIUS_WINDOW))
             .bg(move || colors().fill_pressed)
-            .on_mouse_enter(move |_: &MouseEvent| pointed.set(true))
-            .on_mouse_leave(move |_: &MouseEvent| pointed.set(false))
             .on_context_menu(move |e: &ContextMenuEvent| {
                 if let Some(shown) = untracked(shown) {
                     remove_menu(Some(server), shown, e.page_position);
@@ -394,7 +455,7 @@ fn page_cell(state: State, server: ServerKey, cell: Memo<Option<Cell>>) -> impl 
             })
             .test_id("sticker-tile")
             .child(framed(shown, theme::STICKER_TILE_ART, move || {
-                pointed.get()
+                pointed.at(shown())
             }))
             .child(
                 view()
@@ -408,13 +469,13 @@ fn page_cell(state: State, server: ServerKey, cell: Memo<Option<Cell>>) -> impl 
                     .rounded(px(theme::RADIUS_CONTROL))
                     .bg(move || colors().surface_popover)
                     // The keyboard reaches it without a pointer.
-                    .opacity(move || if pointed.get() { 1.0_f32 } else { 0.0 })
+                    .opacity(move || if pointed.at(shown()) { 1.0_f32 } else { 0.0 })
                     .focus(|s| s.opacity(1.0))
                     .transition_opacity()
                     .duration(|| motion::duration(theme::DURATION_FAST))
                     .key_feedback()
                     .role(AccessibilityRole::Button)
-                    .label(strings::REMOVE_STICKER)
+                    .label(label)
                     .tooltip(tip(strings::REMOVE_STICKER))
                     .test_id("remove-sticker")
                     .on_press(take_out)

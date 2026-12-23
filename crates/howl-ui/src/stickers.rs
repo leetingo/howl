@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use howl_client::{ImgState, NotAdded, ServerKey, ShownSticker, Sticker, webp_still};
+use howl_client::{Added, ImgState, NotAdded, ServerKey, ShownSticker, Sticker, webp_still};
 use nsh_core::element::{ImageSrc, ListViewport};
 use nsh_core::picker::{FilePickRequest, PickRequest};
 use nsh_core::platform::clipboard::data_uri;
@@ -53,14 +53,24 @@ impl Tab {
 pub enum Cell {
     /// The key that adds to the set.
     Add,
-    One(ShownSticker),
+    /// A sticker, by its place in the set from 1.
+    One(usize, ShownSticker),
 }
 
 impl Cell {
     pub fn sticker(&self) -> Option<&ShownSticker> {
         match self {
             Cell::Add => None,
-            Cell::One(shown) => Some(shown),
+            Cell::One(_, shown) => Some(shown),
+        }
+    }
+
+    /// Its sticker, or the key that takes that out, as a screen reader says
+    /// them apart: `word` is `strings::sticker_at` or its like.
+    pub fn label(cell: &Option<Cell>, word: impl Fn(usize) -> String) -> String {
+        match cell {
+            Some(Cell::One(place, _)) => word(*place),
+            Some(Cell::Add) | None => String::new(),
         }
     }
 }
@@ -70,7 +80,7 @@ impl Cell {
 pub fn cells(adds: bool, set: Vec<ShownSticker>) -> Vec<Cell> {
     let add = adds.then_some(Cell::Add);
     add.into_iter()
-        .chain(set.into_iter().map(Cell::One))
+        .chain((1..).zip(set).map(|(place, shown)| Cell::One(place, shown)))
         .collect()
 }
 
@@ -111,6 +121,66 @@ pub fn files() -> FilePickRequest {
 /// What the system's photo picker asks for, to add to a set.
 pub fn photos() -> PickRequest {
     PickRequest::new(true, AT_ONCE as u32)
+}
+
+/// What became of the images the user chose for a set, from the last pick on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Adding {
+    /// How many have not joined the set yet, those of earlier picks too.
+    pub left: usize,
+    /// The last pick held more than this many, and only the first went.
+    cut: Option<usize>,
+    /// How many did not join, and why the last one did not.
+    failed: Option<(usize, Word)>,
+    /// Once none is left, the line shows until then, in ms since the Unix
+    /// epoch.
+    until: u64,
+}
+
+impl Adding {
+    /// The user chose more: what the line said is over.
+    pub fn pick(&mut self) {
+        *self = Adding {
+            left: self.left,
+            ..Adding::default()
+        };
+    }
+
+    /// The pick held more than `most`.
+    pub fn cut(&mut self, most: usize, until: u64) {
+        self.cut = Some(most);
+        self.until = until;
+    }
+
+    pub fn fail(&mut self, why: Word, until: u64) {
+        let failed = self.failed.map_or(0, |(n, _)| n);
+        self.failed = Some((failed + 1, why));
+        self.until = until;
+    }
+
+    /// The core answered for one of those left.
+    pub fn settle(&mut self, added: Added, until: u64) {
+        self.left -= 1;
+        self.until = until;
+        if let Err(why) = added {
+            self.fail(not_added_line(why), until);
+        }
+    }
+
+    /// Why not all of them join, while it shows.
+    pub fn line(&self, now: u64) -> Option<String> {
+        if self.left == 0 && now >= self.until {
+            return None;
+        }
+        let failed = self.failed.map(|(failed, why)| match failed {
+            1 => why.get().to_owned(),
+            _ => strings::not_added(failed, why.get()),
+        });
+        let lines: Vec<_> = (self.cut.map(strings::only_first).into_iter())
+            .chain(failed)
+            .collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
 }
 
 /// The line that says why a sticker did not join a set.
@@ -226,8 +296,15 @@ mod tests {
     #[test]
     fn a_grid_starts_with_the_key_that_adds() {
         let one = shown(9, 9, ImgState::Loading);
-        assert_eq!(cells(true, vec![one.clone()]), [Cell::Add, Cell::One(one)]);
+        let all = cells(true, vec![one.clone(); 2]);
+        assert_eq!(
+            all,
+            [Cell::Add, Cell::One(1, one.clone()), Cell::One(2, one)]
+        );
         assert_eq!(cells(false, Vec::new()), []);
+        let labels = |word: fn(usize) -> String| Cell::label(&Some(all[2].clone()), word);
+        assert_eq!(labels(strings::sticker_at), "表情 2");
+        assert_eq!(labels(strings::remove_sticker_at), "删除表情 2");
     }
 
     #[test]
@@ -241,6 +318,30 @@ mod tests {
         ];
         let lines: std::collections::HashSet<_> = all.map(|why| not_added_line(why).get()).into();
         assert_eq!(lines.len(), all.len());
+    }
+
+    /// The line counts what did not join, with the last reason, beside a pick
+    /// that held too many. It stays while any is left and a while after, and
+    /// the next pick ends it.
+    #[test]
+    fn the_line_of_a_set_tells_how_many_did_not_join() {
+        let mut adding = Adding {
+            left: 3,
+            ..Adding::default()
+        };
+        adding.settle(Ok(()), 10);
+        assert_eq!(adding.line(0), None);
+        adding.settle(Err(NotAdded::Full), 10);
+        assert_eq!(adding.line(99).unwrap(), "表情数量已达上限", "one is left");
+        adding.settle(Err(NotAdded::Unavailable), 20);
+        let two = "2 个表情未添加：连接断开，操作未完成";
+        assert_eq!((adding.left, adding.line(19)), (0, Some(two.into())));
+        assert_eq!(adding.line(20), None);
+        adding.cut(30, 40);
+        let both = format!("一次最多 30 个，只取前 30 个\n{two}");
+        assert_eq!(adding.line(30), Some(both));
+        adding.pick();
+        assert_eq!(adding.line(30), None);
     }
 
     /// Only a moving one has a still beside its file, and the still is a

@@ -85,7 +85,7 @@ pub fn joins_voice(state: State) -> bool {
 /// while one is up, else above the home indicator or the navigation bar.
 pub fn page_end(state: State) -> f32 {
     let keyboard = keyboard_height().0;
-    if state.stickers.get() {
+    if state.stickers.with(Option::is_some) {
         crate::stickers::height()
     } else if keyboard > 0.0 {
         keyboard + PHONE.bar_stack_gap

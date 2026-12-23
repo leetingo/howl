@@ -1121,7 +1121,7 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
                 .on_selection_change(move |s: &Selection| input.selected(s))
                 .on_focus(move || {
                     input.focus(true);
-                    state.stickers.set(false);
+                    state.stickers.set(None);
                 })
                 .on_blur(move || input.focus(false))
                 .role(AccessibilityRole::Textbox)

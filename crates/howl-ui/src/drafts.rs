@@ -78,7 +78,8 @@ pub struct Sending {
     pub(crate) at: Place,
     pub(crate) text: String,
     pub(crate) command: Option<Invoke>,
-    pub(crate) reply: Option<u64>,
+    /// The message it answers, which the draft answers no more.
+    pub(crate) reply: Option<Original>,
     version: u64,
 }
 
@@ -148,15 +149,21 @@ impl Drafts {
         self.tidy(&at);
     }
 
-    /// The core kept a picture, a file or a sticker that answers the message
-    /// `seq` for the draft at `at`: the draft answers it no more, and its
-    /// text stays, also on its way.
-    pub(crate) fn answered(&mut self, at: &Place, seq: u64) {
-        if let Some(draft) = self.all.get_mut(at)
-            && draft.reply.as_ref().is_some_and(|o| o.seq == seq)
-        {
-            draft.reply = None;
-            self.tidy(at);
+    /// Takes the message the draft at `at` answers, for what the user sends
+    /// there now: nothing sent after it answers that message too. The text
+    /// of the draft stays.
+    pub(crate) fn take_reply(&mut self, at: &Place) -> Option<Original> {
+        let taken = self.all.get_mut(at)?.reply.take();
+        self.tidy(at);
+        taken
+    }
+
+    /// What took `reply` from the draft at `at` went nowhere: the draft
+    /// answers it again, unless it answers another by now.
+    pub(crate) fn give_back(&mut self, at: &Place, reply: Option<Original>) {
+        if let Some(original) = reply {
+            let draft = self.all.entry(at.clone()).or_default();
+            draft.reply.get_or_insert(original);
         }
     }
 
@@ -236,15 +243,18 @@ impl Drafts {
             at: at.clone(),
             text: draft.text.clone(),
             command: draft.command.clone(),
-            reply: draft.reply.as_ref().map(|o| o.seq),
+            reply: draft.reply.take(),
             version: draft.version,
         })
     }
 
     /// The core answered: a version it kept leaves, unless the user typed
-    /// on since; a version it refused stays, to send again.
+    /// on since; a version it refused stays with its reply, to send again.
     pub fn answer(&mut self, answer: Answer) {
-        let Answer { sent, kept } = answer;
+        let Answer { mut sent, kept } = answer;
+        if kept.is_err() {
+            self.give_back(&sent.at, sent.reply.take());
+        }
         let Some(draft) = self.all.get_mut(&sent.at) else {
             return;
         };
@@ -414,7 +424,9 @@ mod tests {
         assert_eq!(drafts.reply(&at), Some(&original(4)), "text cleared");
         drafts.write(at.clone(), "来了");
         let sent = drafts.submit(&at).unwrap();
-        assert_eq!((sent.text.as_str(), sent.reply), ("来了", Some(4)));
+        assert_eq!(sent.text, "来了");
+        assert_eq!(sent.reply, Some(original(4)));
+        assert_eq!(drafts.reply(&at), None, "it goes with this text alone");
         drafts.answer(answer(sent, false));
         assert_eq!(drafts.reply(&at), Some(&original(4)), "the core refused it");
         let again = drafts.submit(&at).unwrap();
@@ -428,21 +440,27 @@ mod tests {
         assert_eq!(drafts.submit(&at).unwrap().reply, None);
     }
 
-    /// What has no text of the draft's own takes its reply and leaves its
-    /// text; another message picked meanwhile stays.
+    /// What has no text of the draft's own takes its reply as it goes and
+    /// leaves its text, so a text sent right after answers nothing. One that
+    /// goes nowhere gives it back, unless the user picked another meanwhile.
     #[test]
-    fn a_reply_leaves_with_a_sticker_and_the_text_stays() {
+    fn a_reply_goes_with_one_message_and_comes_back_if_that_fails() {
         let mut drafts = Drafts::default();
         let at = Place::of(&server(&["大厅"], 1)).unwrap();
         drafts.write(at.clone(), "好的");
         drafts.answers(at.clone(), Some(original(4)));
-        drafts.answered(&at, 3);
-        assert_eq!(drafts.reply(&at), Some(&original(4)), "another's answer");
-        drafts.answered(&at, 4);
+        let sticker = drafts.take_reply(&at);
+        assert_eq!(sticker, Some(original(4)));
         assert_eq!((drafts.get(&at), drafts.reply(&at)), ("好的", None));
-        drafts.write(at.clone(), "");
+        let text = drafts.submit(&at).unwrap();
+        assert_eq!(text.reply, None, "taken once");
+        drafts.answer(answer(text, true));
+        drafts.give_back(&at, sticker.clone());
+        assert_eq!(drafts.reply(&at), Some(&original(4)));
         drafts.answers(at.clone(), Some(original(5)));
-        drafts.answered(&at, 5);
+        drafts.give_back(&at, sticker);
+        assert_eq!(drafts.reply(&at), Some(&original(5)), "another picked");
+        assert_eq!(drafts.take_reply(&at), Some(original(5)));
         assert_eq!(
             drafts,
             Drafts {

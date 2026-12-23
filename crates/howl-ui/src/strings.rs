@@ -953,7 +953,7 @@ pub fn presence_more(people: usize) -> String {
     by(|| format!("另有 {people} 人"), || format!("{people} more"))
 }
 
-/// How many stickers of a pick are still to be made.
+/// How many of the images chosen for a set have not joined it yet.
 pub fn adding_stickers(left: usize) -> String {
     by(
         || format!("正在添加表情，剩余 {left} 个"),
@@ -1071,6 +1071,15 @@ formatters! {
     /// Why a file went nowhere: it is over `max`, as `file_size` gives the
     /// most the server takes.
     file_too_large(max: &str => "100 MB") => "文件不能超过 {max}", "Files can be {max} at most";
+    /// A pick, a paste or a drop held more than it may.
+    only_first(most: usize => 10) => "一次最多 {most} 个，只取前 {most} 个", "{most} at most at once: only the first {most} were taken";
+    /// Several of the images chosen for a set of stickers did not join it, and
+    /// why the last one did not.
+    not_added(failed: usize => 3, why: &str => IMAGE_TOO_LARGE.get()) => "{failed} 个表情未添加：{why}", "{failed} stickers not added: {why}";
+    /// A sticker of a set, as a screen reader says it, by its place from 1.
+    sticker_at(place: usize => 3) => "{STICKER} {place}", "{STICKER} {place}";
+    /// The key that takes it out of the set, so.
+    remove_sticker_at(place: usize => 3) => "{REMOVE_STICKER} {place}", "{REMOVE_STICKER} {place}";
     /// The line beside 正在重连: the wait to the next try.
     retry_in(left: &str => "3 s") => "{left} 后重试", "Retry in {left}";
     shares_screen(name: &str => "Ann") => "{name} 正在共享屏幕", "{name} is sharing their screen";

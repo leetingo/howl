@@ -531,7 +531,7 @@ impl Core {
             at.channel,
             sent.text.clone(),
             sent.command.clone(),
-            sent.reply,
+            sent.reply.as_ref().map(|o| o.seq),
         );
         let _ = self.sending.send((sent, Box::pin(kept)));
     }

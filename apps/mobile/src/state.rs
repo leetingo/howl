@@ -321,9 +321,9 @@ pub struct State {
     /// A room page whose chat page opens once this user is in its channel.
     chat_asked: Signal<Option<RoomPage>>,
     pub panel: Signal<Panel>,
-    /// The sticker picker stands in place of the keyboard, under the
-    /// composer of the chat in view.
-    pub stickers: Signal<bool>,
+    /// The conversation whose sticker picker stands in place of the
+    /// keyboard, under the composer of its chat.
+    pub stickers: Signal<Option<Place>>,
     /// The tab it shows, kept while the app runs.
     pub sticker_tab: Signal<Tab>,
     /// The floating window's corner, kept across launches.
@@ -424,7 +424,7 @@ impl State {
             route: signal(Route::Root(None)),
             chat_asked: signal(None),
             panel: signal(Panel::Down),
-            stickers: signal(false),
+            stickers: signal(None),
             sticker_tab: signal(Tab::default()),
             corner: signal(Corner::default()),
             watch_asked: signal(None),

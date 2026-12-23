@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use howl_client::{CallControl, CallNotice, MicNotice, NewerStore, ShareNotice};
+use howl_client::{CallControl, CallNotice, ImgState, MicNotice, NewerStore, ShareNotice};
 use nsh_core::element::set_clipboard_text;
 use nsh_core::file_dialog::SaveDialog;
 use nsh_core::platform::{Lifecycle, NetworkKind};
@@ -320,12 +320,8 @@ pub struct Live {
     /// newest first, as the core last told them. A set that is not here is
     /// empty.
     pub stickers: Signal<HashMap<Set, Vec<ShownSticker>>>,
-    /// How many images the user chose for each set are still to be made
-    /// stickers.
-    adding_stickers: Signal<HashMap<Set, usize>>,
-    /// Why the last image the user chose for a set did not join it, until
-    /// the time in ms since the Unix epoch.
-    sticker_problem: Signal<Option<((Set, Word), u64)>>,
+    /// What became of the images the user chose for each set.
+    adding_stickers: Signal<HashMap<Set, stickers::Adding>>,
     /// The extension link 添加扩展 asked for, until its sheet closes.
     pub extension_link: Signal<Option<ExtensionLinkAsk>>,
     /// A command a bot's card wrote into a draft, until its composer
@@ -404,7 +400,6 @@ impl Default for Live {
             extensions: signal(HashMap::new()),
             stickers: signal(HashMap::new()),
             adding_stickers: signal(HashMap::new()),
-            sticker_problem: signal(None),
             extension_link: signal(None),
             fill: signal(None),
             now: signal(now_ms()),
@@ -667,7 +662,8 @@ pub fn start(
     let ticks = computed(move || {
         let lines = live.bad_image_line().is_some()
             || live.chat_problem_line().is_some()
-            || active_notice(live.now, live.sticker_problem).is_some();
+            || (live.adding_stickers)
+                .with(|all| all.values().any(|a| a.line(live.now.get()).is_some()));
         shell.shows_time() || lines
     });
     effect(move || {
@@ -995,37 +991,40 @@ impl Live {
         })
     }
 
-    /// The message the draft at `at` answers, for what goes without the
-    /// draft's text to answer.
-    fn answering(self, at: &Place) -> Option<u64> {
-        (self.drafts).with_untracked(|d| d.reply(at).map(|o| o.seq))
-    }
-
-    /// The core's answer to a picture, a file or a sticker sent to `at`,
-    /// which answers `reply`: the draft's reply goes with it, as with a
-    /// text, or stays and a line says why.
-    fn goes(self, at: &Place, reply: Option<u64>, sent: impl Future<Output = Sent> + 'static) {
+    /// Has the core send a picture, a file or a sticker to `at` as `send`
+    /// says, given the message it answers: the one the draft there answers,
+    /// which goes with it. If it goes nowhere, a line says why, and the draft
+    /// has its reply again. The draft's text stays.
+    fn send_alone<F>(self, at: &Place, send: impl FnOnce(&Core, Option<u64>) -> F)
+    where
+        F: Future<Output = Sent> + 'static,
+    {
+        let mut reply = None;
+        if (self.drafts).with_untracked(|d| d.reply(at).is_some()) {
+            self.drafts.update(|d| reply = d.take_reply(at));
+        }
+        let seq = reply.as_ref().map(|o| o.seq);
+        let Some(sent) = core(|c| send(c, seq)) else {
+            return;
+        };
         let at = at.clone();
         outlive(async move {
-            match sent.await {
-                Ok(()) => {
-                    if let Some(seq) = reply {
-                        self.drafts.update(|d| d.answered(&at, seq));
-                    }
-                }
-                Err(why) => self.refuse_send(why),
+            if let Err(why) = sent.await {
+                self.refuse_send(why);
+                self.drafts.update(|d| d.give_back(&at, reply));
             }
         });
     }
 
-    /// Sends `sticker` to `at` as a message of its own, which answers what
-    /// the draft there answers. A text in the draft stays.
-    pub fn send_sticker(self, at: &Place, sticker: Sticker) {
-        self.chat_problem.set(None);
-        let reply = self.answering(at);
-        if let Some(sent) = core(|c| c.say_sticker(at, sticker, reply)) {
-            self.goes(at, reply, sent);
+    /// Sends `shown` to `at` as a message of its own, once its picture is
+    /// here for the user to see; whether it is.
+    pub fn send_sticker(self, at: &Place, shown: &ShownSticker) -> bool {
+        let here = matches!(shown.state, ImgState::Ready(_));
+        if here {
+            self.chat_problem.set(None);
+            self.send_alone(at, |c, reply| c.say_sticker(at, shown.sticker, reply));
         }
+        here
     }
 
     /// Adds a sticker of the chat to 我的表情.
@@ -1051,61 +1050,51 @@ impl Live {
         (self.stickers).with(|all| all.get(&set).cloned().unwrap_or_default())
     }
 
-    /// How many images the user chose for `set` are still to be made
-    /// stickers.
+    /// How many images the user chose for `set` have not joined it yet.
     pub fn adding_to(&self, set: Set) -> usize {
-        (self.adding_stickers).with(|all| all.get(&set).copied().unwrap_or(0))
+        (self.adding_stickers).with(|all| all.get(&set).map_or(0, |a| a.left))
     }
 
-    /// The line that says why an image did not join `set`, while it shows:
-    /// what stopped its making, or that the set could not be kept.
-    pub fn sticker_line(&self, set: Set) -> Option<Word> {
-        active_notice(self.now, self.sticker_problem)
-            .filter(|(of, _)| *of == set)
-            .map(|(_, why)| why)
-            .or_else(|| self.bad_image_line())
+    /// The line that says why not all the images the user chose for `set`
+    /// join it, while it shows.
+    pub fn sticker_line(&self, set: Set) -> Option<String> {
+        let now = self.now.get();
+        (self.adding_stickers).with(|all| all.get(&set)?.line(now))
     }
 
     /// Makes a sticker of each image the user chose and adds it to `set`,
     /// one after another. A line says why one did not join.
     pub fn add_stickers(self, set: Set, chosen: Vec<files::Chosen>) {
-        if !chosen.is_empty() {
-            self.sticker_problem.set(None);
+        if chosen.is_empty() {
+            return;
         }
-        let refuse = move |why: Word| {
-            (self.sticker_problem).set(Some(((set, why), notice_until())));
+        let adding = move |change: &dyn Fn(&mut stickers::Adding)| {
+            (self.adding_stickers).update(|all| change(all.entry(set).or_default()));
         };
+        adding(&stickers::Adding::pick);
         for one in chosen {
             let source = match one {
                 Ok((_, source)) => source,
-                Err(FileProblem::TooLarge) => {
-                    refuse(strings::IMAGE_TOO_LARGE);
+                Err(FileProblem::TooMany(most)) => {
+                    adding(&|a| a.cut(most, notice_until()));
                     continue;
                 }
-                Err(_) => {
-                    refuse(strings::IMAGE_UNREADABLE);
+                Err(why) => {
+                    let why = match why {
+                        FileProblem::TooLarge => strings::IMAGE_TOO_LARGE,
+                        _ => strings::IMAGE_UNREADABLE,
+                    };
+                    adding(&|a| a.fail(why, notice_until()));
                     continue;
                 }
             };
             let Some(added) = core(|c| c.make_sticker(set, source)) else {
                 continue;
             };
-            let count = move |change: fn(usize) -> usize| {
-                self.adding_stickers.update(|all| {
-                    let left = all.entry(set).or_default();
-                    *left = change(*left);
-                    if *left == 0 {
-                        all.remove(&set);
-                    }
-                });
-            };
-            count(|left| left + 1);
+            adding(&|a| a.left += 1);
             outlive(async move {
-                let answer = added.await;
-                count(|left| left.saturating_sub(1));
-                if let Err(why) = answer {
-                    refuse(stickers::not_added_line(why));
-                }
+                let added = added.await;
+                adding(&|a| a.settle(added, notice_until()));
             });
         }
     }
@@ -1135,18 +1124,12 @@ impl Live {
         if !chosen.is_empty() {
             self.chat_problem.set(None);
         }
-        let mut reply = self.answering(at);
         for one in chosen {
-            let (name, source) = match one {
-                Ok(file) => file,
-                Err(why) => {
-                    self.refuse_file(why);
-                    continue;
+            match one {
+                Ok((name, source)) => {
+                    self.send_alone(at, |c, reply| c.attach(at, name, source, reply));
                 }
-            };
-            let reply = reply.take();
-            if let Some(sent) = core(|c| c.attach(at, name, source, reply)) {
-                self.goes(at, reply, sent);
+                Err(why) => self.refuse_file(why),
             }
         }
     }
@@ -2405,16 +2388,21 @@ mod tests {
         });
     }
 
-    /// A file that is no image says so at the set it was chosen for, and at
-    /// no other.
+    /// An image too large to read says so at the set it was chosen for, and
+    /// at no other. A pick for another set does not end the line, nor does an
+    /// avatar's failure show at a set or a sticker's at the avatar.
     #[test]
     fn an_image_that_did_not_join_a_set_says_so_there() {
-        with_live(|live, _app| {
+        with_live(|live, app| {
             live.add_stickers(None, vec![Err(FileProblem::TooLarge)]);
-            let line = |set| untracked(|| live.sticker_line(set)).map(|w| w.get());
-            assert_eq!(line(None), Some(strings::IMAGE_TOO_LARGE.get()));
-            assert_eq!(line(Some(A)), None);
-            assert_eq!(untracked(|| live.adding_to(None)), 0);
+            let line = |set| untracked(|| live.sticker_line(set));
+            let too_large = Some(strings::IMAGE_TOO_LARGE.get().to_owned());
+            assert_eq!((line(None), line(Some(A))), (too_large.clone(), None));
+            assert_eq!(untracked(|| live.bad_image_line()), None);
+            live.apply(app, Update::BadImage(ImageError::NotSaved));
+            live.add_stickers(Some(A), vec![Err(FileProblem::TooMany(30))]);
+            let cut = Some(strings::only_first(30));
+            assert_eq!((line(None), line(Some(A))), (too_large, cut));
         });
     }
 
