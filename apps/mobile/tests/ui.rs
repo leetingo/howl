@@ -7993,6 +7993,28 @@ fn a_sent_draft_leaves_a_field_whose_word_is_not_finished() {
     });
 }
 
+/// The sheet that adds a server joins the address its field shows, also
+/// when 粘贴 comes in the middle of a word.
+#[test]
+fn a_pasted_address_replaces_a_word_that_is_not_finished() {
+    both_room(|os, mut app, _link, _dir| {
+        app.set_clipboard(Some("howl://127.0.0.1:1/x".to_owned()));
+        app.tap("id:rail-add");
+        app.wait_id("id:invite");
+        app.compose("id:invite", "ni").unwrap();
+        app.tap("role:button[粘贴]");
+        until(&mut app, "the link pasted", |a| {
+            a.screen().input_text("id:invite").unwrap() == Some("howl://127.0.0.1:1/x")
+        });
+        app.press_char("z").unwrap();
+        assert_eq!(
+            app.screen().input_text("id:invite").unwrap(),
+            Some("howl://127.0.0.1:1/xz"),
+            "{os:?}: the field still composes"
+        );
+    });
+}
+
 /// Lobby 加入 with an invalid saved name shows howl-ui's refusal reason
 /// instead of silently doing nothing, and clears once the name is fixed.
 #[test]
