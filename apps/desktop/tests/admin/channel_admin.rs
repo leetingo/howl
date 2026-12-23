@@ -230,11 +230,8 @@ fn desktop_server_settings_hides_create_at_limit_and_delete_for_one_channel() {
     one.wait_for_within("id:server-name", WAIT).unwrap();
     one.press("role:tab[频道]").unwrap();
     one.wait_for_within("id:channel-new", WAIT).unwrap();
-    one.press(&more("大厅")).unwrap();
-    let items = one.menu().expect("the only channel's menu");
-    let labels: Vec<_> = items.iter().map(|e| e.label.as_str()).collect();
-    assert_eq!(labels, ["上移", "下移"], "the last channel stays");
-    assert!(items.iter().all(|e| e.disabled));
+    // The only channel moves nowhere and stays: nothing to list.
+    assert_eq!(one.count(&more("大厅")), 0);
 }
 
 /// In the smallest window, with the longer English words, a row's name

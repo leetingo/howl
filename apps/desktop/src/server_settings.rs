@@ -554,7 +554,11 @@ fn channels(state: State, key: ServerKey) -> impl IntoElement {
                         },
                         quality_menu,
                     ))
-                    .child(more_key(name, more));
+                    // One channel has no place to move to.
+                    .child(when(
+                        move || can_delete() || all().len() > 1,
+                        move || more_key(name, more),
+                    ));
                 let channel = untracked(id);
                 let edit = Edit::new(name, move |next| {
                     state.live.rename_channel(key, channel, next)
