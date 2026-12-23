@@ -1207,9 +1207,15 @@ impl Model {
                 if own_admin == Some(true) && saved.invite.take().is_some() {
                     self.fx.write(Write::Server(saved.clone()));
                 }
-                // Which invites the server lists goes by this user's role.
-                if own_admin.is_some() && lists.asked_invites() {
-                    self.fx.send(key, ClientMsg::Invites);
+                // Which members and invites the server lists goes by this
+                // user's role.
+                if own_admin.is_some() {
+                    if lists.asked_members() {
+                        self.fx.send(key, ClientMsg::Members);
+                    }
+                    if lists.asked_invites() {
+                        self.fx.send(key, ClientMsg::Invites);
+                    }
                 }
                 if own_state {
                     s.presence.state_echoed();

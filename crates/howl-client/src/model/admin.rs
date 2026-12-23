@@ -84,8 +84,10 @@ impl Lists {
 
     /// A member who came online shows by their name and role now. Only
     /// the server's list adds a member: it is checked as a whole and has
-    /// the server's time. A bot is no member, so it asks for no list.
-    pub(super) fn joined(&mut self, key: ServerKey, user: &User, fx: &mut Fx) {
+    /// the server's time. A bot is no member, so it asks for no list. Nor
+    /// does anyone but an `admin`: the list they get holds only those
+    /// online, whom the room has.
+    pub(super) fn joined(&mut self, key: ServerKey, user: &User, admin: bool, fx: &mut Fx) {
         let Some(list) = &mut self.list else { return };
         if user.bot {
             return;
@@ -96,7 +98,8 @@ impl Lists {
                 m.admin = user.admin;
                 fx.members_changed(key);
             }
-            None => fx.send(key, ClientMsg::Members),
+            None if admin => fx.send(key, ClientMsg::Members),
+            None => {}
         }
     }
 

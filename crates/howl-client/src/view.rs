@@ -247,8 +247,9 @@ pub enum Action {
         admin: bool,
         request: u64,
     },
-    /// Asks an online server for its members; they arrive as
-    /// `Update::Members`. The core asks again at each new session for
+    /// Asks an online server for its members: every one for an admin, and
+    /// those online for anyone else. They arrive as `Update::Members`, and
+    /// again as this user's role changes. The core asks again at each new session for
     /// each list asked for once (`ListMembers`, `ListBans`, `ListInvites`
     /// and `ListExtensions`): a list open through a dropped link may have
     /// lost its answer. It asks for the bans only while this user is an
@@ -731,7 +732,7 @@ pub enum AdminChange {
         user: UserId,
         admin: bool,
     },
-    /// The member must be invited again to come back.
+    /// The member comes back with an invite still open, unless banned.
     Remove(UserId),
     /// Mutes a member for everyone, or lifts it; it lasts across their
     /// sessions.
@@ -791,8 +792,9 @@ pub enum AdminChange {
     },
     /// Grants the extension `scopes`, within what it asks for, and
     /// enables or disables it; a disabled one keeps its grant and may not
-    /// connect. `wants` and `name` are what the admin saw it ask for, which
-    /// the server records as decided. Sent only to a server with
+    /// connect. `wants` and `name` are what the admin answers of what it
+    /// asks for: all of it to approve it, and else only what was answered
+    /// before, with the scopes granted now. Sent only to a server with
     /// `Room::extensions`. The news is `Update::Extensions`.
     SetExtension {
         id: UserId,
@@ -835,7 +837,8 @@ pub enum Update {
     },
     /// The server's member list, refreshed after reconnect. Live events
     /// keep names and roles current; a new member and each `seen` come
-    /// only with the server's list. Empty once the server is removed, if
+    /// only with the server's list, which the core asks for as an admin
+    /// hears of a new member. Empty once the server is removed, if
     /// the front end asked for this server's members.
     Members {
         server: ServerKey,

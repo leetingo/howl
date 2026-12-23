@@ -1,9 +1,9 @@
 //! The server settings window: its pages on the left under the server,
 //! and the page shown on the right. Another member gets 成员 alone, with
-//! no admin action, under the window's title 成员. 概览 holds the server's name,
-//! its icon, the relay's bitrate, 允许凭地址加入 and 服务器版本; 频道 the channels in
-//! order, each with its name, place, voice quality and icon, and
-//! 新建频道; 成员 the full member list (online and offline) with the
+//! those online and no admin action, under the window's title 成员. 概览
+//! holds the server's name, its icon, the relay's bitrate, 允许凭地址加入
+//! and 服务器版本; 频道 the channels in order, each with its name, place,
+//! voice quality and icon, and 新建频道; 成员 the full member list (online and offline) with the
 //! admin actions, and the server's extensions apart; 扩展 the extensions
 //! with 添加扩展, on a server that has them; 封禁列表 the bans, each with
 //! 解除封禁. An extension an admin presses on 成员 or 扩展 opens its page
@@ -776,7 +776,7 @@ fn menu_button(
         }))
 }
 
-/// 成员: everyone on the server, online first, with what this user may do
+/// 成员: the members this user may see, online first, with what they may do
 /// to each; then the server's extensions.
 fn members(state: State, open: Signal<Option<UserId>>) -> impl IntoElement {
     let rows = move || -> Vec<MemberRow> {

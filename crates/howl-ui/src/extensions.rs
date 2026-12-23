@@ -255,11 +255,11 @@ pub struct ExtensionSheet {
     /// Empty unless `manage`.
     pub buttons: Vec<ExtensionButton>,
     grant: Scopes,
+    decided: Scopes,
     enabled: bool,
-    /// What it asks for as the sheet shows it, which a decision names, so
-    /// the server records what the admin saw.
+    /// What it asks for as the sheet shows it, which 批准 names, so the
+    /// server records what the admin saw.
     wants: Scopes,
-    asked_name: String,
 }
 
 /// The sheet of the extension `id` in `list` on `server`, while the page
@@ -309,9 +309,9 @@ pub fn extension_sheet(
         at_once: page.add && !decide,
         buttons,
         grant: e.grant,
+        decided: e.decided,
         enabled: e.enabled,
         wants: e.wants,
-        asked_name: e.new_name.clone().unwrap_or_else(|| e.name.clone()),
     })
 }
 
@@ -337,36 +337,39 @@ impl ExtensionSheet {
         (self.chosen - turned) | (draft & turned)
     }
 
-    /// What the server is asked for `button`, with `chosen` switched on:
-    /// the grant and whether it is enabled, or `None` for a removal.
-    pub(crate) fn asks(&self, button: ExtensionButton, chosen: Scopes) -> Option<(Scopes, bool)> {
+    /// What the server is asked for `button`, with `chosen` switched on.
+    /// 批准 alone answers the new name and scopes the sheet shows.
+    pub(crate) fn asks(&self, button: ExtensionButton, chosen: Scopes) -> AdminChange {
         match button {
-            ExtensionButton::Approve => Some((chosen, true)),
-            ExtensionButton::Disable => Some((self.grant, false)),
-            ExtensionButton::Enable => Some((self.grant, true)),
-            ExtensionButton::Remove => None,
+            ExtensionButton::Approve => AdminChange::SetExtension {
+                id: self.row.id,
+                scopes: chosen,
+                enabled: true,
+                wants: self.wants,
+                name: (self.new_name.as_ref()).unwrap_or(&self.row.name).clone(),
+            },
+            ExtensionButton::Disable => self.leaves_open(self.grant, false),
+            ExtensionButton::Enable => self.leaves_open(self.grant, true),
+            ExtensionButton::Remove => AdminChange::RemoveExtension(self.row.id),
         }
     }
 
-    /// The grant a switch turned to `chosen` asks for, while it goes at
-    /// once.
-    pub(crate) fn switched(&self, chosen: Scopes) -> Option<(Scopes, bool)> {
-        self.at_once.then_some((chosen, self.enabled))
+    /// What a switch turned to `chosen` asks the server for, while it goes
+    /// at once.
+    pub(crate) fn switched(&self, chosen: Scopes) -> Option<AdminChange> {
+        self.at_once.then(|| self.leaves_open(chosen, self.enabled))
     }
 
-    pub fn id(&self) -> UserId {
-        self.row.id
-    }
-
-    /// The request that grants `scopes` and enables it or not, on what the
-    /// sheet showed it ask for.
-    pub(crate) fn decision(&self, scopes: Scopes, enabled: bool) -> AdminChange {
+    /// The request that grants `scopes` and enables it or not, and leaves
+    /// open what it asks for beyond them. It names only what is answered,
+    /// as a server up to 0.1.11 takes all a request names as approved.
+    fn leaves_open(&self, scopes: Scopes, enabled: bool) -> AdminChange {
         AdminChange::SetExtension {
             id: self.row.id,
             scopes,
             enabled,
-            wants: self.wants,
-            name: self.asked_name.clone(),
+            wants: self.wants & (self.decided | scopes),
+            name: self.row.name.clone(),
         }
     }
 }

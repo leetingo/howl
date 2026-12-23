@@ -57,7 +57,7 @@ pub enum Sheet {
     /// A bot's card, on the server shown.
     Bot(ServerKey, UserId),
     ServerSettings(ServerKey),
-    /// Every member, offline ones too, for a member who is no admin.
+    /// The members online, for a member who is no admin.
     Members(ServerKey),
     /// The invite links still open that this user sees.
     Invites(ServerKey),
