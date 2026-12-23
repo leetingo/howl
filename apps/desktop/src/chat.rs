@@ -319,10 +319,11 @@ fn row(
         .child(each(fold, |_| (), move |row, _| self::fold(row, toggle)))
 }
 
-/// Who came or went, or whose message was recalled, as one quiet line, with the day over it where a new
-/// day starts: its icon in the avatars' column, gray whatever it says,
-/// the person, what they did, then its time. A long name gives way to the
-/// words and the time, and a long channel name leaves room for the person.
+/// Who came or went, or whose message was recalled, as one quiet line,
+/// with the day over it where a new day starts: its icon in the avatars'
+/// column, gray whatever it says, the person, what they did, then its
+/// time. A long name gives way to the words and the time, and a long
+/// channel name leaves room for the person.
 fn presence(row: ReadSignal<PresenceRow>) -> impl IntoElement {
     let day = move || row.with(|p| p.day.clone());
     view()

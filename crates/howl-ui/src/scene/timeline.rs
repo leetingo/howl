@@ -931,7 +931,6 @@ mod tests {
         assert_eq!(open[..2], ["Show less", "阿青 came online"]);
     }
 
-    /// A chat of presence rows alone still asks for older messages.
     fn recalled(seq: u64, by: RecalledBy, at: u64) -> Message {
         Message {
             name: "阿岚".into(),
@@ -1009,6 +1008,7 @@ mod tests {
         );
     }
 
+    /// A chat of presence rows alone still asks for older messages.
     #[test]
     fn presence_rows_alone_have_older_messages_above() {
         let chat = Chat {
