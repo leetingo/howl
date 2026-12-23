@@ -736,6 +736,7 @@ words! {
     /// After a share that stopped, in its notification.
     ENDED: "已结束", "Ended";
     MENTIONED_YOU: "提到了你", "mentioned you";
+    REPLIED_TO_YOU: "回复了你", "replied to you";
     STARTED_SHARING: "开始共享屏幕", "started sharing their screen";
     STARTED_WINDOW: "开始共享窗口", "started sharing a window";
     STARTED_CAMERA: "开始共享摄像头", "started sharing their camera";
@@ -958,6 +959,8 @@ macro_rules! formatters {
 formatters! {
     /// A message: who said it, then what.
     said(who: &str => "Ann", what: &str => "hi") => "{who}：{what}", "{who}: {what}";
+    /// Who answered whom, in a notification.
+    replied_to(who: &str => "Ann", name: &str => "Bob") => "{who} 回复 {name}", "{who} replied to {name}";
     /// A bot's name where no tag can follow it, as in a notification.
     bot_name(name: &str => "Dice") => "{name}（机器人）", "{name} (Bot)";
     /// The server needs a newer build than this one.

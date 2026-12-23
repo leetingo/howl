@@ -211,3 +211,45 @@ fn a_note_pressed_with_the_window_closed_opens_the_window() {
     let focused = app.window_state("main").unwrap().map(|s| s.focused);
     assert_eq!(focused, Some(true), "the window has the focus");
 }
+
+/// A message recalled takes its note away.
+#[test]
+fn a_recalled_message_takes_its_note() {
+    let (addr, key) = server();
+    let dirs = tempfile::tempdir().unwrap();
+    let peer = Peer::join(&dirs.path().join("peer"), addr, key, "阿岚", 0, false);
+    let mut app = crate::support::drive::join_dir(dirs.path(), addr, key);
+    open_chat(&mut app);
+    app.set_environment("the window in the back", |e| {
+        e.notifications = true;
+        e.lifecycle = Lifecycle::Inactive;
+    })
+    .unwrap();
+    until(&mut app, "the room", |a| {
+        named(a, "离开语音").is_some() && named(a, "阿岚").is_some()
+    });
+    peer.say("发错了");
+    until(&mut app, "the note asks", |a| asked(a).len() == 1);
+    let NotificationCommand::Permission { id, .. } = asked(&app)[0] else {
+        panic!("{:?}", asked(&app));
+    };
+    answer(
+        &mut app,
+        vec![
+            (NotificationEvent::ID, PayloadValue::Number(f64::from(id))),
+            (
+                NotificationEvent::PERMISSION,
+                PayloadValue::Str("granted".into()),
+            ),
+        ],
+    );
+    until(&mut app, "the note", |a| asked(a).len() == 2);
+    let NotificationCommand::Show { notification, .. } = asked(&app)[1].clone() else {
+        panic!("{:?}", asked(&app));
+    };
+    assert_eq!(notification.body, "阿岚：发错了");
+    peer.recall("发错了");
+    until(&mut app, "the note closed", |a| {
+        closed(a) == [notification.id.clone()]
+    });
+}

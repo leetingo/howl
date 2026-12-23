@@ -239,8 +239,9 @@ impl Messages {
 
     pub(super) fn mentions_view(&self) -> Vec<Mentioned> {
         (self.mentions.iter().rev())
-            .map(|Note { said, .. }| Mentioned {
+            .map(|Note { said, reply }| Mentioned {
                 read: said.seq <= self.read(said.channel),
+                reply: reply.is_some(),
                 ..said.clone()
             })
             .collect()
@@ -825,6 +826,7 @@ impl Messages {
                 read: false,
                 live,
                 bot: said.bot,
+                reply: false,
             },
             reply: (said.reply.as_ref().filter(|_| !by_text)).map(|q| q.seq),
         };

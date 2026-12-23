@@ -1352,8 +1352,8 @@ pub struct Started {
     pub read: bool,
 }
 
-/// A message from someone else that mentions this user, in any channel of
-/// the server.
+/// A message from someone else that mentions this user, or replies to one
+/// of theirs, in any channel of the server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mentioned {
     pub channel: ChannelId,
@@ -1374,6 +1374,8 @@ pub struct Mentioned {
     pub live: bool,
     /// An extension's program said it, as the server marked it.
     pub bot: bool,
+    /// It replies to a message of theirs, and its text does not name them.
+    pub reply: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

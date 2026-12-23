@@ -62,6 +62,13 @@ impl T {
         room.mentions.iter().map(|m| m.seq).collect()
     }
 
+    /// Those of them that tell of a reply alone.
+    fn reply_notes(&mut self) -> Vec<u64> {
+        let room = self.room(A);
+        let replies = room.mentions.iter().filter(|m| m.reply);
+        replies.map(|m| m.seq).collect()
+    }
+
     /// The recall number that the last dial of A in `out` tells.
     fn told(out: &[Out]) -> u64 {
         (out.iter())
@@ -242,6 +249,7 @@ fn a_reply_calls_on_the_author_of_its_original() {
         t.msg(A, link, heard(1, chat));
     }
     assert_eq!(t.notes(), [11, 10, 7]);
+    assert_eq!(t.reply_notes(), [11, 7], "10 names them");
     let to_me = |t: &mut T| -> Vec<_> {
         let all = t.shown().into_iter().filter(|m| m.mentions_me);
         all.map(|m| m.seq.unwrap()).collect()
