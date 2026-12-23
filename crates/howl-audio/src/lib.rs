@@ -8,6 +8,8 @@
 
 mod agc;
 #[cfg(any(target_os = "android", test))]
+mod android_focus;
+#[cfg(any(target_os = "android", test))]
 mod android_routes;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
 #[allow(unsafe_code)]
@@ -32,7 +34,7 @@ mod media;
 mod network;
 #[allow(unsafe_code)]
 mod opus;
-#[cfg(any(target_os = "ios", target_os = "android", test))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
 mod permission;
 pub mod trigger;
 mod vad;

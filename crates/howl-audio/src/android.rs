@@ -11,10 +11,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
-use jni::sys::{jboolean, jint};
+use jni::sys::jint;
 use jni::{JNIEnv, JavaVM, NativeMethod};
 use ndk_sys as ffi;
 
+use crate::android_focus::Focus;
 use crate::android_routes::{self, Listing, Steer};
 use crate::backlog::Backlog;
 use crate::callback::{Echo, Feed, Shared};
@@ -22,8 +23,8 @@ use crate::control::{Backend, Control, Emit, ReportState, Wait};
 use crate::permission::Permission;
 use crate::turn::Turn;
 use crate::{
-    CallControl, CallNotice, Choice, Device, DeviceError, Direction, SAMPLE_RATE, lock,
-    press_call_control,
+    CallControl, CallNotice, Choice, Device, DeviceError, DeviceEvent, Direction, SAMPLE_RATE,
+    lock, press_call_control,
 };
 
 /// How often a Duplex without streams tries again.
@@ -399,15 +400,15 @@ impl<S: Pair> Follower<S> {
                 }
             }
             Ok((ids, Some(mic_error))) => {
-                // The microphone failed though not denied: keep the
-                // speaker running and report the real error.
-                if !self.report.has_route() {
-                    self.report.emit_switched(route(ids), true);
-                }
+                // Not denied, or no microphone would have been tried.
+                self.report.clear_failed();
+                let (_, output) = route(ids);
+                let error = mic_error;
+                let alone = DeviceEvent::SpeakerOnly { output, error };
+                self.report.emit_running(alone, chosen);
                 if let Some(event) = self.permission.report(allowed) {
                     self.report.emit(event);
                 }
-                self.report.emit_failed(mic_error, chosen);
             }
             Err(error) => self.report.emit_failed(error, chosen),
         }
@@ -431,9 +432,9 @@ impl<S> Drop for Follower<S> {
     }
 }
 
-/// The Control of the follower whose CallSession holds audio focus, so focus
-/// changes wake it immediately without waiting for the next poll.
-static FOCUS_CONTROL: Mutex<Option<Arc<Control>>> = Mutex::new(None);
+/// The audio focus of the CallSession that runs, and its follower's Control,
+/// so a focus change wakes it without waiting for the next look.
+static FOCUS: Mutex<Option<(Arc<Control>, Focus)>> = Mutex::new(None);
 
 /// JNI bridge to `app.howl.audio.CallService` and `app.howl.audio.CallAudio`
 /// in `android/howl-audio.jar`, which the app packs, initialized once from
@@ -447,9 +448,8 @@ struct AndroidBridge {
 }
 
 /// JNI callback invoked by `app.howl.audio.CallAudio.nativeFocusChanged`.
-/// CallAudio keeps the loss; the follower asks for it as it looks.
-extern "system" fn on_focus_change(_env: JNIEnv<'_>, _class: JClass<'_>, _lost: jboolean) {
-    focus_changed();
+extern "system" fn on_focus_change(_env: JNIEnv<'_>, _class: JClass<'_>, change: jint) {
+    focus_changed(change);
 }
 
 /// JNI callback invoked by `app.howl.audio.CallService.nativeControl` with
@@ -474,8 +474,9 @@ fn control_code(control: CallControl) -> jint {
     }
 }
 
-fn focus_changed() {
-    if let Some(control) = &*lock(&FOCUS_CONTROL) {
+fn focus_changed(change: i32) {
+    if let Some((control, focus)) = &mut *lock(&FOCUS) {
+        focus.change(change);
         control.set(|state| state.changed = true);
     }
 }
@@ -535,7 +536,7 @@ impl AndroidBridge {
             if let Some(ref audio_cls) = call_audio {
                 let methods = [NativeMethod {
                     name: "nativeFocusChanged".into(),
-                    sig: "(Z)V".into(),
+                    sig: "(I)V".into(),
                     fn_ptr: on_focus_change as *mut c_void,
                 }];
                 let _ =
@@ -714,6 +715,17 @@ impl AndroidBridge {
         )
     }
 
+    fn in_phone_call(&self) -> bool {
+        self.call_static(
+            &self.call_audio,
+            "inPhoneCall",
+            "(Landroid/content/Context;)Z",
+            &[],
+            |v| v.z(),
+        )
+        .unwrap_or(false)
+    }
+
     /// CallRoute.list's text.
     fn route_list(&self) -> Option<String> {
         let cls = self.call_route.as_ref()?;
@@ -769,38 +781,44 @@ struct CallSession {
 
 impl CallSession {
     fn new(control: Arc<Control>) -> Self {
-        *lock(&FOCUS_CONTROL) = Some(Arc::clone(&control));
+        *lock(&FOCUS) = Some((Arc::clone(&control), Focus::default()));
         Self { control }
     }
 
     /// Ensures the foreground service and audio focus are active. Returns
-    /// whether audio focus is currently lost (interrupted).
+    /// whether another app's use of audio pauses the call.
     fn ensure(&self) -> bool {
         let Some(bridge) = android_bridge() else {
             return false;
         };
-        // CallService.start is a fast no-op once running, and retries after
-        // RECORD_AUDIO is granted on Android 14+.
+        // CallService.start is a fast no-op once running, and moves the
+        // service to the microphone's type once the user allows it.
         let _ = bridge.start_service();
-        // Only AUDIOFOCUS_REQUEST_GRANTED (1) leaves focus held. Once
-        // CallAudio has asked, it answers from the loss it tracks, and
-        // after a failure it asks again.
-        bridge.request_focus().is_some_and(|result| result != 1)
+        // Locked across the request, so a change that Android reports at
+        // once comes after the answer.
+        let mut slot = lock(&FOCUS);
+        let Some((_, focus)) = slot
+            .as_mut()
+            .filter(|(control, _)| Arc::ptr_eq(control, &self.control))
+        else {
+            return false;
+        };
+        focus.look(|| bridge.request_focus(), || bridge.in_phone_call())
     }
 }
 
 impl Drop for CallSession {
     fn drop(&mut self) {
-        {
-            let mut slot = lock(&FOCUS_CONTROL);
-            if slot.as_ref().is_some_and(|c| Arc::ptr_eq(c, &self.control)) {
-                *slot = None;
-            }
-        }
+        let ended = lock(&FOCUS)
+            .take_if(|(control, _)| Arc::ptr_eq(control, &self.control))
+            .is_some();
         if let Some(bridge) = android_bridge() {
             // Calls of other apps go where Android picks again.
             bridge.route(-1);
-            bridge.abandon_focus();
+            // A session that started meanwhile keeps its focus.
+            if ended {
+                bridge.abandon_focus();
+            }
             bridge.stop_service();
         }
     }
@@ -1463,8 +1481,8 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+    use crate::Boundary;
     use crate::turn::TESTS;
-    use crate::{Boundary, DeviceEvent};
 
     const FRAMES: usize = 4;
 
@@ -1819,6 +1837,14 @@ mod tests {
         switched_in(&Listing::default(), input, output, chosen.then_some(output))
     }
 
+    /// `switched`, for a speaker whose microphone fails with `error`.
+    fn alone(output: i32, error: DeviceError) -> DeviceEvent {
+        DeviceEvent::SpeakerOnly {
+            output: android_routes::running(&Listing::default(), true, output, None),
+            error,
+        }
+    }
+
     fn switched_in(listing: &Listing, input: i32, output: i32, wanted: Option<i32>) -> DeviceEvent {
         DeviceEvent::Switched {
             input: android_routes::running(listing, false, input, None),
@@ -1923,10 +1949,7 @@ mod tests {
         };
         rig.mic_error = Some(err);
         rig.follow_as(true, false, None);
-        assert_eq!(
-            rig.taken(),
-            [listed(), switched(0, 4, false), DeviceEvent::Failed(err)]
-        );
+        assert_eq!(rig.taken(), [listed(), alone(4, err)]);
         assert_eq!(rig.open.load(SeqCst), 1, "speaker should be open");
         let speaker_gen = rig.follower.streams.as_ref().unwrap().generation;
 
@@ -1972,7 +1995,7 @@ mod tests {
             "working output was dropped on failed mic reopen"
         );
         assert_eq!(rig.open.load(SeqCst), 1);
-        assert_eq!(rig.taken(), [mic(true), DeviceEvent::Failed(err)]);
+        assert_eq!(rig.taken(), [alone(4, err), mic(true)]);
 
         // Same failure on next poll stays quiet and keeps speaker untouched.
         rig.follow_as(false, false, Some(true));
@@ -2002,10 +2025,7 @@ mod tests {
         rig.follow_as(true, false, Some(true));
         assert_eq!(rig.open.load(SeqCst), 1, "speaker should open alone");
         assert!(!rig.follower.streams.as_ref().unwrap().has_mic);
-        assert_eq!(
-            rig.taken(),
-            [listed(), switched(0, 4, false), DeviceEvent::Failed(err)]
-        );
+        assert_eq!(rig.taken(), [listed(), alone(4, err)]);
     }
 
     #[test]
@@ -2378,9 +2398,9 @@ mod tests {
     fn a_focus_change_wakes_the_follower() {
         let _turns = lock(&TESTS);
         let control = Arc::new(Control::new(Choice::default()));
-        *lock(&FOCUS_CONTROL) = Some(Arc::clone(&control));
-        focus_changed();
+        *lock(&FOCUS) = Some((Arc::clone(&control), Focus::default()));
+        focus_changed(-2);
         assert!(control.state().changed);
-        *lock(&FOCUS_CONTROL) = None;
+        *lock(&FOCUS) = None;
     }
 }

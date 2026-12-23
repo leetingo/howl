@@ -9,6 +9,8 @@ use std::sync::Arc;
 use crate::camera::Camera;
 use crate::encode::{Compressor, Layers};
 #[cfg(target_os = "macos")]
+use crate::resize::Made;
+#[cfg(target_os = "macos")]
 use crate::screen::{Capture, filter_of, size_of};
 #[cfg(feature = "measure")]
 use crate::synthetic::Ticker;
@@ -85,10 +87,22 @@ impl Encoder {
             #[cfg(target_os = "macos")]
             Source::Window(_) | Source::Screen(_) => {
                 let filter = filter_of(source)?;
-                let size = size_of(&filter.0);
+                let made = Made {
+                    source,
+                    said: size_of(&filter.0),
+                    codec,
+                    layout,
+                };
+                let size = made.size();
                 let layers = Compressor::layers(size, codec, layout, out)?;
+                let turning = Arc::downgrade(&layers);
+                let resize = made.follow(move || {
+                    if let Some(layers) = turning.upgrade() {
+                        layers.fail(Error::Turned);
+                    }
+                });
                 let top = crate::layers::sizes(size, codec, layout)[0];
-                let capture = Capture::start(&filter.0, top, layout.fps, layers.clone())?;
+                let capture = Capture::start(&filter.0, top, layout.fps, layers.clone(), resize)?;
                 (layers, Driver::Capture { _capture: capture })
             }
             #[cfg(target_abi = "sim")]

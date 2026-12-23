@@ -136,6 +136,39 @@ fn a_file_over_a_smaller_servers_limit_is_refused_before_it_goes() {
     ann.until("sent", |u| u.said(key) == [(String::new(), Delivery::Sent)]);
 }
 
+/// A disk that takes no byte of a file ends the request, and the user may
+/// ask again once it does.
+#[test]
+fn a_file_the_disk_does_not_take_says_so_and_comes_once_asked_for_again() {
+    let server = TestServer::start(&["Lobby"]);
+    let key = server.key();
+    let dirs: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+    let mut ann = User::start(dirs[0].path(), "Ann", &[&server]);
+    let mut bob = User::start(dirs[1].path(), "Bob", &[&server]);
+    online(&mut ann, key);
+    online(&mut bob, key);
+    assert_eq!(send(&ann, key, "notes.txt", b"kept".to_vec()), Ok(()));
+    bob.until("the message", |u| file(u, key, 0).is_some());
+    let hash = file(&bob, key, 0).unwrap().hash;
+    let fetch = Action::FetchFile {
+        server: key,
+        file: hash,
+    };
+    let images = dirs[1].path().join("images");
+    std::fs::remove_dir_all(&images).unwrap();
+    bob.act(fetch.clone());
+    bob.until("the answer", |u| !u.fetched.is_empty());
+    assert_eq!(bob.fetched, [(hash, Err(Unfetched::Failed))]);
+    bob.until("no longer on its way", |u| {
+        file(u, key, 0).is_some_and(|f| f.state == FileState::Remote)
+    });
+    std::fs::create_dir(&images).unwrap();
+    bob.act(fetch);
+    bob.until("the file", |u| {
+        bytes(file(u, key, 0)).is_some_and(|b| b == b"kept")
+    });
+}
+
 #[test]
 fn a_file_the_server_let_go_shows_as_gone_once_asked_for() {
     let mut server = TestServer::start(&["Lobby"]);

@@ -17,7 +17,10 @@ thiserror = "2.0.21"
 cc = "1.13.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6.4", default-features = false, features = ["std"] }
 objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = ["AUComponent", "AudioComponent", "AudioOutputUnit", "AudioUnitProperties", "objc2-core-audio-types"] }
+# The user's answer on the microphone.
+objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "AVAudioApplication"] }
 objc2-core-audio = { version = "0.3.2", default-features = false, features = ["AudioHardware"] }
 objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["CoreAudioBaseTypes"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFDate", "CFMachPort", "CFRunLoop", "CFString"] }

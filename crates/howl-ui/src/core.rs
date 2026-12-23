@@ -346,7 +346,8 @@ impl Core {
         /// running; `feeds::Feed::Preview` turns it on and off.
         pub(crate) fn set_preview(on: bool) => Action::Preview(on);
         /// The network changed or the device woke: links waiting to retry
-        /// dial now rather than at the end of their backoff.
+        /// dial now rather than at the end of their backoff, and one online
+        /// that hears nothing from its server for 3 s drops and dials.
         pub fn network_changed() => Action::NetworkChanged;
         /// Forgets `server` on this device: it hangs up there and leaves the
         /// list. The shown server falls back to the next by `scene::shown`.
@@ -402,8 +403,8 @@ impl Core {
         /// Ends an invite link still open; `Update::Invites` carries the ones
         /// left.
         pub fn revoke_invite(server: ServerKey, token: Token) => Action::RevokeInvite { server, token };
-        /// Requests the full member list, which any member may see;
-        /// `Update::Members` carries it.
+        /// Requests the member list: every member for an admin, and those
+        /// online for anyone else. `Update::Members` carries it.
         pub fn list_members(server: ServerKey) => Action::ListMembers(server);
         /// Requests the server's bans (admins only; `Update::Bans` carries
         /// them).
@@ -1158,11 +1159,7 @@ mod plan {
         button: ExtensionButton,
         chosen: Scopes,
     ) -> Action {
-        let change = match sheet.asks(button, chosen) {
-            Some((scopes, enabled)) => sheet.decision(scopes, enabled),
-            None => AdminChange::RemoveExtension(sheet.id()),
-        };
-        admin(server, change)
+        admin(server, sheet.asks(button, chosen))
     }
 
     pub fn extension_switched(
@@ -1170,8 +1167,7 @@ mod plan {
         sheet: &ExtensionSheet,
         chosen: Scopes,
     ) -> Option<Action> {
-        let (scopes, enabled) = sheet.switched(chosen)?;
-        Some(admin(server, sheet.decision(scopes, enabled)))
+        Some(admin(server, sheet.switched(chosen)?))
     }
 
     pub fn admin(server: ServerKey, change: AdminChange) -> Action {
@@ -1319,6 +1315,47 @@ mod tests {
         assert_eq!(
             press(&off, ExtensionButton::Enable),
             set(Scopes::PRESENCE, true)
+        );
+
+        // It asks for a new name and `CHAT_WRITE`. Only 批准 names them,
+        // for a server that approves all a request names.
+        let few = Scopes::PRESENCE;
+        let asking = |enabled| ExtensionInfo {
+            decided: few,
+            new_name: Some("Admin".into()),
+            ..info(few, by, enabled)
+        };
+        let set = |scopes, enabled, wants, name: &str| Action::Admin {
+            server: A,
+            change: AdminChange::SetExtension {
+                id,
+                scopes,
+                enabled,
+                wants,
+                name: name.into(),
+            },
+        };
+        let (on, off) = (sheet(asking(true)), sheet(asking(false)));
+        assert_eq!(
+            press(&on, ExtensionButton::Disable),
+            set(few, false, few, "Dice")
+        );
+        assert_eq!(
+            press(&off, ExtensionButton::Enable),
+            set(few, true, few, "Dice")
+        );
+        assert_eq!(
+            plan::extension_switched(A, &off, Scopes::NONE),
+            Some(set(Scopes::NONE, false, few, "Dice"))
+        );
+        assert_eq!(
+            plan::extension_switched(A, &off, all),
+            Some(set(all, false, all, "Dice")),
+            "a scope switched on is answered"
+        );
+        assert_eq!(
+            press(&on, ExtensionButton::Approve),
+            set(chosen, true, wants, "Admin")
         );
     }
 

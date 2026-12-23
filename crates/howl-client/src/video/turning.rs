@@ -1,7 +1,7 @@
 //! A device's share that starts its encoder again, into the same output,
 //! each time its source changes, as a phone that turns between portrait
-//! and landscape, or a change of the displays that closes a monitor's
-//! capture, as a quality change does: the new encoder takes the new
+//! and landscape, a shared window that is resized, or a change of the
+//! displays that closes a monitor's capture, as a quality change does: the new encoder takes the new
 //! shape, and each layer's first frame is a keyframe, whose parameter
 //! sets the watchers' decoders take the new size from. The output hears
 //! `Made::Again` before the new encoder's first frame, and so sets each
@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 use super::{Captured, Encoding, LayerFrame, Made, VideoFrame, from_device, problem};
 use crate::view::{ShareProblem, ShareSource};
 
-/// A capture that closes this soon after it started again closed at once:
-/// the system cannot give that source, and would close every start.
+/// A capture that closes this soon after it started again, and gave no
+/// frame, closed at once: the system cannot give that source, and would
+/// close every start.
 const QUICK: Duration = Duration::from_secs(2);
 /// After this many such closes in a row, the share stops.
 const MOST_QUICK: u32 = 3;
@@ -37,7 +38,7 @@ struct Run<E> {
     started: u64,
     ended: bool,
     /// When the encoder last started again, and how many closes in a row
-    /// came within `QUICK` of their start.
+    /// came within `QUICK` of their start, with no frame.
     again_at: Option<Instant>,
     quick: u32,
 }
@@ -83,25 +84,28 @@ impl<E: Encoding + 'static> Share<E> {
     /// comes between, and tells the output how many layers it runs.
     fn begin(self: &Arc<Self>, run: &mut Run<E>) -> Result<E, howl_video::Error> {
         run.started += 1;
-        let (share, started) = (self.clone(), run.started);
+        let (share, started, mut gave) = (self.clone(), run.started, false);
         let (encoder, layers) = (self.start)(Box::new(move |f| match f {
             Ok(howl_video::Encoded {
                 frame: f,
                 layer,
                 size,
-            }) => (share.out.lock().unwrap())(Ok(Made::Frame(LayerFrame {
-                layer,
-                size,
-                frame: VideoFrame {
-                    codec: from_device(f.codec),
-                    keyframe: f.keyframe,
-                    data: f.data,
-                },
-            }))),
+            }) => {
+                gave = true;
+                (share.out.lock().unwrap())(Ok(Made::Frame(LayerFrame {
+                    layer,
+                    size,
+                    frame: VideoFrame {
+                        codec: from_device(f.codec),
+                        keyframe: f.keyframe,
+                        data: f.data,
+                    },
+                })));
+            }
             // Not on the encoder's own thread, which its drop waits for.
             Err(howl_video::Error::Turned) => {
                 let share = share.clone();
-                std::thread::spawn(move || share.again(started));
+                std::thread::spawn(move || share.again(started, gave));
             }
             Err(e) => (share.out.lock().unwrap())(Err(problem(e, Some(&share.source)))),
         }))?;
@@ -109,7 +113,9 @@ impl<E: Encoding + 'static> Share<E> {
         Ok(encoder)
     }
 
-    fn again(self: &Arc<Self>, turned: u64) {
+    /// The encoder of start `turned` ended as its source changed, after it
+    /// `gave` a frame or none.
+    fn again(self: &Arc<Self>, turned: u64, gave: bool) {
         let Some(run) = self.run.upgrade() else {
             return;
         };
@@ -120,7 +126,7 @@ impl<E: Encoding + 'static> Share<E> {
         // The old one stops first, as a device may capture one source at
         // a time.
         run.encoder = None;
-        let quick = run.again_at.is_some_and(|at| at.elapsed() < QUICK);
+        let quick = !gave && run.again_at.is_some_and(|at| at.elapsed() < QUICK);
         run.quick = if quick { run.quick + 1 } else { 0 };
         if run.quick >= MOST_QUICK {
             run.ended = true;
@@ -284,6 +290,28 @@ mod tests {
         assert_eq!(rx.recv().unwrap(), Err(ShareProblem::Stopped));
         drop(share);
         assert_eq!(log.lock().unwrap().running, 0);
+    }
+
+    /// A phone held near the diagonal turns many times in a row, and its
+    /// camera gave a picture each time.
+    #[test]
+    fn a_share_whose_encoders_give_frames_goes_on_however_often_it_turns() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let (tx, rx) = mpsc::channel();
+        let out: Captured = Box::new(move |f| tx.send(f).unwrap());
+        let share = Turning::start(device(&log), out, ShareSource::Camera(Lens::Front)).unwrap();
+        let turns = 3 * MOST_QUICK as usize;
+        for n in 0..turns {
+            until("started", || log.lock().unwrap().outs.len() == n + 1);
+            until("running", || share.run.lock().unwrap().encoder.is_some());
+            let out = &mut log.lock().unwrap().outs[n];
+            out(Ok(frame(n as u8)));
+            out(Err(howl_video::Error::Turned));
+        }
+        until("the last start", || {
+            log.lock().unwrap().outs.len() == turns + 1
+        });
+        assert!(rx.try_iter().all(|made| made.is_ok()), "the share goes on");
     }
 
     /// A monitor's capture that the system closes again at once after

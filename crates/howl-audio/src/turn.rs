@@ -21,8 +21,9 @@ static WAITING: Condvar = Condvar::new();
 /// other went, and an iPhone's microphone took up to 10 s to stop. On an
 /// iPhone, when one of two units dropped, the other lost some 0.46 s of
 /// audio and was built again. So a unit never starts while another runs or
-/// stops. Windows keeps the rule too, so a client sees one Duplex on every
-/// platform.
+/// stops, but for a Mac's VPIO that takes over from a unit on the speaker
+/// alone, which reads no microphone. Windows keeps the rule too, so a
+/// client sees one Duplex on every platform.
 pub(crate) struct Turn(());
 
 impl Turn {

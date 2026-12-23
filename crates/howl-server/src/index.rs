@@ -17,7 +17,8 @@ pub struct Meta {
     pub used: u64,
 }
 
-struct Entry {
+/// A blob as the index keeps it, and as `evict` gives it.
+pub struct Entry {
     meta: Meta,
     /// Orders the uses, which a millisecond clock cannot tell apart.
     tick: u64,
@@ -87,7 +88,14 @@ impl Index {
     pub fn add(&mut self, hash: Hash, meta: Meta) {
         let tick = self.next_tick;
         self.next_tick += 1;
-        let old = self.blobs.insert(hash, Entry { meta, tick });
+        self.put_back(hash, Entry { meta, tick });
+    }
+
+    /// Takes back a blob that `evict` dropped, in its place in the order of
+    /// use.
+    pub fn put_back(&mut self, hash: Hash, entry: Entry) {
+        let meta = entry.meta;
+        let old = self.blobs.insert(hash, entry);
         self.total += u64::from(meta.size);
         if is_large(meta) {
             self.large_total += u64::from(meta.size);
@@ -100,11 +108,22 @@ impl Index {
         }
     }
 
+    /// Takes the blob out; `None` when the server has none.
+    pub fn remove(&mut self, hash: Hash) -> Option<Entry> {
+        let entry = self.blobs.remove(&hash)?;
+        let meta = entry.meta;
+        self.total -= u64::from(meta.size);
+        if is_large(meta) {
+            self.large_total -= u64::from(meta.size);
+        }
+        Some(entry)
+    }
+
     /// Drops the blobs used longest ago until large files fit `large_quota`
     /// and all blobs fit `quota`, never dropping `pinned`, and returns those
     /// it dropped. A chat message keeps naming a blob it dropped; a client
     /// that asks gets `Missing`.
-    pub fn evict(&mut self, pinned: &HashSet<Hash>) -> Vec<Hash> {
+    pub fn evict(&mut self, pinned: &HashSet<Hash>) -> Vec<(Hash, Entry)> {
         let large_cap = self.large_quota();
         if self.total <= self.quota && self.large_total <= large_cap {
             return Vec::new();
@@ -120,27 +139,16 @@ impl Index {
                 if self.large_total <= large_cap {
                     break;
                 }
-                if !large {
-                    continue;
+                if large {
+                    gone.extend(self.remove(hash).map(|e| (hash, e)));
                 }
-                let entry = self.blobs.remove(&hash).unwrap();
-                self.total -= u64::from(entry.meta.size);
-                self.large_total -= u64::from(entry.meta.size);
-                gone.push(hash);
             }
         }
-        for (_, hash, large) in old {
+        for (_, hash, _) in old {
             if self.total <= self.quota {
                 break;
             }
-            let Some(entry) = self.blobs.remove(&hash) else {
-                continue;
-            };
-            self.total -= u64::from(entry.meta.size);
-            if large {
-                self.large_total -= u64::from(entry.meta.size);
-            }
-            gone.push(hash);
+            gone.extend(self.remove(hash).map(|e| (hash, e)));
         }
         gone
     }
@@ -149,6 +157,10 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn evict(index: &mut Index, pinned: &HashSet<Hash>) -> Vec<Hash> {
+        index.evict(pinned).into_iter().map(|(h, _)| h).collect()
+    }
 
     fn meta(size: u32, used: u64) -> Meta {
         Meta {
@@ -167,10 +179,10 @@ mod tests {
         // At the same millisecond, the order of use still counts.
         index.add(h(3), meta(10, 2));
         index.touch(h(1), 2);
-        assert_eq!(index.evict(&HashSet::from([h(2)])), [h(3)]);
-        assert_eq!(index.evict(&HashSet::new()), []);
+        assert_eq!(evict(&mut index, &HashSet::from([h(2)])), [h(3)]);
+        assert_eq!(evict(&mut index, &HashSet::new()), []);
         index.add(h(4), meta(20, 2));
-        assert_eq!(index.evict(&HashSet::from([h(4)])), [h(2), h(1)]);
+        assert_eq!(evict(&mut index, &HashSet::from([h(4)])), [h(2), h(1)]);
         assert!(index.get(h(4)).is_some());
         assert!(!index.touch(h(1), 3), "gone");
     }
@@ -183,11 +195,15 @@ mod tests {
         let kept = (1..=9).map(|n| (h(n), meta(100, u64::from(n))));
         let mut index = Index::new(kept.collect(), 1000);
         index.add(h(10), meta(50, 10));
-        assert_eq!(index.evict(&HashSet::new()), []);
+        assert_eq!(evict(&mut index, &HashSet::new()), []);
         index.add(h(11), meta(100, 11));
-        assert_eq!(index.evict(&HashSet::new()), [h(1)]);
+        assert_eq!(evict(&mut index, &HashSet::new()), [h(1)]);
         index.add(h(12), meta(250, 12));
-        assert_eq!(index.evict(&HashSet::new()), [h(2), h(3)], "back to 1000");
+        assert_eq!(
+            evict(&mut index, &HashSet::new()),
+            [h(2), h(3)],
+            "back to 1000"
+        );
         assert!(index.get(h(4)).is_some() && index.get(h(12)).is_some());
     }
 
@@ -199,7 +215,7 @@ mod tests {
         let used = [5, 1, 6, 3, 2, 4];
         let kept = (1..=6).map(|n| (h(n), meta(10, used[usize::from(n) - 1])));
         let mut index = Index::new(kept.collect(), 30);
-        assert_eq!(index.evict(&HashSet::new()), [h(2), h(5), h(4)]);
+        assert_eq!(evict(&mut index, &HashSet::new()), [h(2), h(5), h(4)]);
     }
 
     #[test]
@@ -227,10 +243,14 @@ mod tests {
         idx.add(h(201), meta(100 * mb as u32, 100));
         idx.add(h(202), meta(100 * mb as u32, 101));
         idx.add(h(203), meta(100 * mb as u32, 102));
-        assert_eq!(idx.evict(&HashSet::new()), [], "300 MiB large fits 75%");
+        assert_eq!(
+            evict(&mut idx, &HashSet::new()),
+            [],
+            "300 MiB large fits 75%"
+        );
         idx.add(h(204), meta(100 * mb as u32, 103));
         assert_eq!(
-            idx.evict(&HashSet::new()),
+            evict(&mut idx, &HashSet::new()),
             [h(201)],
             "oldest large file goes, older small images stay"
         );
@@ -244,6 +264,6 @@ mod tests {
             key[..2].copy_from_slice(&n.to_le_bytes());
             small.add(Hash(key), meta(mb as u32, u64::from(n)));
         }
-        assert_eq!(small.evict(&HashSet::new()), []);
+        assert_eq!(evict(&mut small, &HashSet::new()), []);
     }
 }

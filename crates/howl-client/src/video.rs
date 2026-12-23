@@ -567,8 +567,9 @@ impl Video for DeviceVideo {
 
     fn can_share(&self) -> CanShare {
         let encodes = howl_video::has_encoder(howl_video::Codec::H264);
-        // A system without a picker of its own lists what to share.
-        let screen = encodes && (howl_video::picks_screen() || howl_video::sources().is_ok());
+        // Where the list may ask the user for leave to record the screen,
+        // it waits for the press, which then says what is missing.
+        let screen = encodes && (howl_video::picks_screen() || howl_video::LISTS_SOURCES);
         CanShare {
             screen,
             sound: screen && howl_video::hears(),

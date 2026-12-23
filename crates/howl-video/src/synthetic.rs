@@ -154,7 +154,7 @@ mod tests {
         // SAFETY: the attributes are a CF dictionary; a new buffer comes
         // retained.
         let image = unsafe {
-            let attributes = crate::encode::pixel_attributes(width, height);
+            let attributes = crate::encode::pixel_attributes(width, height, NV12);
             let status = objc2_core_video::CVPixelBufferCreate(
                 None,
                 width as usize,
@@ -178,7 +178,7 @@ mod tests {
         // SAFETY: the attributes are a CF dictionary; a new buffer comes
         // retained, and is unlocked as often as it was locked.
         unsafe {
-            let attributes = crate::encode::pixel_attributes(64, 64);
+            let attributes = crate::encode::pixel_attributes(64, 64, NV12);
             let status = objc2_core_video::CVPixelBufferCreate(
                 None,
                 64,

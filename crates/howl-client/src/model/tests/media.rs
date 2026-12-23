@@ -550,6 +550,46 @@ fn a_choice_after_a_failed_open_tries_again() {
     assert_eq!(t.act(Action::SetInputDevice(None)), []);
 }
 
+/// A microphone that fails while the speaker plays leaves everyone's rings
+/// and the output, says why until it runs, and a choice tries it again.
+#[test]
+fn a_failed_microphone_keeps_the_sound_and_shows_why() {
+    use crate::view::{Audio, AudioDirection, AudioError};
+
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    let AudioEvent::Switched { output: spk, .. } = output(false) else {
+        unreachable!()
+    };
+    let shown = |t: &mut T| -> Audio {
+        let mut audio = t.m.updates().into_iter().filter_map(|u| match u {
+            Update::Audio(audio) => Some(audio),
+            _ => None,
+        });
+        audio.next_back().expect("an audio block")
+    };
+    t.m.on_audio(output(false));
+    let other = t.m.speaker(A, link, VoiceId(2)).unwrap();
+    t.m.speaking(other, true);
+    assert_eq!(shown(&mut t).error, None);
+    let missing = AudioError::NoDevice(AudioDirection::Input);
+    t.m.on_audio(AudioEvent::SpeakerOnly {
+        output: spk.clone(),
+        error: missing,
+    });
+    let audio = shown(&mut t);
+    assert_eq!(audio.error, Some(missing));
+    assert_eq!((audio.active_input, audio.active_output), (None, Some(spk)));
+    assert!(
+        t.room(A).members.iter().any(|m| m.speaking),
+        "the ring of a voice that plays went"
+    );
+    let again = t.act(Action::SetInputDevice(None));
+    assert!(matches!(again.as_slice(), [Out::Devices(_)]), "{again:?}");
+    t.m.on_audio(output(false));
+    assert_eq!(shown(&mut t).error, None);
+}
+
 /// A denied microphone shows until the device says it is allowed, outlives
 /// a failure and a new switch of the same device, and goes with the
 /// device, whose next one says it again.

@@ -14,6 +14,7 @@ pub mod core;
 mod cues;
 pub mod drafts;
 pub mod drag;
+pub mod edit;
 pub mod extensions;
 pub mod feeds;
 pub mod files;

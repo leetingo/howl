@@ -24,8 +24,11 @@ use nsh_core::platform::InputModality;
 use nsh_core::prelude::*;
 use nsh_core::{Checked, TouchEvent, TouchPhase};
 
+use crate::awake::hold_display;
 use crate::controls::{self, Rail};
-use crate::parts::{Typeset, avatar, blank, face_of, live_tag, screen, tip, tip_of, width_of};
+use crate::parts::{
+    Typeset, avatar, blank, face_of, live_tag, screen, seen, tip, tip_of, width_of,
+};
 use crate::picture::{chip, picture_button, picture_icon, picture_key, picture_menu, plate};
 use crate::state::State;
 use crate::{call, chat, volume};
@@ -395,6 +398,8 @@ const FULL_KEY: PictureKey = PictureKey::new("f", 0x09);
 fn picture(c: Controls, window: WindowRef) -> View {
     let state = c.state;
     let line = move || c.watch().and_then(|w| w.state.line());
+    let visible = seen();
+    hold_display(move || visible() && c.watch().is_some_and(|w| w.plays()));
     view()
         .relative()
         .overflow_hidden()

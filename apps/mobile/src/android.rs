@@ -1,8 +1,8 @@
 //! The Android entry: the device's video, whose decoders draw into the
 //! surface of the newest native view of their screen: the watch's or the
 //! preview's; the system's switch, which only draws; the navigation bar
-//! hidden while the watch fills the screen; and the watch's progress line
-//! kept from the back swipe.
+//! hidden while the watch fills the screen; the watch's progress line kept
+//! from the back swipe; and the app's move to the background.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use nsh::jni::JNIEnv;
 use nsh::jni::objects::{GlobalRef, JObject, JValue};
 use nsh::{ComponentContext, Components, NativeComponent};
 use nsh_core::JsonValue;
-use nsh_core::prelude::native_components;
+use nsh_core::prelude::{native_components, run_on_main_thread};
 
 use howl_ui::theme::PHONE;
 
@@ -26,6 +26,21 @@ pub fn video() -> Option<Arc<dyn Video>> {
         Screen::clear,
     );
     Some(Arc::new(video.rewinding(REWIND)))
+}
+
+/// Moves the app's task to the background. If that fails, the app stays in
+/// front and the call goes on.
+pub fn to_back() {
+    drop(run_on_main_thread(|| {
+        let _ = nsh::with_env(|env| {
+            if let Some(activity) = nsh::presenting_activity(env)? {
+                // `true`: also when the activity is not the task's root.
+                let any = JValue::from(true);
+                env.call_method(&activity, "moveTaskToBack", "(Z)Z", &[any])?;
+            }
+            Ok(())
+        });
+    }));
 }
 
 /// A new view of its screen on each mount. The newest view's surface

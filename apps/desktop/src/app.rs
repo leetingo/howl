@@ -12,9 +12,15 @@ use howl_ui::media;
 use howl_ui::onboarding::{Layout, Target};
 use howl_ui::strings;
 use howl_ui::theme::{self, colors};
-use nsh_core::desktop::{Backdrop, QuitMode, TitleBarOptions, TitleBarStyle, WindowAttributes};
+use nsh_core::desktop::{
+    Backdrop, QuitMode, QuitRequestOptions, TitleBarOptions, TitleBarStyle, WindowAttributes,
+};
 use nsh_core::element::Root;
-use nsh_core::element::desktop::{OpenChange, on_app_quit, on_reopen, set_quit_mode, window};
+use nsh_core::element::desktop::{
+    OpenChange, on_app_quit, on_quit_request, on_reopen, quit, set_quit_mode,
+    set_quit_request_options, window,
+};
+use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 
 use crate::layer::{Layer, on};
@@ -161,6 +167,12 @@ pub fn App() -> impl IntoElement {
         end_core();
         async {}
     });
+    if os() == Os::MacOs {
+        // NSH refuses a log out, restart or shut down no listener answers,
+        // and macOS then cancels it. Windows ends the session unasked.
+        on_quit_request(quit);
+        set_quit_request_options(QuitRequestOptions::default().system(true));
+    }
     if let Some(state) = started {
         on_reopen(move || state.show_window());
         tray::tray(state);

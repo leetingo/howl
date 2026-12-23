@@ -3,8 +3,12 @@
 //! share and the preview each show in a screen of the device's, a native
 //! view whose visual NSH composes with its own drawing. The app's login
 //! item is a value of the `Run` key. The session's last input tells when
-//! the device is idle, and Steam's registry keys tell which game runs.
+//! the device is idle, a watch keeps the display on, and Steam's registry
+//! keys tell which game runs.
 
+#[allow(unsafe_code)]
+#[path = "win/awake.rs"]
+mod awake;
 #[allow(unsafe_code)]
 #[path = "win/idle.rs"]
 mod idle;
@@ -21,13 +25,16 @@ mod registry;
 #[path = "win/steam.rs"]
 mod steam;
 
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
 use howl_ui::media::{DeviceVideo, Mount, Place, Screen, Shows, screen_view};
-use howl_ui::update::{InstallOutcome, PlatformUpdater, UpdateTarget, set_platform_updater};
+use howl_ui::update::{
+    InstallOutcome, PlatformUpdater, UpdateTarget, dir_writable, set_platform_updater, setup_args,
+};
 use nsh_core::JsonValue;
 use nsh_platform_windows::windows::Win32::Graphics::DirectComposition::{
     IDCompositionDesktopDevice, IDCompositionVisual2,
@@ -59,6 +66,7 @@ pub fn run() -> std::process::ExitCode {
     config.at_login = login::at_login;
     howl_desktop::configure(config);
     howl_desktop::use_login_mark(|| login::mark(APP_ID));
+    howl_desktop::use_display_hold(awake::hold);
     howl_desktop::use_input_mark(idle::input_mark);
     howl_desktop::use_steam(steam::read);
     set_components(register);
@@ -88,12 +96,26 @@ pub fn run() -> std::process::ExitCode {
     )
 }
 
-fn install_exe(exe_path: PathBuf) -> Result<InstallOutcome, String> {
-    Command::new(&exe_path)
-        .args(["/S", "/RELAUNCH"])
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    Ok(InstallOutcome::Quit)
+/// Updates the copy that runs, in place. The setup opens instead and asks
+/// for a folder where this user cannot write to this one, as one that an
+/// administrator filled, and where the copy has another name: the setup
+/// replaces a `Howl.exe`, and would install beside this copy, over files
+/// of other programs.
+fn install_exe(setup: PathBuf) -> Result<InstallOutcome, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let named = exe
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("Howl.exe"));
+    let dir = exe.parent().filter(|dir| named && dir_writable(dir));
+    let mut command = Command::new(&setup);
+    if let Some(dir) = dir {
+        command.raw_arg(setup_args(dir));
+    }
+    command.spawn().map_err(|e| e.to_string())?;
+    Ok(match dir {
+        Some(_) => InstallOutcome::Quit,
+        None => InstallOutcome::HandedOff,
+    })
 }
 
 /// The device's codecs, with the decoded pictures on the screens.

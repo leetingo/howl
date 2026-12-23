@@ -137,8 +137,8 @@ impl Deep {
     }
 }
 
-/// The sheet of a member who is no admin: every member, offline ones too,
-/// each with their role and whether they are online, then the server's
+/// The sheet of a member who is no admin: the members online, each with
+/// their role and whether they are online, then the server's
 /// extensions, each of which opens its bot's card.
 pub fn members(state: State, server: ServerKey, host: SheetHost) -> impl IntoElement {
     let l = &PHONE;
@@ -504,7 +504,7 @@ fn name(state: State, server: ServerKey) -> impl IntoElement {
                 max: None,
             },
             named,
-            move |t| core(|c| c.rename_server(server, t)),
+            move |t| state.live.rename_server(server, t),
             None,
         ),
     )

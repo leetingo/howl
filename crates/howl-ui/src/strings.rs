@@ -96,8 +96,8 @@ words! {
     /// Ends their call; they stay a member and may join again.
     KICK: "移出通话", "Remove from call";
     CANCEL: "取消", "Cancel";
-    CONFIRM_REMOVE_DESC: "移出后需要新的邀请链接才能再次加入。",
-        "To join again, they need a new invite link.";
+    CONFIRM_REMOVE_DESC: "对方仍可凭有效的邀请链接再次加入。如需阻止，请使用封禁。",
+        "They can join again with a valid invite link. To keep them out, ban them.";
     /// The removal's line on a server anyone with the address joins.
     CONFIRM_REMOVE_OPEN_DESC: "此服务器允许凭地址加入，移出后对方仍可凭服务器地址再次加入。",
         "This server allows joining by address. They can join again with the server address.";
@@ -585,13 +585,14 @@ words! {
     AUDIO_NO_OUTPUT: "未找到输出设备", "No output device found";
     AUDIO_NO_DEVICE: "未找到音频设备", "No audio device found";
     AUDIO_FAILED: "音频设备启动失败", "The audio device did not start";
+    AUDIO_MIC_FAILED: "麦克风启动失败", "The microphone did not start";
     /// A phone call or Siri holds the audio; voice comes back after it.
     AUDIO_INTERRUPTED: "系统正在使用音频", "The system is using the audio";
     MIC_DENIED: "未允许使用麦克风", "Microphone access is not allowed";
-    /// Opens Howl's page in the system's settings, where the user allows the
-    /// microphone.
+    /// Opens the system's settings where the user allows what Howl lacks,
+    /// such as the microphone.
     OPEN_SYSTEM_SETTINGS: "打开系统设置", "Open System Settings";
-    /// The system did not open Howl's page in its settings.
+    /// The system did not open its settings.
     SYSTEM_SETTINGS_UNOPENED: "无法打开系统设置", "Cannot open System Settings";
 
     // The desktop's menu bar or tray icon, and how Howl runs in the

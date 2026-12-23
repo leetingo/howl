@@ -43,12 +43,12 @@ pub struct Shared {
     /// slow large downloads never block avatars, icons, or chat pictures.
     small_gets: Arc<Semaphore>,
     /// Held by each large `Put` (`> MAX_PICTURE`) until its bytes are in
-    /// the database, so the files they wait in take `BLOBS_IN_FLIGHT`
-    /// times `MAX_FILE` at most.
+    /// the database or refused, so the files they wait in take
+    /// `BLOBS_IN_FLIGHT` times `MAX_FILE` at most.
     large_puts: Arc<Semaphore>,
     /// Held by each small `Put` (`<= MAX_PICTURE`) until its bytes are in
-    /// the database, apart from `large_puts`, so slow file uploads hold up
-    /// no image or avatar upload.
+    /// the database or refused, apart from `large_puts`, so slow file
+    /// uploads hold up no image or avatar upload.
     small_puts: Arc<Semaphore>,
     /// The pace of all blob bytes the server sends, in bytes per second,
     /// if the operator set one.
@@ -241,7 +241,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Blobs<S> {
                 };
                 let (id, conn, ask) = (self.id, self.conn, Ask::Store(put));
                 self.hub.send(ToHub::Blob { id, conn, ask }).await.ok()?;
-                // Once on the disk, the index has it too.
+                // Once on the disk, the index has it too. One the disk
+                // refuses ends the link, as one past the quota does: the
+                // only `BlobRefusal` says the bytes are wrong.
                 stored.await.ok()?;
                 BlobReply::Stored
             }
@@ -273,9 +275,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Blobs<S> {
             got += part.len();
         }
         // A tokio file writes in the background and reports a failed write
-        // (a full disk) only to `flush`; `sync_all` drops it. Without the
-        // check a short file reaches the database, whose batch then fails
-        // on every retry.
+        // (a full disk) only to `flush`; `sync_all` drops it.
         file.flush().await.ok()?;
         // On the disk before the database names it.
         file.sync_all().await.ok()?;

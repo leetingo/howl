@@ -54,7 +54,7 @@ pub struct Extension {
     /// The name it registered with, or the one an admin last approved.
     pub name: String,
     /// The name its last link brought, when not `name`, until an admin
-    /// decides on it.
+    /// approves it.
     pub new_name: Option<String>,
     /// The avatar, version and wants of its last link.
     pub avatar: Option<Hash>,
@@ -62,7 +62,7 @@ pub struct Extension {
     pub wants: Scopes,
     /// Within `decided`.
     pub grant: Scopes,
-    /// `wants` as they were when an admin last set the grant.
+    /// The scopes it asked for that an admin answered, granted or not.
     pub decided: Scopes,
     pub enabled: bool,
     /// The admin who last set the grant; `None` until one does.
@@ -307,15 +307,18 @@ impl Book {
         }
     }
 
-    /// Every member, online or not, which any member may see.
-    pub fn list(&self) -> Vec<MemberInfo> {
+    /// The members `by` may see: an admin every one, and anyone else those
+    /// `online`, whose `seen` it leaves out.
+    pub fn list(&self, by: UserId, online: impl Fn(UserId) -> bool) -> Vec<MemberInfo> {
+        let admin = self.is_admin(by);
         (self.members.iter())
+            .filter(|(id, _)| admin || online(**id))
             .map(|(id, m)| MemberInfo {
                 id: *id,
                 name: m.name.clone(),
                 admin: m.admin,
                 color: m.color,
-                seen: m.seen,
+                seen: if admin { m.seen } else { 0 },
                 silenced: m.silenced,
             })
             .collect()
@@ -469,8 +472,9 @@ impl Book {
         Ok(true)
     }
 
-    /// Removes `id` and the invites they made, so none of them brings
-    /// them back.
+    /// Removes `id` and the invites they made, so none of those brings
+    /// them back. Any other member invite still open does, the one they
+    /// joined with too; a ban keeps them out.
     pub fn remove(&mut self, by: UserId, id: UserId) -> Result<(), Denied> {
         self.check(by, id, true)?;
         self.forget(id);
@@ -689,11 +693,17 @@ impl Book {
 
     /// An admin grants the extension `id` scopes within what it wants,
     /// and enables or disables it: `Ok(false)` when that is no change.
-    /// Either way the admin decided on what they saw it ask for, within
-    /// what it asks for now: a scope left out of the grant asks for nothing
-    /// until its link wants it anew, and a scope it asked for since the
-    /// admin looked asks still. It takes the name the admin saw if its link
-    /// still asks for that one.
+    ///
+    /// A decision that keeps an enabled extension enabled approves what the
+    /// admin saw it ask for, within what it asks for now: a scope left out
+    /// of the grant asks for nothing until its link wants it anew, and a
+    /// scope it asked for since the admin looked asks still. It takes the
+    /// name the admin saw if its link still asks for that one.
+    ///
+    /// Any other decision disables it, enables it again, or turns a switch
+    /// while it is disabled. That answers no request but for a scope it
+    /// grants. Apps up to 0.1.11 name the new name and every scope asked
+    /// for there too, so `enabled` decides and not what the request names.
     pub fn set_extension(
         &mut self,
         by: UserId,
@@ -704,9 +714,14 @@ impl Book {
         self.require_admin(by)?;
         let e = self.extensions.get_mut(&id).ok_or(Denied::NotMember)?;
         let hidden = Scopes::ALL - d.shown;
-        let decided = (d.wants.known() & e.wants & d.shown) | (e.decided & hidden);
+        let approves = e.enabled && d.enabled;
+        let seen = d.wants.known() & e.wants & d.shown;
+        let decided = match approves {
+            true => seen | (e.decided & hidden),
+            false => e.decided | (seen & d.scopes),
+        };
         let grant = (d.scopes.known() & decided & d.shown) | (e.grant & hidden);
-        let renamed = e.new_name.as_deref() == Some(d.name);
+        let renamed = approves && e.new_name.as_deref() == Some(d.name);
         let approved = e.by.is_some();
         let same = e.grant == grant && e.enabled == d.enabled && e.decided == decided;
         if same && approved && !renamed {
@@ -860,7 +875,7 @@ mod tests {
             Color::of(&alike(3).0),
             "back: a new pick, a tie"
         );
-        let listed = book.list();
+        let listed = book.list(alike(0), |_| false);
         let shown = listed.iter().find(|m| m.id == alike(30)).unwrap();
         assert_eq!(shown.color, bob, "the list shows it");
     }
@@ -1052,7 +1067,7 @@ mod tests {
     }
 
     #[test]
-    fn a_removed_member_needs_a_new_invite_and_their_own_ones_are_gone() {
+    fn a_removed_member_needs_an_open_invite_and_their_own_ones_are_gone() {
         let mut book = book();
         let (token, _) = book.invite(ANN, 1, false, NOW).unwrap();
         book.admit(BOB, IP, "Bob", Some(token), NOW, false).unwrap();
@@ -1068,6 +1083,8 @@ mod tests {
             Err(CloseReason::BadInvite)
         );
         assert_eq!(book.remove(ANN, BOB), Err(Denied::NotMember));
+        let again = book.admit(BOB, IP, "Bob", Some(token), NOW, false);
+        assert_eq!(again, Ok(()), "the link he joined with");
     }
 
     /// Only an admin mutes a member for everyone or lifts it, and the mute
@@ -1082,7 +1099,7 @@ mod tests {
         assert_eq!(book.silence(ANN, BOB, true), Ok(false), "no change");
         book.admit(BOB, IP, "Bob", None, NOW, false).unwrap();
         assert!(book.is_silenced(BOB), "kept through a login");
-        assert!(book.list().iter().any(|m| m.silenced));
+        assert!(book.list(ANN, |_| false).iter().any(|m| m.silenced));
         assert_eq!(book.silence(ANN, BOB, false), Ok(true));
         assert!(!book.is_silenced(BOB));
     }
@@ -1643,6 +1660,51 @@ mod tests {
         assert_eq!((e.name.as_str(), e.new_name.as_deref()), ("Dice 2", None));
         named(&mut book, DICE, "Dice 2", None).unwrap();
         assert_eq!(book.extensions[&DICE].new_name, None, "asks for no change");
+    }
+
+    /// Only an approval answers what the extension asks for. An app up to
+    /// 0.1.11 names the new name and every new scope as it disables or
+    /// enables it too; both still ask after that.
+    #[test]
+    fn disabling_and_enabling_leave_the_requests_open() {
+        let mut book = book();
+        let (link, _) = book.extension_link(Some(ANN), NOW).unwrap();
+        let few = Scopes::PRESENCE;
+        register(&mut book, DICE, Some(link), few, NOW).unwrap();
+        decide(&mut book, ANN, DICE, few, true, NOW).unwrap();
+        named(&mut book, DICE, "Admin", None).unwrap();
+        let asks = |book: &Book| {
+            let e = &book.list_extensions(|_| false)[0];
+            let new = e.wants - e.decided;
+            (e.name.clone(), e.new_name.clone(), e.grant, new)
+        };
+        let open = (
+            "Dice".to_owned(),
+            Some("Admin".to_owned()),
+            few,
+            Scopes::ALL - few,
+        );
+        assert_eq!(asks(&book), open);
+        for enabled in [false, true] {
+            assert_eq!(
+                decide(&mut book, ANN, DICE, few, enabled, NOW),
+                Ok(true),
+                "{enabled}"
+            );
+            assert_eq!(asks(&book), open, "{enabled}");
+        }
+        // A switch turned while it is disabled answers for its own scope.
+        decide(&mut book, ANN, DICE, few, false, NOW).unwrap();
+        let more = few | Scopes::CHAT_WRITE;
+        decide(&mut book, ANN, DICE, more, false, NOW).unwrap();
+        let (name, new_name, grant, new) = asks(&book);
+        assert_eq!((name, new_name), (open.0, open.1));
+        assert_eq!((grant, new), (more, Scopes::ALL - more));
+
+        decide(&mut book, ANN, DICE, more, true, NOW).unwrap();
+        decide(&mut book, ANN, DICE, more, true, NOW).unwrap();
+        let approved = ("Admin".to_owned(), None, more, Scopes::NONE);
+        assert_eq!(asks(&book), approved, "批准 answers all");
     }
 
     /// An admin decides on the wants they saw: a scope the extension asked

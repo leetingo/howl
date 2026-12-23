@@ -16,7 +16,7 @@ use nsh_core::prelude::*;
 use crate::corner::Corner;
 use crate::gesture;
 use crate::look::{avatar, label, live_tag, styled};
-use crate::state::State;
+use crate::state::{Page, State};
 
 /// What the window shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -275,14 +275,20 @@ fn window_of(state: State, what: Memo<Option<Shows>>) -> View {
         .duration(|| motion::duration(theme::DURATION_RELEASE))
         .on_press(move || state.open_call())
         .child(
-            when(picture, move || {
-                crate::watch::screen(
-                    howl_ui::media::Shows::Watch,
-                    face,
-                    || colors().surface_media,
-                    None,
-                )
-            })
+            // Each picture has one native view, which the newest mount
+            // takes. This page stays mounted under the others, so it asks
+            // for the view only on top, and anew on each return.
+            when(
+                move || picture() && state.top() == Page::Root,
+                move || {
+                    crate::watch::screen(
+                        howl_ui::media::Shows::Watch,
+                        face,
+                        || colors().surface_media,
+                        None,
+                    )
+                },
+            )
             .otherwise(move || {
                 let who = computed(move || what.with(|v| v.as_ref().map(|item| item.member().id)));
                 // Each speaker's face is made anew: the slide draws its

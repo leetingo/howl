@@ -212,6 +212,11 @@ async fn get(link: &mut Blob, dir: &Path, hash: Hash, purpose: Purpose) -> Done 
         event: BlobEvent::Unfetched(hash),
         keep: false,
     };
+    // The parts on their way end the link with it.
+    let unwritten = Done {
+        event: BlobEvent::Unwritten(hash),
+        keep: false,
+    };
     if send(link, &BlobReq::Get(hash)).await.is_none() {
         return unfetched;
     }
@@ -232,8 +237,7 @@ async fn get(link: &mut Blob, dir: &Path, hash: Hash, purpose: Purpose) -> Done 
             let dir = dir.to_owned();
             match spawn_blocking(move || PartWriter::new(&dir)).await {
                 Ok(Ok(part)) => Sink::Disk(part),
-                // The parts on their way end the link with it.
-                _ => return unfetched,
+                _ => return unwritten,
             }
         }
         _ => Sink::Memory(Vec::with_capacity(size)),
@@ -255,7 +259,7 @@ async fn get(link: &mut Blob, dir: &Path, hash: Hash, purpose: Purpose) -> Done 
                 let write = move || writer.write(&part).map(|()| writer);
                 match spawn_blocking(write).await {
                     Ok(Ok(writer)) => Sink::Disk(writer),
-                    _ => return unfetched,
+                    _ => return unwritten,
                 }
             }
         };
@@ -266,18 +270,19 @@ async fn get(link: &mut Blob, dir: &Path, hash: Hash, purpose: Purpose) -> Done 
         Sink::Memory(bytes) => {
             let (w, h) = jpeg_dimensions(&bytes).unwrap_or((0, 0));
             let fits = purpose.allows(w, h, bytes.len());
-            (fits && Hash::of(&bytes) == hash).then_some(Content::Bytes(bytes))
+            Ok((fits && Hash::of(&bytes) == hash).then_some(Content::Bytes(bytes)))
         }
         Sink::Disk(writer) => {
-            let (got, part) = writer.finish().ok()?;
-            (got == hash).then_some(Content::Part(part))
+            let (got, part) = writer.finish()?;
+            Ok::<_, std::io::Error>((got == hash).then_some(Content::Part(part)))
         }
     };
     match spawn_blocking(checked).await {
-        Ok(Some(content)) => Done {
+        Ok(Ok(Some(content))) => Done {
             event: BlobEvent::Fetched(hash, content),
             keep: true,
         },
+        Ok(Err(_)) => unwritten,
         _ => unfetched,
     }
 }

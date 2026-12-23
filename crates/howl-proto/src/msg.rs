@@ -521,8 +521,9 @@ pub fn relay_bitrates(ceiling: u32) -> RangeInclusive<u32> {
     *RELAY_BITRATES.start()..=ceiling.min(*RELAY_BITRATES.end())
 }
 
-/// A member, online or not, as `Members` lists them to any member: it
-/// holds nothing only an admin may see, such as an address or a ban.
+/// A member, as `Members` lists them. An admin gets every member. Anyone
+/// else gets those online now, with no `seen`. It holds no address and no
+/// ban.
 #[derive(Clone, Debug, PartialEq, Eq, Wire)]
 pub struct MemberInfo {
     pub id: UserId,
@@ -531,7 +532,7 @@ pub struct MemberInfo {
     pub admin: bool,
     pub color: Color,
     /// When the member's last session started or ended, in milliseconds
-    /// since the Unix epoch.
+    /// since the Unix epoch. 0 to anyone but an admin.
     pub seen: u64,
     /// As `User::silenced`: it lasts across their sessions.
     pub silenced: bool,
@@ -845,7 +846,7 @@ pub struct ExtensionInfo {
     /// What admins granted it, within `decided`. Its link gets
     /// `grant & wants`.
     pub grant: Scopes,
-    /// What its link asked for when an admin last set the grant. An
+    /// What it asked for that an admin answered, granted or not. An
     /// extension an admin approved asks for new scopes while `wants` holds
     /// one beyond `decided`; a scope the admin left out of the grant was
     /// decided on, and asks for nothing.
@@ -1174,7 +1175,8 @@ pub enum ClientMsg {
     /// Changes this user's name; `valid_name` must hold, or the server
     /// closes the link with `BadName`.
     Rename(String),
-    /// Asks for every member, online or not; the answer is `Members`.
+    /// Asks for the members this user may see, as `MemberInfo` tells; the
+    /// answer is `Members`.
     Members,
     /// Asks for an invite; the answer is `Invite`. `days` must be in
     /// `INVITE_DAYS`. Only an admin may ask for one that makes admins.
@@ -1193,7 +1195,8 @@ pub enum ClientMsg {
         id: UserId,
         admin: bool,
     },
-    /// Removes a member, who must be invited again to come back.
+    /// Removes a member and the invites they made. Any other invite still
+    /// open lets them back in.
     Remove(UserId),
     /// `valid_name` must hold.
     SetServerName(String),
@@ -1343,10 +1346,11 @@ pub enum ClientMsg {
         scopes: Scopes,
         enabled: bool,
         /// What the admin saw it ask for: its `wants`, which become
-        /// `decided` within what it asks for now.
+        /// `decided` within what it asks for now if this approves it, as it
+        /// was enabled and stays so. Else only those in `scopes` do.
         wants: Scopes,
         /// The name the admin saw it ask for: its `new_name`, or its
-        /// `name`. It takes that name if it still asks for it.
+        /// `name`. An approval gives it that name if it still asks for it.
         name: String,
     },
     /// Removes an extension and its grant: its key registers again only

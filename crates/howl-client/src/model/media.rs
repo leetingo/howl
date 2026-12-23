@@ -110,8 +110,8 @@ impl Media {
     /// closed since reports, so while closed only a listing reports: its
     /// error stays until a listing works.
     ///
-    /// The device worker stopped 试音's playback before it reported a
-    /// switch or a failure, so the output it plays on is known
+    /// The device worker stopped 试音's playback before it reported what
+    /// runs or a failure, so the output it plays on is known
     /// before it plays again: this tells the media again if it still may.
     pub(super) fn on_audio(&mut self, event: AudioEvent, fx: &mut Fx) -> bool {
         self.audio_changed = true;
@@ -127,6 +127,12 @@ impl Media {
                 self.audio.active_input = Some(input);
                 self.audio.active_output = Some(output);
                 self.audio.error = None;
+                self.loopback_stopped = true;
+            }
+            AudioEvent::SpeakerOnly { output, error } => {
+                self.audio.active_input = None;
+                self.audio.active_output = Some(output);
+                self.audio.error = Some(error);
                 self.loopback_stopped = true;
             }
             AudioEvent::Failed(error) => {
@@ -146,7 +152,8 @@ impl Media {
         false
     }
 
-    /// A choice after a failed open tries again, also of the same device.
+    /// A choice after a device or its microphone failed tries again, also of
+    /// the same device.
     pub(super) fn retry_failed_open(&mut self) {
         if self.audio.error.is_some() {
             self.device_open = false;

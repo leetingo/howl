@@ -20,11 +20,11 @@ use nsh_core::platform::{Lifecycle, NetworkKind};
 use nsh_core::prelude::*;
 
 use crate::core::{
-    AddressJoin, Audio, Ban, CanShare, ChannelId, Chat, Core, Event, Hash, Held, ImageError,
-    InviteCopy, InviteInfo, Lens, Media, Member, MemberInfo, Message, MessageFile, MessageImage,
-    MicLevel, NotSent, Pick, Room, Server, ServerKey, Settings, ShareBitrate, ShareFps,
-    ShareProblem, ShareQuality, ShareSource, ShareStats, Talk, Unfetched, Update, UserId, Video,
-    Volume, address_answer, invite_to_copy, now_ms,
+    AddressJoin, Audio, Ban, CanShare, ChannelId, Chat, Core, Event, FieldProblem, Hash, Held,
+    ImageError, InviteCopy, InviteInfo, Lens, Media, Member, MemberInfo, Message, MessageFile,
+    MessageImage, MicLevel, NotSent, Pick, Room, Server, ServerKey, Settings, ShareBitrate,
+    ShareFps, ShareProblem, ShareQuality, ShareSource, ShareStats, Talk, Unfetched, Update, UserId,
+    Video, Volume, address_answer, invite_to_copy, now_ms,
 };
 use crate::cues::{self, Heard};
 use crate::drafts::{self, Drafts, Fill, Place};
@@ -274,7 +274,8 @@ pub struct Live {
     /// The microphone, while a page shows the meter: `Core::show_meter`.
     pub meter: Signal<MicLevel>,
     pub chats: Signal<HashMap<ServerKey, Chat>>,
-    /// Each server's full member list, once this user asked for it.
+    /// Each server's member list as it last gave it, once this user asked
+    /// for it: every member to an admin, those online then to anyone else.
     pub members: Signal<HashMap<ServerKey, Vec<MemberInfo>>>,
     pub drafts: Signal<Drafts>,
     /// The mentions and shares this run saw, for the notifications page.
@@ -494,10 +495,10 @@ impl Reach {
         }
     }
 
-    /// Whether links waiting to retry may dial now: a new network, a wake
-    /// from sleep, or a phone back in front (phones sleep into the
-    /// background). Losing the network gives nothing to dial. The core
-    /// lets one such dial in per wait.
+    /// Whether links waiting to retry may dial now, and those online must
+    /// show they still work: a new network, a wake from sleep, or a phone
+    /// back in front (phones sleep into the background). Losing the network
+    /// gives nothing to dial. The core lets one such dial in per wait.
     fn redials(self, now: Reach) -> bool {
         now.wakes != self.wakes
             || (now.front && !self.front)
@@ -1241,6 +1242,32 @@ impl Live {
         scene::server_menu(self.server().map(|s| self.shown(s)).as_ref())
     }
 
+    /// `Core::rename_server` while this user administers `server`, online
+    /// as the apps show it; `None` once not, as when its page closed
+    /// because of that.
+    pub fn rename_server(self, server: ServerKey, name: &str) -> Option<Result<(), FieldProblem>> {
+        core(|c| (self.administers(server)).then(|| c.rename_server(server, name))).flatten()
+    }
+
+    /// `Core::rename_channel`, as `rename_server`; the core drops a name
+    /// for a channel the server no longer has.
+    pub fn rename_channel(
+        self,
+        server: ServerKey,
+        channel: ChannelId,
+        name: &str,
+    ) -> Option<Result<(), FieldProblem>> {
+        core(|c| (self.administers(server)).then(|| c.rename_channel(server, channel, name)))
+            .flatten()
+    }
+
+    fn administers(self, server: ServerKey) -> bool {
+        let server =
+            (self.servers).with_untracked(|all| all.iter().find(|s| s.key == server).cloned());
+        let shown = untracked(|| server.map(|s| self.shown(s)));
+        scene::server_menu(shown.as_ref()).server_settings
+    }
+
     /// The picker opened at `asked` stays open: this user is still there,
     /// online as the apps show it.
     pub fn keeps_picker(&self, asked: Asked) -> bool {
@@ -1255,12 +1282,13 @@ impl Live {
     }
 
     pub fn member_rows(&self, server: ServerKey) -> Vec<scene::MemberRow> {
-        let Some(shown) = self.server().filter(|s| s.key == server) else {
+        let shown = self.server().filter(|s| s.key == server);
+        let Some(room) = shown.and_then(|s| s.room) else {
             return Vec::new();
         };
         self.members.with(|all| {
             let list = all.get(&server).map_or(&[][..], Vec::as_slice);
-            scene::member_list(list, shown.room.as_ref())
+            scene::member_list(list, &room)
         })
     }
 

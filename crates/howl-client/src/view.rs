@@ -183,7 +183,8 @@ pub enum Action {
     },
     /// The network changed or the device woke: every link waiting to retry
     /// or still dialing starts again now, unless a change did so since its
-    /// last wait ran its course.
+    /// last wait ran its course. One online must hear from its server
+    /// within 3 s, or it drops and starts again.
     NetworkChanged,
     /// The app is in the background, or back in front. A camera share
     /// pauses there, as the system stops the camera of an app it cannot
@@ -247,8 +248,9 @@ pub enum Action {
         admin: bool,
         request: u64,
     },
-    /// Asks an online server for its members; they arrive as
-    /// `Update::Members`. The core asks again at each new session for
+    /// Asks an online server for its members: every one for an admin, and
+    /// those online for anyone else. They arrive as `Update::Members`, and
+    /// again as this user's role changes. The core asks again at each new session for
     /// each list asked for once (`ListMembers`, `ListBans`, `ListInvites`
     /// and `ListExtensions`): a list open through a dropped link may have
     /// lost its answer. It asks for the bans only while this user is an
@@ -731,7 +733,7 @@ pub enum AdminChange {
         user: UserId,
         admin: bool,
     },
-    /// The member must be invited again to come back.
+    /// The member comes back with an invite still open, unless banned.
     Remove(UserId),
     /// Mutes a member for everyone, or lifts it; it lasts across their
     /// sessions.
@@ -791,8 +793,9 @@ pub enum AdminChange {
     },
     /// Grants the extension `scopes`, within what it asks for, and
     /// enables or disables it; a disabled one keeps its grant and may not
-    /// connect. `wants` and `name` are what the admin saw it ask for, which
-    /// the server records as decided. Sent only to a server with
+    /// connect. `wants` and `name` are what the admin answers of what it
+    /// asks for: all of it to approve it, and else only what was answered
+    /// before, with the scopes granted now. Sent only to a server with
     /// `Room::extensions`. The news is `Update::Extensions`.
     SetExtension {
         id: UserId,
@@ -835,7 +838,8 @@ pub enum Update {
     },
     /// The server's member list, refreshed after reconnect. Live events
     /// keep names and roles current; a new member and each `seen` come
-    /// only with the server's list. Empty once the server is removed, if
+    /// only with the server's list, which the core asks for as an admin
+    /// hears of a new member. Empty once the server is removed, if
     /// the front end asked for this server's members.
     Members {
         server: ServerKey,
@@ -986,11 +990,13 @@ pub struct Audio {
     pub inputs: Vec<AudioDevice>,
     /// Output devices (or active route on iOS); empty where the platform lists none.
     pub outputs: Vec<AudioDevice>,
-    /// Input device currently running, once audio is up.
+    /// Input device currently running, once audio is up; `None` too while
+    /// `error` keeps it out.
     pub active_input: Option<AudioDevice>,
     /// Output device currently running, once audio is up.
     pub active_output: Option<AudioDevice>,
-    /// Why audio is stopped, until a switch succeeds.
+    /// Why audio is stopped or, with an `active_output`, why the speaker
+    /// plays without a microphone; until both run.
     pub error: Option<AudioError>,
     /// The user denied the app the microphone: it hears silence while the
     /// speaker plays on.
@@ -1514,9 +1520,11 @@ pub struct Message {
     /// The bot command it invokes, as the server kept it: its text starts
     /// with `/` and the command's name.
     pub command: Option<Invoke>,
-    /// News to this run: it came as the server got it, or in a history that
-    /// caught up after the link dropped; not in the first history of a
-    /// channel, a page, or from local storage.
+    /// News to this run in the chat shown: it came while its channel was
+    /// the one viewed, as the server got it or in the history that caught
+    /// up after the link dropped. Not news: what came to a channel not
+    /// viewed then, the first history of a channel, a page, and what local
+    /// storage held.
     pub live: bool,
 }
 

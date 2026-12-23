@@ -18,13 +18,13 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep_until};
 
-use crate::index::Index;
+use crate::index::{Entry, Index};
 use crate::members::{Book, Decision, Extension};
 use crate::pace::{Bucket, Window};
 use crate::reads::Reads;
 use crate::share::{self, Shares, To};
 use crate::stills::{Jpeg, Stills};
-use crate::store::{self, MentionRead, Put, Saved, Writes};
+use crate::store::{self, MentionRead, Put, PutEnd, Saved, Writes};
 use crate::voice::{Place, ToVoice};
 
 pub const INBOX: usize = 1024;
@@ -350,6 +350,11 @@ struct Hub {
     writes: Writes,
     book: Book,
     index: Index,
+    /// The puts that wait until the disk has decided `storing`, each with
+    /// the user and the session's `conn` it came from.
+    stores: VecDeque<(UserId, u64, Put)>,
+    /// The one put the disk has, which it may still refuse.
+    storing: Option<Storing>,
     /// A blob may have lost what kept it through an eviction.
     pins_dropped: bool,
     address: Option<String>,
@@ -370,6 +375,13 @@ struct Hub {
     /// from, each until its `OFFLINE_GRACE` passes: the history and the
     /// extensions still have them where they were.
     dropped: HashMap<UserId, Dropped>,
+}
+
+/// A put that the index holds as if the disk had taken it.
+struct Storing {
+    hash: Hash,
+    /// What the index dropped for it, which stays when the disk refuses it.
+    evicted: Vec<(Hash, Entry)>,
 }
 
 /// A user whose session ended while shown, as the history and the
@@ -414,16 +426,19 @@ pub async fn run(
         let lost = hub.shares.lost_until();
         let dropped = hub.dropped.values().map(|d| d.due).min();
         tokio::select! {
-            msg = rx.recv() => match msg {
-                None => return,
-                Some(ToHub::Stop) => return hub.stop(),
-                Some(ToHub::Join(login)) => hub.park(login),
-                Some(ToHub::Extension(login)) => hub.join_extension(login),
-                Some(ToHub::Leave { conn, ending }) => hub.leave(conn, ending),
-                Some(ToHub::Act { id, conn, act }) => hub.act(id, conn, act),
-                Some(ToHub::Blobs { id, grant }) => hub.grant(id, grant),
-                Some(ToHub::Blob { id, conn, ask }) => hub.blob(id, conn, ask),
-            },
+            msg = rx.recv() => {
+                hub.end_put();
+                match msg {
+                    None => return,
+                    Some(ToHub::Stop) => return hub.stop(),
+                    Some(ToHub::Join(login)) => hub.park(login),
+                    Some(ToHub::Extension(login)) => hub.join_extension(login),
+                    Some(ToHub::Leave { conn, ending }) => hub.leave(conn, ending),
+                    Some(ToHub::Act { id, conn, act }) => hub.act(id, conn, act),
+                    Some(ToHub::Blobs { id, grant }) => hub.grant(id, grant),
+                    Some(ToHub::Blob { id, conn, ask }) => hub.blob(id, conn, ask),
+                }
+            }
             () = sleep_until(lost.unwrap_or_else(Instant::now)), if lost.is_some() => {
                 let news = hub.shares.expire(Instant::now());
                 hub.deliver(news);
@@ -478,6 +493,8 @@ impl Hub {
             writes,
             book,
             index,
+            stores: VecDeque::new(),
+            storing: None,
             pins_dropped: false,
             address,
             last_id: 0,
@@ -1007,7 +1024,8 @@ impl Hub {
         let now = now_ms();
         let done = match request {
             ClientMsg::Members => {
-                self.send(To::User(by), ServerMsg::Members(self.book.list()));
+                let list = self.book.list(by, |id| self.shown(id));
+                self.send(To::User(by), ServerMsg::Members(list));
                 Ok(())
             }
             ClientMsg::Invite { days, admin } => {
@@ -1391,19 +1409,9 @@ impl Hub {
     }
 
     fn blob(&mut self, id: UserId, conn: u64, ask: Ask) {
-        // The index takes the blob and the disk queue gets it in one step,
-        // and an eviction after both: the disk ends as the index does.
         if let Ask::Store(put) = ask {
-            let hash = put.hash;
-            self.index.add(hash, put.meta);
-            if let Some(s) = self.online.get_mut(&id).filter(|s| s.conn == conn) {
-                s.stored.push_back(hash);
-                if s.stored.len() > UNNAMED {
-                    s.stored.pop_front();
-                }
-            }
-            self.writes.put(put);
-            self.evict();
+            self.stores.push_back((id, conn, put));
+            self.store_next();
             return;
         }
         if !self.online.get(&id).is_some_and(|s| s.conn == conn) {
@@ -1428,6 +1436,30 @@ impl Hub {
             }
             Ask::Store(_) => unreachable!(),
         }
+    }
+
+    /// Gives the next put to the index and the disk, with the drops that
+    /// make its room, once the disk has decided the one before: an eviction
+    /// that counts a blob the disk then refuses would cost a stored one.
+    fn store_next(&mut self) {
+        if self.storing.is_some() {
+            return;
+        }
+        let Some((id, conn, put)) = self.stores.pop_front() else {
+            return;
+        };
+        let hash = put.hash;
+        self.index.add(hash, put.meta);
+        if let Some(s) = self.online.get_mut(&id).filter(|s| s.conn == conn) {
+            s.stored.push_back(hash);
+            if s.stored.len() > UNNAMED {
+                s.stored.pop_front();
+            }
+        }
+        let evicted = self.index.evict(&self.pinned());
+        self.writes
+            .put(put, evicted.iter().map(|(h, _)| *h).collect());
+        self.storing = Some(Storing { hash, evicted });
     }
 
     /// Whether a blob of `size` bytes that `id` puts fits the quota once
@@ -1477,7 +1509,7 @@ impl Hub {
     fn evict(&mut self) {
         let gone = self.index.evict(&self.pinned());
         if !gone.is_empty() {
-            self.writes.unblob(gone);
+            self.writes.unblob(gone.into_iter().map(|(h, _)| h));
         }
     }
 
@@ -1514,11 +1546,34 @@ impl Hub {
         }
     }
 
+    /// Once the disk has decided the put it has, starts the next. One it
+    /// refused leaves the index as the disk is: without the blob, so nothing
+    /// may name it, and with those evicted for it. A put's request ends only
+    /// after `Writes` holds its end, so before each message is soon enough.
+    fn end_put(&mut self) {
+        let Some(end) = self.writes.take_put_end() else {
+            return;
+        };
+        if let Some(Storing { hash, evicted }) = self.storing.take()
+            && end != PutEnd::Landed
+        {
+            for (hash, entry) in evicted {
+                self.index.put_back(hash, entry);
+            }
+            // After the evicted ones, which may name the put's own blob.
+            if end == PutEnd::Lost {
+                self.index.remove(hash);
+            }
+        }
+        self.store_next();
+    }
+
     /// Posts the chat messages now on the disk, answers the authors of
-    /// those it dropped, and gives each session what it holds for a book
-    /// now on the disk.
+    /// those it dropped, gives each session what it holds for a book now on
+    /// the disk, and goes on with the puts.
     fn release(&mut self) {
         let saved = *self.saved.borrow_and_update();
+        self.end_put();
         for seq in self.writes.take_dropped() {
             // A presence line the disk refused tells no one.
             self.unsaved_events.retain(|(_, e)| e.seq != seq);
@@ -1577,10 +1632,11 @@ impl Hub {
     }
 
     /// After each message: queues the book for the disk, and drops what
-    /// outgrew the quota once a blob lost its pin.
+    /// outgrew the quota once a blob lost its pin. A put the disk may still
+    /// refuse counts in the index, so these drops wait for its end.
     fn settle(&mut self) {
         self.keep_book();
-        if std::mem::take(&mut self.pins_dropped) {
+        if self.storing.is_none() && std::mem::take(&mut self.pins_dropped) {
             self.evict();
         }
     }
@@ -3787,9 +3843,9 @@ mod tests {
     /// keeps already adds nothing.
     #[test]
     fn a_put_beyond_what_an_eviction_frees_is_refused() {
-        let (mut hub, _voice) = hub();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut hub, thread) = hub_on_disk(dir.path(), 100);
         let ann = join(&mut hub, [1; 32], 1, 64);
-        hub.index.quota = 100;
         let put = |hub: &mut Hub, seed, size| {
             let (at, mut when) = oneshot::channel();
             let hash = Hash([seed; 32]);
@@ -3808,6 +3864,8 @@ mod tests {
         hub.named(bob.id, &[pinned]);
         assert!(put(&mut hub, 5, 60), "one of Bob's pins left");
         assert!(!put(&mut hub, 5, 61));
+        drop(hub);
+        thread.join().unwrap();
     }
 
     /// A hub whose writes reach a database in `dir`, with `quota`.
@@ -3830,8 +3888,26 @@ mod tests {
         (Hub::new(voice, writes, kept, (None, 50), ip_bans), thread)
     }
 
-    /// Hands the hub a blob of `size` bytes from the link of `conn`.
+    /// Hands the hub a blob of `size` bytes from the link of `conn`, and
+    /// waits until the disk took or refused it.
     fn store(hub: &mut Hub, id: UserId, conn: u64, seed: u8, size: u32) -> Hash {
+        let hash = hand(hub, id, conn, seed, size);
+        end_puts(hub);
+        hash
+    }
+
+    /// Waits until the disk took or refused every put handed to the hub.
+    fn end_puts(hub: &mut Hub) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while hub.storing.is_some() {
+            assert!(std::time::Instant::now() < until, "a put never ended");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            hub.release();
+        }
+    }
+
+    /// Hands the hub a blob of `size` bytes from the link of `conn`.
+    fn hand(hub: &mut Hub, id: UserId, conn: u64, seed: u8, size: u32) -> Hash {
         use std::io::Write as _;
         let hash = Hash([seed; 32]);
         let held = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
@@ -3882,6 +3958,91 @@ mod tests {
         let (side, _lock) = crate::store::open(&dir.path().join("chat.db"), &[]).unwrap();
         let disk: Vec<_> = crate::store::blobs(&side).unwrap().into_keys().collect();
         assert_eq!(disk, index);
+    }
+
+    /// The blobs the hub's index has, and those of the database in `dir`,
+    /// of the seeds given.
+    fn held(hub: &Hub, dir: &std::path::Path, seeds: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let side = rusqlite::Connection::open(dir.join("chat.db")).unwrap();
+        let disk = crate::store::blobs(&side).unwrap();
+        let of = |has: &dyn Fn(Hash) -> bool| {
+            let seeds = seeds.iter().copied();
+            seeds.filter(|s| has(Hash([*s; 32]))).collect()
+        };
+        (
+            of(&|h| hub.index.get(h).is_some()),
+            of(&|h| disk.contains_key(&h)),
+        )
+    }
+
+    /// Makes the database in `dir` refuse each blob of 20 bytes.
+    fn refuse_20(dir: &std::path::Path) -> rusqlite::Connection {
+        let side = rusqlite::Connection::open(dir.join("chat.db")).unwrap();
+        side.execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON blob WHEN NEW.size = 20
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;",
+        )
+        .unwrap();
+        side
+    }
+
+    /// A put the disk refuses drops nothing, and a put that came behind it
+    /// drops only what it needs itself, still the blob used longest ago.
+    #[test]
+    fn a_refused_put_costs_no_blob_nor_does_the_put_behind_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut hub, thread) = hub_on_disk(dir.path(), 30);
+        let _side = refuse_20(dir.path());
+        let ann = join(&mut hub, [1; 32], 1, 64);
+        hub.leave(1, Ending::Lost);
+        for seed in 1..=3 {
+            store(&mut hub, ann.id, 1, seed, 10);
+        }
+        hand(&mut hub, ann.id, 1, 4, 20);
+        hand(&mut hub, ann.id, 1, 5, 10);
+        end_puts(&mut hub);
+        let left = vec![2, 3, 5];
+        let held = held(&hub, dir.path(), &[1, 2, 3, 4, 5]);
+        assert_eq!(held, (left.clone(), left));
+        drop(hub);
+        thread.join().unwrap();
+    }
+
+    /// Blobs that lose their pin while a put waits for the disk go only
+    /// once the disk took it.
+    #[test]
+    fn a_lost_pin_costs_no_blob_while_the_disk_may_refuse_a_put() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut hub, thread) = hub_on_disk(dir.path(), 20);
+        let side = refuse_20(dir.path());
+        let ann = join(&mut hub, [1; 32], 1, 64);
+        let bob = join(&mut hub, [2; 32], 2, 64);
+        store(&mut hub, ann.id, 1, 1, 10);
+        store(&mut hub, ann.id, 1, 2, 10);
+        // The put, which Bob's session pins, waits while Ann's pins go.
+        side.execute_batch("BEGIN IMMEDIATE").unwrap();
+        hand(&mut hub, bob.id, 2, 3, 20);
+        hub.leave(1, Ending::Lost);
+        hub.settle();
+        side.execute_batch("COMMIT").unwrap();
+        end_puts(&mut hub);
+        hub.settle();
+        // A put's end tells that the drops queued before it landed.
+        store(&mut hub, bob.id, 2, 1, 10);
+        let both = vec![1, 2];
+        assert_eq!(held(&hub, dir.path(), &[1, 2, 3]), (both.clone(), both));
+
+        side.execute_batch("DROP TRIGGER refuse; BEGIN IMMEDIATE")
+            .unwrap();
+        hub.named(bob.id, &[Hash([1; 32])]);
+        hand(&mut hub, bob.id, 2, 3, 20);
+        hub.settle();
+        side.execute_batch("COMMIT").unwrap();
+        end_puts(&mut hub);
+        hub.settle();
+        assert_eq!(held(&hub, dir.path(), &[1, 2, 3]), (vec![3], vec![3]));
+        drop(hub);
+        thread.join().unwrap();
     }
 
     /// The blobs a session stored stay through evictions until it names

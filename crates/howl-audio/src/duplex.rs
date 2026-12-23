@@ -23,14 +23,19 @@ pub(crate) const DROP_WAIT: Duration = Duration::from_secs(2);
 /// all that `callback` plays but the user's own voice in 试音. A Choice
 /// without `cancel_echo` removes
 /// nothing, for headphones. A thread of the Duplex follows the Choice and
-/// reports what it finds as events.
+/// reports what it finds as events. A microphone that is missing or fails to
+/// open leaves the speaker playing: the Duplex reports `SpeakerOnly` and
+/// looks for the microphone again every second. On iOS, whose session runs
+/// both, it reports `Failed`.
 ///
 /// # macOS
 ///
 /// Apple's voice processing unit (VPIO), with its processing bypassed while
 /// the Choice turns echo cancellation off. When a device comes or goes, or
 /// the default changes, the Duplex builds a unit on the new devices and
-/// keeps the callback.
+/// keeps the callback. Without a microphone that opens, an output unit plays
+/// on the speaker alone. While the user denies the microphone, VPIO gives
+/// silence; the Duplex asks for the answer every second.
 ///
 /// # Windows
 ///
@@ -42,7 +47,8 @@ pub(crate) const DROP_WAIT: Duration = Duration::from_secs(2);
 /// changes, the Duplex opens streams on the new devices and keeps the
 /// callback. Streams whose speaker or microphone stops working are replaced
 /// too, at most once a second; until then a failed microphone gives
-/// silence and the speaker plays on.
+/// silence and the speaker plays on. A microphone that Windows refuses to
+/// open for lack of access counts as denied.
 ///
 /// # iOS
 ///
@@ -79,12 +85,11 @@ pub(crate) const DROP_WAIT: Duration = Duration::from_secs(2);
 /// comes or goes, the Duplex opens both again and keeps the callback.
 ///
 /// Recording needs the RECORD_AUDIO permission, which only the app can ask
-/// the user for. While the user denies it or opening the microphone fails,
-/// the Duplex opens the speaker alone, reports `Microphone` (or the error
-/// when the permission is granted), and retries the microphone on each poll
-/// without closing the working speaker. `Choice::output` routes the call:
-/// from Android 12 (API 31) as AudioManager's communication device, which
-/// also picks the microphone, so no inputs are listed and
+/// the user for. While the user denies it, the Duplex opens the speaker
+/// alone and reports `Switched` and `Microphone`. A microphone that fails to
+/// open again never closes a working speaker. `Choice::output` routes the
+/// call: from Android 12 (API 31) as AudioManager's communication device,
+/// which also picks the microphone, so no inputs are listed and
 /// `Choice::input` has no effect; before, as the device the speaker stream
 /// opens. The audio mode is the app's to set through AudioManager.
 ///

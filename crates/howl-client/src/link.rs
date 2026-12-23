@@ -20,7 +20,7 @@ use howl_proto::{
     host_of, parse_downlink, uplink, valid_mentions, valid_name, valid_say, valid_still,
 };
 use tokio::net::{TcpStream, UdpSocket};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until, timeout};
 
@@ -36,6 +36,10 @@ pub const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a link that said `Bye` waits for the server to close it, and
 /// how long a client that stops waits for its links' goodbyes.
 pub const BYE_WAIT: Duration = Duration::from_secs(1);
+/// How long a link that `Handle::check` asked has to answer, from the last
+/// change of the network or the last message. A link that still works
+/// answers within a round trip, or a few where the change lost a packet.
+const CHECK_WAIT: Duration = Duration::from_secs(3);
 /// Packets waiting for the socket: 640 ms of voice, as much as a
 /// receiver's jitter buffer holds. One that finds the queue full would be
 /// too late to play, so it is dropped.
@@ -110,6 +114,7 @@ pub struct Handle {
     msgs: mpsc::UnboundedSender<ClientMsg>,
     voice: mpsc::Sender<(u32, Vec<u8>)>,
     plane: mpsc::UnboundedSender<ToPlane>,
+    check: Arc<Notify>,
     /// `None` once `bye` lets the task end by itself.
     task: Option<JoinHandle<()>>,
 }
@@ -125,6 +130,7 @@ impl Handle {
         let (msgs, msgs_rx) = mpsc::unbounded_channel();
         let (voice, voice_rx) = mpsc::channel(VOICE_QUEUE);
         let (plane, plane_rx) = mpsc::unbounded_channel();
+        let check = Arc::new(Notify::new());
         let tell = move |from| {
             let _ = events.send((key, link, from));
         };
@@ -132,18 +138,27 @@ impl Handle {
             msgs: msgs_rx,
             voice: voice_rx,
             plane: plane_rx,
+            check: check.clone(),
         };
         let task = tokio::spawn(run(dial, queues, video, tell));
         Self {
             msgs,
             voice,
             plane,
+            check,
             task: Some(task),
         }
     }
 
     pub fn send(&self, msg: ClientMsg) {
         let _ = self.msgs.send(msg);
+    }
+
+    /// The network changed, so the server must answer now: the link ends as
+    /// lost if it does not within `CHECK_WAIT`, and goes on unbroken if it
+    /// does. A change while the link waits for an answer gives it more time.
+    pub fn check(&self) {
+        self.check.notify_one();
     }
 
     /// Ends the link after what is queued and a `Bye`, so the server knows
@@ -177,6 +192,14 @@ struct Queues {
     msgs: mpsc::UnboundedReceiver<ClientMsg>,
     voice: mpsc::Receiver<(u32, Vec<u8>)>,
     plane: mpsc::UnboundedReceiver<ToPlane>,
+    check: Arc<Notify>,
+}
+
+/// A check of the link on its way: the first ping sent since `asked`
+/// answers it, by `until`.
+struct Check {
+    asked: Instant,
+    until: Instant,
 }
 
 async fn run(dial: Dial, queues: Queues, video: Arc<dyn Video>, tell: impl Fn(FromLink)) {
@@ -524,6 +547,7 @@ impl Online {
         // A Pong answers the oldest ping unanswered, so a late one does not
         // read as the round trip of a newer ping.
         let mut pings = VecDeque::new();
+        let mut check: Option<Check> = None;
         loop {
             // The own addresses go at once, before any share or watch.
             if let Some(claims) = self.gather.claims() {
@@ -533,13 +557,21 @@ impl Online {
                 self.plane.moved(Instant::now());
             }
             let lanes = self.plane.deadline();
+            let silent = check.as_ref().map_or(idle, |c| c.until.min(idle));
             tokio::select! {
                 msg = self.link.recv::<ServerMsg>() => {
                     idle = Instant::now() + IDLE_TIMEOUT;
+                    // A `Pong` may wait behind much else on a slow link.
+                    if let Some(check) = &mut check {
+                        check.until = Instant::now() + CHECK_WAIT;
+                    }
                     match msg {
                         Ok(msg) if !self.rules.allow(&msg) => return Some(LinkFailure::Protocol),
                         Ok(ServerMsg::Pong) => {
                             if let Some(at) = pings.pop_front() {
+                                // One sent before the change may have been
+                                // answered before it too.
+                                check.take_if(|c| c.asked <= at);
                                 tell(FromLink::Event(Box::new(LinkEvent::Rtt(Instant::now() - at))));
                             }
                         }
@@ -647,7 +679,23 @@ impl Online {
                     }
                     pings.push_back(Instant::now());
                 }
-                () = sleep_until(idle) => return Some(LinkFailure::Timeout),
+                () = self.queues.check.notified() => {
+                    let now = Instant::now();
+                    // One ping at a time, however often the network changes.
+                    let asked = match check {
+                        Some(c) => c.asked,
+                        None => {
+                            next_ping = now;
+                            now
+                        }
+                    };
+                    check = Some(Check { asked, until: now + CHECK_WAIT });
+                    // The answer says nothing of the voice's way: a NAT may
+                    // give it a new port now, which the server learns from
+                    // the next datagram.
+                    next_keepalive = now;
+                }
+                () = sleep_until(silent) => return Some(LinkFailure::Timeout),
             }
             // What the socket cannot take now is lost, as on the path: the
             // watcher asks for it again or for a keyframe.

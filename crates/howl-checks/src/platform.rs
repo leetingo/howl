@@ -16,10 +16,12 @@ use crate::source::{
 /// Files that may hold platform code.
 const PLATFORM: &[&str] = &[
     "apps/desktop/src/mac.rs",
+    "apps/desktop/src/mac/awake.rs",
     "apps/desktop/src/mac/idle.rs",
     "apps/desktop/src/mac/login.rs",
     "apps/desktop/src/main.rs",
     "apps/desktop/src/win.rs",
+    "apps/desktop/src/win/awake.rs",
     "apps/desktop/src/win/idle.rs",
     "apps/desktop/src/win/login.rs",
     "apps/desktop/src/win/os.rs",
@@ -74,6 +76,7 @@ const PLATFORM: &[&str] = &[
     "crates/howl-video/src/surface.rs",
     "crates/howl-video/src/synthetic.rs",
     "crates/howl-video/src/synthetic_win.rs",
+    "crates/howl-video/src/upright.rs",
     "crates/howl-video/src/wgc.rs",
     "crates/howl-video/tests/codec.rs",
     "crates/howl-video/tests/loopback.rs",
@@ -87,7 +90,9 @@ const PLATFORM: &[&str] = &[
 /// `#[allow(unsafe_code)] mod NAME;` in a file loads.
 const UNSAFE: &[&str] = &[
     "apps/desktop/Cargo.toml",
+    "apps/desktop/src/mac.rs mod awake",
     "apps/desktop/src/mac.rs mod login",
+    "apps/desktop/src/win.rs mod awake",
     "apps/desktop/src/win.rs mod idle",
     "apps/desktop/src/win.rs mod login",
     "apps/desktop/src/win.rs mod os",
@@ -134,6 +139,7 @@ const UNSAFE: &[&str] = &[
     "crates/howl-video/src/lib.rs mod surface",
     "crates/howl-video/src/lib.rs mod synthetic",
     "crates/howl-video/src/lib.rs mod synthetic_win",
+    "crates/howl-video/src/lib.rs mod upright",
     "crates/howl-video/src/lib.rs mod wgc",
     "crates/howl-video/src/mediacodec.rs mod encoder",
     "crates/howl-video/src/mediacodec.rs mod still",

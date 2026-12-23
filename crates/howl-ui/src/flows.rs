@@ -111,8 +111,8 @@ define_flows! {
     /// until 解除禁麦. 移出通话 ends someone's call; they stay a member and
     /// join again.
     MODERATE = "moderate",
-    /// A member who is no admin opens 成员 from the server menu: every
-    /// member, offline ones too, with no admin action.
+    /// A member who is no admin opens 成员 from the server menu: the
+    /// members online, with no admin action.
     MEMBER_LIST = "member_list",
     /// An admin's 允许凭地址加入 switch in the server settings; with it on,
     /// someone joins by the server's address alone, and a refusal shows on
