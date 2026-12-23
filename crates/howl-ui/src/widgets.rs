@@ -104,3 +104,6 @@ pub fn presence_did(
             .collect::<Vec<_>>()
     }))
 }
+
+mod chat;
+pub use chat::Timeline;

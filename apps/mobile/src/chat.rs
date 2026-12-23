@@ -4,9 +4,6 @@
 //! and a file key; the keyboard's send key sends too. In voice or out of
 //! it, a message goes to the channel the page shows.
 
-use std::cell::Cell;
-use std::rc::Rc;
-
 use howl_ui::core::{Delivery, Message, Older};
 use howl_ui::drafts;
 use howl_ui::images::{self, Shown};
@@ -17,13 +14,13 @@ use howl_ui::mention::{self, Picker};
 use howl_ui::motion::{self, Feedback};
 use howl_ui::picker::{self, Field};
 use howl_ui::scene::{
-    self, ChatPowers, ChatRow, FoldRow, Folds, Follow, Head, MessageItem, Original, PresenceRow,
-    Quoted, RowKey, RunKind, Scroll, clock, name_tail, spoken_message,
+    self, ChatPowers, FoldRow, Head, MessageItem, Original, PresenceRow, Quoted, RunKind, clock,
+    name_tail, spoken_message,
 };
 use howl_ui::slash;
 use howl_ui::strings;
 use howl_ui::theme::{PHONE, SPACE_2, colors, dimmed, field, weight};
-use howl_ui::widgets::{a11y_expanded, presence_did};
+use howl_ui::widgets::{Timeline, a11y_expanded, presence_did};
 use nsh_core::prelude::*;
 use nsh_core::{LiveRegion, TouchEvent, TouchPhase};
 
@@ -127,236 +124,34 @@ fn title(state: State) -> impl IntoElement {
 }
 
 fn timeline(state: State) -> impl IntoElement {
-    // Rows change only with the chat and the channels' names, so the
-    // room's other changes (a mute, speech) neither redraw nor scroll the
-    // list.
-    let channels = computed(move || state.live.room().map(|r| r.channels).unwrap_or_default());
-    let folds = signal(Folds::default());
-    let rows = computed(move || {
-        let chat = state.chat();
-        channels
-            .with(|c| folds.with(|f| chat.map(|chat| scene::chat_rows(&chat, c, f))))
-            .unwrap_or_default()
-    });
-    let ids = computed(move || rows.with(|r| r.iter().map(ChatRow::key).collect::<Vec<_>>()));
-    let oldest = computed(move || state.chat().and_then(|c| scene::oldest(&c)));
+    let timeline = Timeline::new(state.live, move || state.chat_server_key());
     let older = computed(move || state.chat().and_then(|c| scene::older(&c)));
-    // Opening the page shows the newest message, and a new one follows by
-    // `Follow`'s rule.
-    let list = element_ref();
-    let follow = signal(Follow::default());
-    // Where the list is scrolled to, and how tall its content and the
-    // list are, as they last reported. A page of older messages lands
-    // above the one in view, which stays where it is: the content's
-    // growth then moves the offset by as much.
-    let at = Rc::new(Cell::new(Seen::default()));
-    let ends = Rc::new(Cell::new(None::<(u64, RowKey)>));
-    effect({
-        let at = at.clone();
-        move || {
-            // By the oldest line's seq, not the first row's key: a page may
-            // land whole under an open fold, which stays the first row.
-            let now = oldest.get().zip(ids.with(|ids| ids.last().copied()));
-            let before = ends.replace(now);
-            let earlier = matches!(
-                (before, now),
-                (Some((first, last)), Some((top, end))) if end == last && top < first
-            );
-            let mut seen = at.get();
-            // A page that only folds away leaves the content as it was, and
-            // what grows it next is no page.
-            seen.landing = earlier.then_some(seen.content);
-            let ours = untracked(|| {
-                let me = state.live.room()?.me;
-                Some((me, (state.chat_server_key()?, state.chat()?.channel)))
-            });
-            let go = rows.with_untracked(|all| {
-                let (me, chat) = ours?;
-                let mut f = follow.get_untracked();
-                let go = f.changed(chat, all, me);
-                follow.set(f);
-                let mut kept = folds.get_untracked();
-                kept.keep(all, go);
-                folds.set(kept);
-                go
-            });
-            // A chat that opens, or another channel's, goes to its end at
-            // once: a scroll through it would pass near its top and ask
-            // for older messages.
-            if go == Some(Scroll::Open) {
-                seen.opened = false;
-            }
-            seen.following = go == Some(Scroll::Follow);
-            at.set(seen);
-            if let Some(go) = go {
-                list.scroll_to_end(go == Scroll::Follow);
-            }
-        }
-    });
-    // The page before the oldest message, for a list near its top:
-    // `Core::older` asks only while there may be one, one at a time.
-    let ask = move || {
-        if let (Some(server), Some(chat)) = (state.chat_server_key(), state.chat()) {
-            core(|c| c.older(server, &chat));
-        }
-    };
+    let ask = move || state.live.ask_older(state.chat_server_key());
     let chat = Around {
         state,
         powers: computed(move || ChatPowers::of(state.chat_server().as_ref())),
-        jump: Jump::new(state.live, move || state.chat_server_key()),
+        jump: timeline.jump,
     };
-    let scrolled = at.clone();
-    let viewed = at.clone();
-    let toggle = {
-        let at = at.clone();
-        move |f: &FoldRow| {
-            folds.update(|all| all.toggle(f));
-            let mut seen = at.get();
-            seen.folding = true;
-            at.set(seen);
-        }
-    };
-    scroll()
-        .flex_1()
+    timeline
+        .list(
+            move |row| message(chat, row),
+            presence,
+            move |row| fold(row, move |f| timeline.toggle(f)),
+            day,
+            ask,
+        )
         .test_id("messages")
-        .element_ref(&list)
-        .on_layout(move |b: &Bounds<Points>| {
-            let mut seen = viewed.get();
-            let shorter = b.size.height.0 < seen.view;
-            seen.view = b.size.height.0;
-            viewed.set(seen);
-            // The keyboard took from the list, whose offset stays: a user
-            // who reads at the end still sees the end.
-            if shorter && follow.with_untracked(|f| f.at_end()) {
-                list.scroll_to_end(false);
-            }
-        })
-        // The system takes a drag that scrolls from the touch: a cancel.
+        .content_padding_y(px(PHONE.message_list_y))
+        .opacity(move || dimmed(state.live.phase().dims_room()))
+        .header(when(
+            move || older.get().is_some(),
+            move || older_line(move || older.get().unwrap_or_default(), ask),
+        ))
         .on_touch(move |e: &TouchEvent| {
             if matches!(e.phase, TouchPhase::Move | TouchPhase::Cancel) {
                 chat.jump.stop();
             }
         })
-        .on_scroll(move |e: &ScrollEvent| {
-            let mut f = follow.get_untracked();
-            f.scrolled(e.offset.y.0, e.content_size.height.0, e.size.height.0);
-            follow.set(f);
-            let mut seen = scrolled.get();
-            seen.offset = e.offset.y.0;
-            scrolled.set(seen);
-            if Follow::near_top(seen.offset) {
-                untracked(ask);
-            }
-        })
-        .child(
-            view()
-                .flex_grow(1.0)
-                .justify_end()
-                .py(px(PHONE.message_list_y))
-                .opacity(move || dimmed(state.live.phase().dims_room()))
-                .on_layout(move |b: &Bounds<Points>| {
-                    let mut seen = at.get();
-                    let content = b.size.height.0;
-                    // A new row comes into view by the scroll under way, and
-                    // a fold opens in place. Whatever else changes the
-                    // height, as the phone turned or a message was
-                    // recalled, leaves a user at the end there.
-                    let following = std::mem::take(&mut seen.following);
-                    let grows = b.size.width.0 == seen.width && content > seen.content;
-                    let stays = !(grows && (following || seen.folding));
-                    seen.width = b.size.width.0;
-                    if let Some(before) = seen.landing.take()
-                        && content > before
-                    {
-                        seen.offset += content - before;
-                        seen.opened = true;
-                        list.scroll_to(point(px(0.0), px(seen.offset)), false);
-                    } else if !seen.opened && content > seen.view {
-                        // Its end is known only now.
-                        seen.opened = true;
-                        list.scroll_to_end(false);
-                    } else if stays && follow.with_untracked(|f| f.at_end()) {
-                        list.scroll_to_end(false);
-                    }
-                    seen.content = content;
-                    if std::mem::take(&mut seen.folding) {
-                        let mut f = follow.get_untracked();
-                        f.scrolled(seen.offset, content, seen.view);
-                        follow.set(f);
-                    }
-                    at.set(seen);
-                    // So short a list that even its end is near the top
-                    // never scrolls there.
-                    if seen.view > 0.0 && Follow::near_top(content - seen.view) {
-                        untracked(ask);
-                    }
-                })
-                .child(when(
-                    move || older.get().is_some(),
-                    move || older_line(move || older.get().unwrap_or_default(), ask),
-                ))
-                .child(each(
-                    move || rows.get(),
-                    ChatRow::key,
-                    move |row, _| {
-                        let day = move || row.with(|r| r.day().map(str::to_owned));
-                        // A key names one kind of row, so the slot stays
-                        // of the kind it was made for.
-                        let content = match row.get_untracked() {
-                            ChatRow::Message(head, m) => {
-                                let said = signal((head, m));
-                                effect(move || {
-                                    if let ChatRow::Message(head, m) = row.get() {
-                                        said.set((head, m));
-                                    }
-                                });
-                                message(chat, said.read_only()).into_element()
-                            }
-                            ChatRow::Presence(p) => {
-                                let person = signal(p);
-                                effect(move || {
-                                    if let ChatRow::Presence(p) = row.get() {
-                                        person.set(p);
-                                    }
-                                });
-                                presence(person.read_only()).into_element()
-                            }
-                            ChatRow::Fold(f) => {
-                                let run = signal(f);
-                                effect(move || {
-                                    if let ChatRow::Fold(f) = row.get() {
-                                        run.set(f);
-                                    }
-                                });
-                                fold(run.read_only(), toggle.clone()).into_element()
-                            }
-                        };
-                        view()
-                            .child(dynamic(move || day().map(self::day)))
-                            .child(content)
-                    },
-                )),
-        )
-}
-
-/// What the chat's list last reported of itself.
-#[derive(Clone, Copy, Debug, Default)]
-struct Seen {
-    offset: f32,
-    content: f32,
-    width: f32,
-    view: f32,
-    /// The content's height before a page of older messages, until the
-    /// page is laid out.
-    landing: Option<f32>,
-    /// The conversation went to its end once laid out.
-    opened: bool,
-    /// The list is on its way to a new row at its end, until that row is
-    /// laid out.
-    following: bool,
-    /// A fold was pressed: its rows move the content's end with no scroll,
-    /// so the next layout says whether the user still reads at it.
-    folding: bool,
 }
 
 /// The line over the oldest message: whether older ones come as the user
@@ -556,19 +351,6 @@ fn message(chat: Around, row: ReadSignal<Row>) -> impl IntoElement {
             _ => None,
         })
     };
-    let here = element_ref();
-    effect(move || {
-        let seq = row.with(|(_, m)| m.seq);
-        let landing = chat.jump.landing().filter(|(at, _)| Some(*at) == seq);
-        if let Some((_, near)) = landing {
-            // A row that came with its page is laid out with this change.
-            howl_ui::task::owned(async move {
-                next_frame().await;
-                let to = RevealOptions::default().vertical(ScrollAlignment::Center);
-                here.reveal(to.animated(near));
-            });
-        }
-    });
     let body = move || {
         message_body(chat, row)
             .rounded(px(l.message_radius))
@@ -582,7 +364,7 @@ fn message(chat: Around, row: ReadSignal<Row>) -> impl IntoElement {
                 }
             })
     };
-    view().element_ref(&here).child(
+    view().child(
         when(failed, move || {
             menu_key()
                 .relative()

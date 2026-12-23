@@ -435,3 +435,16 @@ pub fn symbol<E: IntoElement>(
             .bind_scale(&p.interpolate(&[0.0, 0.68, 1.0], &[0.72, 1.07, 1.0]))
     })
 }
+
+pub(crate) fn recall(alpha: AnimatedValue) -> nsh_core::element::AnimationEnd {
+    let close = Some(LayoutTransition::new(
+        LayoutCurve::EaseOut,
+        theme::DURATION_RELEASE,
+    ));
+    animate_layout(LayoutAnimation {
+        create: close,
+        update: close,
+        delete: None,
+    });
+    alpha.timing(0.0, theme::DURATION_RELEASE, Easing::EaseOut)
+}
