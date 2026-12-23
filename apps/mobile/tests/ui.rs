@@ -10511,6 +10511,33 @@ fn check_update_downloads_verifies_and_hands_to_installer() {
     check_update(Os::Android);
 }
 
+#[path = "../../../tests/moving_stickers.rs"]
+mod moving_stickers;
+
+#[test]
+fn a_chat_s_sticker_plays_only_in_view() {
+    both_os(|os, dir| {
+        let (admin, mut links) = staffed_server(1);
+        let lan = Peer::join_by_link(&dir.join("lan"), &admin, "阿岚");
+        let mut app = enter(os, &dir.join("me"), &links.pop().unwrap());
+        moving_stickers::fill(&lan);
+        open_chat(&mut app);
+        let keyboard = |high: f32| {
+            move |app: &mut Headless| {
+                app.set_environment("the keyboard", |e| e.keyboard_height = px(high))
+                    .unwrap();
+            }
+        };
+        moving_stickers::check(
+            &mut app,
+            &lan,
+            "id:messages",
+            keyboard(300.0),
+            keyboard(0.0),
+        );
+    });
+}
+
 #[path = "../../../tests/recall.rs"]
 mod recall;
 

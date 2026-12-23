@@ -4,7 +4,7 @@
 use howl_client::harness::moving_face;
 use howl_client::{Action, AdminChange};
 use howl_ui::flows;
-use nsh_core::prelude::{Point, px};
+use nsh_core::prelude::{Point, px, size};
 use nsh_testing::Headless;
 
 use crate::support::drive::{Driver, named, nodes, open_chat, place, start, until};
@@ -248,4 +248,22 @@ fn a_reply_goes_with_one_message_only() {
         count(a, "thumbnail") == 1 && a.screen().texts().contains(&"跟一句")
     });
     assert_eq!(count(&app, "quote"), 1);
+}
+
+#[path = "../../../../tests/moving_stickers.rs"]
+mod moving_stickers;
+
+#[test]
+fn a_chat_s_sticker_plays_only_in_view() {
+    let dirs = tempfile::tempdir().unwrap();
+    let dir = dirs.path();
+    let (addr, key, admin, mut invites) = members_only_server_with(1);
+    let peer = Peer::join_with_invite(&dir.join("peer"), addr, key, "阿岚", 0, false, Some(admin));
+    moving_stickers::fill(&peer);
+    let mut app = start(config(dir.join("me"), addr, key, invites.pop()));
+    open_chat(&mut app);
+    let high =
+        |high: f32| move |app: &mut Headless| app.set_viewport(size(px(1180.0), px(high))).unwrap();
+    high(760.0)(&mut app);
+    moving_stickers::check(&mut app, &peer, "label:消息", high(560.0), high(760.0));
 }

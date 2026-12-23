@@ -231,12 +231,14 @@ impl Art {
         }
     }
 
-    fn src(&self, plays: bool) -> ImageSrc {
-        match &self.still {
-            Some(still) if !plays => still.clone(),
-            _ => self.file.clone(),
-        }
-        .into()
+    /// What shows while it does not play: all of one that never moves.
+    fn at_rest(&self) -> ImageSrc {
+        self.still.as_ref().unwrap_or(&self.file).clone().into()
+    }
+
+    /// What plays, if it moves.
+    fn moving(&self) -> Option<ImageSrc> {
+        self.still.as_ref().map(|_| self.file.clone().into())
     }
 }
 
@@ -254,16 +256,45 @@ pub fn art(
     });
     let art = computed(move || file.with(|f| f.as_deref().map(Art::of)));
     let plays = computed(move || plays() && !reduce_motion());
-    let src = move |plays: bool| art.with(|a| a.as_ref().map(|a| a.src(plays)));
+    let moving = computed(move || {
+        let playing = plays.get();
+        art.with(|a| a.as_ref().filter(|_| playing).and_then(Art::moving))
+    });
+    // The moving one shows, over the still one. An image that takes another
+    // source is empty until that is decoded, so each has an image of its own
+    // and the still one hides only then: both at once would show through
+    // each other where they are clear.
+    let covered = signal(false);
     when(
         move || art.with(Option::is_some),
         move || {
-            image(move || src(plays.get()).unwrap_or_else(|| "".into()))
-                // It stands in while the moving file decodes.
-                .placeholder(move || src(false).unwrap_or_else(|| "".into()))
-                .object_fit(ResizeMode::Contain)
+            let at_rest = move || art.with(|a| a.as_ref().map(Art::at_rest));
+            view()
                 .size_full()
-                .accessibility_elements_hidden(true)
+                .child(
+                    image(move || at_rest().unwrap_or_else(|| "".into()))
+                        .object_fit(ResizeMode::Contain)
+                        .size_full()
+                        .opacity(move || if covered.get() { 0.0_f32 } else { 1.0 })
+                        .accessibility_elements_hidden(true),
+                )
+                .child(dynamic(move || {
+                    moving.get().map(|src| {
+                        cleanup(move || {
+                            covered.try_set(false);
+                        });
+                        image(src)
+                            .object_fit(ResizeMode::Contain)
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .accessibility_elements_hidden(true)
+                            .test_id("sticker-moving")
+                            .on_load(move |_: &Size<DevicePixels>| {
+                                covered.try_set(true);
+                            })
+                    })
+                }))
         },
     )
 }
@@ -356,17 +387,18 @@ mod tests {
         let file = dir.join("moving.jpg");
         std::fs::write(&file, fixture::MOVING_WEBP).unwrap();
         let art = Art::of(&file);
-        assert_eq!(art.src(true), ImageSrc::from(art.file.clone()));
+        assert_eq!(art.moving(), Some(ImageSrc::from(art.file.clone())));
         // A test of `webp_still` decodes what it gives.
         let still = webp_still(fixture::MOVING_WEBP).unwrap();
         let shown = ImageSrc::from(data_uri("image/webp", &still));
-        assert_eq!(art.src(false), shown);
+        assert_eq!(art.at_rest(), shown);
         // The first picture of the moving one, as a file of its own.
         let one =
             b"RIFF\x1c\0\0\0WEBPVP8L\x0f\0\0\0/\0\0\0\0\x07\x10\xfd\x8f\xfe\x07\x22\xa2\xff\x01\0";
         std::fs::write(&file, one).unwrap();
         let art = Art::of(&file);
-        assert_eq!(art.src(false), art.src(true), "one that does not move");
+        assert_eq!(art.moving(), None, "one that does not move");
+        assert_eq!(art.at_rest(), ImageSrc::from(art.file.clone()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
