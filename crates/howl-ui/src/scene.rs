@@ -1019,6 +1019,7 @@ pub fn denied_line(d: Denied) -> Word {
         Denied::TooManyChannels => strings::DENIED_TOO_MANY_CHANNELS,
         Denied::ChannelTaken => strings::DENIED_CHANNEL_TAKEN,
         Denied::NotOnline => strings::DENIED_NOT_ONLINE,
+        Denied::Busy => strings::DENIED_BUSY,
         // Only an extension's link hears it.
         Denied::NoScope => strings::NOT_DONE,
     }
@@ -1607,9 +1608,7 @@ pub struct Head {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Follow {
     chat: Option<(ServerKey, ChannelId)>,
-    /// The last row's key, and a presence line's last event, which
-    /// changes as the line takes events.
-    last: Option<(RowKey, u64)>,
+    last: Option<RowKey>,
     mine: Option<i64>,
     at_end: bool,
 }
@@ -1652,22 +1651,18 @@ impl Follow {
     }
 
     /// The rows of `chat`, a server's channel, changed: where the list
-    /// goes. Another chat opens at its end. In one chat, a change at its
-    /// end, a presence line's growth too, follows only while the user
-    /// reads at the end; else only a new message this user, `me`, wrote
-    /// takes the list there, so nothing else pulls the user away from
-    /// what they scrolled back to read. A page of older rows, which may
-    /// merge into the first line, is never this user's new message.
+    /// goes. Another chat opens at its end. In one chat, a new row at its
+    /// end follows only while the user reads at the end; else only a new
+    /// message this user, `me`, wrote takes the list there, so nothing
+    /// else pulls the user away from what they scrolled back to read. A
+    /// page of older rows is never this user's new message.
     pub fn changed(
         &mut self,
         chat: (ServerKey, ChannelId),
         rows: &[ChatRow],
         me: UserId,
     ) -> Option<Scroll> {
-        let last = rows.last().map(|r| match r {
-            ChatRow::Presence(p) => (r.key(), p.last_seq()),
-            ChatRow::Message(..) => (r.key(), 0),
-        });
+        let last = rows.last().map(ChatRow::key);
         let mine = (rows.iter().rev()).find_map(|r| match r {
             ChatRow::Message(_, m) if m.author == me && (m.live || m.seq.is_none()) => Some(m.id),
             _ => None,
@@ -1688,11 +1683,16 @@ impl Follow {
             return None;
         }
         // Below the row that was last: a message this user discarded
-        // leaves an older one of theirs last, which is not new.
+        // leaves an older one of theirs last, which is not new. A person's
+        // row that was last goes as they do something else, and takes no
+        // message with it.
         let at = |key: RowKey| rows.iter().rposition(|r| r.key() == key);
         let new_mine = mine != before.mine
             && match (mine.and_then(|id| at(RowKey::Message(id))), before.last) {
-                (Some(m), Some((was, _))) => at(was).is_some_and(|b| m > b),
+                (Some(m), Some(was)) => match at(was) {
+                    Some(b) => m > b,
+                    None => matches!(was, RowKey::Presence(_)),
+                },
                 _ => false,
             };
         (self.at_end || new_mine).then_some(Scroll::Follow)
@@ -2129,10 +2129,16 @@ pub fn spoken_message(m: &Message) -> String {
 
 /// What comes before a chat's oldest line, which the line above it says:
 /// nothing for an empty chat, whose start is in view, also while its
-/// history is on its way. A chat of presence lines alone has older
+/// history is on its way. A chat of presence rows alone has older
 /// messages to ask for too.
 pub fn older(chat: &Chat) -> Option<Older> {
     (!chat.messages.is_empty() || !chat.events.is_empty()).then_some(chat.older)
+}
+
+/// The seq of a chat's oldest line, which a page of older ones lowers.
+pub fn oldest(chat: &Chat) -> Option<u64> {
+    let said = chat.messages.iter().filter_map(|m| m.seq);
+    said.chain(chat.events.iter().map(|e| e.seq)).min()
 }
 
 /// The line above a chat's oldest message.
@@ -2176,8 +2182,8 @@ mod tests {
         }
     }
 
-    /// A chat follows a new message or presence line while the user reads
-    /// at its end, or a message this user wrote; scrolled back, someone else's message
+    /// A chat follows a new message while the user reads at its end, or a
+    /// message this user wrote; scrolled back, someone else's message
     /// leaves the list where it is. A new conversation opens at its end.
     #[test]
     fn a_chat_follows_only_at_its_end_or_for_this_users_own_message() {
@@ -2236,52 +2242,51 @@ mod tests {
         );
     }
 
-    /// A presence line follows as someone else's message does, its growth
-    /// too; one that leaves the end never pulls back a user who reads
-    /// history.
+    /// A person's row follows as someone else's message does; one that
+    /// leaves the end never pulls back a user who reads history. This
+    /// user's own message goes to the end though the person's row that was
+    /// last went in the same change.
     #[test]
-    fn a_presence_line_follows_only_at_the_end() {
+    fn a_presence_row_follows_only_at_the_end() {
         let me = UserId([1; 32]);
         let lobby = (ServerKey([1; 32]), ChannelId(1));
-        let line = |seq, events: &[u64]| {
-            ChatRow::Presence(PresenceLine {
+        let row = |seq| {
+            ChatRow::Presence(PresenceRow {
                 day: None,
                 seq,
                 mark: PresenceMark::Came,
-                runs: Vec::new(),
+                name: String::new(),
+                did: Vec::new(),
                 at_ms: 0,
-                events: (events.iter())
-                    .map(|&seq| PresenceEvent {
-                        seq,
-                        at_ms: 0,
-                        runs: Vec::new(),
-                    })
-                    .collect(),
             })
         };
-        let message = ChatRow::Message(
-            Head {
+        let said = |id, author| {
+            let head = Head {
                 day: None,
                 author: true,
-            },
-            fixture::message(1, 2),
-        );
+            };
+            let m = Message {
+                live: true,
+                ..fixture::message(id, author)
+            };
+            ChatRow::Message(head, m)
+        };
         let mut follow = Follow::default();
         let mut changed = |rows: &[ChatRow]| follow.changed(lobby, rows, me);
-        assert_eq!(changed(std::slice::from_ref(&message)), Some(Scroll::Open));
-        let one = [message.clone(), line(2, &[2])];
-        assert_eq!(changed(&one), Some(Scroll::Follow), "a line at the end");
-        let grown = [message.clone(), line(2, &[2, 3])];
-        assert_eq!(changed(&grown), Some(Scroll::Follow), "it grows");
+        assert_eq!(changed(&[said(1, 2)]), Some(Scroll::Open));
+        let one = [said(1, 2), row(2)];
+        assert_eq!(changed(&one), Some(Scroll::Follow), "a row at the end");
+        let next = [said(1, 2), row(3)];
+        assert_eq!(changed(&next), Some(Scroll::Follow), "their next event");
         follow.scrolled(0.0, 1000.0, 400.0);
         let mut changed = |rows: &[ChatRow]| follow.changed(lobby, rows, me);
-        let more = [message.clone(), line(2, &[2, 3, 4])];
-        assert_eq!(changed(&more), None, "grows while the user reads back");
-        let next = [message.clone(), line(2, &[2, 3, 4]), line(9, &[9])];
-        assert_eq!(changed(&next), None, "a new line while reading back");
-        // A page of older events merges into the first line: its key
-        // changes, and the user reading back stays.
-        assert_eq!(changed(&[line(1, &[1, 2, 3, 4])]), None, "a page");
+        assert_eq!(changed(&[said(1, 2), row(4)]), None, "while reading back");
+        assert_eq!(changed(&[row(0), said(1, 2), row(4)]), None, "a page");
+        assert_eq!(
+            changed(&[row(0), said(1, 2), row(5), said(6, 1)]),
+            Some(Scroll::Follow),
+            "this user's own"
+        );
     }
 
     #[test]
@@ -3220,10 +3225,10 @@ mod tests {
             events: Vec::new(),
             older: Default::default(),
         };
-        (chat_rows(&chat, &[]).into_iter())
+        (chat_rows(&chat, &[], &Folds::default()).into_iter())
             .map(|row| match row {
                 ChatRow::Message(head, _) => head,
-                ChatRow::Presence(p) => panic!("{p:?}"),
+                other => panic!("{other:?}"),
             })
             .collect()
     }

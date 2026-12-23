@@ -7,7 +7,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use howl_ui::core::{ChannelId, Delivery, Message, Older, Server, ServerKey};
+use howl_ui::core::{Delivery, Message, Older, Server};
 use howl_ui::drafts;
 use howl_ui::images::{self, Shown};
 use howl_ui::language::Word;
@@ -16,18 +16,19 @@ use howl_ui::mention::{self, Picker};
 use howl_ui::motion::{self, Feedback};
 use howl_ui::picker::{self, Field};
 use howl_ui::scene::{
-    self, ChatRow, Follow, Head, PresenceLine, RowKey, Scroll, clock, name_tail, spoken_message,
+    self, ChatRow, FoldRow, Folds, Follow, Head, PresenceRow, RowKey, Scroll, clock, name_tail,
+    spoken_message,
 };
 use howl_ui::slash;
 use howl_ui::strings;
-use howl_ui::theme::{PHONE, SPACE_2, SPACE_12, colors, dimmed, field, weight};
-use howl_ui::widgets::presence_spans;
+use howl_ui::theme::{PHONE, SPACE_2, colors, dimmed, field, weight};
+use howl_ui::widgets::{a11y_expanded, presence_did};
 use nsh_core::LiveRegion;
 use nsh_core::prelude::*;
 
-use crate::look::{avatar, bar_key, bot_tag, floating, icon, label, picture, styled};
-use crate::parts::{self, SheetHost, Surface, card, item, menu_key, present};
-use crate::state::{Page, Sheet, State};
+use crate::look::{avatar, bar_key, bot_tag, floating, icon, label, picture, reach, styled};
+use crate::parts::menu_key;
+use crate::state::{Page, State};
 
 /// The name of the room page's channel, whose chat this is.
 fn channel(state: State) -> String {
@@ -121,13 +122,15 @@ fn timeline(state: State) -> impl IntoElement {
     // room's other changes (a mute, speech) neither redraw nor scroll the
     // list.
     let channels = computed(move || state.live.room().map(|r| r.channels).unwrap_or_default());
+    let folds = signal(Folds::default());
     let rows = computed(move || {
         let chat = state.chat();
         channels
-            .with(|c| chat.map(|chat| scene::chat_rows(&chat, c)))
+            .with(|c| folds.with(|f| chat.map(|chat| scene::chat_rows(&chat, c, f))))
             .unwrap_or_default()
     });
     let ids = computed(move || rows.with(|r| r.iter().map(ChatRow::key).collect::<Vec<_>>()));
+    let oldest = computed(move || state.chat().and_then(|c| scene::oldest(&c)));
     let older = computed(move || state.chat().and_then(|c| scene::older(&c)));
     // Opening the page shows the newest message, and a new one follows by
     // `Follow`'s rule.
@@ -138,32 +141,34 @@ fn timeline(state: State) -> impl IntoElement {
     // above the one in view, which stays where it is: the content's
     // growth then moves the offset by as much.
     let at = Rc::new(Cell::new(Seen::default()));
-    let ends = Rc::new(Cell::new(None::<(RowKey, RowKey)>));
+    let ends = Rc::new(Cell::new(None::<(u64, RowKey)>));
     effect({
         let at = at.clone();
         move || {
-            let ids = ids.get();
-            let now = ids.first().copied().zip(ids.last().copied());
+            // By the oldest line's seq, not the first row's key: a page may
+            // land whole under an open fold, which stays the first row.
+            let now = oldest.get().zip(ids.with(|ids| ids.last().copied()));
             let before = ends.replace(now);
             let earlier = matches!(
                 (before, now),
-                (Some((first, last)), Some((top, end))) if end == last && top != first
+                (Some((first, last)), Some((top, end))) if end == last && top < first
             );
             let mut seen = at.get();
-            if earlier {
-                seen.landing = Some(seen.content);
-            }
+            // A page that only folds away leaves the content as it was, and
+            // what grows it next is no page.
+            seen.landing = earlier.then_some(seen.content);
             let ours = untracked(|| {
                 let me = state.live.room()?.me;
                 Some((me, (state.chat_server_key()?, state.chat()?.channel)))
             });
-            // Read with tracking: a presence line that takes an event
-            // keeps its key, and at the end the list follows its growth.
-            let go = rows.with(|all| {
+            let go = rows.with_untracked(|all| {
                 let (me, chat) = ours?;
                 let mut f = follow.get_untracked();
                 let go = f.changed(chat, all, me);
                 follow.set(f);
+                let mut kept = folds.get_untracked();
+                kept.keep(all, go);
+                folds.set(kept);
                 go
             });
             // A chat that opens, or another channel's, goes to its end at
@@ -187,6 +192,15 @@ fn timeline(state: State) -> impl IntoElement {
     };
     let scrolled = at.clone();
     let viewed = at.clone();
+    let toggle = {
+        let at = at.clone();
+        move |f: &FoldRow| {
+            folds.update(|all| all.toggle(f));
+            let mut seen = at.get();
+            seen.folding = true;
+            at.set(seen);
+        }
+    };
     scroll()
         .flex_1()
         .test_id("messages")
@@ -239,6 +253,11 @@ fn timeline(state: State) -> impl IntoElement {
                         list.scroll_to_end(false);
                     }
                     seen.content = content;
+                    if std::mem::take(&mut seen.folding) {
+                        let mut f = follow.get_untracked();
+                        f.scrolled(seen.offset, content, seen.view);
+                        follow.set(f);
+                    }
                     at.set(seen);
                     // So short a list that even its end is near the top
                     // never scrolls there.
@@ -268,13 +287,22 @@ fn timeline(state: State) -> impl IntoElement {
                                 message(state, said.read_only()).into_element()
                             }
                             ChatRow::Presence(p) => {
-                                let line = signal(p);
+                                let person = signal(p);
                                 effect(move || {
                                     if let ChatRow::Presence(p) = row.get() {
-                                        line.set(p);
+                                        person.set(p);
                                     }
                                 });
-                                presence(state, line.read_only()).into_element()
+                                presence(person.read_only()).into_element()
+                            }
+                            ChatRow::Fold(f) => {
+                                let run = signal(f);
+                                effect(move || {
+                                    if let ChatRow::Fold(f) = row.get() {
+                                        run.set(f);
+                                    }
+                                });
+                                fold(run.read_only(), toggle.clone()).into_element()
                             }
                         };
                         view()
@@ -297,12 +325,15 @@ struct Seen {
     landing: Option<f32>,
     /// The conversation went to its end once laid out.
     opened: bool,
+    /// A fold was pressed: its rows move the content's end with no scroll,
+    /// so the next layout says whether the user still reads at it.
+    folding: bool,
 }
 
 /// The line over the oldest message: whether older ones come as the user
 /// scrolls up, are on their way, or that the chat starts there. While
-/// older ones may come, a tap asks for them too: a chat of presence lines
-/// that read as few rows may be too short to scroll.
+/// older ones may come, a tap asks for them too: a chat whose presence rows
+/// fold may be too short to scroll.
 fn older_line(
     older: impl Fn() -> Older + Copy + 'static,
     ask: impl Fn() + Copy + 'static,
@@ -366,23 +397,75 @@ fn day(name: String) -> impl IntoElement {
         .child(line())
 }
 
-/// Who came and went, as one quiet line: its icon in the avatars'
-/// column, gray whatever it says, then the people and what they did in
-/// two lines at most, then its time. A long press opens the sheet of
-/// each event with its time.
-fn presence(state: State, line: ReadSignal<PresenceLine>) -> impl IntoElement {
+/// Who came or went, as one quiet line: its icon in the avatars' column,
+/// gray whatever it says, the person, what they did, then its time. A long
+/// name gives way to the words and the time, and a long channel name leaves
+/// room for the person.
+fn presence(row: ReadSignal<PresenceRow>) -> impl IntoElement {
     let l = &PHONE;
-    let runs = move || line.with(|p| p.runs.clone());
     let faint = || colors().text_tertiary;
-    let open = move || {
-        let (Some(server), Some(chat)) = (state.chat_server_key(), state.chat()) else {
-            return;
-        };
-        let seq = line.with_untracked(|p| p.seq);
-        state
-            .sheet
-            .set(Some(Sheet::Presence(server, chat.channel, seq)));
-    };
+    quiet_row(move || row.with(|p| p.mark.icon()))
+        .role(AccessibilityRole::Text)
+        .label(move || row.with(PresenceRow::label))
+        .test_id("presence")
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_baseline()
+                .gap(px(SPACE_2))
+                .accessibility_elements_hidden(true)
+                .child(
+                    label(move || row.with(|p| p.name.clone()), l.footnote)
+                        .font_weight(weight(l.semibold))
+                        .text_color(|| colors().text_secondary)
+                        .truncate()
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0)),
+                )
+                .child(
+                    presence_did(move || row.with(|p| p.did.clone()), faint)
+                        .text_size(px(l.footnote))
+                        .truncate()
+                        .flex_none()
+                        .max_w(relative(scene::PRESENCE_DID_MOST)),
+                ),
+        )
+        .child(
+            label(move || clock(row.with(|p| p.at_ms)), l.meta)
+                .font_family(crate::look::MONO)
+                .tabular_nums()
+                .text_color(faint)
+                .flex_none()
+                .accessibility_elements_hidden(true),
+        )
+}
+
+/// The key over a run's newest people: how many more came or went, or 收起
+/// while their rows show. It looks as low as their rows and takes touches
+/// as tall as any.
+fn fold(row: ReadSignal<FoldRow>, toggle: impl Fn(&FoldRow) + 'static) -> impl IntoElement {
+    let l = &PHONE;
+    quiet_row(move || row.with(FoldRow::icon))
+        .hit_slop(reach(l.date_header))
+        .role(AccessibilityRole::Button)
+        .label(move || row.with(FoldRow::words))
+        .accessibility_state(move || a11y_expanded(row.with(|f| f.open)))
+        .row_feedback()
+        .test_id("fold")
+        .on_press(move || row.with_untracked(&toggle))
+        .child(
+            label(move || row.with(FoldRow::words), l.footnote)
+                .text_color(|| colors().text_tertiary)
+                .accessibility_elements_hidden(true),
+        )
+}
+
+/// A row quieter than a message, on its grid: `glyph` in the avatars'
+/// column.
+fn quiet_row(glyph: impl Fn() -> &'static str + Copy + 'static) -> View {
+    let l = &PHONE;
     view()
         .min_h(px(l.date_header))
         .flex_row()
@@ -390,112 +473,14 @@ fn presence(state: State, line: ReadSignal<PresenceLine>) -> impl IntoElement {
         .gap(px(l.message_gutter))
         .px(px(l.page))
         .py(px(l.message_y))
-        .role(AccessibilityRole::Text)
-        .label(move || line.with(PresenceLine::label))
-        .test_id("presence")
-        .on_long_press(move |_: &PressEvent| open())
         .child(
             view()
                 .w(px(l.avatar_message))
                 .flex_none()
                 .items_center()
-                .text_color(faint)
-                .child(dynamic(move || {
-                    icon(line.with(|p| p.mark.icon()), l.icon_presence)
-                })),
+                .text_color(|| colors().text_tertiary)
+                .child(dynamic(move || icon(glyph(), l.icon_presence))),
         )
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex_row()
-                .items_baseline()
-                .gap(px(l.message_time_gap))
-                .accessibility_elements_hidden(true)
-                .child(
-                    presence_spans(runs, weight(l.semibold), faint)
-                        .text_size(px(l.footnote))
-                        .number_of_lines(scene::PRESENCE_LINES)
-                        .flex_1()
-                        .min_w(px(0.0)),
-                )
-                .child(
-                    label(move || clock(line.with(|p| p.at_ms)), l.meta)
-                        .font_family(crate::look::MONO)
-                        .tabular_nums()
-                        .text_color(faint)
-                        .flex_none(),
-                ),
-        )
-}
-
-/// The sheet of a presence line of `channel`'s chat on `server`, the one
-/// whose first event is `seq`: each event, oldest first, its time then
-/// who did what. It only tells; it closes once the line is gone.
-pub fn presence_sheet(
-    state: State,
-    host: SheetHost,
-    (server, channel, seq): (ServerKey, ChannelId, u64),
-) -> impl IntoElement {
-    let l = &PHONE;
-    let line = computed(move || {
-        let chat = (state.chat())
-            .filter(|c| c.channel == channel && state.chat_server_key() == Some(server))?;
-        let channels = state.live.room()?.channels;
-        (scene::chat_rows(&chat, &channels).into_iter()).find_map(|r| match r {
-            ChatRow::Presence(p) if p.seq == seq => Some(p),
-            _ => None,
-        })
-    });
-    effect(move || {
-        if line.with(Option::is_none) {
-            host.close();
-        }
-    });
-    let events = move || line.with(|p| p.as_ref().map(|p| p.events.clone()).unwrap_or_default());
-    let faint = || colors().text_tertiary;
-    present(
-        host,
-        || strings::PRESENCE_EVENTS.get().to_owned(),
-        PHONE.sheet_volume,
-        parts::page(
-            "presence",
-            strings::PRESENCE_EVENTS,
-            Surface::Form,
-            scroll().flex_1().test_id("presence-events").child(
-                view().pt(px(SPACE_2)).pb(px(SPACE_12)).child(card(each(
-                    events,
-                    |e| e.seq,
-                    move |event, at| {
-                        item(at.get_untracked() == 0)
-                            .role(AccessibilityRole::Text)
-                            .label(move || event.with(|e| e.line()))
-                            .test_id("presence-event")
-                            .child(
-                                label(move || clock(event.with(|e| e.at_ms)), l.body)
-                                    .font_family(crate::look::MONO)
-                                    .tabular_nums()
-                                    .text_color(faint)
-                                    .flex_none()
-                                    .accessibility_elements_hidden(true),
-                            )
-                            .child(
-                                presence_spans(
-                                    move || event.with(|e| e.runs.clone()),
-                                    weight(l.semibold),
-                                    faint,
-                                )
-                                .text_size(px(l.body))
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .accessibility_elements_hidden(true),
-                            )
-                    },
-                ))),
-            ),
-        ),
-        None,
-    )
 }
 
 /// What `m`'s menu offers, a failed message. It can go again only as
@@ -1275,6 +1260,7 @@ mod tests {
                 version: howl_client::VERSION,
                 extensions: true,
                 presence_lines: true,
+                replies: true,
                 me: UserId([1; 32]),
                 link: Default::default(),
                 online_ms: None,

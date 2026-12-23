@@ -117,7 +117,6 @@ pub fn svg(name: &str) -> Option<&'static str> {
         "broadcast" => include_str!("../icons/broadcast.svg"),
         "log-out" => include_str!("../icons/log-out.svg"),
         "log-in" => include_str!("../icons/log-in.svg"),
-        "arrow-left-right" => include_str!("../icons/arrow-left-right.svg"),
         "ellipsis" => include_str!("../icons/ellipsis.svg"),
         "ellipsis-vertical" => include_str!("../icons/ellipsis-vertical.svg"),
         "bell" => include_str!("../icons/bell.svg"),

@@ -160,7 +160,10 @@ fn a_typed_command_reaches_its_bot() {
             })
         })
     });
-    drop(ann.client.say(key, ChannelId(1), "/roll 2d20".into(), None));
+    drop(
+        ann.client
+            .say(key, ChannelId(1), "/roll 2d20".into(), None, None),
+    );
     let heard = dice.command();
     assert_eq!(heard, Some(("roll".into(), "/roll 2d20".into())));
 }

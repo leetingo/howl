@@ -94,9 +94,6 @@ fn content(state: State, host: SheetHost) -> AnyElement {
         )
         .into_element(),
         Sheet::Network(server) => crate::network::sheet(state, server, host).into_element(),
-        Sheet::Presence(server, channel, seq) => {
-            crate::chat::presence_sheet(state, host, (server, channel, seq)).into_element()
-        }
         Sheet::ShareVolume => present(
             host,
             || strings::SHARE_VOLUME.get().to_owned(),

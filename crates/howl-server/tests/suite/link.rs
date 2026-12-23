@@ -156,6 +156,7 @@ async fn a_link_that_ends_during_its_login_leaves_no_user_online() {
             image: None,
             file: None,
             command: None,
+            reply: None,
         };
         (ghost_link)
             .send_together(&open("Ghost", Some(ghost_inv)), &[bad])
@@ -235,6 +236,7 @@ async fn a_request_before_the_open_ends_the_link_with_the_reason() {
                 image: None,
                 file: None,
                 command: None,
+                reply: None,
             },
             ClientMsg::Rename("Ann".into()),
         ] {

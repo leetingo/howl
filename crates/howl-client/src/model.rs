@@ -22,7 +22,7 @@ use crate::chat;
 use crate::prepare::{Made, Shape, Source};
 use crate::send::{chat_file, chat_text_within};
 use crate::share::{self, PlaneEvent};
-use crate::store::{Kept, Mic, Prefs, Saved, Write};
+use crate::store::{Kept, Mic, NamedBy, Prefs, Saved, Write};
 use crate::view::{
     Action, AudioEvent, ChannelId, Failure, Hash, ImageError, Invite, MAX_DB, MIN_DB, MicLevel,
     NotSent, NoticeKind, Refusal, Sent, ServerKey, ShareProblem, ShareSource, Threshold, Unfetched,
@@ -36,6 +36,7 @@ mod health;
 mod images;
 mod media;
 mod messages;
+mod names;
 mod outbox;
 mod presence;
 mod probe;
@@ -69,6 +70,8 @@ pub enum Out {
         invite: Option<Token>,
         off: bool,
         channel: Option<ChannelId>,
+        /// The newest recall the lines kept know, as `Saved::recalled`.
+        recalled: u64,
     },
     /// Ends the link at once.
     Hang(ServerKey),
@@ -144,6 +147,10 @@ pub enum Out {
 }
 
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "each comes boxed from the link and is taken at once"
+)]
 pub enum LinkEvent {
     Welcome {
         /// Everyone online, this user included.
@@ -193,8 +200,9 @@ pub enum Answer {
 /// What a message of this user's holds besides its text: a bot command
 /// goes only with text alone.
 enum Said {
-    /// The command the user picked from the list, if any.
-    Text(Option<Invoke>),
+    /// The command the user picked from the list, and the seq of the
+    /// message it replies to, if any.
+    Text(Option<Invoke>, Option<u64>),
     Picture(Picture),
     File(ChatFile),
 }
@@ -313,10 +321,11 @@ impl Model {
         prefs.active = (prefs.active).filter(|a| servers.iter().any(|e| e.saved.key == *a));
         let mut fx = Fx::new();
         let media = media::Media::new(&prefs, &mut fx);
+        let images = images::Images::new(cache, kept.named, &mut fx);
         let mut model = Self {
             me,
             lines: messages::LineIds::new(kept.next_line),
-            images: images::Images::new(cache),
+            images,
             media,
             voices: media::Voices::new(kept.volumes),
             keys: talk::Keys::new(prefs.transmit, prefs.keys),
@@ -332,6 +341,7 @@ impl Model {
             prefs,
         };
         model.dial_each(|e| e.saved.connect.then(conn::Tries::default));
+        model.drop_nameless();
         model.evict();
         model.reconcile();
         model
@@ -476,8 +486,24 @@ impl Model {
                 (false, kept) => kept,
             }),
             Action::Discard(id) => {
-                for e in &mut self.servers {
-                    e.messages.discard(e.saved.key, id, &mut self.fx);
+                let Some(e) = self.servers.iter_mut().find(|e| e.messages.holds(id)) else {
+                    return;
+                };
+                let (key, names) = (e.saved.key, self.images.names_mut());
+                e.messages.discard(key, id, names, &mut self.fx);
+                self.let_go(key);
+            }
+            Action::Recall(id) => {
+                let Some(e) = self.servers.iter().find(|e| e.messages.holds(id)) else {
+                    return;
+                };
+                let line = e.messages.chats().find(id);
+                if let (Some(room), Some(_), Some((channel, line))) =
+                    (&e.room, e.conn.session(), line)
+                    && let (Some(seq), Some(_)) = (line.seq, room.may_recall(line))
+                {
+                    let recall = ClientMsg::Recall { channel, seq };
+                    self.fx.send(e.saved.key, recall);
                 }
             }
             Action::SetVolume { user, volume } => {
@@ -897,8 +923,8 @@ impl Model {
                 rev,
             } => {
                 let voices = &mut self.voices;
-                let fx = &mut self.fx;
-                e.welcome(self.me, users, server, version, rev, voices, now, fx);
+                let (names, fx) = (self.images.names_mut(), &mut self.fx);
+                e.welcome(self.me, users, server, version, rev, voices, now, names, fx);
                 if e.expire_later(now, self.next_notice) {
                     self.next_notice += 1;
                 }
@@ -933,6 +959,7 @@ impl Model {
             }
             LinkEvent::Blob(event) => self.on_blob(key, event, now),
         }
+        self.let_go(key);
         self.reconcile();
     }
 
@@ -1010,7 +1037,7 @@ impl Model {
         if let FileDone::Saved(hash, false) = done {
             self.unwritten(hash, now);
         }
-        self.images.done(done);
+        self.images.done(done, &mut self.fx);
         self.fx.server_changed();
         let rooms = self.servers.iter().filter(|e| e.room.is_some());
         self.fx.chats_changed(rooms.map(|e| e.saved.key));
@@ -1052,10 +1079,20 @@ impl Model {
         | ServerMsg::Page { .. }
         | ServerMsg::Presence { .. } = msg
         {
-            if e.on_chat(msg, &mut self.lines, &mut self.fx) {
+            let names = self.images.names_mut();
+            if e.on_chat(msg, &mut self.lines, names, &mut self.fx) {
                 self.flush(key);
             }
             return;
+        }
+        if let ServerMsg::Recalled {
+            recalls,
+            newest,
+            cut,
+        } = msg
+        {
+            let names = self.images.names_mut();
+            return e.on_recalled((&recalls, newest, cut), names, &mut self.fx);
         }
         let Entry {
             saved,
@@ -1138,7 +1175,8 @@ impl Model {
                     saved.title = title;
                     self.fx.write(Write::Server(saved.clone()));
                 }
-                messages.forget_gone(key, s.presence.going(), room, &mut self.fx);
+                let (going, names) = (s.presence.going(), self.images.names_mut());
+                messages.forget_gone(key, going, room, names, &mut self.fx);
             }
             ServerMsg::Members(members) => lists.set(key, members, &mut self.fx),
             ServerMsg::Bans(bans) => self.fx.answer(Update::Bans { server: key, bans }),
@@ -1241,6 +1279,7 @@ impl Model {
             | ServerMsg::Unread { .. }
             | ServerMsg::Page { .. }
             | ServerMsg::Presence { .. }
+            | ServerMsg::Recalled { .. }
             | ServerMsg::NotSaid(_)
             | ServerMsg::SayBusy(_)
             | ServerMsg::Welcome { .. }
@@ -1273,16 +1312,18 @@ impl Model {
     /// only while this user is in `channel` and no move of theirs is on
     /// its way. With the link down it is kept as failed. The text goes as
     /// `chat_text_within` makes it. A bot command goes to `picked`, the bot
-    /// the user picked it from, as `chat::command` tells.
+    /// the user picked it from, as `chat::command` tells. It replies to the
+    /// message `reply` of that channel, if any.
     pub fn say(
         &mut self,
         key: ServerKey,
         channel: ChannelId,
         text: &str,
         picked: Option<Invoke>,
+        reply: Option<u64>,
     ) -> Sent {
         let text = chat_text_within(text, MAX_CHAT_CHARS)?;
-        self.say_now(key, channel, text, Said::Text(picked))
+        self.say_now(key, channel, text, Said::Text(picked, reply))
     }
 
     /// Keeps what the user chose as a message of its own: a picture if
@@ -1337,13 +1378,25 @@ impl Model {
         let e = entry(&mut self.servers, key).unwrap();
         let mentions = chat::mentions(&text, &e.people());
         // A command is a message of text alone.
-        let (command, attached) = match said {
-            Said::Text(picked) => (chat::command(&text, picked, e.lists.bots()), (None, None)),
-            Said::Picture(picture) => (None, (Some(picture), None)),
-            Said::File(file) => (None, (None, Some(file))),
+        let (command, reply, attached) = match said {
+            Said::Text(picked, reply) => {
+                let command = chat::command(&text, picked, e.lists.bots());
+                (command, reply, (None, None))
+            }
+            Said::Picture(picture) => (None, None, (Some(picture), None)),
+            Said::File(file) => (None, None, (None, Some(file))),
         };
+        let reply = reply.map(|seq| e.messages.quote(channel, seq));
         let me = &e.room.as_ref().unwrap().me().user;
-        let line = messages::own(&mut self.lines, me, text, mentions, attached, command);
+        let line = messages::own(
+            &mut self.lines,
+            me,
+            text,
+            mentions,
+            attached,
+            command,
+            reply,
+        );
         let outbox = e.conn.session_mut().map(|c| &mut c.outbox);
         e.messages.say(key, channel, line, outbox, &mut self.fx);
         self.flush(key);
@@ -1467,6 +1520,7 @@ impl Model {
 
     /// Keeps the image or file in the cache, written off the core's thread.
     fn save(&mut self, hash: Hash, content: Content) {
+        self.hold(hash);
         self.images.save(hash, content, &mut self.fx);
     }
 
@@ -1586,6 +1640,55 @@ impl Model {
             pins.extend(e.messages.pins(here));
         }
         pins
+    }
+
+    /// This device is about to get the blob: from now on it remembers
+    /// what names it, also once the lines that do are gone.
+    fn hold(&mut self, blob: Hash) {
+        if self.images.names().knows(blob) {
+            return;
+        }
+        let named = (self.servers.iter()).flat_map(|e| e.messages.named(e.saved.key));
+        let by = named.filter(|(b, _)| *b == blob).map(|(_, by)| by);
+        let by = by.collect();
+        self.images.names_mut().hold(blob, by, &mut self.fx);
+    }
+
+    /// Deletes the files that lost a name on server `key`, whatever the
+    /// quota, but for those another message, a block or this user names:
+    /// a recalled picture or file stays on no device. An avatar or icon
+    /// counts only while a server shows it.
+    fn let_go(&mut self, key: ServerKey) {
+        let mut blobs = self.images.names_mut().take_lost();
+        if blobs.is_empty() {
+            return;
+        }
+        let names = self.images.names();
+        if let Some(e) = entry(&mut self.servers, key) {
+            for &blob in &blobs {
+                if !names.said_on(blob).any(|server| server == key) {
+                    e.asked.close(blob);
+                    (e.asked).unfetched(key, blob, Unfetched::Gone, &mut self.fx);
+                }
+            }
+        }
+        let pinned = self.pinned();
+        blobs.retain(|b| !pinned.contains(b) && names.said_on(*b).next().is_none());
+        for s in self.servers.iter_mut().filter_map(|e| e.conn.session_mut()) {
+            blobs.iter().for_each(|b| s.outbox.unwant(*b));
+        }
+        self.images.drop(blobs, &mut self.fx);
+    }
+
+    /// Deletes the files that nothing names. A crash may leave one of a
+    /// message recalled, or whose line and names the store never got, and
+    /// a build before schema 7 remembered no names: the server has what
+    /// still shows, such as an avatar, and it is fetched again.
+    fn drop_nameless(&mut self) {
+        let pinned = self.pinned();
+        let nameless = self.images.names().nameless();
+        let gone = nameless.filter(|b| !pinned.contains(b)).collect();
+        self.images.drop(gone, &mut self.fx);
     }
 
     /// Expires notices, share problems, device holds and the waits of
@@ -1824,6 +1927,11 @@ impl Model {
         let asked = self.servers[at].lists.asked_members();
         self.servers[at].hang(&mut self.shares, &mut self.fx);
         self.servers.retain(|e| e.saved.key != key);
+        let its = |by: &NamedBy| match by {
+            NamedBy::Message { server, .. } | NamedBy::Face(server) => *server == key,
+        };
+        self.images.names_mut().lose(its, &mut self.fx);
+        self.let_go(key);
         self.shown.forget_members(key);
         if asked {
             self.fx.members_changed(key);
@@ -1871,6 +1979,7 @@ impl Model {
         used.extend(self.images.pending_hashes());
         let (muted, deafened) = (self.prefs.mic.muted(), self.prefs.mic.sound_off());
         let availability = self.availability();
+        let (mut wanted, mut shown) = (Vec::new(), Vec::new());
         for (e, want_avatar) in self.servers.iter_mut().zip(wants) {
             let key = e.saved.key;
             used.extend(e.saved.avatar);
@@ -1907,6 +2016,14 @@ impl Model {
                 let files = e.asked.files().map(|h| (h, Purpose::File));
                 // Shown, so used: each is fetched, or touched.
                 for (blob, purpose) in faces.chain(thumbs).chain(opened).chain(files) {
+                    let names = self.images.names();
+                    let face = NamedBy::Face(key);
+                    if purpose == Purpose::Avatar && !names.has(blob, face) {
+                        shown.push((blob, face));
+                    }
+                    if !names.knows(blob) {
+                        wanted.push(blob);
+                    }
                     if self.images.cache().has(blob) {
                         used.push(blob);
                     } else if outbox.fetch(blob) {
@@ -1930,6 +2047,12 @@ impl Model {
         }
         for blob in used {
             self.images.touch(blob, &mut self.fx);
+        }
+        for blob in wanted {
+            self.hold(blob);
+        }
+        for (blob, face) in shown {
+            self.images.names_mut().add(blob, face, &mut self.fx);
         }
         let online: Vec<_> = (self.servers.iter())
             .filter(|e| e.conn.session().is_some())

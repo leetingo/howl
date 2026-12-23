@@ -10,6 +10,7 @@ mod index;
 mod members;
 mod pace;
 mod reads;
+mod recalls;
 mod relay;
 mod share;
 mod stills;
@@ -123,6 +124,7 @@ impl Server {
             recent,
             events,
             reads: store::reads(&db)?,
+            recalls: store::recalls(&db)?,
         };
         let (listener, udp) = bind_port_pair(addr, |addr| async move {
             let listener = TcpListener::bind(addr).await?;

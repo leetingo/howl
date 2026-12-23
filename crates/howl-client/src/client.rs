@@ -179,6 +179,7 @@ enum Request {
         channel: ChannelId,
         text: String,
         picked: Option<Invoke>,
+        reply: Option<u64>,
         kept: oneshot::Sender<Sent>,
     },
     Attach {
@@ -308,13 +309,16 @@ impl Client {
     /// `Model::say` tells, so it answers, once it has: `Ok` if it kept
     /// the message, to send or as failed, else why not. The text goes as
     /// `chat_text` makes it, and a bot command in it to `picked`, the bot
-    /// the user picked it from, as `chat::command` tells. Never blocks.
+    /// the user picked it from, as `chat::command` tells. With `reply` it
+    /// replies to the message of that `Message::seq` in the channel, where
+    /// `Room::replies` holds. Never blocks.
     pub fn say(
         &self,
         server: ServerKey,
         channel: ChannelId,
         text: String,
         picked: Option<Invoke>,
+        reply: Option<u64>,
     ) -> impl Future<Output = Sent> + Send + use<> {
         let (kept, answer) = oneshot::channel();
         let _ = self.actions.send(Request::Say {
@@ -322,6 +326,7 @@ impl Client {
             channel,
             text,
             picked,
+            reply,
             kept,
         });
         async move { answer.await.unwrap_or(Err(NotSent::NotHere)) }
@@ -614,6 +619,7 @@ async fn run(
                     invite,
                     off,
                     channel,
+                    recalled,
                 } => {
                     let dial = Dial {
                         addr,
@@ -624,6 +630,7 @@ async fn run(
                         invite,
                         off,
                         channel,
+                        recalled,
                     };
                     let handle =
                         Handle::spawn(dial.clone(), server, link, events.clone(), video.clone());
@@ -875,9 +882,10 @@ fn take(
             channel,
             text,
             picked,
+            reply,
             kept,
         } => {
-            let _ = kept.send(model.say(server, channel, &text, picked));
+            let _ = kept.send(model.say(server, channel, &text, picked, reply));
         }
         Request::Resend { id, kept } => {
             let _ = kept.send(model.resend(id));

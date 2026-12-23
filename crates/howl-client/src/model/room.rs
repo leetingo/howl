@@ -2,8 +2,8 @@
 //! the server's channels and settings, and the notices of their changes.
 
 use howl_proto::{
-    COMMANDS_REV, ChannelInfo, EXTENSIONS_REV, MAX_CHANNELS, PLAYING_REV, PRESENCE_REV, STILL_REV,
-    ServerInfo, ServerMsg, User, VoiceState,
+    COMMANDS_REV, ChannelInfo, EXTENSIONS_REV, MAX_CHANNELS, PLAYING_REV, PRESENCE_REV, RECALL_REV,
+    RecalledBy, STILL_REV, ServerInfo, ServerMsg, User, VoiceState,
 };
 use tokio::time::Instant;
 
@@ -12,8 +12,9 @@ use super::fx::Fx;
 use super::media::Voices;
 use super::shares::Lanes;
 use super::{NOTICE_LIFETIME, Out, Setting};
+use crate::chat::Line;
 use crate::view::{
-    ChannelId, Color, Hash, Names, Notice, NoticeKind, Rights, ServerKey, UserId, Version,
+    ChannelId, Color, Delivery, Hash, Names, Notice, NoticeKind, Rights, ServerKey, UserId, Version,
 };
 
 pub(super) struct RoomState {
@@ -91,6 +92,24 @@ impl RoomState {
     /// The session speaks of bot commands: an older one never names them.
     pub(super) fn commands(&self) -> bool {
         self.rev >= COMMANDS_REV
+    }
+
+    /// The session speaks of replies and recalls.
+    pub(super) fn recalls(&self) -> bool {
+        self.rev >= RECALL_REV
+    }
+
+    /// As whom this user may recall the message `line`, if they may, as
+    /// `Message::may_recall`.
+    pub(super) fn may_recall(&self, line: &Line) -> Option<RecalledBy> {
+        if !self.recalls() || line.delivery != Delivery::Sent || line.recalled.is_some() {
+            return None;
+        }
+        let me = &self.me().user;
+        match line.author == me.id {
+            true => Some(RecalledBy::Author),
+            false => me.admin.then_some(RecalledBy::Admin),
+        }
     }
 
     /// The session hears the presence lines of each channel's history.
@@ -245,6 +264,10 @@ impl RoomState {
                 lists.patch(key, id, |m| m.name = name, fx);
             }
             ServerMsg::Admin { id, admin } => {
+                // Whose messages this user may recall changes with it.
+                if id == self.me().user.id {
+                    fx.chat_changed(key);
+                }
                 if let Some(m) = self.member(id) {
                     m.user.admin = admin;
                 }

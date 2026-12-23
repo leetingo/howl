@@ -392,14 +392,14 @@ fn a_typed_command_goes_to_its_one_bot() {
         bot: UserId([6; 32]),
         name: "roll".into(),
     };
-    t.m.say(A, LOBBY, "/roll 3d6", Some(picked.clone()))
+    t.m.say(A, LOBBY, "/roll 3d6", Some(picked.clone()), None)
         .unwrap();
     assert_eq!(
         say_of(&t.step()),
         [("/roll 3d6".into(), Some(picked.clone()))],
         "the one picked"
     );
-    t.m.say(A, LOBBY, "/rolls", Some(picked)).unwrap();
+    t.m.say(A, LOBBY, "/rolls", Some(picked), None).unwrap();
     assert_eq!(
         say_of(&t.step()),
         [("/rolls".into(), None)],

@@ -20,6 +20,8 @@ mod link;
 mod members;
 #[path = "suite/presence.rs"]
 mod presence;
+#[path = "suite/recall.rs"]
+mod recall;
 #[path = "suite/rename.rs"]
 mod rename;
 #[path = "suite/share.rs"]

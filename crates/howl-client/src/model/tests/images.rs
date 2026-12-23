@@ -26,6 +26,7 @@ fn images_are_made_one_at_a_time_and_a_later_change_wins() {
         image: Some(image),
         file: None,
         command: None,
+        reply: None,
     };
     assert_eq!(masked(sent), [Out::Send(A, say(p)), Out::Send(A, say(q))]);
 

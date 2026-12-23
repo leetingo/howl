@@ -47,7 +47,7 @@ fn attach(user: &User, key: ServerKey, name: &str, bytes: Vec<u8>) -> Sent {
 }
 
 fn say(user: &User, key: ServerKey, text: &str) -> Sent {
-    answer(user.client.say(key, ChannelId(1), text.into(), None))
+    answer(user.client.say(key, ChannelId(1), text.into(), None, None))
 }
 
 /// Each message's file name, if it holds a file.
@@ -399,4 +399,33 @@ fn text_overtakes_a_large_picture_on_a_slow_uplink() {
         full.len(),
         start.elapsed()
     );
+}
+
+/// A start deletes the files nothing names, and no others: the avatars this
+/// user saw and their own are there offline.
+#[test]
+fn a_start_keeps_the_avatars_seen_and_drops_a_file_nothing_names() {
+    let (server, mut users, dirs) = avatars(false);
+    let key = server.key();
+    let hers = shown(&users[0], key).unwrap();
+    let old = Hash::of(b"old");
+    // Offline as they stop, neither connects at the next start.
+    for user in &mut users {
+        user.act(Action::Disconnect(key));
+        user.until("offline", |u| !u.online(key));
+    }
+    drop(users);
+    for dir in &dirs {
+        let images = dir.path().join("images");
+        let path = |hash: Hash| images.join(format!("{hash}.jpg"));
+        std::fs::write(path(old), b"old").unwrap();
+        let user = User::open(dir.path());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while path(old).exists() {
+            assert!(Instant::now() < deadline, "the file no one names stays");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(user);
+        assert!(path(hers).exists());
+    }
 }
