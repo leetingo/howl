@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use howl_client::harness::Peer;
 use nsh_core::TransformKind;
+use nsh_core::animation::{AnimationOp, Driver};
 use nsh_core::{MountItem, Points};
 use nsh_testing::Headless;
 
@@ -141,6 +142,8 @@ pub fn check(app: &mut Headless, peer: &Peer, list: &str, position: Position, li
     }
     let changes = Arc::new(Mutex::new(Vec::new()));
     let seen = changes.clone();
+    let named = Arc::new(Mutex::new(Vec::new()));
+    let fades = named.clone();
     let shifts = Arc::new(Mutex::new(Vec::new()));
     let recorded = shifts.clone();
     app.observe(move |_, batch| {
@@ -154,6 +157,16 @@ pub fn check(app: &mut Headless, peer: &Peer, list: &str, position: Position, li
                     .find(|op| op.kind == TransformKind::TranslateY)
             {
                 recorded.lock().unwrap().push(op.value);
+            }
+            if let MountItem::Animation(AnimationOp::Start { driver, .. }) = item
+                && let Driver::Timing {
+                    to: 1.0,
+                    delay_ms,
+                    duration_ms,
+                    ..
+                } = driver
+            {
+                fades.lock().unwrap().push((*delay_ms, *duration_ms));
             }
             if let MountItem::LayoutAnimation(a) = item
                 && let Some(t) = a.update
@@ -218,6 +231,13 @@ pub fn check(app: &mut Headless, peer: &Peer, list: &str, position: Position, li
         visible,
         "{position:?} {lines}: {motion:?}"
     );
+    // The next message gains an author line. It waits for its room.
+    let named = named.lock().unwrap();
+    let late = (named.iter()).any(|(delay, long)| *delay >= 90.0 && delay + long <= 190.0);
+    // Under the list's end nobody sees it wait.
+    if !matches!(position, Position::Below) {
+        assert_eq!(late, visible, "{position:?} {lines}: {named:?}");
+    }
     if visible {
         assert!(motion.iter().any(|(_, inert)| *inert), "{motion:?}");
     } else {

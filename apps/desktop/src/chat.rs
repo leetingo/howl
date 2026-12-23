@@ -138,7 +138,7 @@ fn body(state: State) -> impl IntoElement {
                 .child(
                     timeline
                         .list(
-                            move |row| said(chat, move || row.get()),
+                            move |row, named| said(chat, move || row.get(), named),
                             presence,
                             move |row| fold(row, move |f| timeline.toggle(f)),
                             day_line,
@@ -293,7 +293,11 @@ fn quiet_row(glyph: impl Fn() -> &'static str + Copy + 'static) -> View {
         )
 }
 
-fn said(chat: Around, row: impl Fn() -> (Head, Message) + Copy + 'static) -> impl IntoElement {
+fn said(
+    chat: Around,
+    row: impl Fn() -> (Head, Message) + Copy + 'static,
+    named: AnimatedValue,
+) -> impl IntoElement {
     let state = chat.state;
     let get = move || row().1;
     let author = move || row().0.author;
@@ -380,7 +384,9 @@ fn said(chat: Around, row: impl Fn() -> (Head, Message) + Copy + 'static) -> imp
                     let face = move || {
                         view().child(card_avatar(author_face, theme::AVATAR_CHAT, || false))
                     };
-                    opens_card(state, get, face, true)
+                    view()
+                        .bind_opacity(&named)
+                        .child(opens_card(state, get, face, true))
                 })
                 .otherwise(move || {
                     view()
@@ -428,6 +434,7 @@ fn said(chat: Around, row: impl Fn() -> (Head, Message) + Copy + 'static) -> imp
                             .items_center()
                             .gap(px(theme::SPACE_4))
                             .test_id("author")
+                            .bind_opacity(&named)
                             .child(opens_card(state, get, who, false))
                             .child(when(sending, spinner).otherwise(move || clock(get)))
                     }))

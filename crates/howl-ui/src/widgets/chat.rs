@@ -127,7 +127,8 @@ impl Timeline {
 
     pub fn list<M: IntoElement, P: IntoElement, F: IntoElement, D: IntoElement>(
         self,
-        message: impl Fn(ReadSignal<(Head, Message)>) -> M + Copy + 'static,
+        // The second argument is the opacity of the avatar and the author line.
+        message: impl Fn(ReadSignal<(Head, Message)>, AnimatedValue) -> M + Copy + 'static,
         person: impl Fn(ReadSignal<PresenceRow>) -> P + Copy + 'static,
         fold: impl Fn(ReadSignal<FoldRow>) -> F + Copy + 'static,
         day: impl Fn(String) -> D + Copy + 'static,
@@ -247,20 +248,45 @@ impl Timeline {
         bounds
     }
 
+    /// The message was recalled a moment ago, and its row eases.
+    fn animates(self, id: i64) -> bool {
+        self.recalls.with(|ids| ids.contains(&id)) && !untracked(reduce_motion)
+    }
+
+    /// The row over `at` eases into a gray line, or is under the list's
+    /// end, where nobody sees the difference.
+    fn under_a_recall(self, at: Position, bounds: Stored<(f32, f32)>) -> bool {
+        let above = untracked(|| {
+            let above = at.index().checked_sub(1)?;
+            self.rows.with(|rows| rows.get(above).map(ChatRow::key))
+        });
+        let (top, _) = self.viewport.get();
+        bounds.get().0 > top && matches!(above, Some(RowKey::Message(id)) if self.animates(id))
+    }
+
     fn message<M: IntoElement>(
         self,
         at: Position,
         bounds: Stored<(f32, f32)>,
         item: Memo<Option<ChatRow>>,
         alpha: AnimatedValue,
-        draw: impl Fn(ReadSignal<(Head, Message)>) -> M + 'static,
+        draw: impl Fn(ReadSignal<(Head, Message)>, AnimatedValue) -> M + 'static,
     ) -> impl IntoElement {
         let shown = signal(Vec::<(Head, Message)>::new());
+        let named = animated_value(1.0);
         let retiring = computed(move || item.with(|r| matches!(r, Some(ChatRow::Presence(_)))));
         effect(move || {
             let row = item.get();
             if let Some(ChatRow::Message(head, m)) = row {
                 alpha.set(1.0);
+                let same = |(h, was): &(Head, Message)| (was.id == m.id).then_some(h.author);
+                let had = shown.with_untracked(|v| v.first().and_then(same));
+                match (had, head.author) {
+                    (Some(false), true) if self.under_a_recall(at, bounds) => motion::named(named),
+                    // The line may still be on its way.
+                    (Some(true), true) => {}
+                    _ => named.set(1.0),
+                }
                 shown.set(vec![(head, m)]);
                 return;
             }
@@ -274,8 +300,7 @@ impl Timeline {
                 && y < top + height
                 && bottom > top
             {
-                let animate =
-                    self.recalls.with(|ids| ids.contains(&id)) && !untracked(reduce_motion);
+                let animate = self.animates(id);
                 let pinned = self.pinned.get();
                 if !pinned && y < top && bottom < top + height {
                     let next = self
@@ -326,7 +351,7 @@ impl Timeline {
                     })
                     .accessibility_elements_hidden(move || retiring.get())
                     .bind_opacity(&alpha.interpolate(&[0.0, 0.5, 1.0], &[0.0, 0.0, 1.0]))
-                    .child(draw(row))
+                    .child(draw(row, named))
             },
         )
     }
