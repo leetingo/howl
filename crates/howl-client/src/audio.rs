@@ -83,10 +83,10 @@ pub struct Voice {
     /// Last observed `port.played()`, used to detect callback stalls/stops.
     played: u64,
     /// Wall-clock time playback was last known active (callback advanced or
-    /// `Switched` just arrived).
+    /// a `Switched` or `SpeakerOnly` just arrived).
     last_callback: Option<Instant>,
-    /// True after `Switched`, false before open, on `Failed`, or after
-    /// close.
+    /// True after `Switched` or `SpeakerOnly`, false before open, on
+    /// `Failed`, or after close.
     device_running: bool,
     /// `None` for `Voice::from_port`, whose test drives the media itself.
     worker: Option<DeviceWorker>,
@@ -385,7 +385,7 @@ impl Media for Voice {
                 AudioEvent::Devices { .. } => {}
                 // From a device closed since: what it says is over.
                 _ if Some(tag) != device => continue,
-                AudioEvent::Switched { .. } => {
+                AudioEvent::Switched { .. } | AudioEvent::SpeakerOnly { .. } => {
                     self.device_running = true;
                     self.last_callback = Some(Instant::now());
                 }

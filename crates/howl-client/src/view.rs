@@ -990,11 +990,13 @@ pub struct Audio {
     pub inputs: Vec<AudioDevice>,
     /// Output devices (or active route on iOS); empty where the platform lists none.
     pub outputs: Vec<AudioDevice>,
-    /// Input device currently running, once audio is up.
+    /// Input device currently running, once audio is up; `None` too while
+    /// `error` keeps it out.
     pub active_input: Option<AudioDevice>,
     /// Output device currently running, once audio is up.
     pub active_output: Option<AudioDevice>,
-    /// Why audio is stopped, until a switch succeeds.
+    /// Why audio is stopped or, with an `active_output`, why the speaker
+    /// plays without a microphone; until both run.
     pub error: Option<AudioError>,
     /// The user denied the app the microphone: it hears silence while the
     /// speaker plays on.

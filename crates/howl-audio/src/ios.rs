@@ -447,7 +447,7 @@ fn permission() -> Option<bool> {
     // SAFETY: the shared session is thread-safe.
     let session = unsafe { AVAudioSession::sharedInstance() };
     // AVAudioApplication answers the same from iOS 17, but this crate's
-    // features leave it out.
+    // iOS features leave it out.
     #[allow(deprecated)]
     // SAFETY: as above.
     match unsafe { session.recordPermission() } {

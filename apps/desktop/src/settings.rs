@@ -423,9 +423,44 @@ fn login_items_url() -> &'static str {
     }
 }
 
+/// Where the system lists the apps that may use the microphone.
+fn microphone_url() -> &'static str {
+    if crate::parts::fluent() {
+        "ms-settings:privacy-microphone"
+    } else {
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+    }
+}
+
+/// Why the user cannot talk, with a button to the system's settings where
+/// they denied the microphone.
+fn voice_problem(state: State, unopened: Signal<bool>) -> Option<View> {
+    let page = state.live.voice_settings();
+    let line = page.error?;
+    if !page.allow_mic {
+        return Some(note_row(banner(line, true)));
+    }
+    let line = match unopened.get() {
+        true => strings::SYSTEM_SETTINGS_UNOPENED,
+        false => line,
+    };
+    Some(
+        note_row(banner(line, true)).child(
+            button(Button::Secondary, strings::OPEN_SYSTEM_SETTINGS)
+                .test_id("allow-mic")
+                .on_press(move || {
+                    task::owned(async move {
+                        unopened.set(!open_url(microphone_url()).await);
+                    });
+                }),
+        ),
+    )
+}
+
 /// 语音: the devices of each side as a list, then how the mic sends and
 /// what processes it.
 fn voice(state: State) -> impl IntoElement {
+    let unopened = signal(false);
     motion::arrange_on(move || state.talk_settings().transmit);
     view()
         .child(
@@ -441,10 +476,7 @@ fn voice(state: State) -> impl IntoElement {
                     devices(false, state.live.voice_settings().output)
                 })),
         )
-        .child(dynamic(move || {
-            let line = state.live.voice_settings().error?;
-            Some(note_row(banner(line, true)))
-        }))
+        .child(dynamic(move || voice_problem(state, unopened)))
         .child(section_header(strings::SPEECH, false))
         .child(
             setting_row(

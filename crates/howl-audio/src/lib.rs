@@ -34,7 +34,7 @@ mod media;
 mod network;
 #[allow(unsafe_code)]
 mod opus;
-#[cfg(any(target_os = "ios", target_os = "android", test))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
 mod permission;
 pub mod trigger;
 mod vad;

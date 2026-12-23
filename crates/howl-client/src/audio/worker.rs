@@ -345,7 +345,10 @@ fn run(control: &WorkerControl, init: WorkerInit) {
                 let (to, tag, loopback) = (events.clone(), Arc::clone(&tag), loopback.clone());
                 let on_event: EventCb = Box::new(move |event| {
                     // 试音 waits for the core to see where it would play.
-                    if matches!(event, DeviceEvent::Switched { .. } | DeviceEvent::Failed(_)) {
+                    if !matches!(
+                        event,
+                        DeviceEvent::Devices { .. } | DeviceEvent::Microphone { .. }
+                    ) {
                         loopback.stop();
                     }
                     let _ = to.send((tag.load(Relaxed), event));

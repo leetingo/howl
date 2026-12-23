@@ -1,6 +1,8 @@
 //! The voice processing I/O unit (VPIO) that macOS and iOS run: 48 kHz
 //! mono f32 on both buses, and each speaker period pulls the microphone
 //! samples of the same period, which keeps input and output in lockstep.
+//! And the unit that plays on a Mac's speaker alone, for a Mac with no
+//! microphone that opens.
 
 #![warn(clippy::undocumented_unsafe_blocks)]
 
@@ -13,6 +15,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
 use std::time::Duration;
 use std::time::Instant;
 
+#[cfg(target_os = "macos")]
+use objc2_audio_toolbox::kAudioUnitSubType_HALOutput;
 use objc2_audio_toolbox::{
     AURenderCallbackStruct, AUVoiceIOOtherAudioDuckingConfiguration,
     AUVoiceIOOtherAudioDuckingLevel, AudioComponentDescription, AudioComponentFindNext,
@@ -47,7 +51,7 @@ pub(crate) fn check(step: &'static str, status: i32) -> Result<(), DeviceError> 
     }
 }
 
-/// One running VPIO instance.
+/// One VPIO instance, or on macOS one that plays on a speaker alone.
 pub(crate) struct Unit {
     io: NonNull<Io>,
     /// Runs once the unit is disposed: macOS waits there for the unit's
@@ -61,58 +65,71 @@ pub(crate) struct Unit {
 unsafe impl Send for Unit {}
 
 impl Unit {
-    /// Starts a unit whose microphone buffer holds at least `min_input`
-    /// frames, so a period longer than VPIO reports at Initialize still
-    /// reaches the callback. `devices` pins the microphone and the speaker
-    /// by id; left alone, VPIO skips an aggregate default on macOS and
-    /// takes some other device (the iPhone's microphone, tested). On iOS
-    /// the session routes, so it is None. Without `cancel_echo` the unit
-    /// bypasses its voice processing.
+    /// Starts the unit that `new` makes.
+    #[cfg(target_os = "ios")]
     pub(crate) fn open(
         devices: Option<(u32, u32)>,
         min_input: usize,
         cancel_echo: bool,
         shared: &Arc<Shared>,
     ) -> Result<Self, DeviceError> {
-        let vpio = AudioComponentDescription {
-            componentType: kAudioUnitType_Output,
-            componentSubType: kAudioUnitSubType_VoiceProcessingIO,
-            componentManufacturer: kAudioUnitManufacturer_Apple,
-            componentFlags: 0,
-            componentFlagsMask: 0,
-        };
-        // SAFETY: `vpio` outlives the call.
-        let component = unsafe { AudioComponentFindNext(ptr::null_mut(), NonNull::from(&vpio)) };
-        if component.is_null() {
-            return Err(DeviceError::NoVoiceProcessing);
-        }
-        let mut unit = ptr::null_mut();
-        // An instance counts from the start of New, which takes some 0.4 s.
-        #[cfg(test)]
-        tests::created();
-        // SAFETY: `component` came from FindNext, and `unit` outlives the call.
-        let status = unsafe { AudioComponentInstanceNew(component, NonNull::from(&mut unit)) };
-        #[cfg(test)]
-        if status != 0 {
-            tests::LIVE.fetch_sub(1, SeqCst);
-        }
-        check("AudioComponentInstanceNew", status)?;
+        let this = Self::new(devices, min_input, cancel_echo, shared)?;
+        this.start()?;
+        Ok(this)
+    }
+
+    /// Sets up a unit whose microphone buffer holds at least `min_input`
+    /// frames, so a period longer than VPIO reports at Initialize still
+    /// reaches the callback. `devices` pins the microphone and the speaker
+    /// by id; left alone, VPIO skips an aggregate default on macOS and
+    /// takes some other device (the iPhone's microphone, tested). On iOS
+    /// the session routes, so it is None. Without `cancel_echo` the unit
+    /// bypasses its voice processing.
+    pub(crate) fn new(
+        devices: Option<(u32, u32)>,
+        min_input: usize,
+        cancel_echo: bool,
+        shared: &Arc<Shared>,
+    ) -> Result<Self, DeviceError> {
+        let unit = instance(kAudioUnitSubType_VoiceProcessingIO)?;
         // SAFETY: `unit` is a new VPIO instance.
         let (frames, echo) =
             unsafe { configure(unit, devices, cancel_echo) }.inspect_err(|_| {
                 // SAFETY: `unit` has no callback, and nothing uses it after this.
                 unsafe { dispose(unit) };
             })?;
-        let this = Self::over(unit, (frames as usize).max(min_input), echo, shared);
+        Self::over(unit, (frames as usize).max(min_input), Some(echo), shared).rendering()
+    }
+
+    /// Sets up a unit that plays on `speaker` alone, by id, in periods of
+    /// up to `frames`. Its callback hears silence, and it opens no
+    /// microphone, which VPIO needs.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn speaker(
+        speaker: u32,
+        frames: usize,
+        shared: &Arc<Shared>,
+    ) -> Result<Self, DeviceError> {
+        let unit = instance(kAudioUnitSubType_HALOutput)?;
+        // SAFETY: `unit` is a new output unit.
+        unsafe { configure_speaker(unit, speaker, frames as u32) }.inspect_err(|_| {
+            // SAFETY: `unit` has no callback, and nothing uses it after this.
+            unsafe { dispose(unit) };
+        })?;
+        Self::over(unit, frames, None, shared).rendering()
+    }
+
+    /// Has the unit call `render` once it starts.
+    fn rendering(self) -> Result<Self, DeviceError> {
         let render_callback = AURenderCallbackStruct {
             inputProc: Some(render),
-            inputProcRefCon: this.io.as_ptr().cast(),
+            inputProcRefCon: self.io.as_ptr().cast(),
         };
         // SAFETY: the value is the property's type, and Drop frees `io` only
         // once the unit no longer calls `render`.
         unsafe {
             set(
-                unit,
+                self.io().unit,
                 "SetRenderCallback",
                 kAudioUnitProperty_SetRenderCallback,
                 kAudioUnitScope_Input,
@@ -120,17 +137,31 @@ impl Unit {
                 &render_callback,
             )?;
         }
-        // SAFETY: `unit` is initialized.
-        this.io().start(|| unsafe { AudioOutputUnitStart(unit) })?;
-        Ok(this)
+        Ok(self)
+    }
+
+    pub(crate) fn start(&self) -> Result<(), DeviceError> {
+        let io = self.io();
+        // SAFETY: the unit is initialized.
+        io.start(|| unsafe { AudioOutputUnitStart(io.unit) })
+    }
+
+    /// Keeps the unit silent and off the callback, or lets it run, so it
+    /// can start while the unit it replaces still plays.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn hold(&self, held: bool) {
+        self.io().held.store(held, Relaxed);
     }
 
     /// A Unit over `unit` with a microphone buffer of `frames`, before its
-    /// callback is set.
-    fn over(unit: AudioUnit, frames: usize, echo: Echo, shared: &Arc<Shared>) -> Self {
+    /// callback is set. `mic` says who removes the echo from its
+    /// microphone; None is a unit without one.
+    fn over(unit: AudioUnit, frames: usize, mic: Option<Echo>, shared: &Arc<Shared>) -> Self {
+        let echo = mic.unwrap_or(Echo::Off { levels: false });
         let io = Io {
             unit,
-            retired: AtomicBool::new(false),
+            mic: mic.is_some(),
+            held: AtomicBool::new(false),
             started: Instant::now(),
             heard: AtomicU64::new(0),
             frames,
@@ -163,9 +194,38 @@ impl Unit {
     }
 }
 
+/// A new output unit of `kind`, not set up.
+fn instance(kind: u32) -> Result<AudioUnit, DeviceError> {
+    let output = AudioComponentDescription {
+        componentType: kAudioUnitType_Output,
+        componentSubType: kind,
+        componentManufacturer: kAudioUnitManufacturer_Apple,
+        componentFlags: 0,
+        componentFlagsMask: 0,
+    };
+    // SAFETY: `output` outlives the call.
+    let component = unsafe { AudioComponentFindNext(ptr::null_mut(), NonNull::from(&output)) };
+    if component.is_null() {
+        return Err(DeviceError::NoVoiceProcessing);
+    }
+    let mut unit = ptr::null_mut();
+    // An instance counts from the start of New, which takes some 0.4 s for
+    // a VPIO.
+    #[cfg(test)]
+    tests::created();
+    // SAFETY: `component` came from FindNext, and `unit` outlives the call.
+    let status = unsafe { AudioComponentInstanceNew(component, NonNull::from(&mut unit)) };
+    #[cfg(test)]
+    if status != 0 {
+        tests::LIVE.fetch_sub(1, SeqCst);
+    }
+    check("AudioComponentInstanceNew", status)?;
+    Ok(unit)
+}
+
 /// # Safety
 ///
-/// `unit` is a VPIO instance or null, and nothing uses it after this.
+/// `unit` is an output unit or null, and nothing uses it after this.
 unsafe fn dispose(unit: AudioUnit) -> i32 {
     // SAFETY: the caller vouches for `unit`.
     let status = unsafe { AudioComponentInstanceDispose(unit) };
@@ -178,7 +238,7 @@ unsafe fn dispose(unit: AudioUnit) -> i32 {
 
 impl Drop for Unit {
     fn drop(&mut self) {
-        self.io().retired.store(true, Relaxed);
+        self.io().held.store(true, Relaxed);
         let unit = self.io().unit;
         // SAFETY: only this Unit tears down the unit. Dispose runs even if
         // a step before it fails.
@@ -199,6 +259,66 @@ impl Drop for Unit {
     }
 }
 
+/// 48 kHz mono f32.
+fn mono() -> AudioStreamBasicDescription {
+    AudioStreamBasicDescription {
+        mSampleRate: f64::from(SAMPLE_RATE),
+        mFormatID: kAudioFormatLinearPCM,
+        mFormatFlags: kAudioFormatFlagIsFloat
+            | kAudioFormatFlagIsPacked
+            | kAudioFormatFlagIsNonInterleaved,
+        mBytesPerPacket: 4,
+        mFramesPerPacket: 1,
+        mBytesPerFrame: 4,
+        mChannelsPerFrame: 1,
+        mBitsPerChannel: 32,
+        mReserved: 0,
+    }
+}
+
+/// Sets `unit` up for 48 kHz mono f32 on `speaker`, which plays it on both
+/// sides (its default channel map, probed on a 96 kHz stereo device), and
+/// initializes it.
+///
+/// # Safety
+///
+/// `unit` is a live output unit that is not initialized.
+#[cfg(target_os = "macos")]
+unsafe fn configure_speaker(unit: AudioUnit, speaker: u32, frames: u32) -> Result<(), DeviceError> {
+    // Unset, a period is at most as long as the device's buffer was here,
+    // which another app can lengthen.
+    let slice = kAudioUnitProperty_MaximumFramesPerSlice;
+    // SAFETY: `unit` is live, and each value is its property's type and
+    // holds no pointer.
+    unsafe {
+        set(
+            unit,
+            "speaker device",
+            kAudioOutputUnitProperty_CurrentDevice,
+            kAudioUnitScope_Global,
+            SPEAKER,
+            &speaker,
+        )?;
+        set(
+            unit,
+            "speaker StreamFormat",
+            kAudioUnitProperty_StreamFormat,
+            kAudioUnitScope_Input,
+            SPEAKER,
+            &mono(),
+        )?;
+        set(
+            unit,
+            "MaximumFramesPerSlice",
+            slice,
+            kAudioUnitScope_Global,
+            0,
+            &frames,
+        )?;
+        check("AudioUnitInitialize", AudioUnitInitialize(unit))
+    }
+}
+
 /// Sets `unit` up for 48 kHz mono f32 on both sides, on `devices` if
 /// given, with its voice processing bypassed unless `cancel_echo`,
 /// initializes it, and returns the most frames VPIO says a period will
@@ -213,19 +333,7 @@ unsafe fn configure(
     devices: Option<(u32, u32)>,
     cancel_echo: bool,
 ) -> Result<(u32, Echo), DeviceError> {
-    let mono = AudioStreamBasicDescription {
-        mSampleRate: f64::from(SAMPLE_RATE),
-        mFormatID: kAudioFormatLinearPCM,
-        mFormatFlags: kAudioFormatFlagIsFloat
-            | kAudioFormatFlagIsPacked
-            | kAudioFormatFlagIsNonInterleaved,
-        mBytesPerPacket: 4,
-        mFramesPerPacket: 1,
-        mBytesPerFrame: 4,
-        mChannelsPerFrame: 1,
-        mBitsPerChannel: 32,
-        mReserved: 0,
-    };
+    let mono = mono();
     // Apple's headers: unless set, VPIO ducks other apps' audio, a game's
     // included, at its default level.
     let ducking = AUVoiceIOOtherAudioDuckingConfiguration {
@@ -385,9 +493,12 @@ unsafe fn set<T>(
 /// What one unit's `render` reads.
 struct Io {
     unit: AudioUnit,
-    /// Set when the teardown begins: the unit's periods play silence and
-    /// leave the callback alone, even if the unit fails to go.
-    retired: AtomicBool,
+    /// Whether the unit has a microphone to read.
+    mic: bool,
+    /// While set, the unit's periods play silence and leave the callback
+    /// alone: by `hold`, and from when its teardown begins, even if the
+    /// unit fails to go.
+    held: AtomicBool,
     started: Instant,
     /// When, after `started`, the unit started or the last period that fit
     /// the feed's buffer came, in nanoseconds, so iOS sees the unit stall.
@@ -427,7 +538,7 @@ unsafe extern "C-unwind" fn render(
     };
     // SAFETY: `io` is the Unit's, freed only once the unit is gone.
     let io = unsafe { io.cast::<Io>().as_ref() };
-    if io.retired.load(Relaxed) {
+    if io.held.load(Relaxed) {
         return 0;
     }
     // A period that the feed's buffer cannot hold never reaches the
@@ -439,6 +550,9 @@ unsafe extern "C-unwind" fn render(
     let heard = io.started.elapsed().as_nanos();
     io.heard.store(heard as u64, Relaxed);
     io.feed.run(output, |input, _| {
+        if !io.mic {
+            return false;
+        }
         let mut list = AudioBufferList {
             mNumberBuffers: 1,
             mBuffers: [AudioBuffer {
@@ -504,7 +618,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::Boundary;
 
-    /// VPIO instances that exist, and the most that ever did at once.
+    /// Units that exist, and the most that ever did at once.
     pub(crate) static LIVE: AtomicUsize = AtomicUsize::new(0);
     pub(crate) static PEAK: AtomicUsize = AtomicUsize::new(0);
 
@@ -518,13 +632,14 @@ pub(crate) mod tests {
     /// A Unit over a null AudioUnit, which CoreAudio refuses at every step,
     /// so dropping it leaks its Io and touches no device.
     pub(crate) fn fake(shared: &Arc<Shared>) -> Unit {
-        Unit::over(ptr::null_mut(), FRAMES, Echo::Off { levels: false }, shared)
+        let mic = Some(Echo::Off { levels: false });
+        Unit::over(ptr::null_mut(), FRAMES, mic, shared)
     }
 
     /// A Unit over `unit` that never started.
     #[cfg(target_os = "ios")]
     pub(crate) fn idle(unit: AudioUnit, shared: &Arc<Shared>) -> Unit {
-        Unit::over(unit, FRAMES, Echo::Off { levels: false }, shared)
+        Unit::over(unit, FRAMES, Some(Echo::Off { levels: false }), shared)
     }
 
     /// Stops the unit as iOS does in an interruption.
@@ -581,23 +696,8 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "needs audio hardware and microphone access"]
     fn a_unit_levels_the_voice_it_processes_and_no_other() {
-        let vpio = AudioComponentDescription {
-            componentType: kAudioUnitType_Output,
-            componentSubType: kAudioUnitSubType_VoiceProcessingIO,
-            componentManufacturer: kAudioUnitManufacturer_Apple,
-            componentFlags: 0,
-            componentFlagsMask: 0,
-        };
         for cancel_echo in [true, false, true] {
-            // SAFETY: `vpio` outlives the call.
-            let component =
-                unsafe { AudioComponentFindNext(ptr::null_mut(), NonNull::from(&vpio)) };
-            let mut unit = ptr::null_mut();
-            created();
-            // SAFETY: `component` came from FindNext, and `unit` outlives
-            // the call.
-            let status = unsafe { AudioComponentInstanceNew(component, NonNull::from(&mut unit)) };
-            assert_eq!(status, 0);
+            let unit = instance(kAudioUnitSubType_VoiceProcessingIO).unwrap();
             // SAFETY: `unit` is a new VPIO instance.
             let (_, said) = unsafe { configure(unit, None, cancel_echo) }.unwrap();
             let id = kAUVoiceIOProperty_VoiceProcessingEnableAGC;
@@ -709,8 +809,12 @@ pub(crate) mod tests {
         assert_eq!(Arc::strong_count(&shared), 2, "io was freed");
         // SAFETY: the Unit leaked `io`, as just checked.
         let io = unsafe { io.as_ref() };
-        assert!(io.retired.load(Relaxed));
+        assert!(io.held.load(Relaxed));
         period(io, FRAMES as u32);
-        assert_eq!(calls.load(SeqCst), 0, "a retired unit reached the callback");
+        assert_eq!(
+            calls.load(SeqCst),
+            0,
+            "a unit that is going reached the callback"
+        );
     }
 }
