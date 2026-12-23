@@ -1496,6 +1496,7 @@ mod macos {
         );
         let last = until("the last message", |t| {
             has(t, "AXButton", "回复 老陈：人齐了吗？，跳到原消息")
+                && t.iter().any(|e| e.label.ends_with("，我可以"))
                 && t.iter().any(|e| e.value.contains(" 撤回了一条消息，"))
                 && t.iter()
                     .any(|e| e.value.contains(" 的消息已被管理员删除，"))
@@ -2062,6 +2063,10 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
             let (qing, lan) = (peer("阿青", invites.pop()), peer("阿岚", invites.pop()));
             chen.say("人齐了吗？");
             qing.reply("人齐了吗？", "快了，等阿岚");
+            // Longer than a quote's line, which ends in the chat.
+            let long = "周末想约一把大的，人够的话从下午两点一直打到晚上，中间留一个小时吃饭";
+            qing.say(long);
+            chen.reply(long, "我可以");
             lan.say("今晚打不了");
             chen.reply("今晚打不了", "啊？");
             lan.recall("今晚打不了");
