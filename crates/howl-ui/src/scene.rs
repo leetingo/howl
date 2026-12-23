@@ -1771,6 +1771,16 @@ pub struct DeviceOption {
     pub detail: Option<String>,
 }
 
+/// What 在各服务器显示为 says while its servers are closed: how many of
+/// them have a name or an avatar of this user's own.
+pub fn names_line(servers: &[Server]) -> String {
+    let own = |s: &&Server| s.name.is_some() || s.avatar.is_some();
+    match servers.iter().filter(own).count() {
+        0 => strings::SAME_AS_GLOBAL.get().to_owned(),
+        n => strings::names_differ(n),
+    }
+}
+
 /// What a side's device row shows, on 语音 and in the call's audio
 /// settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3372,6 +3382,31 @@ mod tests {
 
     fn base_settings() -> Settings {
         fixture::settings()
+    }
+
+    /// A server with a name, an avatar or both of this user's own counts
+    /// once.
+    #[test]
+    fn the_closed_servers_say_how_many_differ() {
+        let server = |name: Option<&str>, avatar| Server {
+            name: name.map(Into::into),
+            avatar,
+            ..fixture::server(ServerKey([1; 32]), Status::Online, None)
+        };
+        let picture = || {
+            Some(howl_client::Img {
+                hash: howl_client::Hash([1; 32]),
+                state: howl_client::ImgState::Loading,
+            })
+        };
+        assert_eq!(names_line(&[server(None, None)]), "与全局相同");
+        let servers = [
+            server(None, None),
+            server(Some("舟"), None),
+            server(None, picture()),
+            server(Some("舟"), picture()),
+        ];
+        assert_eq!(names_line(&servers), "3 个不同");
     }
 
     #[test]

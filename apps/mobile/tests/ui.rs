@@ -1296,7 +1296,7 @@ fn flows(os: Os) -> Vec<&'static str> {
     until(&mut app, "the avatar on 我", |a| {
         count(a, "id:page-me >> id:face-picture") == 1
     });
-    // The server's row in 身份 shows the global avatar.
+    // The server's row in 个人资料 shows the global avatar.
     app.tap("id:me-identity");
     until(&mut app, "the avatar on the server's row", |a| {
         count(a, "id:page-me-identity >> id:face-picture") == 1

@@ -1,4 +1,4 @@
-//! Where 导出身份 or 导入身份 in 身份 stands, its words, and the rules of
+//! Where 导出身份 or 导入身份 in 个人资料 stands, its words, and the rules of
 //! its form.
 
 use std::sync::Arc;
@@ -8,7 +8,7 @@ use howl_client::{IdentityError, passphrase_fits};
 use crate::scene::Confirm;
 use crate::strings;
 
-/// Where moving the identity stands, as 身份 shows it.
+/// Where moving the identity stands, as 个人资料 shows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Transfer {
     #[default]
@@ -28,7 +28,7 @@ pub enum Transfer {
 }
 
 impl Transfer {
-    /// What the form shows under its fields, or 身份 under its buttons.
+    /// What the form shows under its fields, or 个人资料 under its buttons.
     pub fn line(&self) -> Option<&'static str> {
         match self {
             Transfer::Idle => None,

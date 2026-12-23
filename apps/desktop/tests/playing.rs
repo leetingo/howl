@@ -1,6 +1,6 @@
 //! 正在玩, from Steam's files on this device to what another member sees:
 //! nothing while 显示正在玩的游戏 is off, as it starts, the game once the
-//! user turns it on, and none as the game ends or they turn it off. 身份
+//! user turns it on, and none as the game ends or they turn it off. 个人资料
 //! has the switch only where the device can read the game, which holds for
 //! the whole process, so this binary holds this one test.
 
@@ -62,8 +62,8 @@ fn a_game_shows_to_others_only_while_shared() {
     let mut app = start_on(Os::Windows, config);
     until(&mut app, "online", |_| peer.sees_name("林舟"));
     app.press("id:settings").unwrap();
-    app.wait_id("role:tab[身份]");
-    app.press("role:tab[身份]").unwrap();
+    app.wait_id("role:tab[个人资料]");
+    app.press("role:tab[个人资料]").unwrap();
     app.wait_id(SWITCH);
     assert_eq!(shares(&app), Some(Checked::False), "off by default");
     assert!(app.has_text("所有服务器的成员都能看到。仅支持 Steam 游戏。"));

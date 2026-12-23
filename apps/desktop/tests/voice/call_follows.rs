@@ -66,7 +66,8 @@ fn the_dock_follows_the_call_whatever_the_window_shows() {
         rail(a, &sh_label).as_deref() == Some("未连接")
     });
     app.press("id:settings").unwrap();
-    app.press("role:tab[身份]").unwrap();
+    app.press("role:tab[个人资料]").unwrap();
+    app.press("id:server-names").unwrap();
     app.type_text(&sh_name, "沪名").unwrap();
     app.submit(&sh_name).unwrap();
     until(&mut app, "上海's name", |a| {

@@ -1,4 +1,4 @@
-//! The settings window: its pages on the left, 通用, 语音, 通知, 外观 and 身份,
+//! The settings window: its pages on the left, 个人资料, 语音, 通知, 外观 and 通用,
 //! and the page shown, under its title, on the right.
 
 use howl_ui::core::{
@@ -6,7 +6,7 @@ use howl_ui::core::{
 };
 use howl_ui::edit::Edit;
 use howl_ui::feeds::Feed;
-use howl_ui::images::Target;
+use howl_ui::images::{self, Target};
 use howl_ui::language::{self, Language, Word};
 use howl_ui::live::{Live, core};
 use howl_ui::motion::{self, Feedback};
@@ -19,6 +19,7 @@ use howl_ui::theme::{self, colors};
 use howl_ui::theme::{Appearance, Theme};
 use howl_ui::transfer::Transfer;
 use howl_ui::update::{InstallOutcome, UpdateStatus, can_self_install};
+use howl_ui::widgets::a11y_expanded;
 use nsh_base::SliderValue;
 use nsh_core::desktop::WindowKind;
 use nsh_core::element::desktop::{
@@ -32,36 +33,39 @@ use crate::controls::{
     note, noted, pane_body, pane_header, pane_title, section_header, segmented, separator,
     setting_row, switch,
 };
-use crate::parts::{AVATAR_WORDS, Typeset, bad_image, icon, image_menu, seen};
+use crate::look;
+use crate::parts::{
+    self, AVATAR_WORDS, Typeset, bad_image, icon, image_menu, seen, sized_avatar, tip,
+};
 use crate::playing::reads_games;
 use crate::state::{Page, State};
 
 impl Page {
     const ALL: [Page; 5] = [
-        Page::General,
+        Page::Profile,
         Page::Voice,
         Page::Notifications,
         Page::Look,
-        Page::Identity,
+        Page::General,
     ];
 
     fn label(self) -> Word {
         match self {
-            Page::General => strings::GENERAL,
+            Page::Profile => strings::PROFILE,
             Page::Voice => strings::VOICE,
             Page::Notifications => strings::NOTIFICATIONS,
             Page::Look => strings::LOOK,
-            Page::Identity => strings::IDENTITY,
+            Page::General => strings::GENERAL,
         }
     }
 
     fn icon(self) -> &'static str {
         match self {
-            Page::General => "settings",
+            Page::Profile => "user",
             Page::Voice => "mic",
             Page::Notifications => "bell",
             Page::Look => "contrast",
-            Page::Identity => "user",
+            Page::General => "settings",
         }
     }
 }
@@ -151,11 +155,11 @@ fn content(state: State, page: Signal<Page>) -> impl IntoElement {
                         move || page.get(),
                         &Page::ALL,
                         move |p| match p {
-                            Page::General => general(state).into_element(),
+                            Page::Profile => profile(state).into_element(),
                             Page::Voice => voice(state).into_element(),
                             Page::Notifications => notifications(state).into_element(),
                             Page::Look => look(state).into_element(),
-                            Page::Identity => identity(state).into_element(),
+                            Page::General => general(state).into_element(),
                         },
                     ))
                     .map(move |scroll| state.guide.follow(scroll)),
@@ -171,7 +175,7 @@ fn content(state: State, page: Signal<Page>) -> impl IntoElement {
                 (Page::Voice, GuideTarget::Voice),
                 (Page::Notifications, GuideTarget::Notifications),
                 (Page::Look, GuideTarget::Look),
-                (Page::Identity, GuideTarget::Identity),
+                (Page::Profile, GuideTarget::Identity),
                 (Page::General, GuideTarget::General),
             ],
             move || Some(page.get()),
@@ -952,97 +956,176 @@ fn theme_card(a: Appearance) -> impl IntoElement {
         )
 }
 
-/// 身份: this user's picture and name on every server, the status text
-/// where a server knows it, and 显示正在玩的游戏 where this device can read
-/// the game, then the name on each server where it differs.
-fn identity(state: State) -> impl IntoElement {
+/// 个人资料: this user's avatar and name as every server shows them, then
+/// what they set: the name, the status text where a server knows it, and
+/// 显示正在玩的游戏 where this device can read the game; the name and avatar
+/// of each server where they differ; and the identity file.
+fn profile(state: State) -> impl IntoElement {
     let global = move || state.live.global_name();
-    let set = move || {
-        state
-            .live
-            .settings
-            .with(|s| s.as_ref().is_some_and(|s| s.avatar.is_some()))
-    };
-    view()
-        .child(setting_row(
-            strings::AVATAR,
-            image_menu(
-                move || state.my_face(None, &global()),
-                || strings::AVATAR.get().into(),
-                AVATAR_WORDS,
-                set,
-                move || state.live.pick_image(Target::Avatar(None)),
-                move || {
-                    core(|c| c.set_avatar(None, None));
-                },
-            ),
-        ))
-        .child(separator())
+    boxes()
+        .child(card(state))
         .child(
-            setting_row(
-                strings::NAME,
-                // A name the core would refuse is dropped, and the field shows
-                // the kept one again.
-                name_field(strings::NAME, global, strings::NAME, |name| {
-                    core(|c| c.set_name(name))
-                }),
-            )
-            .map(state.guide.anchor(GuideTarget::Identity)),
+            group()
+                .child(form_row(
+                    text(strings::NAME).font(theme::FONT_BODY),
+                    // A name the core would refuse is dropped, and the field
+                    // shows the kept one again.
+                    name_field(strings::NAME, global, strings::NAME, |name| {
+                        core(|c| c.set_name(name))
+                    }),
+                ))
+                .child(when(
+                    move || state.live.shows_status(),
+                    move || {
+                        view().child(separator()).child(form_row(
+                            text(strings::STATUS_TEXT).font(theme::FONT_BODY),
+                            status_field(state),
+                        ))
+                    },
+                ))
+                .child(when(reads_games, move || share_game(state))),
         )
-        .child(when(
-            move || state.live.shows_status(),
-            move || {
-                view()
-                    .child(separator())
-                    .child(setting_row(strings::STATUS_TEXT, status_field(state)))
-            },
-        ))
-        .child(when(reads_games, move || share_game(state)))
-        .child(dynamic(move || {
-            let line = state.live.bad_image_line()?;
-            Some(under_box(bad_image(line)))
-        }))
+        // Between the two places a picture is chosen, so it shows from both.
+        .child(dynamic(move || state.live.bad_image_line().map(bad_image)))
         .child(when(
             move || !state.live.servers.get().is_empty(),
-            move || {
-                view()
-                    .child(section_header(strings::NAME_ON_SERVERS, false))
-                    .child(each(
-                        move || state.live.servers.get(),
-                        |s: &Server| s.key,
-                        move |s: ReadSignal<Server>, _| override_row(state, s),
-                    ))
-            },
+            move || server_names(state),
         ))
         .child(identity_file(state))
 }
 
-/// 显示正在玩的游戏, and under it who sees the game and which games show.
-fn share_game(state: State) -> impl IntoElement {
-    view()
-        .child(separator())
-        .child(setting_row(
-            strings::SHARE_GAME,
-            switch(
-                strings::SHARE_GAME,
-                move || state.live.share_game(),
-                move |on| {
-                    core(|c| c.set_share_game(on));
-                },
-            ),
-        ))
+/// This user as others see them on the stage: the avatar and the name,
+/// with 更换头像… and, while a picture is set, 移除头像.
+fn card(state: State) -> impl IntoElement {
+    let name = move || state.live.global_name();
+    let face = move || {
+        let settings = state.live.settings.get();
+        images::my_face(settings.as_ref(), None, &name())
+    };
+    let color = move || face().color;
+    let set = move || {
+        let settings = state.live.settings.get();
+        settings.is_some_and(|s| s.avatar.is_some())
+    };
+    let choose = move || state.live.pick_image(Target::Avatar(None));
+    look::lit(view(), color)
+        .items_center()
+        .gap(px(theme::SPACE_5))
+        .px(px(theme::SPACE_8))
+        .pt(px(theme::SPACE_12))
+        .pb(px(theme::SPACE_10))
         .child(
-            text(strings::SHARE_GAME_NOTE)
-                .font(theme::FONT_NOTE)
-                .text_color(move || colors().text_secondary)
-                .px(px(theme::SPACE_8))
-                .pb(px(theme::SPACE_3))
-                .role(AccessibilityRole::Text),
+            // 更换头像… does the same, so the keyboard and a screen reader
+            // meet it once.
+            view()
+                .rounded_full()
+                .key_feedback()
+                .focusable(false)
+                .accessibility_elements_hidden(true)
+                .tooltip(tip(strings::CHOOSE_AVATAR))
+                .test_id("avatar")
+                .on_press(choose)
+                .child(sized_avatar(
+                    move || parts::face(face()),
+                    || theme::AVATAR_PROFILE,
+                    || false,
+                    move || colors().avatar_ground(color()),
+                )),
+        )
+        .child(
+            text(name)
+                .font(theme::FONT_TITLE1)
+                .one_line()
+                .test_id("profile-name"),
+        )
+        .child(
+            view()
+                .flex_row()
+                .gap(px(theme::SPACE_4))
+                .child(button(Button::Secondary, strings::CHOOSE_AVATAR).on_press(choose))
+                .child(when(set, || {
+                    button(Button::Secondary, strings::REMOVE_AVATAR).on_press(|| {
+                        core(|c| c.set_avatar(None, None));
+                    })
+                })),
         )
 }
 
-/// 身份文件: 导出身份… and 导入身份…, what one device online means, the
-/// form of the one pressed, and how the last one ended.
+/// 在各服务器显示为: how many servers differ, and a press shows each with
+/// its own name and avatar. Closed each time the page shows.
+fn server_names(state: State) -> impl IntoElement {
+    let open = signal(false);
+    motion::arrange_on(move || open.get());
+    let line = move || state.live.servers.with(|all| scene::names_line(all));
+    group()
+        .child(
+            form_row(
+                text(strings::NAME_ON_SERVERS)
+                    .font(theme::FONT_BODY)
+                    .accessibility_elements_hidden(true),
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(theme::SPACE_6))
+                    .accessibility_elements_hidden(true)
+                    .child(
+                        text(line)
+                            .font(theme::FONT_BODY)
+                            .text_color(move || colors().text_secondary),
+                    )
+                    .child(dynamic(move || {
+                        let chevron = if open.get() {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        };
+                        icon(chevron, theme::ICON_SM, move || colors().text_secondary)
+                    })),
+            )
+            .row_feedback()
+            .role(AccessibilityRole::Button)
+            .label(strings::NAME_ON_SERVERS)
+            .accessibility_value(move || {
+                Some(AccessibilityValue {
+                    text: Some(line().into()),
+                    ..AccessibilityValue::default()
+                })
+            })
+            .accessibility_state(move || a11y_expanded(open.get()))
+            .test_id("server-names")
+            .on_press(move || open.update(|o| *o = !*o))
+            .map(state.guide.anchor(GuideTarget::Identity)),
+        )
+        .child(when(
+            move || open.get(),
+            move || {
+                motion::reveal(each(
+                    move || state.live.servers.get(),
+                    |s: &Server| s.key,
+                    move |s: ReadSignal<Server>, _| {
+                        view().child(separator()).child(override_row(state, s))
+                    },
+                ))
+            },
+        ))
+}
+
+/// 显示正在玩的游戏, and under it who sees the game and which games show.
+fn share_game(state: State) -> impl IntoElement {
+    view().child(separator()).child(form_row(
+        noted(strings::SHARE_GAME, note(strings::SHARE_GAME_NOTE)),
+        switch(
+            strings::SHARE_GAME,
+            move || state.live.share_game(),
+            move |on| {
+                core(|c| c.set_share_game(on));
+            },
+        ),
+    ))
+}
+
+/// 身份文件: 导出身份… and 导入身份…, the form of the one pressed, with what
+/// an export means, and how the last one ended.
 fn identity_file(state: State) -> impl IntoElement {
     let live = state.live;
     let (first, second) = (signal(String::new()), signal(String::new()));
@@ -1052,13 +1135,12 @@ fn identity_file(state: State) -> impl IntoElement {
     let export =
         move || live.export_identity(state, &first.get_untracked(), &second.get_untracked());
     let import = move || live.import_identity(&first.get_untracked(), crate::volume::ask);
-    view()
-        .child(section_header(strings::IDENTITY_FILE, false))
-        .child(
+    group()
+        .child(form_row(
+            text(strings::IDENTITY_FILE).font(theme::FONT_BODY),
             view()
                 .flex_row()
                 .gap(px(theme::SPACE_4))
-                .px(px(theme::SPACE_8))
                 .child(
                     button(Button::Secondary, strings::EXPORT_IDENTITY).on_press(move || {
                         batch(|| {
@@ -1074,21 +1156,29 @@ fn identity_file(state: State) -> impl IntoElement {
                         live.pick_identity();
                     }),
                 ),
-        )
-        .child(under_box(body_note(strings::ONE_DEVICE_ONLINE, false)))
+        ))
         .child(when(exporting, move || {
             view()
+                .child(separator())
                 .child(passphrase_row(strings::PASSPHRASE, first, None))
+                .child(separator())
                 .child(passphrase_row(
                     strings::PASSPHRASE_AGAIN,
                     second,
                     Some(Box::new(export)),
                 ))
-                .child(under_box(body_note(strings::KEEP_IDENTITY_SAFE, false)))
+                .child(
+                    view()
+                        .px(px(theme::SPACE_8))
+                        .pt(px(theme::SPACE_2))
+                        .child(note(strings::ONE_DEVICE_ONLINE))
+                        .child(note(strings::KEEP_IDENTITY_SAFE)),
+                )
                 .child(form_keys(live, strings::EXPORT, export))
         }))
         .child(when(importing, move || {
             view()
+                .child(separator())
                 .child(passphrase_row(
                     strings::PASSPHRASE,
                     first,
@@ -1098,8 +1188,17 @@ fn identity_file(state: State) -> impl IntoElement {
         }))
         .child(dynamic(move || {
             let (line, failed) = live.transfer.with(|t| Some((t.line()?, t.failed())))?;
-            Some(under_box(
-                body_note(line, failed)
+            Some(under_row(
+                text(line)
+                    .font(theme::FONT_BODY)
+                    .flex_1()
+                    .text_color(move || {
+                        if failed {
+                            colors().danger
+                        } else {
+                            colors().text_secondary
+                        }
+                    })
                     .test_id("identity-line")
                     .accessibility_live_region(|| LiveRegion::Polite),
             ))
@@ -1112,8 +1211,8 @@ fn passphrase_row(
     typed: Signal<String>,
     submit: Option<Box<dyn Fn()>>,
 ) -> impl IntoElement {
-    setting_row(
-        label,
+    form_row(
+        text(label).font(theme::FONT_BODY),
         theme::field()
             .masked(true)
             .value(move || typed.get())
@@ -1136,21 +1235,10 @@ fn form_keys(live: Live, action: Word, run: impl Fn() + 'static) -> impl IntoEle
         .justify_end()
         .gap(px(theme::SPACE_4))
         .px(px(theme::SPACE_8))
-        .pt(px(theme::SPACE_4))
+        .pt(px(theme::SPACE_5))
+        .pb(px(theme::SPACE_6))
         .child(button(Button::Secondary, strings::CANCEL).on_press(move || live.cancel_transfer()))
         .child(button(Button::Primary, action).on_press(run))
-}
-
-fn body_note(line: impl IntoReactive<SharedString>, failed: bool) -> View {
-    view()
-        .flex_1()
-        .child(text(line).font(theme::FONT_BODY).text_color(move || {
-            if failed {
-                colors().danger
-            } else {
-                colors().text_secondary
-            }
-        }))
 }
 
 /// One server's own picture and name; empty, the server uses the global
@@ -1158,8 +1246,10 @@ fn body_note(line: impl IntoReactive<SharedString>, failed: bool) -> View {
 fn override_row(state: State, s: ReadSignal<Server>) -> impl IntoElement {
     let key: ServerKey = s.get_untracked().key;
     let global = move || state.live.global_name();
-    setting_row(
-        move || s.with(|s| s.label.clone()),
+    form_row(
+        text(move || s.with(|s| s.label.clone()))
+            .font(theme::FONT_BODY)
+            .one_line(),
         view()
             .flex_row()
             .items_center()

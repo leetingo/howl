@@ -221,7 +221,7 @@ fn first_launch_checks_the_form_and_joins_muted_on_enter() {
     app.wait_id("id:guide-veil");
     points_to(&app, "id:own");
     app.press("id:settings").unwrap();
-    for page in ["语音", "通知", "外观", "身份", "通用"] {
+    for page in ["语音", "通知", "外观", "个人资料", "通用"] {
         app.wait_id(&format!("role:header[{page}]"));
         assert_eq!(app.count("id:guide-veil"), 1);
         assert_eq!(app.count("id:guide-cursor"), 1);
@@ -269,10 +269,10 @@ fn first_launch_resumes_and_settings_start_at_voice_once() {
     app.press("id:settings").unwrap();
     app.wait_id("role:header[外观]");
     app.press_window_close("settings").unwrap();
-    // The avatar opens the status menu; its 个人资料… opens 身份.
+    // The avatar opens the status menu; its 个人资料… opens 个人资料.
     app.press("id:dock-avatar").unwrap();
     app.choose_menu_item("个人资料…").unwrap();
-    app.wait_id("role:header[身份]");
+    app.wait_id("role:header[个人资料]");
     assert_eq!(app.count("id:guide-veil"), 0);
     drop(app);
 
@@ -440,7 +440,7 @@ fn the_guide_leaves_every_control_pressable() {
         sized(&app);
         points_to(&app, "id:own");
         app.press("id:settings").unwrap();
-        for page in ["语音", "通知", "外观", "身份", "通用"] {
+        for page in ["语音", "通知", "外观", "个人资料", "通用"] {
             app.wait_id(&format!("role:header[{page}]"));
             app.wait_id("id:guide-next");
             if page == "语音" {

@@ -916,7 +916,7 @@ mod macos {
                 ("语音", "settings-voice"),
                 ("通知", "settings-notify"),
                 ("外观", "settings-look"),
-                ("身份", "settings-identity"),
+                ("个人资料", "settings-profile"),
             ] {
                 while !on_main(move || shown(page)).await {
                     timer(Duration::from_millis(100)).await;

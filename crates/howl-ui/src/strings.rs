@@ -130,8 +130,8 @@ words! {
     VIEW_CHAT: "查看消息", "View messages";
     /// Ends the link to a server, which stays saved; 加入 comes back.
     DISCONNECT: "断开连接", "Disconnect";
-    /// Opens this user's name and picture.
-    PROFILE: "个人资料…", "Profile…";
+    /// Opens `PROFILE`.
+    PROFILE_MENU: "个人资料…", "Profile…";
     /// The people online on the server who are in no voice.
     NOT_IN_VOICE: "不在语音", "Not in voice";
     /// The server's bots, a group of the channel tree and of the `@` list.
@@ -524,12 +524,13 @@ words! {
     THEME_LIGHT: "清透", "Light";
     THEME_DARK: "夜间", "Dark";
     THEME_WARM: "暖纸", "Warm";
-    IDENTITY: "身份", "Identity";
-    // 身份's identity file, which carries this user to another device.
+    /// The page of this user's name and avatar.
+    PROFILE: "个人资料", "Profile";
+    // 个人资料's identity file, which carries this user to another device.
     IDENTITY_FILE: "身份文件", "Identity file";
     EXPORT_IDENTITY: "导出身份…", "Export identity…";
     IMPORT_IDENTITY: "导入身份…", "Import identity…";
-    /// Under the two buttons, and in the form of each.
+    /// In the desktop's export form, and under the phone's rows.
     ONE_DEVICE_ONLINE: "同一身份同时只能在一台设备上在线，另一台设备会被登出。",
         "An identity can be online on one device at a time. The other device is signed out.";
     /// In the export form: what the file and its passphrase are worth.
@@ -1012,6 +1013,8 @@ formatters! {
     camera_of(name: &str => "Ann") => "{name}的摄像头", "Camera of {name}";
     /// A screen in the app's picker of what to share, by its place from 1.
     screen_number(n: usize => 2) => "屏幕 {n}", "Screen {n}";
+    /// Servers where this user has a name or an avatar of their own.
+    names_differ(n: usize => 2) => "{n} 个不同", "{n} different";
     name_on(server: &str => "Hangzhou") => "{server}的名字", "Name on {server}";
     avatar_on(server: &str => "Hangzhou") => "{server}的头像", "Avatar on {server}";
     /// A channel's icon, as a screen reader says it.
