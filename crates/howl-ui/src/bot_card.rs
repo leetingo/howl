@@ -80,8 +80,8 @@ impl CommandRow {
 
 /// The card of the bot `id` on `server`, as `list`, the server's
 /// extensions, and the room tell; `listed`, the member list once asked,
-/// names an admin who is offline, whom only an admin's list holds. `None`
-/// for anyone who is no bot.
+/// names an admin who is offline, if it holds them: anyone but an admin
+/// gets only those online as they asked. `None` for anyone who is no bot.
 pub fn bot_card(
     server: &Server,
     list: &[ExtensionInfo],

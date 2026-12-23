@@ -274,7 +274,8 @@ pub struct Live {
     /// The microphone, while a page shows the meter: `Core::show_meter`.
     pub meter: Signal<MicLevel>,
     pub chats: Signal<HashMap<ServerKey, Chat>>,
-    /// Each server's full member list, once this user asked for it.
+    /// Each server's member list as it last gave it, once this user asked
+    /// for it: every member to an admin, those online then to anyone else.
     pub members: Signal<HashMap<ServerKey, Vec<MemberInfo>>>,
     pub drafts: Signal<Drafts>,
     /// The mentions and shares this run saw, for the notifications page.

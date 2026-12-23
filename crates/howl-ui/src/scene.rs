@@ -638,7 +638,7 @@ pub fn add_failure_line(failure: Failure) -> Word {
 pub struct MemberRow {
     pub id: UserId,
     pub name: String,
-    /// Tells `name` from another member's of the same name, online or not.
+    /// Tells `name` from that of another member of the same name in the list.
     pub suffix: Option<String>,
     pub admin: bool,
     /// An admin muted them for everyone.
