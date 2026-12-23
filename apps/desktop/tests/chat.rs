@@ -34,5 +34,7 @@ mod older;
 mod order;
 #[path = "chat/picture.rs"]
 mod picture;
+#[path = "chat/reply.rs"]
+mod reply;
 #[path = "chat/unread.rs"]
 mod unread;

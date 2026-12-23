@@ -1,6 +1,7 @@
 //! What differs between the platforms: one layout, drawn as Liquid Glass
 //! on macOS and as Fluent on Windows.
 
+use howl_ui::core::Color;
 use howl_ui::language::Word;
 use howl_ui::motion::{self, Feedback, Presence};
 use howl_ui::theme::{self, box_shadow, colors, shadows};
@@ -147,6 +148,16 @@ pub fn radius_tile() -> f32 {
     } else {
         theme::RADIUS_MEMBER_CARD
     }
+}
+
+/// The ground a person's avatar stands on, large: the stage's surface
+/// with a glow of `color` in its middle.
+pub fn lit(v: View, color: impl Fn() -> Color + 'static) -> View {
+    v.rounded(px(radius_tile()))
+        .bg(move || colors().surface_stage)
+        .bg_radial()
+        .gradient_from(move || colors().avatar_ground(color()))
+        .gradient_to(move || colors().surface_stage)
 }
 
 /// A pane title's weight: Segoe UI's semibold on Windows, bold on macOS.

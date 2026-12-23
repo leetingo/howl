@@ -1,7 +1,8 @@
-//! The notifications page: who mentioned this user and who started to
-//! share where this user was, newest first. Both are the core's: the
-//! mentions, in every channel, and whether this user read them, it keeps
-//! across devices; the share starts it heard on this device.
+//! The notifications page: who mentioned or replied to this user and who
+//! started to share where this user was, newest first. Both are the
+//! core's: the mentions, in every channel, and whether this user read
+//! them, it keeps across devices; the share starts it heard on this
+//! device.
 
 use std::collections::HashMap;
 
@@ -25,8 +26,20 @@ pub enum NoteTarget {
 pub enum What {
     /// The message that names this user.
     Mention(String),
+    /// The message that replies to one of this user's.
+    Reply(String),
     /// A share of its kind started.
     Share(ShareId, ShareKind),
+}
+
+impl What {
+    /// The text of the message.
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            What::Mention(text) | What::Reply(text) => Some(text),
+            What::Share(..) => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,6 +133,7 @@ impl Entry {
     pub fn does(&self) -> Word {
         match self.what {
             What::Mention(_) => strings::MENTIONED_YOU,
+            What::Reply(_) => strings::REPLIED_TO_YOU,
             What::Share(_, ShareKind::Camera) => strings::STARTED_CAMERA,
             What::Share(_, ShareKind::Screen) => strings::STARTED_SHARING,
             What::Share(_, ShareKind::Window) => strings::STARTED_WINDOW,
@@ -128,7 +142,7 @@ impl Entry {
 
     pub fn target(&self) -> NoteTarget {
         match self.what {
-            What::Mention(_) => NoteTarget::Chat,
+            What::Mention(_) | What::Reply(_) => NoteTarget::Chat,
             What::Share(..) => NoteTarget::Channel,
         }
     }
@@ -159,9 +173,7 @@ impl Entry {
         };
         let did = strings::did(&name, self.does().get());
         let mut parts = vec![did, place, time];
-        if let What::Mention(text) = &self.what {
-            parts.push(text.clone());
-        }
+        parts.extend(self.what.text().map(str::to_owned));
         if !self.read {
             parts.push(strings::UNREAD.get().to_owned());
         }
@@ -175,7 +187,7 @@ impl Entry {
                 server: self.server,
                 share: *share,
             },
-            (What::Mention(_), seq) => Mark::Chat {
+            (What::Mention(_) | What::Reply(_), seq) => Mark::Chat {
                 server: self.server,
                 channel: self.channel_id,
                 seq: seq.unwrap_or_default(),
@@ -284,7 +296,10 @@ impl Inbox {
                 self.entries.push(Entry {
                     id,
                     seq: Some(m.seq),
-                    what: What::Mention(m.text.clone()),
+                    what: match m.reply {
+                        true => What::Reply(m.text.clone()),
+                        false => What::Mention(m.text.clone()),
+                    },
                     server: s.key,
                     server_label: s.label.clone(),
                     channel_id: m.channel,
@@ -523,6 +538,7 @@ mod tests {
             picture: false,
             file: None,
             sticker: false,
+            reply: false,
         };
         let mut s = online(vec![member(1, 1)]);
         s.room.as_mut().unwrap().mentions = vec![said];
@@ -551,6 +567,7 @@ mod tests {
             picture: false,
             file: None,
             sticker: false,
+            reply: false,
         };
         let with = |mentions| {
             let mut s = online(vec![member(1, 1), member(2, 2)]);

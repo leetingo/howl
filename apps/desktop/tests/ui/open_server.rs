@@ -51,9 +51,7 @@ fn an_admin_opens_the_server_and_a_refusal_shows_on_the_card() {
     // and the question says so.
     app.answer_dialogs_myself();
     app.press("role:tab[成员]").unwrap();
-    app.wait_for_within("role:button[移出服务器]", WAIT)
-        .unwrap();
-    app.press("role:button[移出服务器]").unwrap();
+    app.press_menu("role:button[Bob，更多]", "移出服务器");
     until(&mut app, "the question", |a| a.pending_dialog().is_some());
     let ask = app.pending_dialog().unwrap().message.clone();
     assert_eq!(

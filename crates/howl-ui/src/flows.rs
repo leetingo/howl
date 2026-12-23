@@ -35,7 +35,7 @@ define_flows! {
     STATUS = "status",
     /// The Steam game a person plays shows after their name in the channel
     /// tree and in their status line. On the desktop, 显示正在玩的游戏 in
-    /// 身份, off by default, shows this user's where Howl can read it.
+    /// 个人资料, off by default, shows this user's where Howl can read it.
     NOW_PLAYING = "now_playing",
     /// 按键说话: the mode, then talking while the key or the button is held.
     PUSH_TO_TALK = "push_to_talk",
@@ -72,7 +72,7 @@ define_flows! {
     /// A picture goes to the chat (the picker; the desktop also takes a paste
     /// and a drop), shows there, and opens whole.
     PICTURE = "picture",
-    /// 身份: this user's avatar, chosen with the picker, shows as their face.
+    /// 个人资料: this user's avatar, chosen with the picker, shows as their face.
     AVATAR = "avatar",
     /// While sharing, the quality menu offers 原始 and each size that would
     /// shrink the source; a choice restarts the share at that size, and the
@@ -181,7 +181,7 @@ define_flows! {
     /// permissions it asks for with a switch each, 停用 or 启用 it, or
     /// 移除扩展 once confirmed.
     APPROVE_EXTENSION = "approve_extension",
-    /// 身份: 导出身份… seals this user's key with a passphrase typed twice
+    /// 个人资料: 导出身份… seals this user's key with a passphrase typed twice
     /// into a file the user keeps; 导入身份… opens one with its passphrase
     /// and, once confirmed, makes this device that user, which signs out
     /// the other device. The identity in use already changes nothing.
@@ -202,4 +202,14 @@ define_flows! {
     /// goes on with 管理扩展. A bot takes no voice card and opens no
     /// volume.
     BOT_CARD = "bot_card",
+    /// A message's menu, from a right click, the keys over it or a long
+    /// press: 回复 puts a line over the field that says what the draft
+    /// answers, until it is sent, dropped or its original is recalled. A
+    /// reply shows what it answers, and a press there goes to it, also to
+    /// one older than those shown.
+    REPLY = "reply",
+    /// 撤回 in this user's own message's menu, or an admin's 删除 in
+    /// another's, takes it from everyone: a gray line stands in its place,
+    /// and a reply to it says its original was recalled.
+    RECALL = "recall",
 }

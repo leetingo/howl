@@ -1,5 +1,5 @@
-//! 试音 beside 激活阈值's meter: off in voice and on the loudspeaker,
-//! each with its reason under the meter; out of voice, still connected,
+//! 试音 beside 激活阈值's meter: in voice and on the loudspeaker the
+//! reason stands in its place; out of voice, still connected,
 //! on headphones, a press plays the microphone back until a second press
 //! or the page closes. On an output whose type does not say where it
 //! plays, a press asks first.
@@ -84,8 +84,9 @@ impl Media for Mic {
     }
 }
 
+/// `why` stands in the button's place.
 fn off(app: &nsh_testing::Headless, why: &str) -> bool {
-    named(app, "试音").is_some_and(|n| n.disabled) && named(app, why).is_some()
+    named(app, "试音").is_none() && app.screen().texts().contains(&why)
 }
 
 /// Drives `flows::MIC_TEST`.

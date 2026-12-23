@@ -17,7 +17,7 @@ use nsh_core::overlay::OverlayAnchor;
 use nsh_core::prelude::*;
 
 use crate::controls::{
-    Button, button, empty_note, form_row, group, section_header, separator, switch,
+    Button, boxes, button, empty_note, form_row, group, section_header, separator, switch,
 };
 use crate::parts::{Typeset, avatar, bot_badge, face, icon, new_request_badge, spinner, tip};
 use crate::state::{BotCardAt, State};
@@ -63,16 +63,13 @@ pub fn page(state: State, open: Signal<Option<UserId>>) -> impl IntoElement {
         key.and_then(|k| state.live.extension_page(k))
             .is_some_and(|p| p.add)
     };
-    view()
-        .gap(px(theme::SPACE_6))
-        .child(when(add, move || add_link(state)))
-        .child(
-            when(
-                move || rows(state).is_some_and(|r| r.is_empty()),
-                move || group().child(empty_note(strings::NO_EXTENSIONS)),
-            )
-            .otherwise(move || list(state, open)),
+    boxes().child(when(add, move || add_link(state))).child(
+        when(
+            move || rows(state).is_some_and(|r| r.is_empty()),
+            move || group().child(empty_note(strings::NO_EXTENSIONS)),
         )
+        .otherwise(move || list(state, open)),
+    )
 }
 
 fn list(state: State, open: Signal<Option<UserId>>) -> impl IntoElement {
@@ -316,8 +313,7 @@ pub fn sheet(state: State, id: UserId) -> impl IntoElement {
     let online = move || row().is_some_and(|r| r.online);
     let new_name = move || sheet().and_then(|s| s.new_name);
     let fingerprint = move || sheet().map(|s| s.fingerprint).unwrap_or_default();
-    view()
-        .gap(px(theme::SPACE_6))
+    boxes()
         .child(
             group().child(
                 view()

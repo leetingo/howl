@@ -19,6 +19,7 @@ fn a_step_reports_only_the_blocks_that_changed() {
                 Update::Meter(_) => "meter",
                 Update::Invite { .. }
                 | Update::Members { .. }
+                | Update::Recalled { .. }
                 | Update::Added { .. }
                 | Update::Bans { .. }
                 | Update::Invites { .. }

@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 use crate::{
     Action, AdminChange, CanShare, Captured, ChannelId, Client, Codec, Codecs, Decoding, Delivery,
-    Encoding, Failed, Game, Heard, LayerFrame, Layout, Lens, Made, Media, Member, Pick, Picked,
-    ServerKey, ShareProblem, ShareQuality, ShareSource, Shareable, Sharing, Status, Still, Stopped,
-    Token, Update, UserId, Video, VideoFrame,
+    Encoding, Failed, Game, Heard, LayerFrame, Layout, Lens, Made, Media, Member, Message, Pick,
+    Picked, ServerKey, ShareProblem, ShareQuality, ShareSource, Shareable, Sharing, Status, Still,
+    Stopped, Token, Update, UserId, Video, VideoFrame,
 };
 
 /// What an extension's link asks for, which `Extension::open_with` takes:
@@ -123,6 +123,7 @@ pub struct Peer {
     invites: mpsc::Receiver<Token>,
     watchers: Arc<Mutex<Vec<UserId>>>,
     sent: Arc<AtomicUsize>,
+    chat: Arc<Mutex<Vec<Message>>>,
     mentioned: Arc<Mutex<Vec<String>>>,
 }
 
@@ -150,6 +151,8 @@ impl Peer {
         let watched = watchers.clone();
         let sent = Arc::new(AtomicUsize::new(0));
         let confirmed = sent.clone();
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let chat_of = shown.clone();
         let mentioned = Arc::new(Mutex::new(Vec::new()));
         let mentions = mentioned.clone();
         let sink = move |blocks: Vec<Update>| {
@@ -165,6 +168,8 @@ impl Peer {
                             .filter(|m| m.delivery == Delivery::Sent)
                             .count();
                         confirmed.store(count, Ordering::SeqCst);
+                        *chat_of.lock().unwrap() = chat.messages.clone();
+                        let _ = tx.send(());
                     }
                     Update::Servers(all) => {
                         let Some(room) = all
@@ -228,6 +233,7 @@ impl Peer {
             invites: inv_rx,
             watchers,
             sent,
+            chat: shown,
             mentioned,
         }
     }
@@ -323,6 +329,38 @@ impl Peer {
             self.client
                 .say(self.server, self.channel, text.into(), None, None),
         );
+    }
+
+    /// The message `text` of the chat this peer sees, once the server
+    /// numbered it.
+    fn said(&self, text: &str) -> Message {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let chat = self.chat.lock().unwrap();
+            let said = chat.iter().find(|m| m.text == text && m.seq.is_some());
+            if let Some(m) = said {
+                return m.clone();
+            }
+            drop(chat);
+            let left = deadline.saturating_duration_since(Instant::now());
+            let saw = self.saw.lock().unwrap().recv_timeout(left);
+            assert!(saw.is_ok(), "never saw {text}");
+        }
+    }
+
+    /// Replies `text` to the message `to` of the chat this peer sees.
+    pub fn reply(&self, to: &str, text: &str) {
+        self.reply_to(self.said(to).seq.unwrap(), text);
+    }
+
+    /// Replies `text` to the message `seq` of this peer's channel.
+    pub fn reply_to(&self, seq: u64, text: &str) {
+        drop((self.client).say(self.server, self.channel, text.into(), None, Some(seq)));
+    }
+
+    /// Recalls the message `text`, as its author or as an admin.
+    pub fn recall(&self, text: &str) {
+        self.client.act(Action::Recall(self.said(text).id));
     }
 
     pub fn say_to(&self, name: &str, text: &str) {

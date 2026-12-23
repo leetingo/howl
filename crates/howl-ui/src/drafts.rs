@@ -6,10 +6,10 @@
 use std::collections::HashMap;
 
 use howl_client::{
-    ChannelId, Invoke, NotSent, Sent, Server, ServerKey, chat_text, command_char, invoked,
+    ChannelId, Invoke, NotSent, Recalled, Sent, Server, ServerKey, chat_text, command_char, invoked,
 };
 
-use crate::scene::{self, Phase};
+use crate::scene::{self, Original, Phase};
 use crate::strings;
 
 /// A conversation: a server and a channel there.
@@ -42,7 +42,8 @@ impl Place {
 }
 
 /// Where the composer of `at` puts the focus and the caret next: a
-/// command of a bot's card went into its draft.
+/// command of a bot's card went into its draft, or the user picked the
+/// message it answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fill {
     pub at: Place,
@@ -50,12 +51,15 @@ pub struct Fill {
     pub caret: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Draft {
     text: String,
     /// The bot command the user picked, kept while the text starts with
     /// its name, as `invoked` reads it.
     command: Option<Invoke>,
+    /// The message it answers. A draft of a reply alone, with no text yet,
+    /// stays.
+    reply: Option<Original>,
     /// Each edit makes a new version, even of the same text.
     version: u64,
     /// The version on its way to the core, until the core answers.
@@ -74,6 +78,7 @@ pub struct Sending {
     pub(crate) at: Place,
     pub(crate) text: String,
     pub(crate) command: Option<Invoke>,
+    pub(crate) reply: Option<u64>,
     version: u64,
 }
 
@@ -125,6 +130,54 @@ impl Drafts {
         self.all.get(at)?.command.as_ref()
     }
 
+    /// The message the draft at `at` answers.
+    pub fn reply(&self, at: &Place) -> Option<&Original> {
+        self.all.get(at)?.reply.as_ref()
+    }
+
+    /// The user picked the message the draft at `at` answers, in place of
+    /// any other, or none: a new version of the same text.
+    pub fn answers(&mut self, at: Place, original: Option<Original>) {
+        if self.reply(&at) == original.as_ref() {
+            return;
+        }
+        self.edits += 1;
+        let draft = self.all.entry(at.clone()).or_default();
+        draft.reply = original;
+        draft.version = self.edits;
+        self.tidy(&at);
+    }
+
+    /// Drops what each draft on `server` answers that is one of `which`.
+    /// The version stays: a draft on its way still leaves with the core's
+    /// answer.
+    pub(crate) fn recalled(&mut self, server: ServerKey, which: &Recalled) {
+        for at in self.answering(server, which) {
+            if let Some(draft) = self.all.get_mut(&at) {
+                draft.reply = None;
+            }
+            self.tidy(&at);
+        }
+    }
+
+    /// Where on `server` a draft answers one of `which`.
+    pub(crate) fn answering(&self, server: ServerKey, which: &Recalled) -> Vec<Place> {
+        (self.all.iter())
+            .filter(|(at, d)| {
+                at.server == server
+                    && (d.reply.as_ref()).is_some_and(|o| which.takes(at.channel, o.seq))
+            })
+            .map(|(at, _)| at.clone())
+            .collect()
+    }
+
+    /// Forgets the draft at `at` if nothing is left of it.
+    fn tidy(&mut self, at: &Place) {
+        if (self.all.get(at)).is_some_and(|d| d.text.is_empty() && d.reply.is_none()) {
+            self.all.remove(at);
+        }
+    }
+
     /// The user's edit: a new version, so a text typed again after it was
     /// sent goes again. Unchanged text keeps the current version so a
     /// redundant change event cannot re-enable a version already in flight.
@@ -135,20 +188,12 @@ impl Drafts {
             return;
         }
         self.edits += 1;
-        if text.is_empty() {
-            self.all.remove(&at);
-            return;
-        }
-        let draft = self.all.entry(at).or_insert(Draft {
-            text: String::new(),
-            command: None,
-            version: 0,
-            sending: None,
-        });
+        let draft = self.all.entry(at.clone()).or_default();
         draft.text = text.to_owned();
         draft.version = self.edits;
         let named = |c: &Invoke| invoked(text).is_some_and(|(name, _)| name == c.name);
         draft.command = draft.command.take().filter(named);
+        self.tidy(&at);
     }
 
     /// The user picked bot command `invoke`, from the `/` list or a bot's
@@ -171,7 +216,7 @@ impl Drafts {
     /// on its way already.
     pub(crate) fn submit(&mut self, at: &Place) -> Option<Sending> {
         let draft = self.all.get_mut(at)?;
-        if draft.sending == Some(draft.version) {
+        if draft.text.is_empty() || draft.sending == Some(draft.version) {
             return None;
         }
         draft.sending = Some(draft.version);
@@ -179,6 +224,7 @@ impl Drafts {
             at: at.clone(),
             text: draft.text.clone(),
             command: draft.command.clone(),
+            reply: draft.reply.as_ref().map(|o| o.seq),
             version: draft.version,
         })
     }
@@ -337,6 +383,84 @@ mod tests {
         let again = drafts.submit(&at).expect("a refused version goes again");
         drafts.answer(answer(again, true));
         assert_eq!(drafts.get(&at), "");
+    }
+
+    fn original(seq: i64) -> Original {
+        Original::of(&fixture::message(seq, 2)).unwrap()
+    }
+
+    /// The message a draft answers goes with it and leaves with it. It
+    /// stays without a text, and a text without it; alone it sends nothing.
+    #[test]
+    fn a_reply_goes_and_leaves_with_its_draft() {
+        let mut drafts = Drafts::default();
+        let at = Place::of(&server(&["大厅"], 1)).unwrap();
+        drafts.answers(at.clone(), Some(original(4)));
+        assert_eq!(drafts.submit(&at), None, "nothing written");
+        drafts.write(at.clone(), "快了");
+        drafts.write(at.clone(), "");
+        assert_eq!(drafts.reply(&at), Some(&original(4)), "text cleared");
+        drafts.write(at.clone(), "来了");
+        let sent = drafts.submit(&at).unwrap();
+        assert_eq!((sent.text.as_str(), sent.reply), ("来了", Some(4)));
+        drafts.answer(answer(sent, false));
+        assert_eq!(drafts.reply(&at), Some(&original(4)), "the core refused it");
+        let again = drafts.submit(&at).unwrap();
+        drafts.answer(answer(again, true));
+        assert_eq!((drafts.get(&at), drafts.reply(&at)), ("", None));
+
+        drafts.write(at.clone(), "好的");
+        drafts.answers(at.clone(), Some(original(4)));
+        drafts.answers(at.clone(), None);
+        assert_eq!(drafts.get(&at), "好的", "only the reply dropped");
+        assert_eq!(drafts.submit(&at).unwrap().reply, None);
+    }
+
+    /// Another message picked while the draft is on its way makes it a new
+    /// draft, which the answer leaves.
+    #[test]
+    fn a_reply_picked_while_the_draft_goes_stays() {
+        let mut drafts = Drafts::default();
+        let at = Place::of(&server(&["大厅"], 1)).unwrap();
+        drafts.write(at.clone(), "好的");
+        let sent = drafts.submit(&at).unwrap();
+        drafts.answers(at.clone(), Some(original(5)));
+        drafts.answer(answer(sent, true));
+        assert_eq!(drafts.reply(&at), Some(&original(5)));
+    }
+
+    #[test]
+    fn a_reply_goes_once_its_original_is_recalled() {
+        let mut drafts = Drafts::default();
+        let at = Place::of(&server(&["大厅"], 1)).unwrap();
+        let these = |channel, seq| Recalled::These(vec![(channel, seq)]);
+        drafts.write(at.clone(), "来了");
+        drafts.answers(at.clone(), Some(original(4)));
+        let elsewhere = ServerKey([2; 32]);
+        for (server, which) in [
+            (at.server, these(at.channel, 3)),
+            (at.server, these(ChannelId(9), 4)),
+            (elsewhere, these(at.channel, 4)),
+            (elsewhere, Recalled::Any),
+        ] {
+            drafts.recalled(server, &which);
+            assert_eq!(drafts.reply(&at), Some(&original(4)), "{which:?}");
+        }
+        let sent = drafts.submit(&at).unwrap();
+        drafts.recalled(at.server, &these(at.channel, 4));
+        assert_eq!((drafts.get(&at), drafts.reply(&at)), ("来了", None));
+        drafts.answer(answer(sent, true));
+        assert_eq!(drafts.get(&at), "", "what was on its way still leaves");
+        // One that may be recalled goes too.
+        drafts.answers(at.clone(), Some(original(5)));
+        drafts.recalled(at.server, &Recalled::Any);
+        assert_eq!(
+            drafts,
+            Drafts {
+                edits: drafts.edits,
+                ..Default::default()
+            }
+        );
     }
 
     #[test]

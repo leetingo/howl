@@ -1,4 +1,4 @@
-//! The settings window: its pages on the left, 通用, 语音, 通知, 外观 and 身份,
+//! The settings window: its pages on the left, 个人资料, 语音, 通知, 外观 and 通用,
 //! and the page shown, under its title, on the right.
 
 use howl_ui::core::{
@@ -6,19 +6,20 @@ use howl_ui::core::{
 };
 use howl_ui::edit::Edit;
 use howl_ui::feeds::Feed;
-use howl_ui::images::Target;
+use howl_ui::images::{self, Target};
 use howl_ui::language::{self, Language, Word};
 use howl_ui::live::{Live, core};
 use howl_ui::motion::{self, Feedback};
 use howl_ui::notify::{self, Permission, permission_line};
 use howl_ui::onboarding::{Layout, Target as GuideTarget};
-use howl_ui::scene::{self, DeviceControl, DeviceOption, TRANSMITS, TalkProblem};
+use howl_ui::scene::{self, DeviceControl, TRANSMITS, TalkProblem};
 use howl_ui::strings;
 use howl_ui::task;
 use howl_ui::theme::{self, colors};
 use howl_ui::theme::{Appearance, Theme};
 use howl_ui::transfer::Transfer;
 use howl_ui::update::{InstallOutcome, UpdateStatus, can_self_install};
+use howl_ui::widgets::a11y_expanded;
 use nsh_base::SliderValue;
 use nsh_core::desktop::WindowKind;
 use nsh_core::element::desktop::{
@@ -28,39 +29,42 @@ use nsh_core::prelude::*;
 use nsh_core::{AccessibilityValue, Checked, LiveRegion};
 
 use crate::controls::{
-    Button, Field, Segments, banner, button, edited, section_header, segmented, separator,
-    setting_row, switch,
+    self, Button, Field, Segments, banner, boxes, button, device_button, edited, form_row, group,
+    note, noted, pane_body, pane_header, pane_title, segmented, separator, switch,
 };
-use crate::parts::{AVATAR_WORDS, Typeset, bad_image, icon, image_menu, seen};
+use crate::look;
+use crate::parts::{
+    self, AVATAR_WORDS, Typeset, bad_image, icon, image_menu, seen, sized_avatar, tip,
+};
 use crate::playing::reads_games;
 use crate::state::{Page, State};
 
 impl Page {
     const ALL: [Page; 5] = [
-        Page::General,
+        Page::Profile,
         Page::Voice,
         Page::Notifications,
         Page::Look,
-        Page::Identity,
+        Page::General,
     ];
 
     fn label(self) -> Word {
         match self {
-            Page::General => strings::GENERAL,
+            Page::Profile => strings::PROFILE,
             Page::Voice => strings::VOICE,
             Page::Notifications => strings::NOTIFICATIONS,
             Page::Look => strings::LOOK,
-            Page::Identity => strings::IDENTITY,
+            Page::General => strings::GENERAL,
         }
     }
 
     fn icon(self) -> &'static str {
         match self {
-            Page::General => "settings",
+            Page::Profile => "user",
             Page::Voice => "mic",
             Page::Notifications => "bell",
             Page::Look => "contrast",
-            Page::Identity => "user",
+            Page::General => "settings",
         }
     }
 }
@@ -140,44 +144,24 @@ fn content(state: State, page: Signal<Page>) -> impl IntoElement {
             view()
                 .flex_1()
                 .min_w(px(0.0))
-                .border_l(px(theme::SPACE_HAIRLINE))
-                .border_color(move || colors().line)
                 .child(
-                    view()
-                        .h(px(theme::TOOLBAR_HEIGHT))
+                    pane_header()
                         .map(move |v| motion::change(v, move || page.get()))
-                        .flex_none()
-                        .justify_center()
-                        .px(px(theme::SPACE_14))
-                        .border_b(px(theme::SPACE_HAIRLINE))
-                        .border_color(move || colors().line)
-                        .child(
-                            text(move || page.get().label().get())
-                                .role(AccessibilityRole::Header)
-                                .font(theme::FONT_PANE_TITLE),
-                        ),
+                        .child(pane_title(move || page.get().label().get())),
                 )
                 .child(
-                    scroll()
-                        .flex_1()
-                        .map(move |scroll| state.guide.follow(scroll))
-                        .child(
-                            view()
-                                .px(px(theme::SPACE_6))
-                                .pt(px(theme::SPACE_6))
-                                .pb(px(theme::SPACE_10))
-                                .child(crate::controls::page(
-                                    move || page.get(),
-                                    &Page::ALL,
-                                    move |p| match p {
-                                        Page::General => general(state).into_element(),
-                                        Page::Voice => voice(state).into_element(),
-                                        Page::Notifications => notifications(state).into_element(),
-                                        Page::Look => look(state).into_element(),
-                                        Page::Identity => identity(state).into_element(),
-                                    },
-                                )),
-                        ),
+                    pane_body(controls::page(
+                        move || page.get(),
+                        &Page::ALL,
+                        move |p| match p {
+                            Page::Profile => profile(state).into_element(),
+                            Page::Voice => voice(state).into_element(),
+                            Page::Notifications => notifications(state).into_element(),
+                            Page::Look => look(state).into_element(),
+                            Page::General => general(state).into_element(),
+                        },
+                    ))
+                    .map(move |scroll| state.guide.follow(scroll)),
                 )
                 .child(when(
                     move || state.guide.settings(),
@@ -190,7 +174,7 @@ fn content(state: State, page: Signal<Page>) -> impl IntoElement {
                 (Page::Voice, GuideTarget::Voice),
                 (Page::Notifications, GuideTarget::Notifications),
                 (Page::Look, GuideTarget::Look),
-                (Page::Identity, GuideTarget::Identity),
+                (Page::Profile, GuideTarget::Identity),
                 (Page::General, GuideTarget::General),
             ],
             move || Some(page.get()),
@@ -209,12 +193,12 @@ fn pages(state: State, page: Signal<Page>) -> impl IntoElement {
         .gap(px(theme::SPACE_1))
         .p(px(theme::SPACE_5))
         .bg(move || colors().surface_sidebar)
-        .child(crate::controls::tabs(
+        .child(controls::tabs(
             Page::ALL,
             move || page.get(),
             |_| true,
             move |p| {
-                crate::controls::nav_tab(
+                controls::nav_tab(
                     theme::ROW_MENU,
                     p.icon(),
                     p.label(),
@@ -226,8 +210,9 @@ fn pages(state: State, page: Signal<Page>) -> impl IntoElement {
 }
 
 /// 通用: 开机时启动, as the system has it each time the page shows, and
-/// 关闭窗口后继续在后台运行. A change the system takes but does not turn on
-/// waits for the user's approval in its settings, which a button opens.
+/// 关闭窗口后继续在后台运行; 语言; 软件更新. A change to 开机时启动 the
+/// system takes but does not turn on waits for the user's approval in its
+/// settings, which a button opens.
 fn general(state: State) -> impl IntoElement {
     let login = signal(false);
     let problem = signal(None::<Word>);
@@ -251,15 +236,24 @@ fn general(state: State) -> impl IntoElement {
             });
         });
     };
-    view()
-        .child(section_header(strings::RUNNING, true))
-        .child(setting_row(
-            strings::LAUNCH_AT_LOGIN,
+    let running = group()
+        .child(form_row(
+            text(strings::LAUNCH_AT_LOGIN).font(theme::FONT_BODY),
             switch(strings::LAUNCH_AT_LOGIN, move || login.get(), change),
         ))
-        .child(dynamic(move || {
+        .child(separator())
+        .child(form_row(
+            text(strings::KEEP_RUNNING).font(theme::FONT_BODY),
+            switch(
+                strings::KEEP_RUNNING,
+                move || state.keep_running.get(),
+                move |on| state.keep_running.set(on),
+            ),
+        ));
+    boxes()
+        .child(view().child(running).child(dynamic(move || {
             let line = problem.get()?;
-            let row = note_row(banner(line, line != strings::LOGIN_ITEM_APPROVAL));
+            let row = under_box(banner(line, line != strings::LOGIN_ITEM_APPROVAL));
             Some(if line == strings::LOGIN_ITEM_APPROVAL {
                 row.child(
                     button(Button::Secondary, strings::OPEN_SYSTEM_SETTINGS)
@@ -275,37 +269,31 @@ fn general(state: State) -> impl IntoElement {
             } else {
                 row
             })
-        }))
-        .child(setting_row(
-            strings::KEEP_RUNNING,
-            switch(
-                strings::KEEP_RUNNING,
-                move || state.keep_running.get(),
-                move |on| state.keep_running.set(on),
-            ),
-        ))
-        .child(section_header(strings::LANGUAGE, false))
+        })))
         .child(
-            setting_row(
-                strings::LANGUAGE,
-                segmented(
-                    Segments::Row,
-                    strings::LANGUAGE,
-                    Language::ALL,
-                    strings::language_name,
-                    language::picked,
-                    language::pick,
-                )
-                .test_id("language"),
-            )
-            .map(state.guide.anchor(GuideTarget::General)),
+            group()
+                .child(form_row(
+                    text(strings::LANGUAGE).font(theme::FONT_BODY),
+                    segmented(
+                        Segments::Row,
+                        strings::LANGUAGE,
+                        Language::ALL,
+                        strings::language_name,
+                        language::picked,
+                        language::pick,
+                    )
+                    .test_id("language"),
+                ))
+                .map(state.guide.anchor(GuideTarget::General)),
         )
-        .child(section_header(strings::UPDATE, false))
-        .child(setting_row(
-            strings::CURRENT_VERSION,
-            update_controls(state),
-        ))
-        .child(dynamic(move || update_note(state)))
+        .child(
+            view()
+                .child(group().child(form_row(
+                    text(strings::UPDATE).font(theme::FONT_BODY),
+                    update_controls(state),
+                )))
+                .child(dynamic(move || update_note(state))),
+        )
 }
 
 /// Installs the update currently offered, running the platform outcome on
@@ -373,9 +361,9 @@ fn update_controls(state: State) -> impl IntoElement {
 
 fn update_note(state: State) -> Option<View> {
     match state.updater.status.get() {
-        UpdateStatus::UpToDate => Some(note_row(banner(strings::UP_TO_DATE, false))),
+        UpdateStatus::UpToDate => Some(under_box(banner(strings::UP_TO_DATE, false))),
         UpdateStatus::Available(u) => Some(
-            note_row(banner(
+            under_box(banner(
                 SharedString::from(strings::update_available(u.version)),
                 false,
             ))
@@ -390,9 +378,9 @@ fn update_note(state: State) -> Option<View> {
                     }),
             ),
         ),
-        UpdateStatus::HandedOff { .. } => Some(note_row(banner(strings::INSTALLER_OPENED, false))),
+        UpdateStatus::HandedOff { .. } => Some(under_box(banner(strings::INSTALLER_OPENED, false))),
         UpdateStatus::Failed { kind, notes_url } => {
-            let mut row = note_row(banner(kind.message(), true));
+            let mut row = under_box(banner(kind.message(), true));
             if let Some(url) = notes_url {
                 row = row.child(
                     button(Button::Secondary, strings::OPEN_RELEASE_PAGE)
@@ -439,14 +427,14 @@ fn voice_problem(state: State, unopened: Signal<bool>) -> Option<View> {
     let page = state.live.voice_settings();
     let line = page.error?;
     if !page.allow_mic {
-        return Some(note_row(banner(line, true)));
+        return Some(under_box(banner(line, true)));
     }
     let line = match unopened.get() {
         true => strings::SYSTEM_SETTINGS_UNOPENED,
         false => line,
     };
     Some(
-        note_row(banner(line, true)).child(
+        under_box(banner(line, true)).child(
             button(Button::Secondary, strings::OPEN_SYSTEM_SETTINGS)
                 .test_id("allow-mic")
                 .on_press(move || {
@@ -458,82 +446,146 @@ fn voice_problem(state: State, unopened: Signal<bool>) -> Option<View> {
     )
 }
 
-/// 语音: the devices of each side as a list, then how the mic sends and
-/// what processes it.
+/// 语音: each side's device, how the mic sends, the keys, and what
+/// processes the sound, a box each. Under the devices, why the user cannot
+/// talk; between the keys' two boxes, why no key acts.
 fn voice(state: State) -> impl IntoElement {
     let unopened = signal(false);
     motion::arrange_on(move || state.talk_settings().transmit);
-    view()
+    let lists = move |input: bool| device(state, input) != DeviceControl::Hidden;
+    boxes()
         .child(
             view()
-                .flex_row()
-                .gap(px(theme::SPACE_12))
-                .px(px(theme::SPACE_8))
-                .pt(px(theme::SPACE_9))
+                .child(when(
+                    move || lists(true) || lists(false),
+                    move || {
+                        group()
+                            .child(when(move || lists(true), move || device_row(state, true)))
+                            .child(when(move || lists(true) && lists(false), separator))
+                            .child(when(move || lists(false), move || device_row(state, false)))
+                    },
+                ))
+                .child(dynamic(move || voice_problem(state, unopened))),
+        )
+        .child(
+            view()
+                .child(
+                    group()
+                        .child(
+                            form_row(
+                                text(strings::INPUT_MODE).font(theme::FONT_BODY),
+                                segmented(
+                                    Segments::Row,
+                                    strings::INPUT_MODE,
+                                    TRANSMITS,
+                                    scene::transmit_label,
+                                    move || state.talk_settings().transmit,
+                                    move |t| {
+                                        core(|c| c.set_transmit(t));
+                                    },
+                                ),
+                            )
+                            .map(state.guide.anchor(GuideTarget::Voice)),
+                        )
+                        .child(when(
+                            move || state.talk_settings().row(Hotkey::Talk).is_some(),
+                            move || {
+                                motion::reveal(
+                                    view()
+                                        .child(separator())
+                                        .child(key_row(state, Hotkey::Talk)),
+                                )
+                            },
+                        ))
+                        .child(when(
+                            move || state.live.voice_settings().gate.is_some(),
+                            move || motion::reveal(threshold(state)),
+                        )),
+                )
                 .child(dynamic(move || {
-                    devices(true, state.live.voice_settings().input)
-                }))
-                .child(dynamic(move || {
-                    devices(false, state.live.voice_settings().output)
+                    state.talk_settings().problem.map(talk_problem)
                 })),
         )
-        .child(dynamic(move || voice_problem(state, unopened)))
-        .child(section_header(strings::SPEECH, false))
         .child(
-            setting_row(
-                strings::INPUT_MODE,
-                segmented(
-                    Segments::Row,
-                    strings::INPUT_MODE,
-                    TRANSMITS,
-                    scene::transmit_label,
-                    move || state.talk_settings().transmit,
-                    move |t| {
-                        core(|c| c.set_transmit(t));
-                    },
-                ),
-            )
-            .map(state.guide.anchor(GuideTarget::Voice)),
+            group()
+                .child(key_row(state, Hotkey::Mute))
+                .child(separator())
+                .child(key_row(state, Hotkey::Deafen)),
         )
-        .child(when(
-            move || state.talk_settings().row(Hotkey::Talk).is_some(),
-            move || key_row(state, Hotkey::Talk).map(motion::reveal),
-        ))
-        .child(key_row(state, Hotkey::Mute))
-        .child(key_row(state, Hotkey::Deafen))
-        .child(dynamic(move || {
-            state.talk_settings().problem.map(talk_problem)
-        }))
-        .child(when(
-            move || state.live.voice_settings().gate.is_some(),
-            move || motion::reveal(threshold(state)),
-        ))
-        .child(section_header(strings::SOUND_PROCESSING, false))
-        .child(setting_row(
-            strings::NOISE_SUPPRESSION,
-            switch(
-                strings::NOISE_SUPPRESSION,
-                move || state.live.voice_settings().denoise,
-                move |on| {
-                    core(|c| c.set_denoise(on));
-                },
-            ),
-        ))
-        .child(setting_row(
-            strings::ECHO_CANCELLATION,
-            switch(
-                strings::ECHO_CANCELLATION,
-                move || state.live.voice_settings().echo_cancel,
-                move |on| {
-                    core(|c| c.set_echo_cancel(on));
-                },
-            ),
-        ))
+        .child(
+            group()
+                .child(form_row(
+                    text(strings::NOISE_SUPPRESSION).font(theme::FONT_BODY),
+                    switch(
+                        strings::NOISE_SUPPRESSION,
+                        move || state.live.voice_settings().denoise,
+                        move |on| {
+                            core(|c| c.set_denoise(on));
+                        },
+                    ),
+                ))
+                .child(separator())
+                .child(form_row(
+                    text(strings::ECHO_CANCELLATION).font(theme::FONT_BODY),
+                    switch(
+                        strings::ECHO_CANCELLATION,
+                        move || state.live.voice_settings().echo_cancel,
+                        move |on| {
+                            core(|c| c.set_echo_cancel(on));
+                        },
+                    ),
+                )),
+        )
 }
 
-/// 激活阈值, in 语音激活: the 自动 row with its switch, then the
-/// microphone's level with the mark the user drags, which sets the
-/// threshold and so turns 自动 off. The microphone runs for the meter only
+/// A side's device as the core has it.
+fn device(state: State, input: bool) -> DeviceControl {
+    let v = state.live.voice_settings();
+    if input { v.input } else { v.output }
+}
+
+/// The device a side runs on, and under the side's name that the one the
+/// user chose is gone while another runs.
+fn device_row(state: State, input: bool) -> impl IntoElement {
+    let control = move || device(state, input);
+    let running = move || match control() {
+        DeviceControl::Picker { current, .. } => current,
+        DeviceControl::Hidden => String::new(),
+    };
+    let lost = move || match control() {
+        DeviceControl::Picker { note, .. } => note,
+        DeviceControl::Hidden => None,
+    };
+    let id = if input {
+        "input-device"
+    } else {
+        "output-device"
+    };
+    form_row(
+        noted(
+            move || control().name().get(),
+            dynamic(move || {
+                let line = lost()?;
+                Some(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(theme::SPACE_2))
+                        .child(icon("alert", theme::ICON_XS, move || colors().warning))
+                        .child(note(line)),
+                )
+            }),
+        )
+        // As wide as its words: a long device name gives way to them.
+        .flex_auto()
+        .flex_none(),
+        device_button(input, id, control, running),
+    )
+}
+
+/// 激活阈值, in 语音激活: 自动 with its switch, then the microphone's
+/// level with the mark the user drags, which sets the threshold and so
+/// turns 自动 off. The microphone runs for the meter only
 /// while this group shows and is seen.
 fn threshold(state: State) -> impl IntoElement {
     state.live.shows(Feed::Meter, seen());
@@ -602,194 +654,83 @@ fn threshold(state: State) -> impl IntoElement {
         );
     view()
         .test_id("voice-threshold")
-        .child(section_header(strings::VOICE_THRESHOLD, false))
-        .child(setting_row(
-            strings::THRESHOLD_AUTO,
-            switch(strings::THRESHOLD_AUTO, auto, move |_| {
-                if let Some(g) = untracked(gate) {
-                    core(|c| c.set_threshold(g.toggled()));
-                }
-            }),
+        .child(separator())
+        .child(form_row(
+            text(strings::VOICE_THRESHOLD).font(theme::FONT_BODY),
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(theme::SPACE_6))
+                .child(
+                    text(strings::THRESHOLD_AUTO)
+                        .font(theme::FONT_BODY)
+                        .text_color(move || colors().text_secondary)
+                        .accessibility_elements_hidden(true),
+                )
+                .child(switch(strings::THRESHOLD_AUTO, auto, move |_| {
+                    if let Some(g) = untracked(gate) {
+                        core(|c| c.set_threshold(g.toggled()));
+                    }
+                })),
         ))
         .child(
             view()
                 .flex_row()
                 .items_center()
                 .gap(px(theme::SPACE_6))
+                // As high with the reason as with the button.
+                .min_h(px(theme::HIT_MIN + theme::SPACE_5))
                 .px(px(theme::SPACE_8))
-                .pb(px(theme::SPACE_3))
+                .pb(px(theme::SPACE_5))
                 .child(bar)
                 .child(dynamic(move || mic_test(state))),
         )
-        .child(dynamic(move || {
-            let why = state.live.voice_settings().mic_test.blocked?;
-            Some(
-                text(why)
-                    .font(theme::FONT_NOTE)
-                    .text_color(move || colors().text_secondary)
-                    .px(px(theme::SPACE_8))
-                    .pb(px(theme::SPACE_3))
-                    .role(AccessibilityRole::Text)
-                    .test_id("mic-test-why"),
-            )
-        }))
 }
 
 /// 试音, which starts or ends with a press, after a question where the
-/// output may play into the room; off, with the line under the meter
-/// saying why, while it cannot start.
-fn mic_test(state: State) -> View {
+/// output may play into the room; while it cannot start, why, in its place.
+fn mic_test(state: State) -> AnyElement {
     let test = state.live.voice_settings().mic_test;
-    let off = test.blocked.is_some();
-    button(Button::Secondary, test.label)
-        .test_id("mic-test")
-        .disabled(off)
-        .opacity(theme::dimmed(off))
-        .on_press(move || state.live.press_mic_test(crate::volume::ask))
+    match test.blocked {
+        Some(why) => note(why).test_id("mic-test-why").into_element(),
+        None => button(Button::Secondary, test.label)
+            .test_id("mic-test")
+            .on_press(move || state.live.press_mic_test(crate::volume::ask))
+            .into_element(),
+    }
 }
 
-/// A banner's place under a group of rows.
-fn note_row(content: impl IntoElement) -> View {
+/// A line under a box, such as a banner.
+fn under_box(line: impl IntoElement) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(theme::SPACE_4))
+        .pt(px(theme::SPACE_4))
+        .child(line)
+}
+
+/// A line in a box, under the row it is about.
+fn under_row(line: impl IntoElement) -> View {
     view()
         .flex_row()
         .items_center()
         .gap(px(theme::SPACE_4))
         .px(px(theme::SPACE_8))
-        .pt(px(theme::SPACE_3))
-        .child(content)
-}
-
-/// One side's devices, 跟随系统 first, the one in use checked. Each pick
-/// updates the core and persists in settings. A chosen device that is
-/// gone checks none, and the device that runs instead shows under them.
-fn devices(input: bool, control: DeviceControl) -> Option<AnyElement> {
-    let DeviceControl::Picker {
-        name: label,
-        current,
-        options,
-    } = control
-    else {
-        return None;
-    };
-    let id = if input {
-        "input-device"
-    } else {
-        "output-device"
-    };
-    let missing = !options.iter().any(|o| o.selected);
-    let value = current.clone();
-    Some(
-        view()
-            .flex_1()
-            .min_w(px(0.0))
-            .gap(px(theme::SPACE_1))
-            .role(AccessibilityRole::Radiogroup)
-            .label(label)
-            .test_id(id)
-            .accessibility_value(move || {
-                Some(AccessibilityValue {
-                    text: Some(value.clone().into()),
-                    ..AccessibilityValue::default()
-                })
-            })
-            .child(
-                text(label)
-                    .font(theme::FONT_SECTION)
-                    .text_color(move || colors().text_tertiary)
-                    .pb(px(theme::SPACE_3))
-                    .accessibility_elements_hidden(true),
-            )
-            .children(options.into_iter().map(move |o| device(input, o)))
-            .child(missing.then(|| {
-                text(current)
-                    .font(theme::FONT_NOTE)
-                    .text_color(move || colors().text_tertiary)
-                    .px(px(theme::SPACE_4))
-                    .pt(px(theme::SPACE_2))
-            }))
-            .into_element(),
-    )
-}
-
-fn device(input: bool, option: DeviceOption) -> impl IntoElement {
-    let DeviceOption {
-        uid,
-        label,
-        selected,
-        ..
-    } = option;
-    let ink = move || {
-        if selected {
-            colors().text_primary
-        } else {
-            colors().text_secondary
-        }
-    };
-    let font = if selected {
-        theme::FONT_BODY_STRONG
-    } else {
-        theme::FONT_BODY
-    };
-    view()
-        .flex_row()
-        .items_center()
-        .gap(px(theme::SPACE_4))
-        .h(px(theme::ROW_MENU))
-        .px(px(theme::SPACE_4))
-        .rounded(px(theme::RADIUS_ROW))
-        .bg(move || {
-            if selected {
-                colors().fill_selected
-            } else {
-                colors().clear
-            }
-        })
-        .row_feedback()
-        .role(AccessibilityRole::Radio)
-        .label(label.clone())
-        .accessibility_state(move || AccessibilityState {
-            checked: Some(if selected {
-                Checked::True
-            } else {
-                Checked::False
-            }),
-            ..AccessibilityState::default()
-        })
-        .on_press(move || {
-            let uid = uid.clone();
-            core(|c| {
-                if input {
-                    c.set_input_device(uid);
-                } else {
-                    c.set_output_device(uid);
-                }
-            });
-        })
-        .child(view().opacity(if selected { 1.0 } else { 0.0 }).child(icon(
-            "check",
-            theme::ICON_SM,
-            ink,
-        )))
-        .child(
-            text(label)
-                .font(font)
-                .text_color(ink)
-                .one_line()
-                .accessibility_elements_hidden(true),
-        )
+        .pb(px(theme::SPACE_4))
+        .child(line)
 }
 
 /// A hotkey's row, and under it why its key does not act now.
 fn key_row(state: State, hotkey: Hotkey) -> View {
     let problem = move || state.talk_settings().row(hotkey)?.problem;
     view()
-        .child(separator())
-        .child(setting_row(
-            scene::key_label(hotkey),
+        .child(form_row(
+            text(scene::key_label(hotkey)).font(theme::FONT_BODY),
             key_control(state, hotkey),
         ))
         .child(dynamic(move || {
-            problem().map(|line| note_row(banner(line, true)))
+            problem().map(|line| under_row(banner(line, true)))
         }))
 }
 
@@ -882,59 +823,60 @@ fn key_button(state: State, hotkey: Hotkey) -> View {
 /// Why no key acts now, or why the talk key does not talk. macOS asks for
 /// Input Monitoring only on the user's press: of 允许, or of a key row.
 fn talk_problem(problem: TalkProblem) -> impl IntoElement {
-    note_row(banner(problem.line, true)).child(problem.ask.then(|| {
+    under_box(banner(problem.line, true)).child(problem.ask.then(|| {
         button(Button::Secondary, strings::ALLOW).on_press(move || {
             core(|c| c.request_key_access());
         })
     }))
 }
 
-/// 通知: 提示音 under 声音, 消息通知 under 消息, and why the system shows
-/// no notifications while it is on.
+/// 通知: 消息通知 and 提示音, and why the system shows no notifications
+/// while 消息通知 is on.
 fn notifications(state: State) -> impl IntoElement {
     let notify = move || state.switches().1;
     let permission = signal(Permission::Default);
     notify::check(permission);
     view()
-        .child(section_header(strings::SOUND, true))
-        .child(setting_row(
-            strings::CUES,
-            switch(
-                strings::CUES,
-                move || state.switches().0,
-                move |on| {
-                    core(|c| c.set_cues(on));
-                },
-            ),
-        ))
-        .child(section_header(strings::MESSAGE, false))
         .child(
-            setting_row(
-                strings::NOTIFY,
-                switch(strings::NOTIFY, notify, move |on| {
-                    core(|c| notify::set(c, on, permission));
-                }),
-            )
-            .map(state.guide.anchor(GuideTarget::Notifications)),
+            group()
+                .child(
+                    form_row(
+                        text(strings::NOTIFY).font(theme::FONT_BODY),
+                        switch(strings::NOTIFY, notify, move |on| {
+                            core(|c| notify::set(c, on, permission));
+                        }),
+                    )
+                    .map(state.guide.anchor(GuideTarget::Notifications)),
+                )
+                .child(separator())
+                .child(form_row(
+                    text(strings::CUES).font(theme::FONT_BODY),
+                    switch(
+                        strings::CUES,
+                        move || state.switches().0,
+                        move |on| {
+                            core(|c| c.set_cues(on));
+                        },
+                    ),
+                )),
         )
         .child(dynamic(move || {
             let line = permission_line(notify(), permission.get())?;
-            Some(note_row(banner(line, false)))
+            Some(under_box(banner(line, false)))
         }))
 }
 
 /// 外观: a card of each look, 跟随系统 showing its two side by side.
 fn look(state: State) -> impl IntoElement {
-    view().child(section_header(strings::THEME, true)).child(
-        view()
-            .flex_row()
-            .gap(px(theme::SPACE_6))
-            .px(px(theme::SPACE_8))
-            .role(AccessibilityRole::Radiogroup)
-            .label(strings::LOOK)
-            .children(Appearance::ALL.map(theme_card))
-            .map(state.guide.anchor(GuideTarget::Look)),
-    )
+    view()
+        .flex_row()
+        .gap(px(theme::SPACE_6))
+        // The chosen card grows a little: the page's edge must not cut it.
+        .pt(px(theme::SPACE_1))
+        .role(AccessibilityRole::Radiogroup)
+        .label(strings::LOOK)
+        .children(Appearance::ALL.map(theme_card))
+        .map(state.guide.anchor(GuideTarget::Look))
 }
 
 /// A small window in a look's colors: the rail, the sidebar and the
@@ -1021,97 +963,179 @@ fn theme_card(a: Appearance) -> impl IntoElement {
         )
 }
 
-/// 身份: this user's picture and name on every server, the status text
-/// where a server knows it, and 显示正在玩的游戏 where this device can read
-/// the game, then the name on each server where it differs.
-fn identity(state: State) -> impl IntoElement {
+/// 个人资料: this user's avatar and name as every server shows them, then
+/// what they set: the name, the status text where a server knows it, and
+/// 显示正在玩的游戏 where this device can read the game; the name and avatar
+/// of each server where they differ; and the identity file.
+fn profile(state: State) -> impl IntoElement {
     let global = move || state.live.global_name();
-    let set = move || {
-        state
-            .live
-            .settings
-            .with(|s| s.as_ref().is_some_and(|s| s.avatar.is_some()))
-    };
-    view()
-        .child(setting_row(
-            strings::AVATAR,
-            image_menu(
-                move || state.my_face(None, &global()),
-                || strings::AVATAR.get().into(),
-                AVATAR_WORDS,
-                set,
-                move || state.live.pick_image(Target::Avatar(None)),
-                move || {
-                    core(|c| c.set_avatar(None, None));
-                },
-            ),
-        ))
-        .child(separator())
+    boxes()
+        .child(card(state))
         .child(
-            setting_row(
-                strings::NAME,
-                // A name the core would refuse is dropped, and the field shows
-                // the kept one again.
-                name_field(strings::NAME, global, strings::NAME, |name| {
-                    core(|c| c.set_name(name))
-                }),
-            )
-            .map(state.guide.anchor(GuideTarget::Identity)),
+            group()
+                .child(
+                    form_row(
+                        text(strings::NAME).font(theme::FONT_BODY),
+                        // A name the core would refuse is dropped, and the
+                        // field shows the kept one again.
+                        name_field(strings::NAME, global, strings::NAME, |name| {
+                            core(|c| c.set_name(name))
+                        }),
+                    )
+                    // A lower row would leave the guide's words no room.
+                    .map(state.guide.anchor(GuideTarget::Identity)),
+                )
+                .child(when(
+                    move || state.live.shows_status(),
+                    move || {
+                        view().child(separator()).child(form_row(
+                            text(strings::STATUS_TEXT).font(theme::FONT_BODY),
+                            status_field(state),
+                        ))
+                    },
+                ))
+                .child(when(reads_games, move || share_game(state))),
         )
-        .child(when(
-            move || state.live.shows_status(),
-            move || {
-                view()
-                    .child(separator())
-                    .child(setting_row(strings::STATUS_TEXT, status_field(state)))
-            },
-        ))
-        .child(when(reads_games, move || share_game(state)))
-        .child(dynamic(move || {
-            let line = state.live.bad_image_line()?;
-            Some(note_row(bad_image(line)))
-        }))
+        // Between the two places a picture is chosen, so it shows from both.
+        .child(dynamic(move || state.live.bad_image_line().map(bad_image)))
         .child(when(
             move || !state.live.servers.get().is_empty(),
-            move || {
-                view()
-                    .child(section_header(strings::NAME_ON_SERVERS, false))
-                    .child(each(
-                        move || state.live.servers.get(),
-                        |s: &Server| s.key,
-                        move |s: ReadSignal<Server>, _| override_row(state, s),
-                    ))
-            },
+            move || server_names(state),
         ))
         .child(identity_file(state))
 }
 
-/// 显示正在玩的游戏, and under it who sees the game and which games show.
-fn share_game(state: State) -> impl IntoElement {
-    view()
-        .child(separator())
-        .child(setting_row(
-            strings::SHARE_GAME,
-            switch(
-                strings::SHARE_GAME,
-                move || state.live.share_game(),
-                move |on| {
-                    core(|c| c.set_share_game(on));
-                },
-            ),
-        ))
+/// This user as others see them on the stage: the avatar and the name,
+/// with 更换头像… and, while a picture is set, 移除头像.
+fn card(state: State) -> impl IntoElement {
+    let name = move || state.live.global_name();
+    let face = move || {
+        let settings = state.live.settings.get();
+        images::my_face(settings.as_ref(), None, &name())
+    };
+    let color = move || face().color;
+    let set = move || {
+        let settings = state.live.settings.get();
+        settings.is_some_and(|s| s.avatar.is_some())
+    };
+    let choose = move || state.live.pick_image(Target::Avatar(None));
+    look::lit(view(), color)
+        .items_center()
+        .gap(px(theme::SPACE_5))
+        .px(px(theme::SPACE_8))
+        .pt(px(theme::SPACE_12))
+        .pb(px(theme::SPACE_10))
         .child(
-            text(strings::SHARE_GAME_NOTE)
-                .font(theme::FONT_NOTE)
-                .text_color(move || colors().text_secondary)
-                .px(px(theme::SPACE_8))
-                .pb(px(theme::SPACE_3))
-                .role(AccessibilityRole::Text),
+            // 更换头像… does the same, so the keyboard and a screen reader
+            // meet it once.
+            view()
+                .rounded_full()
+                .key_feedback()
+                .focusable(false)
+                .accessibility_elements_hidden(true)
+                .tooltip(tip(strings::CHOOSE_AVATAR))
+                .test_id("avatar")
+                .on_press(choose)
+                .child(sized_avatar(
+                    move || parts::face(face()),
+                    || theme::AVATAR_PROFILE,
+                    || false,
+                    move || colors().avatar_ground(color()),
+                )),
+        )
+        .child(
+            text(name)
+                .font(theme::FONT_TITLE1)
+                .one_line()
+                .test_id("profile-name"),
+        )
+        .child(
+            view()
+                .flex_row()
+                .gap(px(theme::SPACE_4))
+                .child(button(Button::Secondary, strings::CHOOSE_AVATAR).on_press(choose))
+                .child(when(set, || {
+                    button(Button::Secondary, strings::REMOVE_AVATAR).on_press(|| {
+                        core(|c| c.set_avatar(None, None));
+                    })
+                })),
         )
 }
 
-/// 身份文件: 导出身份… and 导入身份…, what one device online means, the
-/// form of the one pressed, and how the last one ended.
+/// 在各服务器显示为: how many servers differ, and a press shows each with
+/// its own name and avatar. Closed each time the page shows.
+fn server_names(state: State) -> impl IntoElement {
+    let open = signal(false);
+    motion::arrange_on(move || open.get());
+    let line = move || state.live.servers.with(|all| scene::names_line(all));
+    group()
+        .child(
+            form_row(
+                text(strings::NAME_ON_SERVERS)
+                    .font(theme::FONT_BODY)
+                    .accessibility_elements_hidden(true),
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(theme::SPACE_6))
+                    .accessibility_elements_hidden(true)
+                    .child(
+                        text(line)
+                            .font(theme::FONT_BODY)
+                            .text_color(move || colors().text_secondary),
+                    )
+                    .child(dynamic(move || {
+                        let chevron = if open.get() {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        };
+                        icon(chevron, theme::ICON_SM, move || colors().text_secondary)
+                    })),
+            )
+            .row_feedback()
+            .role(AccessibilityRole::Button)
+            .label(strings::NAME_ON_SERVERS)
+            .accessibility_value(move || {
+                Some(AccessibilityValue {
+                    text: Some(line().into()),
+                    ..AccessibilityValue::default()
+                })
+            })
+            .accessibility_state(move || a11y_expanded(open.get()))
+            .test_id("server-names")
+            .on_press(move || open.update(|o| *o = !*o)),
+        )
+        .child(when(
+            move || open.get(),
+            move || {
+                motion::reveal(each(
+                    move || state.live.servers.get(),
+                    |s: &Server| s.key,
+                    move |s: ReadSignal<Server>, _| {
+                        view().child(separator()).child(override_row(state, s))
+                    },
+                ))
+            },
+        ))
+}
+
+/// 显示正在玩的游戏, and under it who sees the game and which games show.
+fn share_game(state: State) -> impl IntoElement {
+    view().child(separator()).child(form_row(
+        noted(strings::SHARE_GAME, note(strings::SHARE_GAME_NOTE)),
+        switch(
+            strings::SHARE_GAME,
+            move || state.live.share_game(),
+            move |on| {
+                core(|c| c.set_share_game(on));
+            },
+        ),
+    ))
+}
+
+/// 身份文件: 导出身份… and 导入身份…, the form of the one pressed, with what
+/// an export means, and how the last one ended.
 fn identity_file(state: State) -> impl IntoElement {
     let live = state.live;
     let (first, second) = (signal(String::new()), signal(String::new()));
@@ -1121,13 +1145,12 @@ fn identity_file(state: State) -> impl IntoElement {
     let export =
         move || live.export_identity(state, &first.get_untracked(), &second.get_untracked());
     let import = move || live.import_identity(&first.get_untracked(), crate::volume::ask);
-    view()
-        .child(section_header(strings::IDENTITY_FILE, false))
-        .child(
+    group()
+        .child(form_row(
+            text(strings::IDENTITY_FILE).font(theme::FONT_BODY),
             view()
                 .flex_row()
                 .gap(px(theme::SPACE_4))
-                .px(px(theme::SPACE_8))
                 .child(
                     button(Button::Secondary, strings::EXPORT_IDENTITY).on_press(move || {
                         batch(|| {
@@ -1143,21 +1166,29 @@ fn identity_file(state: State) -> impl IntoElement {
                         live.pick_identity();
                     }),
                 ),
-        )
-        .child(note_row(note(strings::ONE_DEVICE_ONLINE, false)))
+        ))
         .child(when(exporting, move || {
             view()
+                .child(separator())
                 .child(passphrase_row(strings::PASSPHRASE, first, None))
+                .child(separator())
                 .child(passphrase_row(
                     strings::PASSPHRASE_AGAIN,
                     second,
                     Some(Box::new(export)),
                 ))
-                .child(note_row(note(strings::KEEP_IDENTITY_SAFE, false)))
+                .child(
+                    view()
+                        .px(px(theme::SPACE_8))
+                        .pt(px(theme::SPACE_2))
+                        .child(note(strings::ONE_DEVICE_ONLINE))
+                        .child(note(strings::KEEP_IDENTITY_SAFE)),
+                )
                 .child(form_keys(live, strings::EXPORT, export))
         }))
         .child(when(importing, move || {
             view()
+                .child(separator())
                 .child(passphrase_row(
                     strings::PASSPHRASE,
                     first,
@@ -1167,8 +1198,17 @@ fn identity_file(state: State) -> impl IntoElement {
         }))
         .child(dynamic(move || {
             let (line, failed) = live.transfer.with(|t| Some((t.line()?, t.failed())))?;
-            Some(note_row(
-                note(line, failed)
+            Some(under_row(
+                text(line)
+                    .font(theme::FONT_BODY)
+                    .flex_1()
+                    .text_color(move || {
+                        if failed {
+                            colors().danger
+                        } else {
+                            colors().text_secondary
+                        }
+                    })
                     .test_id("identity-line")
                     .accessibility_live_region(|| LiveRegion::Polite),
             ))
@@ -1181,8 +1221,8 @@ fn passphrase_row(
     typed: Signal<String>,
     submit: Option<Box<dyn Fn()>>,
 ) -> impl IntoElement {
-    setting_row(
-        label,
+    form_row(
+        text(label).font(theme::FONT_BODY),
         theme::field()
             .masked(true)
             .value(move || typed.get())
@@ -1205,21 +1245,10 @@ fn form_keys(live: Live, action: Word, run: impl Fn() + 'static) -> impl IntoEle
         .justify_end()
         .gap(px(theme::SPACE_4))
         .px(px(theme::SPACE_8))
-        .pt(px(theme::SPACE_4))
+        .pt(px(theme::SPACE_5))
+        .pb(px(theme::SPACE_6))
         .child(button(Button::Secondary, strings::CANCEL).on_press(move || live.cancel_transfer()))
         .child(button(Button::Primary, action).on_press(run))
-}
-
-fn note(line: impl IntoReactive<SharedString>, failed: bool) -> View {
-    view()
-        .flex_1()
-        .child(text(line).font(theme::FONT_BODY).text_color(move || {
-            if failed {
-                colors().danger
-            } else {
-                colors().text_secondary
-            }
-        }))
 }
 
 /// One server's own picture and name; empty, the server uses the global
@@ -1227,8 +1256,10 @@ fn note(line: impl IntoReactive<SharedString>, failed: bool) -> View {
 fn override_row(state: State, s: ReadSignal<Server>) -> impl IntoElement {
     let key: ServerKey = s.get_untracked().key;
     let global = move || state.live.global_name();
-    setting_row(
-        move || s.with(|s| s.label.clone()),
+    form_row(
+        text(move || s.with(|s| s.label.clone()))
+            .font(theme::FONT_BODY)
+            .one_line(),
         view()
             .flex_row()
             .items_center()

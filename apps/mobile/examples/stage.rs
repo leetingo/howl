@@ -1,7 +1,8 @@
 //! A local server with people in its channels, some talking, one with the
 //! mic off, one with the sound off, one 暂离 with a status text and one
-//! 请勿打扰, some in a game, a short chat with a file, and a second server with one
-//! person: what the phone app needs to show every state.
+//! 请勿打扰, some in a game, a short chat with replies, a recalled message
+//! and a file, and a second server with one person: what the phone app
+//! needs to show every state.
 //! Once 林舟 is in, 阿岚 mentions them and 小鹿 starts to share a window in
 //! their channel. It prints the invite links of both servers and runs until
 //! stdin closes.
@@ -66,14 +67,13 @@ fn main() {
     }
     std::thread::sleep(Duration::from_secs(1));
     let invites = [&link, &weekend].map(|l| howl_ui::invite::Invite::parse(l).unwrap());
-    for (who, text) in [
-        (0, "今晚八点半开一局？"),
-        (1, "我可以，房间 https://b23.tv/AbC9"),
-        (0, "好，人齐了就切过去"),
-    ] {
-        peers[who].say(text);
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    let asked = "今晚八点半开一局？";
+    peers[0].say(asked);
+    peers[1].reply(asked, "我可以，房间 https://b23.tv/AbC9");
+    peers[2].say("我请假");
+    peers[0].reply("我请假", "啊？");
+    peers[2].recall("我请假");
+    peers[0].reply("我可以，房间 https://b23.tv/AbC9", "好，人齐了就切过去");
     let guide = &peers[2];
     drop(guide.client.attach(
         guide.server,

@@ -511,6 +511,7 @@ impl User {
             Update::Stickers { server, stickers } => {
                 self.stickers.insert(server, stickers);
             }
+            Update::Recalled { .. } => {}
             Update::Audio(audio) => self.audio = audio,
             Update::Talk(talk) => self.talk = talk,
             Update::Meter(level) => self.meter = Some(level),

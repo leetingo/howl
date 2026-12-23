@@ -38,7 +38,8 @@ use crate::inbox::{self, Inbox, NoteTarget};
 use crate::language::Word;
 use crate::notify::{self, Looking, Notes, Open};
 use crate::scene::{
-    self, Answer, Confirm, Leave, Mark, MicButton, PersonAction, Phase, VoiceSettings,
+    self, Answer, ChatPowers, Confirm, Leave, Mark, MessageAction, MessageItem, MicButton,
+    Original, PersonAction, Phase, VoiceSettings,
 };
 use crate::share::{self, Asked, PhoneShare, ShareButton, Watch};
 use crate::task::{outlive, owned};
@@ -713,14 +714,21 @@ impl Live {
             Update::Audio(audio) => self.audio.set(audio),
             Update::Talk(talk) => self.talk.set(talk),
             Update::Meter(level) => self.meter.set(level),
-            Update::Chat { server, chat } => self.chats.update(|all| match chat {
-                Some(chat) => {
-                    all.insert(server, chat);
+            Update::Chat { server, chat } => {
+                self.chats.update(|all| match chat {
+                    Some(chat) => {
+                        all.insert(server, chat);
+                    }
+                    None => {
+                        all.remove(&server);
+                    }
+                });
+            }
+            Update::Recalled { server, which } => {
+                if (self.drafts).with_untracked(|d| !d.answering(server, &which).is_empty()) {
+                    self.drafts.update(|d| d.recalled(server, &which));
                 }
-                None => {
-                    all.remove(&server);
-                }
-            }),
+            }
             // No view shows a set of stickers.
             Update::Stickers { .. } => {}
             Update::Invite { server, .. } => {
@@ -839,9 +847,55 @@ impl Live {
         self.drafts.update(|d| d.answer(answer));
     }
 
+    /// Runs `action`, one of `scene::message_menu`, on message `id` of the
+    /// chat at `at`, as that menu would offer it now: a menu keeps the
+    /// items it opened with, also for a message recalled since.
+    pub fn message_action(self, at: &Place, id: i64, action: MessageAction) {
+        let server = (self.servers).with_untracked(|all| {
+            let server = all.iter().find(|s| s.key == at.server);
+            server.cloned()
+        });
+        let message = self.chats.with_untracked(|all| {
+            let chat = all.get(&at.server).filter(|c| c.channel == at.channel)?;
+            chat.messages.iter().find(|m| m.id == id).cloned()
+        });
+        let Some(m) = message else { return };
+        let run = MessageItem {
+            action,
+            enabled: true,
+        };
+        if !scene::message_menu(ChatPowers::of(server.as_ref()), &m).contains(&run) {
+            return;
+        }
+        match action {
+            MessageAction::Reply => self.reply_to(at, Original::of(&m)),
+            MessageAction::Copy => drop(set_clipboard_text(m.text)),
+            MessageAction::Recall(_) => {
+                core(|c| c.recall(id));
+            }
+            MessageAction::Resend => self.resend(server.as_ref(), &m),
+            MessageAction::Discard => {
+                core(|c| c.discard(id));
+            }
+        }
+    }
+
+    /// The draft at `at` answers `original`, and the field takes the focus
+    /// at the draft's end; `None` drops what it answers.
+    pub fn reply_to(self, at: &Place, original: Option<Original>) {
+        let fill = original.is_some().then(|| Fill {
+            at: at.clone(),
+            caret: (self.drafts).with_untracked(|d| d.get(at).encode_utf16().count()),
+        });
+        self.drafts.update(|d| d.answers(at.clone(), original));
+        if fill.is_some() {
+            self.fill.set(fill);
+        }
+    }
+
     /// Sends a failed message of the chat of `server` again; the line
     /// says why it stays failed, as for a new message.
-    pub fn resend(self, server: Option<&Server>, m: &Message) {
+    fn resend(self, server: Option<&Server>, m: &Message) {
         let Some(sent) = core(|c| c.resend(server, m)).flatten() else {
             return;
         };
@@ -2238,6 +2292,53 @@ mod tests {
             live.apply(app, Update::Servers(vec![s_a, s_b]));
             assert!(live.invites.with_untracked(|m| !m.contains_key(&A)));
             assert!(live.invites.with_untracked(|m| m.contains_key(&B)));
+        });
+    }
+
+    /// 回复 writes what the draft answers and puts the caret at its end; a
+    /// menu kept open past a recall does nothing, and the recall takes the
+    /// reply from the draft.
+    #[test]
+    fn a_reply_waits_in_the_draft_until_its_original_is_recalled() {
+        with_live(|live, app| {
+            let mut server = online(A);
+            server.room.as_mut().unwrap().replies = true;
+            let at = Place {
+                server: A,
+                channel: ChannelId(1),
+            };
+            let chat = |recalled| Update::Chat {
+                server: A,
+                chat: Some(Chat {
+                    events: Vec::new(),
+                    channel: at.channel,
+                    older: Default::default(),
+                    messages: vec![Message {
+                        text: "人齐了吗？".into(),
+                        recalled,
+                        ..fixture::message(4, 2)
+                    }],
+                }),
+            };
+            live.apply(app, Update::Servers(vec![server]));
+            live.apply(app, chat(None));
+            live.drafts.update(|d| d.write(at.clone(), "快了🙂"));
+            live.message_action(&at, 4, MessageAction::Reply);
+            let answers = || (live.drafts).with_untracked(|d| d.reply(&at).map(|o| o.seq));
+            assert_eq!(answers(), Some(4));
+            let fill = Fill {
+                at: at.clone(),
+                caret: 4,
+            };
+            assert_eq!(live.fill.get_untracked(), Some(fill), "in UTF-16 units");
+
+            // The chat may hold its line no longer.
+            let which = howl_client::Recalled::These(vec![(at.channel, 4)]);
+            live.apply(app, Update::Recalled { server: A, which });
+            assert_eq!(answers(), None);
+            live.apply(app, chat(Some(howl_client::RecalledBy::Author)));
+            live.message_action(&at, 4, MessageAction::Reply);
+            assert_eq!(answers(), None, "recalled since the menu opened");
         });
     }
 

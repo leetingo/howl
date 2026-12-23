@@ -4,6 +4,7 @@ use crate::support::drive::{Driver, engine, named, place, start, until};
 use crate::support::server;
 use howl_desktop::Invite;
 use howl_ui::core::{AudioDevice, AudioEvent, DeviceName, Media};
+use howl_ui::strings;
 use nsh_core::platform::Os;
 use nsh_core::prelude::{Bounds, Points, px, size};
 use nsh_core::time::Clock;
@@ -221,8 +222,15 @@ fn first_launch_checks_the_form_and_joins_muted_on_enter() {
     app.wait_id("id:guide-veil");
     points_to(&app, "id:own");
     app.press("id:settings").unwrap();
-    for page in ["语音", "通知", "外观", "身份", "通用"] {
+    for (page, words) in [
+        ("语音", strings::GUIDE_VOICE),
+        ("通知", strings::GUIDE_NOTIFICATIONS),
+        ("外观", strings::GUIDE_LOOK),
+        ("个人资料", strings::GUIDE_IDENTITY),
+        ("通用", strings::GUIDE_GENERAL),
+    ] {
         app.wait_id(&format!("role:header[{page}]"));
+        until(&mut app, page, |a| a.screen().shows(words.get()));
         assert_eq!(app.count("id:guide-veil"), 1);
         assert_eq!(app.count("id:guide-cursor"), 1);
         app.press("id:guide-next").unwrap();
@@ -269,10 +277,10 @@ fn first_launch_resumes_and_settings_start_at_voice_once() {
     app.press("id:settings").unwrap();
     app.wait_id("role:header[外观]");
     app.press_window_close("settings").unwrap();
-    // The avatar opens the status menu; its 个人资料… opens 身份.
+    // The avatar opens the status menu; its 个人资料… opens 个人资料.
     app.press("id:dock-avatar").unwrap();
     app.choose_menu_item("个人资料…").unwrap();
-    app.wait_id("role:header[身份]");
+    app.wait_id("role:header[个人资料]");
     assert_eq!(app.count("id:guide-veil"), 0);
     drop(app);
 
@@ -352,23 +360,20 @@ fn the_spotlight_glides_to_the_next_target_and_the_cursor_moves_on_its_own() {
     }
 }
 
-/// One microphone and seven outputs, as a PC with a few headsets and
-/// screens lists them, so 语音 shows rows below its talk choice.
+/// A microphone and a speaker, so 语音 shows both device rows.
 struct Devices(Option<AudioEvent>);
 
 impl Devices {
     fn new() -> Self {
-        let device = |uid: String, name: String, default| AudioDevice {
-            uid,
-            name: DeviceName::Given(name),
-            default,
+        let device = |uid: &str, name: &str| AudioDevice {
+            uid: uid.into(),
+            name: DeviceName::Given(name.into()),
+            default: true,
             playback: howl_ui::core::AudioPlayback::Unknown,
         };
         Self(Some(AudioEvent::Devices {
-            inputs: vec![device("mic".into(), "麦克风".into(), true)],
-            outputs: (1..=7)
-                .map(|i| device(format!("out-{i}"), format!("扬声器 {i}"), i == 1))
-                .collect(),
+            inputs: vec![device("mic", "麦克风")],
+            outputs: vec![device("out", "扬声器")],
         }))
     }
 }
@@ -443,11 +448,11 @@ fn the_guide_leaves_every_control_pressable() {
         sized(&app);
         points_to(&app, "id:own");
         app.press("id:settings").unwrap();
-        for page in ["语音", "通知", "外观", "身份", "通用"] {
+        for page in ["语音", "通知", "外观", "个人资料", "通用"] {
             app.wait_id(&format!("role:header[{page}]"));
             app.wait_id("id:guide-next");
             if page == "语音" {
-                app.wait_id("text:扬声器 7");
+                app.wait_id("id:output-device");
             }
             guide_clear(&app);
             app.press("id:guide-next").unwrap();

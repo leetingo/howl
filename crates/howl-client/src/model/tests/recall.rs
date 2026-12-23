@@ -1,6 +1,7 @@
 use howl_proto::{Excerpt, Quote, RECALL_REV, Recall, RecalledBy};
 
 use super::*;
+use crate::view::{Recalled, Update};
 
 const BOB: UserId = UserId([2; 32]);
 const CY: UserId = UserId([3; 32]);
@@ -62,6 +63,13 @@ impl T {
         room.mentions.iter().map(|m| m.seq).collect()
     }
 
+    /// Those of them that tell of a reply alone.
+    fn reply_notes(&mut self) -> Vec<u64> {
+        let room = self.room(A);
+        let replies = room.mentions.iter().filter(|m| m.reply);
+        replies.map(|m| m.seq).collect()
+    }
+
     /// The recall number that the last dial of A in `out` tells.
     fn told(out: &[Out]) -> u64 {
         (out.iter())
@@ -75,7 +83,7 @@ impl T {
 
 /// A recall takes the text from the line, from the quotes of it, held or
 /// not sent yet, and from the notes, on the screen and in the store alike,
-/// and the next login tells the server so.
+/// and the next login tells the server so. The front end hears of it first.
 #[test]
 fn a_recall_takes_the_text_from_every_copy_and_from_the_store() {
     let dir = tempfile::tempdir().unwrap();
@@ -103,7 +111,11 @@ fn a_recall_takes_the_text_from_every_copy_and_from_the_store() {
     assert_eq!(T::told(&out), 0);
     let link = T::dialed(&out, A);
     t.event(A, link, welcome(vec!["Lobby".into()], vec![user(2, 1)]));
+    t.m.updates();
     t.msg(A, link, gone(5, RecalledBy::Admin, 6, 9));
+    let which = Recalled::These(vec![(LOBBY, 5)]);
+    let told = Update::Recalled { server: A, which };
+    assert_eq!(t.m.updates().first(), Some(&told), "before the blocks");
     let check = |t: &mut T| {
         let quotes = [
             (String::new(), None),
@@ -153,7 +165,13 @@ fn a_cut_catch_up_drops_what_may_be_recalled() {
         newest: 900,
         cut: true,
     };
+    t.m.updates();
     t.msg(A, link, cut);
+    let told = Update::Recalled {
+        server: A,
+        which: Recalled::Any,
+    };
+    assert_eq!(t.m.updates().first(), Some(&told));
     assert_eq!(t.quotes(), [("mine".into(), Some(None))]);
     assert_eq!(t.kept(A), [s("mine", Delivery::Failed)]);
     assert_eq!((t.held(A, SIDE), t.notes()), (0, vec![]));
@@ -242,6 +260,7 @@ fn a_reply_calls_on_the_author_of_its_original() {
         t.msg(A, link, heard(1, chat));
     }
     assert_eq!(t.notes(), [11, 10, 7]);
+    assert_eq!(t.reply_notes(), [11, 7], "10 names them");
     let to_me = |t: &mut T| -> Vec<_> {
         let all = t.shown().into_iter().filter(|m| m.mentions_me);
         all.map(|m| m.seq.unwrap()).collect()

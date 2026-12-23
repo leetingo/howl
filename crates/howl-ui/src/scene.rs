@@ -18,10 +18,12 @@ use crate::language::{self, Lang, Word};
 use crate::theme::Palette;
 use crate::{strings, theme};
 
+mod message;
 mod runs;
 mod talk;
 mod timeline;
 mod voice;
+pub use message::*;
 pub use runs::*;
 pub use talk::*;
 pub use timeline::*;
@@ -1528,16 +1530,6 @@ pub fn countdown(retry_at_ms: u64, now_ms: u64) -> String {
     )
 }
 
-/// Whether 重新发送 can send `m`, a failed message of the chat shown:
-/// only while the server is online, and only as its author. A message of
-/// an identity this device used before an import stays failed.
-pub fn can_resend(server: Option<&Server>, m: &Message) -> bool {
-    Phase::of(server) == Phase::Online
-        && server
-            .and_then(|s| s.room.as_ref())
-            .is_some_and(|r| r.me == m.author)
-}
-
 /// Whether a server needs the user: it retries, or it refused them. The
 /// server rail marks it.
 pub fn needs_user(server: &Server) -> bool {
@@ -1772,7 +1764,18 @@ pub struct DeviceOption {
     pub detail: Option<String>,
 }
 
-/// What one device row shows on the 语音 settings page.
+/// What 在各服务器显示为 says while its servers are closed: how many of
+/// them have a name or an avatar of this user's own.
+pub fn names_line(servers: &[Server]) -> String {
+    let own = |s: &&Server| s.name.is_some() || s.avatar.is_some();
+    match servers.iter().filter(own).count() {
+        0 => strings::SAME_AS_GLOBAL.get().to_owned(),
+        n => strings::names_differ(n),
+    }
+}
+
+/// What a side's device row shows, on 语音 and in the call's audio
+/// settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeviceControl {
     /// The platform lists no devices: hide this row.
@@ -1782,9 +1785,37 @@ pub enum DeviceControl {
         /// 输入设备, 输出设备, or 音频设备 where the output carries the
         /// microphone too.
         name: Word,
+        /// The device in use; while the one the user chose is gone and
+        /// none runs, `DEVICE_MISSING`.
         current: String,
+        /// `DEVICE_MISSING` while another device than the one chosen runs.
+        note: Option<Word>,
         options: Vec<DeviceOption>,
     },
+}
+
+impl DeviceControl {
+    /// The row's name; a hidden row has none.
+    pub fn name(&self) -> Word {
+        match self {
+            DeviceControl::Picker { name, .. } => *name,
+            DeviceControl::Hidden => Word::default(),
+        }
+    }
+
+    /// `current` and `note` as one line, where the row has no place for a
+    /// note of its own; a hidden row's is empty.
+    pub fn line(&self) -> String {
+        match self {
+            DeviceControl::Picker {
+                current,
+                note: Some(_),
+                ..
+            } => strings::device_fallback(current),
+            DeviceControl::Picker { current, .. } => current.clone(),
+            DeviceControl::Hidden => String::new(),
+        }
+    }
 }
 
 /// Everything the 语音 settings page shows, derived from the core's `Audio`
@@ -1814,7 +1845,7 @@ pub struct GateControl {
 }
 
 /// 试音 beside the meter: its button, which starts or ends it, and why it
-/// cannot start, which the button's hint and the line under it say.
+/// cannot start, which the page says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MicTestButton {
     pub label: Word,
@@ -1823,7 +1854,7 @@ pub struct MicTestButton {
     /// A press asks `mic_test_confirm` before it starts it
     /// (`Live::press_mic_test`).
     pub ask: bool,
-    /// The button is off, for this reason.
+    /// It cannot start, for this reason.
     pub blocked: Option<Word>,
 }
 
@@ -2058,17 +2089,17 @@ fn device_picker(
     let system = (devices.iter().find(|d| d.default))
         .filter(|_| chosen.is_none())
         .map(|d| device_name(&d.name));
-    let current = match chosen {
+    let (current, note) = match chosen {
         None => match &system {
-            Some(name) => strings::follow_system_device(name),
-            None => strings::FOLLOW_SYSTEM.get().to_owned(),
+            Some(name) => (strings::follow_system_device(name), None),
+            None => (strings::FOLLOW_SYSTEM.get().to_owned(), None),
         },
         Some(uid) => match devices.iter().find(|d| d.uid == uid) {
-            Some(d) => device_name(&d.name),
+            Some(d) => (device_name(&d.name), None),
             // Only a device the platform confirmed runs is current.
             None => match active {
-                Some(running) => strings::device_fallback(&device_name(&running.name)),
-                None => strings::DEVICE_MISSING.get().to_owned(),
+                Some(running) => (device_name(&running.name), Some(strings::DEVICE_MISSING)),
+                None => (strings::DEVICE_MISSING.get().to_owned(), None),
             },
         },
     };
@@ -2090,6 +2121,7 @@ fn device_picker(
     DeviceControl::Picker {
         name,
         current,
+        note,
         options,
     }
 }
@@ -2109,8 +2141,8 @@ pub fn audio_error_line(error: &AudioError, output_carries_mic: bool) -> Word {
 }
 
 /// A message as assistive technology reads it: who, a bot's mark, when,
-/// what, a picture if it has one, and whether it is still on its way or
-/// failed.
+/// what it answers, what it says, a picture if it has one, and whether it
+/// is still on its way or failed.
 pub fn spoken_message(m: &Message) -> String {
     let state = match m.delivery {
         Delivery::Sending => Some(strings::SENDING),
@@ -2121,11 +2153,14 @@ pub fn spoken_message(m: &Message) -> String {
     if m.bot {
         name = format!("{name} {}", strings::BOT.get());
     }
-    let said = strings::said(&format!("{name} {}", clock(m.at_ms)), &message_words(m));
-    match state {
-        Some(state) => strings::spoken(&[&said, state.get()]),
-        None => said,
-    }
+    let words = message_words(m);
+    let quote = Quoted::of(m).and_then(|q| q.spoken());
+    let parts = [quote.as_deref(), Some(&words), state.map(|s| s.get())];
+    let parts: Vec<&str> = parts.into_iter().flatten().collect();
+    strings::said(
+        &format!("{name} {}", clock(m.at_ms)),
+        &strings::spoken(&parts),
+    )
 }
 
 /// What comes before a chat's oldest line, which the line above it says:
@@ -2698,6 +2733,12 @@ mod tests {
         assert_eq!(spoken_message(&m), format!("林 {at}：报告.pdf"));
         m.bot = true;
         assert_eq!(spoken_message(&m), format!("林 机器人 {at}：报告.pdf"));
+        m.bot = false;
+        m.reply = Some(howl_client::Quote { seq: 1, said: None });
+        assert_eq!(
+            spoken_message(&m),
+            format!("林 {at}：原消息已撤回，报告.pdf")
+        );
     }
 
     fn dropped_at(at_ms: u64) -> Retry {
@@ -2879,7 +2920,7 @@ mod tests {
         s.room = Some(room(1, vec![member(1, 1)]));
         assert_eq!(Phase::of(Some(&s)), Phase::Online);
         let mine = fixture::message(1, 1);
-        assert!(can_resend(Some(&s), &mine));
+        assert!(ChatPowers::of(Some(&s)).resends(&mine));
         s.status = Status::Connecting { attempt: 1 };
         assert!(Phase::of(Some(&s)).shows_room());
         s.status = retrying(2, 3200);
@@ -2890,7 +2931,10 @@ mod tests {
                 room: true
             }
         );
-        assert!(!can_resend(Some(&s), &mine), "a room shown, but offline");
+        assert!(
+            !ChatPowers::of(Some(&s)).resends(&mine),
+            "a room shown, but offline"
+        );
         s.status = Status::Refused(Refusal::Full);
         assert_eq!(Phase::of(Some(&s)), Phase::Lobby(Some(Refusal::Full)));
         assert!(Phase::of(Some(&s)).asks_to_join());
@@ -3350,6 +3394,31 @@ mod tests {
         fixture::settings()
     }
 
+    /// A server with a name, an avatar or both of this user's own counts
+    /// once.
+    #[test]
+    fn the_closed_servers_say_how_many_differ() {
+        let server = |name: Option<&str>, avatar| Server {
+            name: name.map(Into::into),
+            avatar,
+            ..fixture::server(ServerKey([1; 32]), Status::Online, None)
+        };
+        let picture = || {
+            Some(howl_client::Img {
+                hash: howl_client::Hash([1; 32]),
+                state: howl_client::ImgState::Loading,
+            })
+        };
+        assert_eq!(names_line(&[server(None, None)]), "与全局相同");
+        let servers = [
+            server(None, None),
+            server(Some("舟"), None),
+            server(None, picture()),
+            server(Some("舟"), picture()),
+        ];
+        assert_eq!(names_line(&servers), "3 个不同");
+    }
+
     #[test]
     fn voice_settings_hide_unlisted_devices_and_pick_listed_ones() {
         // No devices listed: no pickers, denoise and echo cancellation on.
@@ -3361,8 +3430,9 @@ mod tests {
         assert!(vs.echo_cancel);
         assert_eq!(vs.error, None);
 
-        // Desktop: a missing saved device shows the device that runs instead,
-        // not the default, while keeping the saved UID (none selected).
+        // Desktop: a missing saved device shows the device that runs
+        // instead, not the default, with a note that the saved one is gone,
+        // while keeping its UID (none selected).
         let desktop = Audio {
             inputs: vec![
                 dev("mic-1", "内置麦克风", true),
@@ -3383,7 +3453,8 @@ mod tests {
             vs.input,
             DeviceControl::Picker {
                 name: strings::INPUT_DEVICE,
-                current: strings::device_fallback("USB 麦"),
+                current: "USB 麦".into(),
+                note: Some(strings::DEVICE_MISSING),
                 options: vec![
                     DeviceOption {
                         uid: None,
@@ -3412,6 +3483,7 @@ mod tests {
             DeviceControl::Picker {
                 name: strings::OUTPUT_DEVICE,
                 current: strings::DEVICE_MISSING.get().into(),
+                note: None,
                 options: vec![
                     DeviceOption {
                         uid: None,
@@ -3428,6 +3500,8 @@ mod tests {
                 ],
             }
         );
+        assert_eq!(vs.input.line(), "原设备已断开（当前：USB 麦）");
+        assert_eq!(vs.output.line(), "原设备已断开");
         assert!(!vs.denoise);
         assert!(!vs.echo_cancel);
         assert_eq!(vs.error, Some(strings::AUDIO_NO_INPUT));

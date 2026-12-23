@@ -18,7 +18,9 @@ use super::{Entry, RoomState, Session, Want};
 use crate::chat::{Added, Chats, Gone, Line};
 use crate::send::file_fits;
 use crate::store::{NamedBy, Write};
-use crate::view::{ChannelId, Delivery, Hash, Mentioned, NotSent, Older, ServerKey, UserId};
+use crate::view::{
+    ChannelId, Delivery, Hash, Mentioned, NotSent, Older, Recalled, ServerKey, Update, UserId,
+};
 
 /// Read marks go to a server at most this often: one that comes with each
 /// message read would spend the link's message budget.
@@ -238,8 +240,9 @@ impl Messages {
 
     pub(super) fn mentions_view(&self) -> Vec<Mentioned> {
         (self.mentions.iter().rev())
-            .map(|Note { said, .. }| Mentioned {
+            .map(|Note { said, reply }| Mentioned {
                 read: said.seq <= self.read(said.channel),
+                reply: reply.is_some(),
                 ..said.clone()
             })
             .collect()
@@ -861,6 +864,7 @@ impl Messages {
                 read: false,
                 live,
                 bot: said.bot,
+                reply: false,
             },
             reply: (said.reply.as_ref().filter(|_| !by_text)).map(|q| q.seq),
         };
@@ -940,6 +944,11 @@ impl Entry {
             true => self.messages.forget_recalled(key, names, fx),
             false => (self.messages).recalled(key, recalls, &mut s.messages, names, fx),
         }
+        let which = match cut {
+            true => Recalled::Any,
+            false => Recalled::These(recalls.iter().map(|r| (r.channel, r.seq)).collect()),
+        };
+        fx.answer(Update::Recalled { server: key, which });
         self.saved.recalled = newest;
         fx.write(Write::Server(self.saved.clone()));
         fx.chat_changed(key);

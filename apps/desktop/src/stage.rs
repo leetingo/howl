@@ -284,11 +284,7 @@ fn card(
         })
         .items_center()
         .justify_center()
-        .rounded(px(look::radius_tile()))
-        .bg(move || colors().surface_stage)
-        .bg_radial()
-        .gradient_from(move || colors().avatar_ground(m.with(|m| m.color)))
-        .gradient_to(move || colors().surface_stage)
+        .map(|v| look::lit(v, move || m.with(|m| m.color)))
         .border(px(theme::BORDER_STRONG))
         .border_color(move || {
             if speaking() {

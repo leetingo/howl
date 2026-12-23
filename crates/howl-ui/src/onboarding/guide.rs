@@ -208,7 +208,7 @@ impl Guide {
                     }
                     Target::Notifications => (strings::NOTIFICATIONS, strings::GUIDE_NOTIFICATIONS),
                     Target::Look => (strings::LOOK, strings::GUIDE_LOOK),
-                    Target::Identity => (strings::IDENTITY, strings::GUIDE_IDENTITY),
+                    Target::Identity => (strings::PROFILE, strings::GUIDE_IDENTITY),
                     Target::General => (strings::GENERAL, strings::GUIDE_GENERAL),
                     Target::Language => (strings::LANGUAGE, strings::GUIDE_LANGUAGE),
                     Target::Update => (strings::UPDATE, strings::GUIDE_UPDATE),
