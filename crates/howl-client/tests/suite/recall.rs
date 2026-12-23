@@ -1,9 +1,12 @@
 //! Replies and recalls between clients of a real server.
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use crate::common::{TestServer, User, photo};
-use howl_client::{Action, ChannelId, Message, RecalledBy, STORE_FILE, ServerKey, Source};
+use howl_client::{
+    Action, ChannelId, ImgState, Message, RecalledBy, STORE_FILE, ServerKey, Source,
+};
 use howl_proto::HISTORY;
 
 const LOBBY: ChannelId = ChannelId(1);
@@ -198,4 +201,159 @@ fn a_recall_missed_offline_reaches_a_message_older_than_the_login_brings() {
     drop((bob, cy));
     let text = rows(dirs[1].path());
     assert!(text.contains(&last) && !text.contains("secret"), "{text}");
+}
+
+/// Waits until the client's cache holds `n` files.
+fn until_images(dir: &Path, n: usize) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while images(dir) != n {
+        assert!(Instant::now() < deadline, "{} files", images(dir));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The ids of the messages with a picture, oldest first, once `n` thumbnails
+/// are here.
+fn until_pictures(user: &mut User, key: ServerKey, n: usize) -> Vec<i64> {
+    let ready = |m: &&Message| {
+        let thumb = m.image.as_ref().map(|i| &i.thumb.state);
+        m.seq.is_some() && matches!(thumb, Some(ImgState::Ready(_)))
+    };
+    let ids = |u: &User| -> Vec<_> {
+        let pictures = messages(u, key).iter().filter(ready);
+        pictures.map(|m| m.id).collect()
+    };
+    user.until("the pictures", |u| ids(u).len() == n);
+    ids(user)
+}
+
+fn attach(user: &User, key: ServerKey, seed: u8) {
+    let picture = Source::Bytes(photo(640, 480, seed));
+    drop((user.client).attach(key, LOBBY, "p.jpg".into(), picture));
+}
+
+/// Bob, and Cy, who has Bob's two pictures in the cache and stopped offline,
+/// so his next start connects only when told to.
+fn two_pictures(server: &TestServer) -> ([tempfile::TempDir; 2], User, Vec<i64>) {
+    let key = server.key();
+    let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let mut bob = User::start(dirs[0].path(), "Bob", &[server]);
+    let mut cy = User::start(dirs[1].path(), "Cy", &[server]);
+    bob.connect(key);
+    cy.connect(key);
+    attach(&bob, key, 1);
+    until_pictures(&mut bob, key, 1);
+    attach(&bob, key, 2);
+    let ids = until_pictures(&mut bob, key, 2);
+    until_pictures(&mut cy, key, 2);
+    cy.act(Action::Disconnect(key));
+    cy.until("offline", |u| !u.online(key));
+    drop(cy);
+    assert_eq!(images(dirs[1].path()), 2);
+    (dirs, bob, ids)
+}
+
+/// More came while Cy was offline than a login brings, so the lines from
+/// before leave the device. One picture was recalled meanwhile and one is
+/// after: neither line is there to say which file it named.
+#[test]
+fn a_recall_takes_the_file_of_a_line_long_gone() {
+    let server = TestServer::start(&["Lobby"]);
+    let key = server.key();
+    let (dirs, mut bob, ids) = two_pictures(&server);
+    for n in 0..HISTORY + 2 {
+        say(&mut bob, key, &format!("later {n}"), None);
+    }
+    recall(&bob, key, ids[0]);
+    bob.until("the recall", |u| recalled(u, key).len() == 1);
+
+    let mut cy = User::open(dirs[1].path());
+    cy.connect(key);
+    let last = format!("later {}", HISTORY + 1);
+    cy.until("the last message", |u| sent(u, key, &last).is_some());
+    assert!(messages(&cy, key).iter().all(|m| m.image.is_none()));
+    until_images(dirs[1].path(), 1);
+    recall(&bob, key, ids[1]);
+    until_images(dirs[1].path(), 0);
+}
+
+/// The client stops after the store took a recall and before the file
+/// went: the next start, offline, deletes it.
+#[test]
+fn a_file_a_crash_kept_from_its_recall_goes_at_the_next_start() {
+    let server = TestServer::start(&["Lobby"]);
+    let key = server.key();
+    let (dirs, bob, ids) = two_pictures(&server);
+    let dir = dirs[1].path();
+    let files = || -> Vec<_> {
+        let entries = std::fs::read_dir(dir.join("images")).unwrap();
+        entries.map(|e| e.unwrap().path()).collect()
+    };
+    let before: Vec<_> = (files().into_iter())
+        .map(|path| (std::fs::read(&path).unwrap(), path))
+        .collect();
+    let mut cy = User::open(dir);
+    cy.connect(key);
+    recall(&bob, key, ids[0]);
+    cy.until("the recall", |u| recalled(u, key).len() == 1);
+    until_images(dir, 1);
+    cy.act(Action::Disconnect(key));
+    cy.until("offline", |u| !u.online(key));
+    drop(cy);
+    let left = files();
+    for (bytes, path) in &before {
+        std::fs::write(path, bytes).unwrap();
+    }
+    assert_eq!(images(dir), 2);
+
+    let _cy = User::open(dir);
+    until_images(dir, 1);
+    assert_eq!(files(), left);
+}
+
+/// Takes the store back to schema 6, which knew of no recall and of no
+/// file apart from its line.
+fn back_to_schema_6(dir: &Path) {
+    let db = rusqlite::Connection::open(dir.join(STORE_FILE)).unwrap();
+    db.execute_batch(
+        "ALTER TABLE server DROP COLUMN recalled;
+         ALTER TABLE message DROP COLUMN reply;
+         ALTER TABLE message DROP COLUMN reply_from;
+         ALTER TABLE message DROP COLUMN reply_name;
+         ALTER TABLE message DROP COLUMN reply_color;
+         ALTER TABLE message DROP COLUMN reply_text;
+         ALTER TABLE message DROP COLUMN reply_picture;
+         ALTER TABLE message DROP COLUMN reply_file;
+         ALTER TABLE message DROP COLUMN recalled;
+         DROP TABLE IF EXISTS blob_message;
+         DROP TABLE IF EXISTS blob_face;
+         PRAGMA user_version = 6;",
+    )
+    .unwrap();
+}
+
+/// An update drops the server's lines, and still a recall from before the
+/// next login takes its file. The other files of the lines dropped stay,
+/// and one that no line named, which no recall could find, goes at once.
+#[test]
+fn a_recall_after_an_update_takes_the_file_from_before_it() {
+    let server = TestServer::start(&["Lobby"]);
+    let key = server.key();
+    let (dirs, mut bob, ids) = two_pictures(&server);
+    let dir = dirs[1].path();
+    back_to_schema_6(dir);
+    let old = howl_client::Hash::of(b"old");
+    std::fs::write(dir.join("images").join(format!("{old}.jpg")), b"old").unwrap();
+    recall(&bob, key, ids[0]);
+    bob.until("the recall", |u| recalled(u, key).len() == 1);
+    for n in 0..HISTORY + 2 {
+        say(&mut bob, key, &format!("later {n}"), None);
+    }
+
+    let mut cy = User::open(dir);
+    until_images(dir, 2);
+    cy.connect(key);
+    until_images(dir, 1);
+    recall(&bob, key, ids[1]);
+    until_images(dir, 0);
 }

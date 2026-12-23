@@ -12,6 +12,7 @@ use tokio::time::Instant;
 
 use super::fx::Fx;
 use super::media::Voices;
+use super::names::Names;
 use super::room::{Mem, RoomState};
 use super::shares::{self, Shares};
 use super::{Entry, Later, MIC, Out, Session, admin, messages, outbox, presence};
@@ -292,6 +293,7 @@ impl Entry {
         rev: u16,
         voices: &mut Voices,
         now: Instant,
+        names: &mut Names,
         fx: &mut Fx,
     ) {
         let key = self.saved.key;
@@ -343,7 +345,7 @@ impl Entry {
         let asks = (self.lists).asks(admin, room.extensions(), room.commands());
         self.messages.welcome(key, &room.channels, fx);
         fx.write(Write::Server(self.saved.clone()));
-        self.messages.forget_gone(key, None, room, fx);
+        self.messages.forget_gone(key, None, room, names, fx);
         fx.chat_changed(key);
         if let Some(token) = later {
             fx.send(key, ClientMsg::Redeem(token));

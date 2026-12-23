@@ -12,11 +12,12 @@ use howl_proto::{
 use tokio::time::Instant;
 
 use super::fx::Fx;
+use super::names::Names;
 use super::outbox::Outbox;
 use super::{Entry, RoomState, Session, Want};
 use crate::chat::{Added, Chats, Gone, Line};
 use crate::send::file_fits;
-use crate::store::Write;
+use crate::store::{NamedBy, Write};
 use crate::view::{ChannelId, Delivery, Hash, Mentioned, NotSent, Older, ServerKey, UserId};
 
 /// Read marks go to a server at most this often: one that comes with each
@@ -83,9 +84,6 @@ pub(super) struct Messages {
     /// before wire revision 5 lands in the first channel, so its `History`
     /// there is no catch-up.
     followed: Option<(ChannelId, u64)>,
-    /// The blobs named by lines that lost them to a recall, until
-    /// `take_unnamed`.
-    unnamed: Vec<Hash>,
 }
 
 /// A message kept as it mentions this identity.
@@ -451,8 +449,10 @@ impl Messages {
         Ok(true)
     }
 
-    pub(super) fn discard(&mut self, key: ServerKey, id: i64, fx: &mut Fx) {
-        if (self.chats.find(id)).is_some_and(|(_, l)| l.delivery == Delivery::Failed) {
+    pub(super) fn discard(&mut self, key: ServerKey, id: i64, names: &mut Names, fx: &mut Fx) {
+        let found = self.chats.find(id).map(|(_, l)| l);
+        if let Some(line) = found.filter(|l| l.delivery == Delivery::Failed) {
+            names.release(line.blobs());
             self.chats.take(id);
             fx.write(Write::RemoveLine(id));
             fx.chat_changed(key);
@@ -510,9 +510,12 @@ impl Messages {
         key: ServerKey,
         going: Option<ChannelId>,
         room: &RoomState,
+        names: &mut Names,
         fx: &mut Fx,
     ) {
-        let gone = self.chats.retain(|c| room.channel(c).is_some());
+        let there = |c| room.channel(c).is_some();
+        let gone = self.chats.retain(there);
+        names.lose(said_in(key, |channel, _| !there(channel)), fx);
         if self.viewing.is_some_and(|c| room.channel(c).is_none()) {
             self.viewing = None;
             self.open_viewed(going, Some(room));
@@ -642,6 +645,7 @@ impl Messages {
         room: &RoomState,
         s: &mut Session,
         ids: &mut LineIds,
+        names: &mut Names,
         fx: &mut Fx,
     ) {
         let me = room.me_id();
@@ -649,6 +653,14 @@ impl Messages {
         let history = came != Came::Live;
         let mine = said.from == me;
         s.messages.settle(&mut said);
+        let pictured = said.image.iter().flat_map(|p| [p.full, p.thumb]);
+        let blobs: Vec<_> = pictured.chain(said.file.as_ref().map(|f| f.hash)).collect();
+        let by = NamedBy::Message {
+            server: key,
+            channel,
+            seq: said.seq,
+        };
+        blobs.iter().for_each(|b| names.add(*b, by, fx));
         if said.recalled.is_none() {
             let last = self.lasts.entry(channel).or_default();
             *last = (*last).max(said.seq);
@@ -695,7 +707,7 @@ impl Messages {
                     ..line
                 };
                 if let Some(by) = said.recalled {
-                    self.unnamed.extend(line.blobs());
+                    names.lose(said_in(key, |_, seq| seq == said.seq), fx);
                     line.recall(by);
                 }
                 self.add_line(key, channel, line, fx);
@@ -703,8 +715,7 @@ impl Messages {
             return;
         }
         if waiting.is_none() {
-            let pictured = said.image.iter().flat_map(|p| [p.full, p.thumb]);
-            (s.outbox).renew(pictured.chain(said.file.as_ref().map(|f| f.hash)));
+            s.outbox.renew(blobs);
         }
         let mut line = match waiting.and_then(|id| self.chats.take(id)) {
             Some((_, line)) => Line {
@@ -741,15 +752,22 @@ impl Messages {
         };
         // A line sent again after its recall comes back recalled.
         if let Some(by) = said.recalled {
-            self.unnamed.extend(line.blobs());
+            names.release(line.blobs());
             line.recall(by);
         }
         self.add_line(key, channel, line, fx);
     }
 
     /// Takes what `recalls` took from the lines held, the quotes of them
-    /// and the notes.
-    fn recalled(&mut self, key: ServerKey, recalls: &[Recall], s: &mut Sent, fx: &mut Fx) {
+    /// and the notes, and the names the messages gave files.
+    fn recalled(
+        &mut self,
+        key: ServerKey,
+        recalls: &[Recall],
+        s: &mut Sent,
+        names: &mut Names,
+        fx: &mut Fx,
+    ) {
         for r in recalls {
             s.recalled.insert(r.seq, r.by);
             if let Some(last) = self.lasts.get_mut(&r.channel) {
@@ -766,7 +784,6 @@ impl Messages {
         for id in touched {
             let (channel, mut line) = self.chats.take(id).unwrap();
             if let Some(by) = own(&line) {
-                self.unnamed.extend(line.blobs());
                 line.recall(by);
             } else if let Some(quote) = &mut line.reply {
                 quote.said = None;
@@ -774,16 +791,17 @@ impl Messages {
             self.add_line(key, channel, line, fx);
         }
         let gone = |seq: u64| now.contains_key(&seq);
+        names.lose(said_in(key, |_, seq| gone(seq)), fx);
         (self.mentions).retain(|m| !gone(m.said.seq) && !m.reply.is_some_and(gone));
     }
 
     /// More recalls came than the server tells one by one: any line held,
-    /// quote or note may be of a recalled message. The numbered lines and
-    /// the notes go, to come back as they are now, and a line not sent yet
+    /// quote or note, and any file, may be of a recalled message. The
+    /// numbered lines and the notes go, to come back as they are now, the
+    /// files lose the names messages gave them, and a line not sent yet
     /// quotes nothing until its echo.
-    fn forget_recalled(&mut self, key: ServerKey, fx: &mut Fx) {
-        let numbered = (self.chats.all()).filter(|(_, l)| l.seq.is_some());
-        self.unnamed.extend(numbered.flat_map(|(_, l)| l.blobs()));
+    fn forget_recalled(&mut self, key: ServerKey, names: &mut Names, fx: &mut Fx) {
+        names.lose(said_in(key, |_, _| true), fx);
         fx.writes(removes(key, self.chats.cut_all()));
         let replies: Vec<_> = (self.chats.all())
             .filter(|(_, l)| l.reply.as_ref().is_some_and(|q| q.said.is_some()))
@@ -797,13 +815,18 @@ impl Messages {
         self.mentions.clear();
     }
 
-    pub(super) fn take_unnamed(&mut self) -> Vec<Hash> {
-        std::mem::take(&mut self.unnamed)
-    }
-
-    /// Whether a line held names the blob.
-    pub(super) fn names(&self, blob: Hash) -> bool {
-        self.chats.all().any(|(_, l)| l.blobs().contains(&blob))
+    /// The blobs that the lines held of server `key` name by a message it
+    /// numbered.
+    pub(super) fn named(&self, key: ServerKey) -> impl Iterator<Item = (Hash, NamedBy)> + '_ {
+        (self.chats.all()).flat_map(move |(channel, line)| {
+            let by = line.seq.map(|seq| NamedBy::Message {
+                server: key,
+                channel,
+                seq,
+            });
+            let blobs = by.map(|by| line.blobs().into_iter().map(move |b| (b, by)));
+            blobs.into_iter().flatten()
+        })
     }
 
     /// Keeps `said`, which mentions `me`, once.
@@ -866,6 +889,19 @@ impl Messages {
     }
 }
 
+/// The names that messages of server `key` gave, those `which` picks by
+/// channel and seq.
+fn said_in(key: ServerKey, which: impl Fn(ChannelId, u64) -> bool) -> impl Fn(&NamedBy) -> bool {
+    move |by| match *by {
+        NamedBy::Message {
+            server,
+            channel,
+            seq,
+        } => server == key && which(channel, seq),
+        NamedBy::Face(_) => false,
+    }
+}
+
 /// The writes that drop `gone` from the store of server `key`.
 fn removes(key: ServerKey, gone: Vec<Gone>) -> impl Iterator<Item = Write> {
     gone.into_iter().map(move |g| match g {
@@ -877,14 +913,19 @@ fn removes(key: ServerKey, gone: Vec<Gone>) -> impl Iterator<Item = Write> {
 impl Entry {
     /// Takes the server's word that messages were recalled. The number goes
     /// to the store with what it took, so a crash keeps both or neither.
-    pub(super) fn on_recalled(&mut self, recalls: &[Recall], newest: u64, cut: bool, fx: &mut Fx) {
+    pub(super) fn on_recalled(
+        &mut self,
+        (recalls, newest, cut): (&[Recall], u64, bool),
+        names: &mut Names,
+        fx: &mut Fx,
+    ) {
         let Some(s) = self.conn.session_mut() else {
             return;
         };
         let key = self.saved.key;
         match cut {
-            true => self.messages.forget_recalled(key, fx),
-            false => (self.messages).recalled(key, recalls, &mut s.messages, fx),
+            true => self.messages.forget_recalled(key, names, fx),
+            false => (self.messages).recalled(key, recalls, &mut s.messages, names, fx),
         }
         self.saved.recalled = newest;
         fx.write(Write::Server(self.saved.clone()));
@@ -894,7 +935,13 @@ impl Entry {
 
     /// Takes the server's messages of the chat. Returns whether the outbox
     /// may send now.
-    pub(super) fn on_chat(&mut self, msg: ServerMsg, ids: &mut LineIds, fx: &mut Fx) -> bool {
+    pub(super) fn on_chat(
+        &mut self,
+        msg: ServerMsg,
+        ids: &mut LineIds,
+        names: &mut Names,
+        fx: &mut Fx,
+    ) -> bool {
         let (Some(s), Some(room)) = (self.conn.session_mut(), self.room.as_ref()) else {
             return false;
         };
@@ -902,7 +949,7 @@ impl Entry {
             (self.saved.key, room.me_id(), &self.want, &mut self.messages);
         match msg {
             ServerMsg::Chat { channel, chat } => {
-                messages.heard(key, channel, chat, Came::Live, room, s, ids, fx);
+                messages.heard(key, channel, chat, Came::Live, room, s, ids, names, fx);
             }
             ServerMsg::NotSaid(say_id) => return messages.not_said(key, say_id, true, s, fx),
             ServerMsg::SayBusy(say_id) => return messages.not_said(key, say_id, false, s, fx),
@@ -935,7 +982,7 @@ impl Entry {
                         Some(tail) if chat.seq > tail => Came::Missed,
                         _ => Came::Old,
                     };
-                    messages.heard(key, channel, chat, came, room, s, ids, fx);
+                    messages.heard(key, channel, chat, came, room, s, ids, names, fx);
                 }
                 if matches!(want, Want::Channel(c) if *c == channel) {
                     messages.followed =
@@ -986,7 +1033,7 @@ impl Entry {
                     };
                     if chat_first {
                         let chat = chats.next().unwrap();
-                        messages.heard(key, channel, chat, Came::Old, room, s, ids, fx);
+                        messages.heard(key, channel, chat, Came::Old, room, s, ids, names, fx);
                     } else {
                         let event = events.next().unwrap();
                         messages.add_event(key, channel, event, fx);
