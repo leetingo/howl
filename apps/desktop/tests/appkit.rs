@@ -98,8 +98,9 @@ mod macos {
     use nsh_platform_macos::objc2::{MainThreadMarker, Message, sel};
     use nsh_platform_macos::objc2_app_kit::NSObjectNSAccessibility;
     use nsh_platform_macos::objc2_app_kit::{
-        NSAccessibility, NSAccessibilityElement, NSApplication, NSButton, NSCell, NSEvent,
-        NSEventModifierFlags, NSEventType, NSScreen, NSView, NSWindow, NSWindowStyleMask,
+        NSAccessibility, NSAccessibilityElement, NSApplication, NSApplicationDelegate, NSButton,
+        NSCell, NSEvent, NSEventModifierFlags, NSEventType, NSScreen, NSView, NSWindow,
+        NSWindowStyleMask,
     };
     use nsh_platform_macos::objc2_foundation::{
         NSNumber, NSObjectProtocol, NSPoint, NSRect, NSString,
@@ -2147,6 +2148,46 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
         app()
     }
 
+    /// The app's windows on screen, other than the menu bar's.
+    fn on_screen(mtm: MainThreadMarker) -> Vec<Retained<NSWindow>> {
+        let windows = NSApplication::sharedApplication(mtm).windows();
+        let shown = |w: &Retained<NSWindow>| w.isVisible() && w.level() == NORMAL;
+        windows.iter().filter(shown).collect()
+    }
+
+    async fn until_on_screen(count: usize) {
+        let now = || on_main(|| on_screen(MainThreadMarker::new().expect("main thread")).len());
+        for _ in 0..50 {
+            if now().await == count {
+                return;
+            }
+            timer(Duration::from_millis(100)).await;
+        }
+        panic!("{} windows on screen, not {count}", now().await);
+    }
+
+    /// With the main window closed, a Dock click, as AppKit tells the
+    /// delegate of it, opens it again and no other: NSH's blank host window
+    /// stays hidden.
+    async fn reopened() {
+        until_on_screen(1).await;
+        on_main(|| {
+            let mtm = MainThreadMarker::new().expect("main thread");
+            on_screen(mtm)[0].performClose(None);
+        })
+        .await;
+        until_on_screen(0).await;
+        on_main(|| {
+            let app =
+                NSApplication::sharedApplication(MainThreadMarker::new().expect("main thread"));
+            let delegate = app.delegate().expect("NSH's delegate");
+            delegate.applicationShouldHandleReopen_hasVisibleWindows(&app, false);
+        })
+        .await;
+        until("the welcome form again", |t| has(t, "AXButton", "加入")).await;
+        until_on_screen(1).await;
+    }
+
     #[component]
     fn First() -> impl IntoElement {
         spawn(async {
@@ -2171,6 +2212,9 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
             let notes = until("the empty notes", |t| t.iter().any(|e| e.id == "inbox")).await;
             assert!(!notes.iter().any(|e| e.id == "read-all"), "no 全部已读");
             shot("inbox-empty").await;
+            assert!(on_main(|| press("bell")).await, "AXPress on 通知 again");
+            until("the notes closed", |t| !t.iter().any(|e| e.id == "inbox")).await;
+            reopened().await;
             println!("ok");
             std::process::exit(0);
         });
@@ -2202,6 +2246,7 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
             ..AppOptions::default()
         };
         crate::mac::use_sf_symbols();
+        crate::mac::reopen::keep_host_hidden();
         if flow == "network" {
             // An identity already here, as after the first launch: no
             // guide over the dock.

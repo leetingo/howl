@@ -26,12 +26,30 @@ struct Launch {
     waits: Option<Waker>,
 }
 
-/// Reads the launch once it finished. Called before `run_app`, or the
-/// launch would finish unheard.
+/// Runs `run` on the main thread once the launch finished. Called before
+/// `run_app`, or the launch would finish unheard.
+pub fn on_launched(run: impl Fn() + 'static) {
+    let block = RcBlock::new(move |_: NonNull<NSNotification>| run());
+    let name = NSString::from_str("NSApplicationDidFinishLaunchingNotification");
+    // SAFETY: no object filters the notification; without a queue the
+    // block runs where AppKit posts it, on the main thread, which also
+    // calls this, so what the block holds stays there. The center keeps
+    // the observer for the app's life.
+    let _ = unsafe {
+        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(&name),
+            None,
+            None,
+            &block,
+        )
+    };
+}
+
+/// Reads the launch once it finished. Called before `run_app`.
 pub fn listen() -> AtLogin {
     let launch = Arc::new(Mutex::new(Launch::default()));
     let finished = launch.clone();
-    let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+    on_launched(move || {
         let waits = {
             let mut launch = finished.lock().unwrap_or_else(PoisonError::into_inner);
             launch.at_login = Some(launched_at_login());
@@ -41,19 +59,6 @@ pub fn listen() -> AtLogin {
             waits.wake();
         }
     });
-    let name = NSString::from_str("NSApplicationDidFinishLaunchingNotification");
-    // SAFETY: no object filters the notification; without a queue the
-    // block runs where AppKit posts it, on the main thread, and what it
-    // holds may go to any thread. The center keeps the observer for the
-    // app's life.
-    let _ = unsafe {
-        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
-            Some(&name),
-            None,
-            None,
-            &block,
-        )
-    };
     Box::pin(std::future::poll_fn(move |cx| {
         let mut launch = launch.lock().unwrap_or_else(PoisonError::into_inner);
         match launch.at_login {

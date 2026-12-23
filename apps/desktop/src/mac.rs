@@ -13,6 +13,9 @@ mod idle;
 #[allow(unsafe_code)]
 #[path = "mac/login.rs"]
 mod login;
+#[allow(unsafe_code)]
+#[path = "mac/reopen.rs"]
+pub mod reopen;
 
 use std::cell::OnceCell;
 use std::fs;
@@ -61,6 +64,7 @@ pub fn run() -> std::process::ExitCode {
     howl_desktop::use_input_mark(idle::input_mark);
     use_sf_symbols();
     howl_desktop::use_screens();
+    reopen::keep_host_hidden();
     run_app(
         AppSource::Rust(howl_desktop::root()),
         AppOptions {
