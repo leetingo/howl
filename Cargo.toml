@@ -51,3 +51,7 @@ opt-level = 3
 # 20 ms frame on an Apple M5 Pro: too slow for a debug build of the app.
 [profile.dev.package.howl-audio]
 opt-level = 3
+
+# libwebp's C code, which cc builds at this level.
+[profile.dev.package.libwebp-sys]
+opt-level = 3

@@ -1,6 +1,6 @@
-//! Blobs: chat pictures, avatars, icons and chat files, named by their
-//! SHA-256; the link that carries their bytes; and the JPEG header a server
-//! checks without decoding a pixel.
+//! Blobs: chat pictures, stickers, avatars, icons and chat files, named by their
+//! SHA-256; the link that carries their bytes; and the headers of a JPEG and
+//! a WebP, which a server checks without decoding a pixel.
 
 use std::fmt;
 use std::time::Duration;
@@ -25,6 +25,20 @@ pub const THUMB_SIDE: u16 = 480;
 pub const AVATAR_SIDE: u16 = 256;
 /// The longest side of a share's still.
 pub const STILL_SIDE: u16 = 480;
+/// The longest side of a sticker.
+pub const STICKER_SIDE: u16 = 320;
+/// The largest sticker, a WebP. An animated emoji of 1.8 s measured
+/// 256 KB.
+pub const MAX_STICKER: usize = 512 * 1024;
+/// The most bytes a sticker's pictures take decoded, at 4 a pixel. NSH on
+/// iOS shows a moving picture as a still if they take over 64 MiB, and no
+/// other app does so for less. The last 4 MiB are for the padding of the
+/// rows, which it counts too.
+pub const MAX_STICKER_DECODED: usize = 60 * 1024 * 1024;
+/// The longest a moving sticker plays before it starts again.
+pub const STICKER_TIME: Duration = Duration::from_secs(10);
+/// The shortest one picture of a moving sticker shows: 20 a second.
+pub const STICKER_FRAME: Duration = Duration::from_millis(50);
 /// The largest JPEG of a share's still. It goes on the control link, which
 /// carries every message, so it is half what a blob's thumbnail may be.
 pub const MAX_STILL: usize = 32 * 1024;
@@ -127,20 +141,59 @@ pub enum Purpose {
     Avatar,
     /// A chat file: any bytes.
     File,
+    /// A sticker, still or moving.
+    Sticker,
+}
+
+/// The images a blob may be: a JPEG for a picture, a WebP for a sticker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Jpeg,
+    Webp,
+}
+
+/// What an image's headers say of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Image {
+    pub format: Format,
+    pub width: u16,
+    pub height: u16,
+}
+
+impl Image {
+    /// The image these bytes hold, read from its headers without decoding;
+    /// `None` for any other file, and for an image a client could not show.
+    pub fn of(bytes: &[u8]) -> Option<Self> {
+        let of = |format| {
+            move |(width, height)| Self {
+                format,
+                width,
+                height,
+            }
+        };
+        (jpeg_dimensions(bytes).map(of(Format::Jpeg)))
+            .or_else(|| webp_dimensions(bytes).map(of(Format::Webp)))
+    }
 }
 
 impl Purpose {
-    /// Whether a blob of this size, in bytes, fits, with these sides for
-    /// a JPEG; a blob that is no JPEG has no sides, which is 0 by 0.
-    pub fn allows(self, width: u16, height: u16, size: usize) -> bool {
-        let within = |side| width > 0 && height > 0 && width.max(height) <= side;
-        let sides = match self {
-            Self::Full => within(MAX_SIDE),
-            Self::Thumb => within(THUMB_SIDE),
-            Self::Avatar => width == AVATAR_SIDE && height == AVATAR_SIDE,
-            Self::File => true,
+    /// Whether a blob of this size, in bytes, that holds this image, if
+    /// any, may serve so.
+    pub fn allows(self, image: Option<Image>, size: usize) -> bool {
+        let is = |format, side| {
+            image.is_some_and(|i| i.format == format && within(i.width, i.height, side))
         };
-        sides && size <= self.largest()
+        let shows = match self {
+            Self::Full => is(Format::Jpeg, MAX_SIDE),
+            Self::Thumb => is(Format::Jpeg, THUMB_SIDE),
+            Self::Avatar => {
+                is(Format::Jpeg, AVATAR_SIDE)
+                    && image.is_some_and(|i| (i.width, i.height) == (AVATAR_SIDE, AVATAR_SIDE))
+            }
+            Self::File => true,
+            Self::Sticker => is(Format::Webp, STICKER_SIDE),
+        };
+        shows && size <= self.largest()
     }
 
     /// The most bytes a blob of this use holds.
@@ -149,8 +202,14 @@ impl Purpose {
             Self::Full => MAX_PICTURE,
             Self::Thumb | Self::Avatar => MAX_SMALL,
             Self::File => MAX_FILE,
+            Self::Sticker => MAX_STICKER,
         }
     }
+}
+
+/// Whether both sides are at least 1 and at most `side`.
+fn within(width: u16, height: u16, side: u16) -> bool {
+    width > 0 && height > 0 && width.max(height) <= side
 }
 
 /// A picture in a chat message. The sides are the full picture's, so a
@@ -161,6 +220,29 @@ pub struct Picture {
     pub thumb: Hash,
     pub width: u16,
     pub height: u16,
+}
+
+impl Picture {
+    /// Sides a full picture may have.
+    pub fn valid(&self) -> bool {
+        within(self.width, self.height, MAX_SIDE)
+    }
+}
+
+/// A sticker: a small WebP, still or moving, that is a chat message of its
+/// own. The sides lay out its box before its blob arrives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Wire)]
+pub struct Sticker {
+    pub hash: Hash,
+    pub width: u16,
+    pub height: u16,
+}
+
+impl Sticker {
+    /// Sides a sticker may have.
+    pub fn valid(&self) -> bool {
+        within(self.width, self.height, STICKER_SIDE)
+    }
 }
 
 /// A file in a chat message. The size is the blob's, so a client shows it
@@ -287,6 +369,131 @@ pub fn jpeg_dimensions(bytes: &[u8]) -> Option<(u16, u16)> {
         }
         pos += len;
     }
+}
+
+/// The sides of a WebP, still or moving, read from its headers without
+/// decoding. Its structure must be one a decoder can show: the file is as
+/// long as it says, a still holds one picture of its sides, and a moving
+/// one says how it plays before its pictures, each of which lies within
+/// its sides. `None` too where its pictures take over
+/// `MAX_STICKER_DECODED` decoded, as every member of a channel decodes
+/// what one of them sends.
+pub fn webp_dimensions(bytes: &[u8]) -> Option<(u16, u16)> {
+    const MOVING: u8 = 0x02;
+    let (b"RIFF", body, []) = chunk(bytes)? else {
+        return None;
+    };
+    let chunks = body.strip_prefix(b"WEBP")?;
+    let (kind, data, mut rest) = chunk(chunks)?;
+    let sides @ (width, height) = if kind == b"VP8X" {
+        let &[_, _, _, _, w0, w1, w2, h0, h1, h2] = data else {
+            return None;
+        };
+        (u24([w0, w1, w2]) + 1, u24([h0, h1, h2]) + 1)
+    } else {
+        // A picture alone, with no chunk to say more of it.
+        rest = chunks;
+        webp_picture(chunks)?
+    };
+    let moving = kind == b"VP8X" && data[0] & MOVING != 0;
+    let mut plays = false;
+    let mut pictures = 0;
+    while !rest.is_empty() {
+        let (kind, data, after) = chunk(rest)?;
+        match kind {
+            // The colour of its ground and its loops.
+            b"ANIM" if data.len() < 6 => return None,
+            b"ANIM" => plays = true,
+            b"ANMF" if moving && plays => {
+                let (place, picture) = data.split_first_chunk::<16>()?;
+                let at = |i: usize| u24([place[i], place[i + 1], place[i + 2]]);
+                let (x, y, w, h) = (at(0) * 2, at(3) * 2, at(6) + 1, at(9) + 1);
+                if x + w > width || y + h > height || webp_picture(picture)? != (w, h) {
+                    return None;
+                }
+                pictures += 1;
+            }
+            b"VP8 " | b"VP8L" if !moving => {
+                if webp_picture(rest)? != sides {
+                    return None;
+                }
+                pictures += 1;
+            }
+            b"ANMF" | b"VP8 " | b"VP8L" => return None,
+            _ => {}
+        }
+        rest = after;
+    }
+    let shows = if moving { pictures > 0 } else { pictures == 1 };
+    let decoded = u64::from(width) * u64::from(height) * 4 * pictures;
+    if !shows || decoded > MAX_STICKER_DECODED as u64 {
+        return None;
+    }
+    Some((width.try_into().ok()?, height.try_into().ok()?))
+}
+
+/// The moving WebP `bytes` cut after its first picture, which every decoder
+/// shows still, on the whole canvas. Nothing is decoded. `None` for one that
+/// does not move, or is no WebP.
+pub fn webp_still(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (b"RIFF", body, _) = chunk(bytes)? else {
+        return None;
+    };
+    let mut rest = body.strip_prefix(b"WEBP")?;
+    while !rest.is_empty() {
+        let (kind, _, after) = chunk(rest)?;
+        rest = after;
+        if kind == b"ANMF" {
+            let kept = &body[..body.len() - rest.len()];
+            let size = u32::try_from(kept.len()).ok()?;
+            return Some([b"RIFF", &size.to_le_bytes(), kept].concat());
+        }
+    }
+    None
+}
+
+/// The first chunk of a RIFF file or list: its name, its bytes, and what
+/// comes after it. One of an odd size has a byte of padding.
+fn chunk(bytes: &[u8]) -> Option<(&[u8; 4], &[u8], &[u8])> {
+    let (kind, rest) = bytes.split_first_chunk::<4>()?;
+    let (size, rest) = rest.split_first_chunk::<4>()?;
+    let size = u32::from_le_bytes(*size) as usize;
+    let data = rest.get(..size)?;
+    Some((kind, data, rest.get(size + size % 2..)?))
+}
+
+/// The sides of the first picture among these chunks of a WebP, which
+/// starts a picture of its own and holds data after its header.
+fn webp_picture(mut chunks: &[u8]) -> Option<(u32, u32)> {
+    loop {
+        let (kind, data, rest) = chunk(chunks)?;
+        match kind {
+            b"VP8 " => {
+                let &[tag, _, _, 0x9D, 0x01, 0x2A, w0, w1, h0, h1, _, ..] = data else {
+                    return None;
+                };
+                // The two highest bits of each side only scale it up.
+                let side = |low, high| u32::from(u16::from_le_bytes([low, high]) & 0x3FFF);
+                let (width, height) = (side(w0, w1), side(h0, h1));
+                // A picture that changes another has the lowest bit set.
+                return (tag & 1 == 0 && width > 0 && height > 0).then_some((width, height));
+            }
+            b"VP8L" => {
+                let &[0x2F, b0, b1, b2, b3, _, ..] = data else {
+                    return None;
+                };
+                let bits = u32::from_le_bytes([b0, b1, b2, b3]);
+                let side = |at: u32| (bits >> at & 0x3FFF) + 1;
+                // The three highest bits are the version, which is 0.
+                return (bits >> 29 == 0).then_some((side(0), side(14)));
+            }
+            _ => chunks = rest,
+        }
+    }
+}
+
+fn u24([low, middle, high]: [u8; 3]) -> u32 {
+    u32::from_le_bytes([low, middle, high, 0])
 }
 
 /// Whether these bytes may be a share's still: a JPEG within `STILL_SIDE`
@@ -439,22 +646,215 @@ mod tests {
 
     #[test]
     fn each_purpose_has_its_bounds() {
+        let jpeg = |width, height| {
+            Some(Image {
+                format: Format::Jpeg,
+                width,
+                height,
+            })
+        };
+        let webp = |width, height| {
+            Some(Image {
+                format: Format::Webp,
+                width,
+                height,
+            })
+        };
         let small = MAX_SMALL;
-        assert!(Purpose::Avatar.allows(256, 256, small));
-        assert!(!Purpose::Avatar.allows(255, 256, 100));
-        assert!(!Purpose::Avatar.allows(256, 255, 100));
-        assert!(!Purpose::Avatar.allows(256, 256, small + 1));
-        assert!(Purpose::Thumb.allows(480, 270, small));
-        assert!(Purpose::Thumb.allows(270, 480, small));
-        assert!(!Purpose::Thumb.allows(481, 270, 100));
-        assert!(!Purpose::Thumb.allows(480, 270, small + 1));
-        assert!(Purpose::Full.allows(2048, 2048, MAX_PICTURE));
-        assert!(!Purpose::Full.allows(100, 2049, 100));
-        assert!(!Purpose::Full.allows(100, 100, MAX_PICTURE + 1));
-        assert!(!Purpose::Full.allows(0, 0, 100), "no JPEG");
-        assert!(Purpose::File.allows(0, 0, MAX_FILE));
-        assert!(Purpose::File.allows(4000, 3000, MAX_FILE), "any JPEG too");
-        assert!(!Purpose::File.allows(0, 0, MAX_FILE + 1));
+        assert!(Purpose::Avatar.allows(jpeg(256, 256), small));
+        assert!(!Purpose::Avatar.allows(jpeg(255, 256), 100));
+        assert!(!Purpose::Avatar.allows(jpeg(256, 255), 100));
+        assert!(!Purpose::Avatar.allows(jpeg(256, 256), small + 1));
+        assert!(Purpose::Thumb.allows(jpeg(480, 270), small));
+        assert!(Purpose::Thumb.allows(jpeg(270, 480), small));
+        assert!(!Purpose::Thumb.allows(jpeg(481, 270), 100));
+        assert!(!Purpose::Thumb.allows(jpeg(480, 270), small + 1));
+        assert!(Purpose::Full.allows(jpeg(2048, 2048), MAX_PICTURE));
+        assert!(!Purpose::Full.allows(jpeg(100, 2049), 100));
+        assert!(!Purpose::Full.allows(jpeg(100, 100), MAX_PICTURE + 1));
+        assert!(!Purpose::Full.allows(None, 100), "no JPEG");
+        assert!(Purpose::File.allows(None, MAX_FILE));
+        assert!(
+            Purpose::File.allows(jpeg(4000, 3000), MAX_FILE),
+            "any image"
+        );
+        assert!(!Purpose::File.allows(None, MAX_FILE + 1));
+        assert!(Purpose::Sticker.allows(webp(320, 1), MAX_STICKER));
+        assert!(Purpose::Sticker.allows(webp(1, 320), MAX_STICKER));
+        assert!(!Purpose::Sticker.allows(webp(321, 1), 100));
+        assert!(!Purpose::Sticker.allows(webp(1, 321), 100));
+        assert!(!Purpose::Sticker.allows(webp(320, 320), MAX_STICKER + 1));
+        assert!(!Purpose::Sticker.allows(None, 100));
+        // Neither format serves as the other.
+        assert!(!Purpose::Sticker.allows(jpeg(256, 256), 100));
+        for purpose in [Purpose::Full, Purpose::Thumb, Purpose::Avatar] {
+            assert!(!purpose.allows(webp(256, 256), 100), "{purpose:?}");
+        }
+    }
+
+    /// A RIFF chunk of `data`, padded to an even size.
+    fn riff(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut out = kind.to_vec();
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(data);
+        out.resize(out.len().next_multiple_of(2), 0);
+        out
+    }
+
+    /// A WebP of these chunks.
+    fn webp(chunks: &[Vec<u8>]) -> Vec<u8> {
+        riff(b"RIFF", &[b"WEBP", &chunks.concat()[..]].concat())
+    }
+
+    /// A picture's header and a byte of data: a lossy one, or one that
+    /// keeps every pixel.
+    fn lossy(width: u16, height: u16) -> Vec<u8> {
+        let [w, h] = [width, height].map(u16::to_le_bytes);
+        let data = [0x10, 0, 0, 0x9D, 0x01, 0x2A, w[0], w[1], h[0], h[1], 1];
+        riff(b"VP8 ", &data)
+    }
+
+    fn lossless(width: u32, height: u32) -> Vec<u8> {
+        let [a, b, c, d] = ((width - 1) | ((height - 1) << 14)).to_le_bytes();
+        riff(b"VP8L", &[0x2F, a, b, c, d, 1])
+    }
+
+    fn extended(flags: u8, width: u32, height: u32) -> Vec<u8> {
+        let [w, h] = [width - 1, height - 1].map(u32::to_le_bytes);
+        riff(
+            b"VP8X",
+            &[flags, 0, 0, 0, w[0], w[1], w[2], h[0], h[1], h[2]],
+        )
+    }
+
+    /// A picture of a moving WebP, `x` and `y` from its corner.
+    fn frame((x, y): (u32, u32), (width, height): (u32, u32), picture: &[u8]) -> Vec<u8> {
+        let mut data = Vec::new();
+        for n in [x / 2, y / 2, width - 1, height - 1, 50] {
+            data.extend_from_slice(&n.to_le_bytes()[..3]);
+        }
+        data.push(0);
+        data.extend_from_slice(picture);
+        riff(b"ANMF", &data)
+    }
+
+    #[test]
+    fn a_webp_s_sides_come_from_a_picture_or_from_its_canvas() {
+        let anim = || riff(b"ANIM", &[0; 6]);
+        let alpha = || riff(b"ALPH", &[0, 1, 2]);
+        for (what, file, sides) in [
+            ("lossy", webp(&[lossy(320, 200)]), (320, 200)),
+            ("lossless", webp(&[lossless(1, 16383)]), (1, 16383)),
+            (
+                "clear ground and more chunks",
+                webp(&[
+                    extended(0x10, 64, 32),
+                    alpha(),
+                    lossy(64, 32),
+                    riff(b"EXIF", &[1]),
+                ]),
+                (64, 32),
+            ),
+            (
+                "moving",
+                webp(&[
+                    extended(0x12, 64, 32),
+                    anim(),
+                    frame((0, 0), (64, 32), &[alpha(), lossy(64, 32)].concat()),
+                    frame((2, 4), (62, 28), &lossless(62, 28)),
+                ]),
+                (64, 32),
+            ),
+        ] {
+            assert_eq!(webp_dimensions(&file), Some(sides), "{what}");
+            let image = Image::of(&file).unwrap();
+            assert_eq!(image.format, Format::Webp, "{what}");
+            assert_eq!(webp_dimensions(&file[..file.len() - 1]), None, "{what} cut");
+            assert_eq!(webp_dimensions(&[&file[..], &[0]].concat()), None, "{what}");
+        }
+        assert_eq!(Image::of(&jpeg(9, 9)).unwrap().format, Format::Jpeg);
+        assert_eq!(Image::of(b"text"), None);
+    }
+
+    #[test]
+    fn a_webp_that_nothing_could_decode_has_no_sides() {
+        let anim = || riff(b"ANIM", &[0; 6]);
+        let whole = || frame((0, 0), (64, 32), &lossy(64, 32));
+        let mut changes = lossy(64, 32);
+        changes[8] |= 1;
+        let mut version = lossless(64, 32);
+        version[12] |= 0x20;
+        let empty = riff(b"VP8 ", &lossy(64, 32)[8..18]);
+        for (bad, why) in [
+            (Vec::new(), "nothing"),
+            (webp(&[]), "no chunk"),
+            (webp(&[lossy(0, 32)]), "no width"),
+            (webp(&[changes]), "a picture that changes another"),
+            (webp(&[version]), "a later version"),
+            (webp(&[empty]), "no data"),
+            (webp(&[lossy(64, 32), lossy(64, 32)]), "two stills"),
+            (webp(&[extended(0, 64, 32)]), "no picture"),
+            (webp(&[extended(0, 64, 32), lossy(32, 32)]), "other sides"),
+            (webp(&[extended(0, 64, 32), whole()]), "a still that moves"),
+            (webp(&[extended(2, 64, 32), anim()]), "moving, no picture"),
+            (webp(&[extended(2, 64, 32), whole()]), "it plays nohow"),
+            (
+                webp(&[extended(2, 64, 32), riff(b"ANIM", &[]), whole()]),
+                "it does not say how it plays",
+            ),
+            (
+                webp(&[extended(2, 64, 32), anim(), lossy(64, 32)]),
+                "a still among moving ones",
+            ),
+            (
+                webp(&[
+                    extended(2, 64, 32),
+                    anim(),
+                    frame((2, 0), (64, 32), &lossy(64, 32)),
+                ]),
+                "a picture past the side",
+            ),
+            (
+                webp(&[
+                    extended(2, 64, 32),
+                    anim(),
+                    frame((0, 0), (64, 32), &lossy(32, 32)),
+                ]),
+                "a picture of other sides than its frame",
+            ),
+        ] {
+            assert_eq!(webp_dimensions(&bad), None, "{why}");
+        }
+    }
+
+    #[test]
+    fn a_moving_webp_is_cut_after_its_first_picture() {
+        let anim = || riff(b"ANIM", &[0; 6]);
+        let first = || frame((2, 4), (62, 28), &lossless(62, 28));
+        let head = || vec![extended(0x32, 64, 32), riff(b"ICCP", &[1]), anim(), first()];
+        let mut moving = head();
+        moving.extend([frame((0, 0), (64, 32), &lossy(64, 32)), riff(b"XMP ", &[1])]);
+        let still = webp_still(&webp(&moving)).unwrap();
+        assert_eq!(still, webp(&head()));
+        assert_eq!(webp_dimensions(&still), Some((64, 32)), "the whole canvas");
+        let moving = webp(&head());
+        assert_eq!(webp_still(&moving[..moving.len() - 1]), None, "cut");
+        assert_eq!(webp_still(&webp(&[lossy(64, 32)])), None, "a still");
+        assert_eq!(webp_still(&jpeg(9, 9)), None);
+    }
+
+    /// A small file may unfold to gigabytes in every member's app.
+    #[test]
+    fn a_webp_is_bounded_by_what_its_pictures_take_decoded() {
+        let sides = (320, 320);
+        let most = MAX_STICKER_DECODED / (320 * 320 * 4);
+        let of = |pictures| {
+            let mut chunks = vec![extended(2, 320, 320), riff(b"ANIM", &[0; 6])];
+            chunks.resize(2 + pictures, frame((0, 0), sides, &lossy(320, 320)));
+            webp(&chunks)
+        };
+        assert_eq!(webp_dimensions(&of(most)), Some((320, 320)));
+        assert_eq!(webp_dimensions(&of(most + 1)), None);
     }
 
     #[test]

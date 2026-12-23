@@ -31,7 +31,8 @@ use nsh_testing::{DialogAnswer, DragOptions, Headless};
 use support::video::FakeVideo;
 use support::{
     Peer, Pipe, System, admin_bot_server, admin_server, bot_server, crowded_server,
-    extension_server, join_by_address, open_server, server, staffed_server, stoppable_server,
+    extension_server, id_of, join_by_address, open_server, server, staffed_server,
+    stoppable_server,
 };
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -266,6 +267,20 @@ fn choose(app: &mut Headless, selector: &str, choice: &str) {
 /// opens: the system's context menu beside it, as UIKit's
 /// `UIContextMenuInteraction` or Android's popup sends.
 fn choose_held(app: &mut Headless, selector: &str, choice: &str) {
+    let menu = held_menu(app, selector);
+    app.engine().control().dispatch_event(
+        menu,
+        nsh_core::EventKind::NativeEvent,
+        nsh_core::EventPayload::Native {
+            name: "select".into(),
+            data: nsh_core::JsonValue::from(choice),
+        },
+    );
+}
+
+/// The native view of the menu a long press on what `selector` names
+/// opens.
+fn held_menu(app: &Headless, selector: &str) -> nsh_core::NodeId {
     let at = app.screen().id(selector).expect(selector);
     let nodes = app.screen().layout_nodes();
     let parent = |id| nodes.iter().find(|n| n.id == id).map(|n| n.parent);
@@ -281,25 +296,17 @@ fn choose_held(app: &mut Headless, selector: &str, choice: &str) {
     // The nearest view around the trigger that holds the menu's native
     // component.
     let mut up = at;
-    let menu = loop {
+    loop {
         let native = nodes
             .iter()
             .find(|n| n.kind == nsh_core::ViewKind::Native && inside(n.id, up));
         if let Some(menu) = native {
-            break menu.id;
+            return menu.id;
         }
         let next = parent(up).expect("a context menu");
         assert_ne!(next, up, "a context menu");
         up = next;
-    };
-    app.engine().control().dispatch_event(
-        menu,
-        nsh_core::EventKind::NativeEvent,
-        nsh_core::EventPayload::Native {
-            name: "select".into(),
-            data: nsh_core::JsonValue::from(choice),
-        },
-    );
+    }
 }
 
 /// One item of a system menu, as the user sees it: its label, a
@@ -333,7 +340,7 @@ impl Menus {
                     continue;
                 };
                 for (name, value) in props {
-                    let Some(name) = ["items", "accessibilityLabel"]
+                    let Some(name) = ["items", "title", "accessibilityLabel"]
                         .into_iter()
                         .find(|n| *n == &**name)
                     else {
@@ -380,6 +387,19 @@ impl Menus {
             flatten(&items, "", &mut out);
         }
         out
+    }
+
+    /// The title and the items of the menu a long press on what
+    /// `selector` names opens.
+    fn held(&self, app: &Headless, selector: &str) -> (Option<String>, Vec<Item>) {
+        let menu = held_menu(app, selector);
+        let kept = self.0.lock().unwrap();
+        let title = kept.get(&(menu, "title")).and_then(|t| t.as_str());
+        let mut out = Vec::new();
+        if let Some(items) = kept.get(&(menu, "items")) {
+            flatten(items, "", &mut out);
+        }
+        (title.map(str::to_owned), out)
     }
 }
 
@@ -1175,10 +1195,10 @@ fn flows(os: Os) -> Vec<&'static str> {
     covered.push(flows::CHAT_SEND);
     open_chat(&mut app);
     app.wait_id("id:message");
-    // The chat has no message yet, only this user's own coming online:
-    // the line over it says the chat starts there.
+    // The chat has no message yet, only who came and went: the line over
+    // it says the chat starts there.
     until(&mut app, "the chat's start", |a| {
-        older_line(a).as_deref() == Some("没有更早的消息") && a.count("id:presence") == 1
+        older_line(a).as_deref() == Some("没有更早的消息") && a.count("id:presence") > 0
     });
     assert_eq!(
         input_role(&app, "id:message"),
@@ -2758,6 +2778,11 @@ fn every_flow(os: Os) {
     covered.push(flows::COMMAND_LIST);
     bot_card(os);
     covered.push(flows::BOT_CARD);
+    reply(os);
+    covered.push(flows::REPLY);
+    recall(os);
+    covered.push(flows::RECALL);
+    covered.extend(stickers(os));
     covered.sort_unstable();
     // The phone has no windows, no tray and no login item. Once it
     // drives one of these, this fails until the exception goes.
@@ -2858,7 +2883,7 @@ fn mention_list(os: Os) {
 /// `/` at the start of the chat's field lists the commands of the bots
 /// that hear them, each with its bot. A tap writes the command, and the
 /// message goes to the bot picked, though another declares the name too.
-/// The command shows as a chip, and a long press on it says whose it is.
+/// The command shows as a chip, and its message's menu says whose it is.
 fn command_list(os: Os) {
     let dirs = tempfile::tempdir().unwrap();
     let dir = dirs.path();
@@ -2891,6 +2916,7 @@ fn command_list(os: Os) {
     let dice = Extension::open_with(addr, key, dice, None, "Dice", wants());
     let toss = Extension::open_with(addr, key, toss, None, "Toss", wants());
     let mut app = start(os, &dir.join("me"));
+    let menus = Menus::keep(&mut app);
     welcome(&mut app, &link);
     open_chat(&mut app);
     let field = |a: &Headless| {
@@ -2916,12 +2942,8 @@ fn command_list(os: Os) {
         let chip = a.screen().span_style("id:command");
         chip.is_ok_and(|c| c.background.is_some())
     });
-    // The chip's padding is characters of its span, so no exact text
-    // names it.
-    app.long_press(r"text:/\/roll/").unwrap();
-    until(&mut app, "whose the command is", |a| {
-        a.screen().shows("Toss的命令")
-    });
+    let (title, _) = menus.held(&app, "id:said");
+    assert_eq!(title.as_deref(), Some("Toss的命令"), "{os:?}: whose it is");
 
     // A name two bots declare, typed whole, waits for a pick: send sends
     // nothing, and the list stays.
@@ -2942,6 +2964,401 @@ fn command_list(os: Os) {
     roll(&mut app, 0, "1d6");
     let heard = Some(("roll".to_owned(), "/roll 1d6".to_owned()));
     assert_eq!(dice.command(), heard, "{os:?}: Dice heard its own");
+}
+
+/// The selector of the message that says `text`, if it shows.
+fn message_of(app: &Headless, text: &str) -> Option<String> {
+    (nodes(app).into_iter())
+        .filter(|n| n.role == Some(AccessibilityRole::Text))
+        .map(|n| n.name)
+        .find(|n| n.ends_with(&format!("：{text}")) || n.ends_with(&format!("，{text}")))
+        .map(|n| format!("label:{n}"))
+}
+
+/// The selector of the message that says `text`, once it shows.
+fn said(app: &mut Headless, text: &str) -> String {
+    until(app, text, |a| message_of(a, text).is_some());
+    message_of(app, text).unwrap()
+}
+
+/// The menu a long press on a message opens, a red item with a `!`.
+fn held_items(menus: &Menus, app: &mut Headless, text: &str) -> Vec<String> {
+    let at = said(app, text);
+    let (_, items) = menus.held(app, &at);
+    let item = |i: Item| match i.destructive {
+        true => format!("{}!", i.label),
+        false => i.label,
+    };
+    items.into_iter().map(item).collect()
+}
+
+/// What the line over the field says the draft answers.
+fn answering(app: &Headless) -> Option<String> {
+    (nodes(app).into_iter())
+        .map(|n| n.name)
+        .find(|n| n.starts_with("正在回复 "))
+}
+
+/// A message held opens its menu; 回复 puts what it answers over the
+/// field, and the reply sent has it over its words. A press there pages
+/// back to the original and marks it for a while.
+fn reply(os: Os) {
+    let dirs = tempfile::tempdir().unwrap();
+    let dir = dirs.path();
+    let (link, _) = server("杭州");
+    let lan = Peer::join(&dir.join("lan"), &link, "阿岚", 0, false);
+    lan.say("人齐了吗？");
+    let mut app = start(os, &dir.join("me"));
+    let menus = Menus::keep(&mut app);
+    welcome(&mut app, &link);
+    open_chat(&mut app);
+
+    assert_eq!(
+        held_items(&menus, &mut app, "人齐了吗？"),
+        ["回复", "复制"],
+        "{os:?}"
+    );
+    let asked = said(&mut app, "人齐了吗？");
+    let field = place(&app, "id:message");
+    choose_held(&mut app, &asked, "reply");
+    app.wait_id("id:reply-bar");
+    let line = "正在回复 阿岚：人齐了吗？";
+    assert_eq!(answering(&app).as_deref(), Some(line), "{os:?}");
+    assert_eq!(place(&app, "id:message"), field, "{os:?}: the field stays");
+    let bar = place(&app, "id:reply-bar");
+    assert!(bar.1 + bar.3 <= field.1, "{os:?}: over the field");
+    // The × takes it back, and the draft stays.
+    app.type_text("id:message", "快了").unwrap();
+    app.tap("id:cancel-reply");
+    until(&mut app, "the reply dropped", |a| answering(a).is_none());
+    choose_held(&mut app, &asked, "reply");
+    app.wait_id("id:reply-bar");
+    app.submit("id:message").unwrap();
+    let answer = said(&mut app, "快了");
+    assert!(
+        answer.ends_with("：回复 阿岚：人齐了吗？，快了"),
+        "{os:?}: {answer}"
+    );
+    until(&mut app, "the reply gone with its draft", |a| {
+        answering(a).is_none()
+    });
+
+    // Then enough for a page more, and a reply to a line before it.
+    let line = |i: usize| format!("旧事{i}：{}", "很久以前的一段往事".repeat(5));
+    for i in 1..=40 {
+        lan.say(&line(i));
+    }
+    lan.reply(&line(5), "说的是这条");
+    said(&mut app, "说的是这条");
+    // A phone that joins now holds the last page alone.
+    drop(app);
+    let mut app = start(os, &dir.join("late"));
+    welcome(&mut app, &link);
+    open_chat(&mut app);
+    said(&mut app, "说的是这条");
+    let older = message_of(&app, &line(5));
+    assert_eq!(older, None, "{os:?}: older than the page");
+    let quote = (nodes(&app).into_iter())
+        .map(|n| n.name)
+        .find(|n| n.starts_with("回复 阿岚：旧事5：") && n.ends_with("，跳到原消息"));
+    app.tap(&format!("role:button[{}]", quote.expect("its quote")));
+    let original = said(&mut app, &line(5));
+    until(&mut app, "the original in the middle", |a| {
+        let (_, top, _, height) = place(a, "id:messages");
+        let (_, y, _, h) = place(a, &original);
+        ((y + h / 2.0) - (top + height / 2.0)).abs() < 2.0
+    });
+    let fill = |a: &Headless| {
+        let style = a.screen().view_style(&original).unwrap();
+        style.and_then(|s| s.background_color)
+    };
+    let flash = Some(
+        howl_ui::theme::Theme::Light
+            .palette()
+            .fill_mention
+            .to_packed()
+            .0,
+    );
+    until(&mut app, "the original marked", |a| fill(a) == flash);
+    until(&mut app, "as any other", |a| fill(a) != flash);
+
+    // A screen reader goes there with the reply's action.
+    app.scroll("id:messages", px(100_000.0)).unwrap();
+    let reply = said(&mut app, "说的是这条");
+    app.engine().control().dispatch_event(
+        app.screen().id(&reply).unwrap(),
+        nsh_core::EventKind::AccessibilityAction,
+        nsh_core::EventPayload::Map(vec![(
+            "actionName",
+            nsh_core::PayloadValue::Str("original".into()),
+        )]),
+    );
+    until(&mut app, "the original marked again", |a| fill(a) == flash);
+}
+
+/// 撤回 in a message's menu leaves a gray line in its place for all; a
+/// reply to it no longer says what it was, and an admin deletes others'.
+fn recall(os: Os) {
+    let dirs = tempfile::tempdir().unwrap();
+    let dir = dirs.path();
+    let (admin, mut links) = staffed_server(1);
+    let lan = Peer::join_by_link(&dir.join("lan"), &links.pop().unwrap(), "阿岚");
+    let mut app = start(os, &dir.join("me"));
+    let menus = Menus::keep(&mut app);
+    welcome(&mut app, &admin);
+    open_chat(&mut app);
+    app.type_text("id:message", "发错了").unwrap();
+    app.submit("id:message").unwrap();
+    lan.reply("发错了", "啥意思");
+    let theirs = said(&mut app, "啥意思");
+    assert_eq!(
+        held_items(&menus, &mut app, "啥意思"),
+        ["回复", "复制", "删除!"],
+        "{os:?}: an admin's"
+    );
+    choose_held(&mut app, &theirs, "reply");
+    app.wait_id("id:reply-bar");
+
+    let mine = "id:said >> nth=0";
+    assert_eq!(
+        held_items(&menus, &mut app, "发错了"),
+        ["回复", "复制", "撤回!"],
+        "{os:?}"
+    );
+    choose_held(&mut app, mine, "recall");
+    let line = |a: &Headless, words: &str| nodes(a).iter().any(|n| n.name.starts_with(words));
+    until(&mut app, "the gray line", |a| {
+        line(a, "林舟 撤回了一条消息，")
+    });
+    until(&mut app, "the quote without its words", |a| {
+        (nodes(a).iter()).any(|n| n.name.ends_with("：原消息已撤回，啥意思"))
+    });
+    assert!(!nodes(&app).iter().any(|n| n.name.contains("发错了")));
+    app.wait_gone("text:发错了");
+    assert_eq!(
+        app.count("text:发错了"),
+        0,
+        "{os:?}: gone from the quote too"
+    );
+
+    // The draft drops a reply to a message deleted while it is written.
+    app.type_text("id:message", "没事").unwrap();
+    let theirs = said(&mut app, "啥意思");
+    choose_held(&mut app, &theirs, "recall");
+    until(&mut app, "the admin's gray line", |a| {
+        line(a, "阿岚 的消息已被管理员删除，")
+    });
+    assert!(answering(&app).is_none(), "{os:?}");
+    assert_eq!(
+        app.screen().input_text("id:message").unwrap(),
+        Some("没事"),
+        "{os:?}"
+    );
+}
+
+/// A PNG of `width` × `height` as the system's picker gives it.
+fn picked(width: u32, height: u32) -> nsh_core::picker::PickedFile {
+    let pixels = image::RgbImage::from_fn(width, height, |x, y| {
+        image::Rgb([x as u8, y as u8, (width / 2) as u8])
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    pixels.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let data = nsh_core::ImageData::from(png.into_inner());
+    nsh_core::picker::PickedFile::new("sticker.png", "image/png", data)
+}
+
+/// An admin fills the server's set on its settings page. The key in the
+/// field puts the set in place of the keyboard, where a tap sends one, with
+/// the reply and without the text of the draft. Another's joins 我的表情 from
+/// the message's menu, and leaves it from its own.
+fn stickers(os: Os) -> [&'static str; 3] {
+    let dirs = tempfile::tempdir().unwrap();
+    let dir = dirs.path();
+    let (admin, mut links) = staffed_server(1);
+    let lan = Peer::join_by_link(&dir.join("lan"), &links.pop().unwrap(), "阿岚");
+    let mut app = start(os, &dir.join("me"));
+    app.answer_picks_myself();
+    let menus = Menus::keep(&mut app);
+    welcome(&mut app, &admin);
+    open_my_channel(&mut app);
+    to_channels(&mut app);
+    server_menu(&mut app, "服务器设置…");
+    app.wait_id("id:settings-stickers");
+    app.tap("id:settings-stickers");
+    app.wait_id("id:add-stickers");
+    let shows = |a: &Headless, words: &str| a.screen().shows(words);
+    until(&mut app, "an empty set", |a| shows(a, "0 / 200"));
+    choose(&mut app, "id:add-stickers", "files");
+    until(&mut app, "the picker of files", |a| {
+        a.pending_pick().is_some()
+    });
+    app.answer_pick(vec![picked(300, 200), picked(48, 40), broken()])
+        .unwrap();
+    until(&mut app, "two of the three, and why one is not", |a| {
+        a.count("id:sticker-tile") == 2
+            && shows(a, "2 / 200")
+            && shows(a, "无法读取这张图片")
+            && a.count("id:stickers-left") == 0
+    });
+    choose(&mut app, "id:add-stickers", "photos");
+    until(&mut app, "the photo picker", |a| a.pending_pick().is_some());
+    app.answer_pick(vec![picked(90, 90)]).unwrap();
+    until(&mut app, "a third", |a| a.count("id:sticker-tile") == 3);
+    choose(&mut app, "id:sticker-tile >> nth=2", "remove");
+    until(&mut app, "it taken out", |a| {
+        a.count("id:sticker-tile") == 2 && shows(a, "2 / 200")
+    });
+    close_sheet(&mut app, 1, "id:settings-stickers");
+
+    lan.say("人齐了吗？");
+    open_chat(&mut app);
+    let asked = said(&mut app, "人齐了吗？");
+    choose_held(&mut app, &asked, "reply");
+    app.wait_id("id:reply-bar");
+    app.type_text("id:message", "先说一句").unwrap();
+    let field = place(&app, "id:message");
+    app.tap("id:stickers");
+    app.wait_id("id:sticker-picker");
+    until(&mut app, "the set", |a| a.count("id:sticker-cell") == 2);
+    for name in ["表情 1", "表情 2"] {
+        assert!(nodes(&app).iter().any(|n| n.name == name), "{os:?}: {name}");
+    }
+    let (_, top, _, high) = place(&app, "id:sticker-picker");
+    let page = place(&app, "id:page-chat");
+    assert_eq!(top + high, page.1 + page.3, "{os:?}: to the page's end");
+    let over = place(&app, "id:message");
+    assert!(
+        over.1 < field.1 && over.1 + over.3 <= top,
+        "{os:?}: under the field"
+    );
+    // The keyboard comes back in its place.
+    app.tap("id:stickers");
+    app.wait_gone("id:sticker-picker");
+    app.tap("id:stickers");
+    app.wait_id("id:sticker-cell");
+    if os == Os::Android {
+        app.back().unwrap();
+        app.wait_gone("id:sticker-picker");
+        app.wait_id("id:message");
+        app.tap("id:stickers");
+        app.wait_id("id:sticker-cell");
+    }
+    app.tap("id:sticker-cell >> nth=1");
+    until(&mut app, "it sent with the reply", |a| {
+        a.count("id:sticker") == 1 && a.count("id:quote") == 1 && answering(a).is_none()
+    });
+    assert_eq!(app.count("id:sticker-picker"), 0, "{os:?}: closed");
+    let (_, _, w, h) = place(&app, "id:sticker");
+    assert_eq!((w, h), (48.0, 40.0), "{os:?}: a small one keeps its size");
+    let text = app.screen().input_text("id:message").unwrap();
+    assert_eq!(text, Some("先说一句"), "{os:?}: the text stays");
+
+    lan.say_sticker(lan.stickers()[0]);
+    let hers = "id:sticker >> nth=1";
+    until(&mut app, "hers", |a| a.count("id:sticker") == 2);
+    let (_, _, w, h) = place(&app, hers);
+    assert_eq!((w, h), (120.0, 80.0), "{os:?}");
+    let label = "添加到我的表情";
+    let offered = |a: &Headless, enabled: bool| {
+        let (_, items) = menus.held(a, hers);
+        (items.iter()).any(|i| i.label == label && i.disabled != enabled)
+    };
+    until(&mut app, "its file here", |a| offered(a, true));
+    choose_held(&mut app, hers, "keep-sticker");
+    until(&mut app, "it kept", |a| {
+        !offered(a, true) && !offered(a, false)
+    });
+    app.tap("id:stickers");
+    app.wait_id("id:sticker-picker");
+    app.tap("role:tab[我的]");
+    app.wait_id("id:add-stickers");
+    until(&mut app, "mine", |a| a.count("id:sticker-cell") == 1);
+    choose_held(&mut app, "id:sticker-cell", "remove");
+    until(&mut app, "none of mine", |a| {
+        a.count("id:sticker-cell") == 0 && shows(a, "没有表情")
+    });
+    [flows::STICKER_SEND, flows::STICKER_KEEP, flows::STICKER_SET]
+}
+
+/// An admin moves this user while the picker is open: it closes, as it
+/// offered the stickers to the chat before.
+#[test]
+fn the_sticker_picker_closes_with_its_conversation() {
+    both_os(|os, dir| {
+        let (admin, mut links) = staffed_server(1);
+        let lan = Peer::join_by_link(&dir.join("lan"), &admin, "阿岚");
+        lan.add_sticker(howl_client::harness::face(1, 60));
+        let mut app = enter(os, &dir.join("me"), &links.pop().unwrap());
+        open_chat(&mut app);
+        app.wait_id("id:stickers");
+        app.tap("id:stickers");
+        app.wait_id("id:sticker-cell");
+        lan.client.act(howl_client::Action::Admin {
+            server: lan.server,
+            change: howl_client::AdminChange::MoveUser {
+                user: lan.user("林舟").unwrap(),
+                channel: id_of(1),
+            },
+        });
+        app.wait_gone("id:sticker-picker");
+    });
+}
+
+/// A sticker whose picture did not come yet is not sent: the user did not
+/// see it. The picker stays, and once the picture is here a tap sends it.
+#[test]
+fn a_sticker_goes_only_once_its_picture_shows() {
+    both_os(|os, dir| {
+        let (admin, mut links) = staffed_server(1);
+        let lan = Peer::join_by_link(&dir.join("lan"), &admin, "阿岚");
+        lan.add_sticker(howl_client::harness::face(1, 60));
+        let pipe = Pipe::to(&links.pop().unwrap());
+        let mut app = enter(os, &dir.join("me"), &pipe.link);
+        open_chat(&mut app);
+        app.wait_id("id:stickers");
+        pipe.hold();
+        app.tap("id:stickers");
+        app.wait_id("id:sticker-cell");
+        app.tap("id:sticker-cell");
+        let shown = |a: &Headless| (a.count("id:sticker-picker"), a.count("id:sticker"));
+        assert_eq!(shown(&app), (1, 0), "{os:?}: nothing sent");
+        pipe.cut(false);
+        app.wait_gone("id:sticker-picker");
+        until(&mut app, "the link back", |a| {
+            a.screen().enabled("id:stickers").unwrap_or(false)
+        });
+        app.tap("id:stickers");
+        app.wait_id("id:sticker-cell");
+        let deadline = std::time::Instant::now() + WAIT;
+        while shown(&app) != (0, 1) {
+            assert!(std::time::Instant::now() < deadline, "{os:?}: never sent");
+            if app.count("id:sticker-cell") == 1 {
+                app.tap("id:sticker-cell");
+            }
+            app.wait(Duration::from_millis(50)).unwrap();
+        }
+    });
+}
+
+/// The keys at the field's end take their full 44 points side by side, and
+/// leave the field room on the narrowest phone.
+#[test]
+fn the_keys_in_the_field_do_not_overlap() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let mut app = enter(os, &dir.join("me"), &link);
+        open_chat(&mut app);
+        app.wait_id("id:stickers");
+        for width in [320.0, 393.0] {
+            Phone::upright(width, 700.0, 20.0, 0.0).apply(&mut app);
+            let (smile, _, w, h) = place(&app, "id:stickers");
+            let (send, _, sw, sh) = place(&app, "id:send");
+            assert_eq!((w, h, sw, sh), (44.0, 44.0, 44.0, 44.0), "{os:?} {width}");
+            assert!(smile + w <= send, "{os:?} {width}: {smile} {send}");
+            let (field, _, room, _) = place(&app, "id:message");
+            assert!(field + room <= smile, "{os:?} {width}: under the key");
+        }
+    });
 }
 
 /// The dice bot, which says what it does and has `/roll`, on the server
@@ -6594,7 +7011,7 @@ fn a_sheet_s_last_row_stays_above_the_navigation_bar() {
     );
 }
 
-/// The chat list scrolls for a new row, a message or a presence line, not
+/// The chat list scrolls for a new row, a message or a presence row, not
 /// for the room's other changes, and its newest message stays above the
 /// field while the keyboard is up.
 #[test]
@@ -6624,14 +7041,14 @@ fn the_chat_moves_for_new_rows_not_for_the_rooms_other_changes() {
             line.1 + line.3 <= field.1,
             "{os:?}: {line:?} is under the field {field:?}"
         );
-        // 阿岚's coming is a presence line, which moves the chat; her
+        // 阿岚's coming is a presence row, which moves the chat; her
         // speech after it changes the room alone.
         let talker = Peer::join(&dir.join("lan"), &link, "阿岚", 0, true);
         until(&mut app, "阿岚 in the room", |a| {
             talker.id_of("林舟").is_some()
                 && nodes(a)
                     .iter()
-                    .any(|n| n.name.contains("阿岚 上线并加入语音"))
+                    .any(|n| n.name.starts_with("阿岚 加入语音，"))
         });
         app.tick(300);
         app.clear_commands();
@@ -6644,23 +7061,25 @@ fn the_chat_moves_for_new_rows_not_for_the_rooms_other_changes() {
             .filter(|(_, c)| matches!(c, nsh_core::Command::ScrollTo { .. }))
             .count();
         assert_eq!(scrolls, 0, "{os:?}: the room changed, not the chat");
-        // Her leaving voice joins her line, the last row, which keeps its
-        // key: at the end, the chat follows it.
+        // Her leaving voice is her new row, the last: at the end, the chat
+        // follows it.
         talker.client.act(Action::LeaveVoice(talker.server));
-        until(&mut app, "her line changed", |a| {
-            nodes(a).iter().any(|n| n.name.starts_with("阿岚 上线，"))
+        until(&mut app, "her row changed", |a| {
+            nodes(a)
+                .iter()
+                .any(|n| n.name.starts_with("阿岚 离开语音，"))
         });
         app.tick(300);
         let scrolls = (app.screen().commands().iter())
             .filter(|(_, c)| matches!(c, nsh_core::Command::ScrollTo { .. }))
             .count();
-        assert!(scrolls > 0, "{os:?}: the chat follows its last line");
+        assert!(scrolls > 0, "{os:?}: the chat follows its last row");
     });
 }
 
 /// A note over a chat page floats above its field: above the bars, or
 /// above the keyboard while it is up. The chat of another channel holds no
-/// presence line of this user's call, so who comes into the call shows as
+/// presence row of this user's call, so who comes into the call shows as
 /// a note over it.
 #[test]
 fn a_note_on_a_room_page_floats_above_the_field() {
@@ -6690,10 +7109,9 @@ fn a_note_on_a_room_page_floats_above_the_field() {
 }
 
 /// Who comes into this user's call shows on the open chat page of its
-/// channel as a quiet presence line, merged with this user's own coming,
-/// and no note floats over it.
+/// channel as a quiet row of their own, and no note floats over it.
 #[test]
-fn the_chat_page_shows_who_came_as_a_presence_line_not_a_note() {
+fn the_chat_page_shows_who_came_as_a_presence_row_not_a_note() {
     let Some(_one) = own_app() else { return };
     let (link, _) = server("杭州");
     let dirs = tempfile::tempdir().unwrap();
@@ -6701,38 +7119,41 @@ fn the_chat_page_shows_who_came_as_a_presence_line_not_a_note() {
     open_chat(&mut app);
     app.wait_id("id:message");
     let _deer = Peer::join(&dirs.path().join("lu"), &link, "小鹿", 0, false);
-    let line = |a: &Headless| {
+    let row = |a: &Headless| {
         (nodes(a).into_iter())
-            .find(|n| n.name.contains("、小鹿 上线并加入语音，"))
+            .find(|n| n.name.starts_with("小鹿 加入语音，"))
             .map(|n| n.role)
     };
-    until(&mut app, "the line", |a| line(a).is_some());
-    assert_eq!(line(&app), Some(Some(AccessibilityRole::Text)));
-    assert_eq!(app.count("id:presence"), 1);
+    until(&mut app, "her row", |a| row(a).is_some());
+    assert_eq!(row(&app), Some(Some(AccessibilityRole::Text)));
     assert_eq!(app.count("id:note"), 0, "no note over the chat");
 }
 
 /// A voice channel's chat of presence events alone, more than two pages of
 /// them and no message: the line over them is a key while older events
 /// may come, not while they are on their way, and taps on it page back
-/// to the chat's start whatever the list's height does. A long press on
-/// the line opens a sheet of each event with its time, oldest first,
-/// which its close key closes.
+/// to the chat's start whatever the list's height does. A person has one
+/// row whatever they did, and past three people a key folds all but the
+/// newest two. Open, it stays the same key and stays open as older pages
+/// join its run.
 #[test]
-fn a_chat_of_presence_events_pages_back_by_a_tap_and_lists_each_event() {
+fn a_chat_of_presence_events_pages_back_by_a_tap_under_an_open_fold() {
     let Some(_one) = own_app() else { return };
     let (link, key) = server("杭州");
     let dirs = tempfile::tempdir().unwrap();
     let mut app = start(Os::Ios, &dirs.path().join("me"));
-    // Two pages of events and more: 阿岚 comes, then joins and leaves
-    // voice again and again, all before this user comes.
-    let lan = Peer::join(&dirs.path().join("lan"), &link, "阿岚", 0, false);
-    until(&mut app, "阿岚 online", |_| {
-        lan.sees_in_voice("阿岚").is_some()
-    });
-    // A page holds 96 presence events, `howl_proto::PRESENCE_LINES`.
-    let toggles = 2 * 96 + 8;
-    for _ in 0..toggles {
+    let mut join = |name: &str| {
+        let peer = Peer::join(&dirs.path().join(name), &link, name, 0, false);
+        until(&mut app, "the peer online", |_| {
+            peer.sees_in_voice(name).is_some()
+        });
+        peer
+    };
+    // Keep 甲 on the oldest page. Each intermediate page adds only
+    // voice changes for 阿岚, so it cannot change the fold's label.
+    let _first = join("甲");
+    let lan = join("阿岚");
+    let toggle = |app: &mut Headless| {
         let on = lan.sees_in_voice("阿岚") == Some(true);
         lan.client.act(match on {
             true => Action::LeaveVoice(key),
@@ -6741,57 +7162,94 @@ fn a_chat_of_presence_events_pages_back_by_a_tap_and_lists_each_event() {
                 channel: lan.channel,
             },
         });
-        until(&mut app, "阿岚's voice changed", |_| {
+        until(app, "阿岚's voice changed", |_| {
             lan.sees_in_voice("阿岚") == Some(!on)
         });
-    }
+    };
+    // Opening the chat and opening the fold can each fetch a page.
+    // Leave a page for the tap after both automatic requests.
+    let toggles = 3 * 96 + 8;
+    let _others = {
+        drop(join);
+        for _ in 0..toggles {
+            toggle(&mut app);
+        }
+        ["乙", "丙"].map(|name| {
+            let peer = Peer::join(&dirs.path().join(name), &link, name, 0, false);
+            until(&mut app, "the peer online", |_| {
+                peer.sees_in_voice(name).is_some()
+            });
+            peer
+        })
+    };
     welcome(&mut app, &link);
     open_chat(&mut app);
-    until(&mut app, "the line", |a| a.count("id:presence") > 0);
+    // Who has a row, top to bottom.
+    let people = |a: &Headless| -> Vec<String> {
+        let mut rows: Vec<_> = (nodes(a).into_iter())
+            .filter(|n| n.role == Some(AccessibilityRole::Text))
+            .filter_map(|n| {
+                let (did, at) = n.name.rsplit_once('，')?;
+                let time = at.len() == 5 && at.as_bytes()[2] == b':';
+                let who = did.split(' ').next()?.to_owned();
+                time.then(|| (place(a, &format!("label:{}", n.name)).1, who))
+            })
+            .collect();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        rows.into_iter().map(|(_, who)| who).collect()
+    };
+    let fold = |a: &Headless| {
+        let n = (a.screen().accessibility(Some("id:fold")).ok().flatten())?;
+        Some((n.role, n.name.clone(), n.expanded))
+    };
+    let button = Some(AccessibilityRole::Button);
+    until(&mut app, "the fold", |a| {
+        fold(a) == Some((button, "另有 2 人".into(), Some(false)))
+    });
+    assert_eq!(people(&app), ["丙", "林舟"]);
+    let id = app.screen().id("id:fold").unwrap();
+    app.tap("id:fold");
+    until(&mut app, "the fold open", |a| {
+        fold(a) == Some((button, "收起".into(), Some(true)))
+    });
+    assert_eq!(people(&app), ["阿岚", "乙", "丙", "林舟"]);
+
     let role = |a: &Headless| {
         (a.screen().accessibility(Some("id:older")).ok().flatten()).map(|n| (n.name, n.role))
     };
-    for step in 0.. {
-        assert!(step < 50, "the chat never reached its start");
+    let deadline = std::time::Instant::now() + WAIT;
+    let mut tapped = false;
+    loop {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the chat never reached its start"
+        );
         match role(&app) {
             Some((name, _)) if name == "没有更早的消息" => break,
             Some((name, r)) if name == "加载更早的消息" => {
                 assert_eq!(r, Some(AccessibilityRole::Button));
-                app.tap("id:older");
+                if let Err(error) = app.press("id:older") {
+                    // A page can land between reading the button and pressing it.
+                    assert_ne!(role(&app), Some((name, r)), "{error}");
+                } else {
+                    tapped = true;
+                }
             }
             Some((name, r)) => assert_ne!(r, Some(AccessibilityRole::Button), "{name}"),
             None => {}
         }
-        until(&mut app, "the line over the chat settled", |a| {
-            role(a).is_some_and(|(name, _)| name != "正在加载")
-        });
+        // A request can start and finish with the same button showing.
+        app.wait(Duration::from_millis(16)).unwrap();
     }
-    // 阿岚's coming and each change of her voice, among the others'
-    // comings and goings, each its time, then who did what.
-    let events = |a: &Headless| -> Vec<String> {
-        (nodes(a).into_iter())
-            .filter(|n| n.name.len() > 6 && n.name.as_bytes()[2] == b':')
-            .map(|n| n.name)
-            .collect()
-    };
-    let hers = |a: &Headless| events(a).iter().filter(|e| e.contains(" 阿岚 ")).count();
-    app.long_press("id:presence").unwrap();
-    until(&mut app, "the events", |a| hers(a) == toggles + 1);
-    let events = events(&app);
-    assert_eq!(events.len(), app.count("id:presence-event"), "{events:?}");
-    // Each its time, then who did what; oldest at the top.
-    let named = |end: &str| events.iter().find(|e| e.ends_with(end)).unwrap().clone();
-    let top = |label: &str| place(&app, &format!("label:{label}")).1;
-    let (lan, me) = (named(" 阿岚 上线并加入语音"), named(" 林舟 上线并加入语音"));
-    assert!(top(&lan) < top(&me), "{lan} under {me}");
-    assert!(
-        nodes(&app).iter().any(|n| n.name == "上下线记录"),
-        "its title"
-    );
-    app.tap("role:button[关闭]");
-    until(&mut app, "the sheet closed", |a| {
-        a.count("id:presence-event") == 0
+    assert!(tapped, "at least one page requested by tapping the line");
+    assert_eq!(fold(&app), Some((button, "收起".into(), Some(true))));
+    assert_eq!(people(&app)[1..], ["甲", "阿岚", "乙", "丙", "林舟"]);
+    assert_eq!(app.screen().id("id:fold").unwrap(), id, "the same key");
+    app.tap("id:fold");
+    until(&mut app, "the fold closed", |a| {
+        fold(a) == Some((button, "另有 4 人".into(), Some(false)))
     });
+    assert_eq!(people(&app), ["丙", "林舟"]);
 }
 
 /// Android's sheets are Material bottom sheets: a handle screen readers
@@ -6865,6 +7323,7 @@ fn failed_chat_message_menu_resends_or_discards_and_offline_keeps_draft() {
         let (link, _) = server("杭州");
         let pipe = Pipe::to(&link);
         let mut app = enter(os, &dir.join("me"), &pipe.link);
+        let menus = Menus::keep(&mut app);
         open_chat(&mut app);
         app.wait_id("id:message");
 
@@ -6900,7 +7359,15 @@ fn failed_chat_message_menu_resends_or_discards_and_offline_keeps_draft() {
             Some("保留草稿"),
             "{os:?}: draft stays while offline"
         );
-        // Selecting resend while offline does nothing (can_resend is false).
+        let items = menus.of(&app, "id:failed").into_iter();
+        let items: Vec<_> = items.map(|i| (i.label, i.disabled)).collect();
+        assert_eq!(
+            items,
+            [("复制", false), ("重新发送", true), ("删除", false)]
+                .map(|(label, disabled)| (label.to_owned(), disabled)),
+            "{os:?}"
+        );
+        // Selecting resend while offline does nothing.
         choose_failed_menu(&mut app, "resend");
         app.tick(200);
         assert_eq!(
@@ -7049,6 +7516,286 @@ fn the_chat_follows_a_new_message_only_at_its_end_or_for_ones_own() {
         app.submit("id:message").unwrap();
         until(&mut app, "my message", |a| a.screen().shows("我在"));
         reach_end(&mut app, "my message never followed");
+    });
+}
+
+/// The message after one recalled says again who wrote it, which makes the
+/// chat taller: a user who reads at its end still sees the newest message.
+#[test]
+fn a_recall_near_the_end_keeps_the_newest_message_in_view() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let lan = Peer::join(&dir.join("lan"), &link, "阿岚", 0, false);
+        let mut app = enter(os, &dir.join("me"), &link);
+        open_chat(&mut app);
+        app.wait_id("id:message");
+        for i in 1..=45 {
+            lan.say(&format!("第{i}条"));
+        }
+        let newest = said(&mut app, "第45条");
+        let below = |a: &Headless| {
+            let (_, y, _, h) = place(a, &newest);
+            let (_, top, _, high) = place(a, "id:messages");
+            y + h - (top + high)
+        };
+        until(&mut app, "the end", |a| below(a) <= 0.0);
+        app.settle();
+        for (gone, lines) in [("第43条", 1), ("第20条", 2), ("第44条", 3)] {
+            lan.recall(gone);
+            until(&mut app, gone, |a| {
+                let gray = |n: &&Node| n.name.starts_with("阿岚 撤回了一条消息，");
+                nodes(a).iter().filter(gray).count() == lines
+            });
+            app.settle();
+            let below = below(&app);
+            assert!(below <= 0.0, "{os:?}: {gone} left the newest {below} under");
+            assert!(
+                app.scroll("id:messages", px(10.0)).is_err(),
+                "{os:?}: {gone} left the list short of its end"
+            );
+        }
+    });
+}
+
+/// With larger text a line and the gray line in its place can be as tall,
+/// and nothing around them moves. The list then still goes as the user
+/// scrolls.
+#[test]
+fn a_recall_that_moves_nothing_leaves_the_next_scroll_alone() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let lan = Peer::join(&dir.join("lan"), &link, "阿岚", 0, false);
+        let xu = Peer::join(&dir.join("xu"), &link, "老许", 0, false);
+        let mut app = enter(os, &dir.join("me"), &link);
+        open_chat(&mut app);
+        app.wait_id("id:message");
+        app.set_environment("larger text", |e| e.font_scale = 1.1)
+            .unwrap();
+        for i in 1..=20 {
+            lan.say(&format!("第{i}条"));
+        }
+        said(&mut app, "第20条");
+        for i in 21..=60 {
+            xu.say(&format!("第{i}条"));
+        }
+        said(&mut app, "第60条");
+        app.settle();
+        let (_, top, ..) = place(&app, "id:messages");
+        let gone = said(&mut app, "第20条");
+        let y = |a: &Headless| place(a, "text:第21条").1;
+        let by = place(&app, &gone).1 - top + 10.0;
+        app.scroll("id:messages", px(by)).unwrap();
+        app.settle();
+        let before = y(&app);
+        lan.recall("第20条");
+        until(&mut app, "the gray line", |a| {
+            nodes(a)
+                .iter()
+                .any(|n| n.name.starts_with("阿岚 撤回了一条消息，"))
+        });
+        app.settle();
+        assert_eq!(y(&app), before, "{os:?}: as tall");
+        app.scroll("id:messages", px(20.0)).unwrap();
+        app.settle();
+        assert_eq!(y(&app), before - 20.0, "{os:?}");
+    });
+}
+
+/// On the narrowest phone, a long name and long words of a message replied
+/// to end short: in the message's column over the reply, and before the ×
+/// over the field. A long name leaves the words half the line.
+#[test]
+fn a_long_quote_ends_in_its_column() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let mut app = enter(os, &dir.join("me"), &link);
+        open_chat(&mut app);
+        app.wait_id("id:message");
+        Phone::upright(320.0, 568.0, 20.0, 0.0).apply(&mut app);
+        let long_name = "岚".repeat(32);
+        let long_words = "很长的一段话".repeat(20);
+        let cases = [
+            ("阿岚", &*long_words),
+            ("小林小林小林小林", "短"),
+            (&*long_name, "短"),
+            (&*long_name, &*long_words),
+        ];
+        // How wide a quote draws one character of a name.
+        let mut one = 0.0;
+        for (i, (name, words)) in cases.into_iter().enumerate() {
+            let peer = Peer::join(&dir.join(format!("peer{i}")), &link, name, 0, false);
+            let words = format!("{words}{i}");
+            // As much of them as a quote holds.
+            let shown: String = words.chars().take(64).collect();
+            let answer = format!("收到{i}");
+            peer.say(&words);
+            let at = said(&mut app, &words);
+            peer.reply(&words, &answer);
+            let reply = said(&mut app, &answer);
+            choose_held(&mut app, &at, "reply");
+            app.wait_id("id:reply-bar");
+            app.settle();
+            let at = format!("{os:?}, case {i}");
+            let end = |a: &Headless, at: &str| {
+                let (x, _, w, _) = place(a, at);
+                x + w
+            };
+            let quote = format!("{reply} >> id:quote");
+            let column = 320.0 - howl_ui::theme::PHONE.page;
+            assert!(end(&app, &quote) <= column, "{at}: {}", end(&app, &quote));
+            for (line, most) in [
+                (&*quote, column),
+                ("id:reply-bar", place(&app, "id:cancel-reply").0),
+            ] {
+                let who = place(&app, &format!("{line} >> text:{name}"));
+                let what = place(&app, &format!("{line} >> text:{shown}"));
+                assert!(who.0 + who.2 <= what.0, "{at}: {who:?} over {what:?}");
+                assert!(what.0 + what.2 <= most, "{at}: {what:?} past {most}");
+                match i {
+                    0 => one = who.2 / 2.0,
+                    1 if line == quote => {
+                        assert!(
+                            who.2 > 7.0 * one,
+                            "{at}: {who:?}, a name cut with room left"
+                        );
+                    }
+                    _ => {}
+                }
+                if shown.chars().count() > 20 {
+                    let gap = what.0 - who.0 - who.2;
+                    assert!(what.2 + gap + 1.0 >= who.2, "{at}: {who:?} over {what:?}");
+                }
+            }
+        }
+    });
+}
+
+/// A fold opened at the chat's end opens in place: its key stays under the
+/// finger and pushes the rows below out of view. The user then reads there,
+/// so someone else's message leaves the list where it is, and once the fold
+/// is closed the next one comes into view again.
+#[test]
+fn a_fold_opens_in_place_and_the_chat_stays_there() {
+    let Some(_one) = own_app() else { return };
+    let (link, _) = crowded_server("杭州", 9);
+    let dirs = tempfile::tempdir().unwrap();
+    let mut app = enter(Os::Ios, &dirs.path().join("me"), &link);
+    open_chat(&mut app);
+    app.wait_id("id:message");
+    let lan = Peer::join(&dirs.path().join("lan"), &link, "阿岚", 0, false);
+    for i in 1..=60 {
+        lan.say(&format!("第{i}条"));
+    }
+    until(&mut app, "the messages", |a| a.screen().shows("第60条"));
+    let _others: Vec<_> = (0..8)
+        .map(|i| {
+            let name = format!("客人{i}");
+            Peer::join(&dirs.path().join(&name), &link, &name, 0, false)
+        })
+        .collect();
+    let folds = |a: &Headless, words: &str| {
+        let n = a.screen().accessibility(Some("id:fold")).ok().flatten();
+        n.is_some_and(|n| n.name == words)
+    };
+    until(&mut app, "the fold", |a| folds(a, "另有 6 人"));
+    lan.say("人齐了");
+    until(&mut app, "their message", |a| a.screen().shows("人齐了"));
+    let field = place(&app, "id:message").1;
+    // Where the fold and the row of the message `text` are.
+    let fold = |a: &Headless| place(a, "id:fold").1;
+    let row = |a: &Headless, text: &str| {
+        let n = nodes(a).into_iter().find(|n| n.name.ends_with(text));
+        n.map(|n| place(a, &format!("label:{}", n.name)).1)
+    };
+    let seen = |a: &Headless, text: &str| row(a, text).is_some_and(|y| y < field);
+    until(&mut app, "the end", |a| seen(a, "：人齐了"));
+    app.settle();
+
+    let at = fold(&app);
+    app.tap("id:fold");
+    until(&mut app, "the fold open", |a| folds(a, "收起"));
+    assert_eq!(fold(&app), at, "in place");
+    assert!(!seen(&app, "：人齐了"), "under the rows of six people");
+    lan.say("开吧");
+    until(&mut app, "the next message", |a| row(a, "：开吧").is_some());
+    app.settle();
+    assert_eq!(fold(&app), at, "the list stays");
+
+    app.tap("id:fold");
+    until(&mut app, "the fold closed", |a| folds(a, "另有 6 人"));
+    lan.say("来了");
+    until(&mut app, "the last message", |a| seen(a, "：来了"));
+}
+
+/// On the narrowest phone, a move to or from a channel with the longest
+/// name still says who moved.
+#[test]
+fn a_long_channel_name_leaves_room_for_the_person() {
+    both_os(|os, dir| {
+        let far = "远".repeat(32);
+        let (link, _) = support::server_of("杭州", &["大厅", &far]);
+        let mut app = enter(os, &dir.join("me"), &link);
+        open_chat(&mut app);
+        app.wait_id("id:message");
+        Phone::upright(320.0, 568.0, 20.0, 0.0).apply(&mut app);
+        let peer = Peer::join(&dir.join("peer"), &link, "阿岚", 0, false);
+        let mut name_width = |words: &str| {
+            until(&mut app, words, |a| {
+                nodes(a).iter().any(|n| n.name.starts_with(words))
+            });
+            app.settle();
+            let label = (nodes(&app).into_iter())
+                .map(|n| n.name)
+                .find(|n| n.starts_with(words))
+                .unwrap();
+            place(&app, &format!("label:{label} >> text:阿岚")).2
+        };
+        let whole = name_width("阿岚 加入语音");
+        for (to, words) in [(1, "阿岚 移至 远"), (0, "阿岚 从 远")] {
+            peer.client.act(Action::Join {
+                server: peer.server,
+                channel: support::id_of(to),
+            });
+            assert_eq!(name_width(words), whole, "{os:?}: {words}");
+        }
+    });
+}
+
+/// A name too long for a presence row gives way: what the person did and
+/// the time stay whole beside it, on one line.
+#[test]
+fn a_long_name_gives_way_to_what_the_person_did() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let mut app = enter(os, &dir.join("me"), &link);
+        open_chat(&mut app);
+        app.wait_id("id:message");
+        let name = "很长的名字".repeat(6);
+        let _peer = Peer::join(&dir.join("peer"), &link, &name, 0, false);
+        let words = format!("{name} 加入语音");
+        until(&mut app, "the row", |a| {
+            nodes(a).iter().any(|n| n.name.starts_with(&words))
+        });
+        Phone::upright(320.0, 568.0, 20.0, 0.0).apply(&mut app);
+        app.settle();
+        let label = (nodes(&app).into_iter())
+            .map(|n| n.name)
+            .find(|n| n.starts_with(&words))
+            .unwrap();
+        let row = format!("label:{label}");
+        let (_, clock) = label.rsplit_once('，').unwrap();
+        let name = place(&app, &format!("{row} >> text:{name}"));
+        let did = place(&app, &format!("{row} >> text:加入语音"));
+        let time = place(&app, &format!("{row} >> text:{clock}"));
+        assert!(
+            name.0 + name.2 <= did.0,
+            "{os:?}: {name:?} runs into {did:?}"
+        );
+        assert!(
+            did.0 + did.2 <= time.0,
+            "{os:?}: {did:?} runs into {time:?}"
+        );
+        assert!(name.3 < 24.0, "{os:?}: one line: {name:?}");
     });
 }
 
@@ -9806,4 +10553,92 @@ fn check_update(os: Os) {
 fn check_update_downloads_verifies_and_hands_to_installer() {
     let Some(_one) = own_app() else { return };
     check_update(Os::Android);
+}
+
+#[path = "../../../tests/moving_stickers.rs"]
+mod moving_stickers;
+
+#[test]
+fn a_chat_s_sticker_plays_only_in_view() {
+    both_os(|os, dir| {
+        let (admin, mut links) = staffed_server(1);
+        let lan = Peer::join_by_link(&dir.join("lan"), &admin, "阿岚");
+        let mut app = enter(os, &dir.join("me"), &links.pop().unwrap());
+        moving_stickers::fill(&lan);
+        open_chat(&mut app);
+        let keyboard = |high: f32| {
+            move |app: &mut Headless| {
+                app.set_environment("the keyboard", |e| e.keyboard_height = px(high))
+                    .unwrap();
+            }
+        };
+        moving_stickers::check(
+            &mut app,
+            &lan,
+            "id:messages",
+            keyboard(300.0),
+            keyboard(0.0),
+        );
+    });
+}
+
+#[path = "../../../tests/recall.rs"]
+mod recall;
+
+fn run_recall(position: recall::Position, lines: usize) {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let peer = Peer::join(&dir.join("peer"), &link, "阿岚", 0, false);
+        let mut app = enter(os, &dir.join("me"), &link);
+        open_chat(&mut app);
+        app.wait_id("id:message");
+        recall::check(&mut app, &peer, "id:messages", position, lines);
+    });
+}
+
+#[test]
+fn the_chat_follows_its_end_when_the_keyboard_opens_or_the_phone_turns() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let peer = Peer::join(&dir.join("lan"), &link, "阿岚", 0, false);
+        let mut app = enter(os, &dir.join("me"), &link);
+        until(&mut app, "阿岚", |a| named(a, "阿岚").is_some());
+        open_chat(&mut app);
+        app.wait_id("id:message");
+        for i in 1..=60 {
+            peer.say(&format!("第{i}条"));
+        }
+        until(&mut app, "the messages", |a| a.screen().shows("第60条"));
+        app.settle();
+        let list = "id:messages";
+        let gap = |a: &Headless| {
+            let (_, y, _, h) = place(a, list);
+            let (_, last, _, height) = place(a, "text:第60条");
+            y + h - last - height
+        };
+        let at_end = gap(&app);
+        let whole = app
+            .screen()
+            .layout("id:page-chat")
+            .unwrap()
+            .unwrap()
+            .bounds
+            .size;
+        app.scroll(list, px(-20.0)).unwrap();
+        app.settle();
+        assert_eq!(gap(&app), at_end - 20.0);
+        app.set_environment("the keyboard", |e| e.keyboard_height = px(336.0))
+            .unwrap();
+        app.settle();
+        assert_eq!(gap(&app), at_end);
+        app.set_environment("the keyboard", |e| e.keyboard_height = px(0.0))
+            .unwrap();
+        app.settle();
+        assert_eq!(gap(&app), at_end);
+        app.scroll(list, px(-20.0)).unwrap();
+        app.settle();
+        app.set_viewport(size(whole.height, whole.width)).unwrap();
+        app.settle();
+        assert_eq!(gap(&app), at_end);
+    });
 }

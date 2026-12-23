@@ -5,10 +5,11 @@
 //! and 服务器版本; 频道 the channels in order, each with its icon, name and
 //! voice quality, its place and 删除频道 under ⋯, and 新建频道; 成员 the full
 //! member list (online and offline), the admin actions on each under ⋯,
-//! and the server's extensions apart; 扩展 the extensions with 添加扩展, on
-//! a server that has them; 封禁列表 the bans, each with 解除封禁. An extension an admin presses on 成员 or 扩展 opens its page
-//! in place, as a bot card's 管理扩展 does; anyone else's press opens the
-//! bot's card.
+//! and the server's extensions apart; 表情 the server's stickers and 扩展
+//! the extensions with 添加扩展, each on a server that has them; 封禁列表
+//! the bans, each with 解除封禁. An extension an admin presses on 成员 or
+//! 扩展 opens its page in place, as a bot card's 管理扩展 does; anyone
+//! else's press opens the bot's card.
 
 use howl_ui::core::{
     Channel, ChannelId, DEFAULT_RELAY_BITRATE, Server, ServerKey, UserId, VoiceQuality,
@@ -38,6 +39,7 @@ use crate::parts::{Face, Typeset, admin_badge, avatar, bad_image, face};
 use crate::popup::{ActionMenu, MenuItem, ValueMenu, value_menu};
 use crate::settings::least_size;
 use crate::state::State;
+use crate::stickers;
 use crate::volume::{ask, in_order};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -45,15 +47,17 @@ enum Page {
     Overview,
     Channels,
     Members,
+    Stickers,
     Extensions,
     Bans,
 }
 
 impl Page {
-    const ALL: [Page; 5] = [
+    const ALL: [Page; 6] = [
         Page::Overview,
         Page::Channels,
         Page::Members,
+        Page::Stickers,
         Page::Extensions,
         Page::Bans,
     ];
@@ -63,18 +67,20 @@ impl Page {
             Page::Overview => strings::OVERVIEW,
             Page::Channels => strings::CHANNELS,
             Page::Members => strings::MEMBERS,
+            Page::Stickers => strings::STICKERS,
             Page::Extensions => strings::EXTENSIONS,
             Page::Bans => strings::BANS,
         }
     }
 
     /// Whether this user may open the page on the server shown: an admin
-    /// every one, 扩展 only on a server that has extensions; anyone else
+    /// every one, 表情 and 扩展 only on a server that has them; anyone else
     /// 成员.
     fn allowed(self, state: State) -> bool {
         let menu = state.live.kept_open();
         match self {
             Page::Members => true,
+            Page::Stickers => menu.stickers,
             Page::Extensions => menu.server_settings && menu.extensions,
             _ => menu.server_settings,
         }
@@ -85,6 +91,7 @@ impl Page {
             Page::Overview => "info",
             Page::Channels => "speaker",
             Page::Members => "users",
+            Page::Stickers => "smile",
             Page::Extensions => "plug",
             Page::Bans => "ban",
         }
@@ -260,13 +267,17 @@ fn pane(
     };
     let opened = computed(move || extension().map(|(id, _)| id));
     let denied = move || state.live.server().as_ref().and_then(scene::denied);
-    let count = move || {
-        let server = state.live.server()?;
-        let n = state
-            .live
-            .members
-            .with(|all| all.get(&server.key).map_or(0, Vec::len));
-        Some(n.to_string())
+    let pointed = stickers::Pointed::new();
+    // How many the page shows, right after its title.
+    let count = move || match page() {
+        _ if opened.get().is_some() => None,
+        Page::Members => {
+            let server = state.live.server()?;
+            let n = (state.live.members).with(|all| all.get(&server.key).map_or(0, Vec::len));
+            Some(n.to_string())
+        }
+        Page::Stickers => Some(stickers::held(state, key)),
+        _ => None,
     };
     view()
         .flex_1()
@@ -287,7 +298,7 @@ fn pane(
                     None => page().label().get().to_owned(),
                 }))
                 .child(when(
-                    move || page() == Page::Members && opened.get().is_none(),
+                    move || count().is_some(),
                     move || {
                         text(move || count().unwrap_or_default())
                             .font(theme::FONT_NOTE)
@@ -309,17 +320,21 @@ fn pane(
                     ))
             },
         ))
-        .child(pane_body(dynamic(move || match opened.get() {
-            Some(id) => extensions::sheet(state, id).into_element(),
-            None => controls::page(page, &Page::ALL, move |p| match p {
-                Page::Overview => overview(state, key).into_element(),
-                Page::Channels => channels(state, key).into_element(),
-                Page::Members => members(state, open).into_element(),
-                Page::Extensions => extensions::page(state, open).into_element(),
-                Page::Bans => bans(state).into_element(),
-            })
-            .into_element(),
-        })))
+        .child(
+            pane_body(dynamic(move || match opened.get() {
+                Some(id) => extensions::sheet(state, id).into_element(),
+                None => controls::page(page, &Page::ALL, move |p| match p {
+                    Page::Overview => overview(state, key).into_element(),
+                    Page::Channels => channels(state, key).into_element(),
+                    Page::Members => members(state, open).into_element(),
+                    Page::Stickers => stickers::page(state, key, pointed).into_element(),
+                    Page::Extensions => extensions::page(state, open).into_element(),
+                    Page::Bans => bans(state).into_element(),
+                })
+                .into_element(),
+            }))
+            .on_scroll(move |_: &ScrollEvent| pointed.clear()),
+        )
 }
 
 /// 概览: the server's name, its icon and the relay's bitrate, then

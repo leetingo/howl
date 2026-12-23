@@ -43,6 +43,8 @@ pub use howl_proto::{
     Codec, DEFAULT_PORT, VERSION, Version, dial_addr, fingerprint, hex, host_of, now_ms, parse_key,
     valid_name,
 };
+// The still picture of a moving sticker, for where it does not play.
+pub use howl_proto::webp_still;
 // The device's pictures, which a `DeviceVideo` shows, and on Apple
 // devices, Android and Windows the views that show them.
 pub use howl_video::Picture;
@@ -52,7 +54,7 @@ pub use howl_video::Screen;
 pub use howl_video::{Mount, Place};
 pub use howl_video::{ShareNotice, set_share_notice};
 pub use platform::config_dir;
-pub use prepare::{MAX_IMAGE_BYTES, MAX_PIXELS, Source, read_image};
+pub use prepare::{MAX_IMAGE_BYTES, MAX_PIXELS, read_image};
 // The text a message sends, so a front end enables its send key as the
 // core decides.
 pub use send::chat_text;
@@ -81,9 +83,9 @@ pub use video::{
     VideoFrame,
 };
 // The share limit, which `Room::takes_share` applies, and the bounds of
-// a chat message, a chat file and a name, which a front end's words and
+// a set of stickers, a chat message, a chat file and a name, which a front end's words and
 // fields hold to.
-pub use howl_proto::{MAX_CHAT_CHARS, MAX_FILE, MAX_NAME_CHARS, MAX_SHARES};
+pub use howl_proto::{MAX_CHAT_CHARS, MAX_FILE, MAX_NAME_CHARS, MAX_SHARES, MAX_STICKERS};
 pub use view::*;
 
 // The client is where codec and wire meet: every Opus packet must fit a

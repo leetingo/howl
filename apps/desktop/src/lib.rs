@@ -31,6 +31,7 @@ mod settings;
 mod share;
 mod stage;
 mod state;
+mod stickers;
 mod tray;
 mod viewer;
 mod volume;

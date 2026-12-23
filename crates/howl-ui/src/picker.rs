@@ -134,6 +134,10 @@ impl Field {
         self.focused.set(focused);
     }
 
+    pub fn focused(&self) -> bool {
+        self.focused.get()
+    }
+
     pub fn caret(&self) -> Option<usize> {
         self.caret.get()
     }

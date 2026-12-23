@@ -105,21 +105,21 @@ fn tab_goes_from_the_rail_to_the_dock() {
     // settings, then its signal, which opens 网络, then its voice line,
     // then the bell, then the avatar's status menu, then around to the
     // rail: 杭州, then +.
-    press_from_field(&mut app, 3);
+    press_from_field(&mut app, 4);
     app.wait_id("role:tab[语音]");
     app.press_window_close("settings").unwrap();
-    press_from_field(&mut app, 4);
+    press_from_field(&mut app, 5);
     until(&mut app, "the network", |a| shows(a, "id:network"));
     app.press_key("escape").unwrap();
     app.wait_for_gone("id:network", WAIT).unwrap();
-    press_from_field(&mut app, 6);
+    press_from_field(&mut app, 7);
     until(&mut app, "the notifications", |a| shows(a, "id:inbox"));
     app.press_key("escape").unwrap();
     app.wait_for_gone("id:inbox", WAIT).unwrap();
-    press_from_field(&mut app, 7);
+    press_from_field(&mut app, 8);
     assert!(app.menu().is_some(), "the status menu");
     app.close_menu().unwrap();
-    press_from_field(&mut app, 9);
+    press_from_field(&mut app, 10);
     app.wait_id("role:button[加入]");
     app.press("role:button[杭州]").unwrap();
     until(&mut app, "the room once more", |a| {

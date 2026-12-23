@@ -158,7 +158,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                 idle = Instant::now() + IDLE_TIMEOUT;
                 match act {
                     Ok(ExtAct::Say { text, mentions, .. })
-                        if !valid_say(&text, false, None) || !valid_mentions(&text, &mentions) =>
+                        if !valid_say(&text, false, None, None) || !valid_mentions(&text, &mentions) =>
                     {
                         break closed(&mut link, CloseReason::BadMessage).await;
                     }

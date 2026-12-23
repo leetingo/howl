@@ -34,6 +34,8 @@ async fn says(
         image: None,
         file: None,
         command: None,
+        reply: None,
+        sticker: None,
     })
     .await;
     let mut stamped = None;
@@ -133,6 +135,8 @@ async fn a_login_tells_what_its_user_read_and_the_mentions_they_did_not() {
         image: None,
         file: None,
         command: None,
+        reply: None,
+        sticker: None,
     };
     moves(&mut ann, SIDE).await;
     let mut mentioned = Vec::new();
@@ -219,6 +223,8 @@ async fn mentions(who: &mut Session, whom: UserId, text: &str, n: usize) -> Vec<
             image: None,
             file: None,
             command: None,
+            reply: None,
+            sticker: None,
         })
         .await;
         stamped.push(loop {
@@ -354,6 +360,8 @@ async fn a_chat_out_of_bounds_ends_the_link() {
                 image: None,
                 file: None,
                 command: None,
+                reply: None,
+                sticker: None,
             })
             .await;
             assert_eq!(bob.next().await, ServerMsg::Closed(CloseReason::BadMessage));
@@ -440,6 +448,8 @@ async fn a_say_sent_again_gets_back_the_message_taken_before() {
         image: None,
         file: None,
         command: None,
+        reply: None,
+        sticker: None,
     };
     ann.send(say("once")).await;
     let taken = loop {
@@ -489,6 +499,8 @@ async fn send_say(who: &mut Session, text: &str) -> SayId {
         image: None,
         file: None,
         command: None,
+        reply: None,
+        sticker: None,
     })
     .await;
     say_id
@@ -617,6 +629,8 @@ async fn mentions_of_members_stay_with_their_message() {
         image: None,
         file: None,
         command: None,
+        reply: None,
+        sticker: None,
     })
     .await;
     let chat = loop {
@@ -654,7 +668,7 @@ async fn a_database_of_another_schema_is_refused_by_name() {
     // version is from before the first release, a newer one from a later
     // server.
     file.execute_batch("CREATE TABLE note (text TEXT)").unwrap();
-    for other in [0, -1, 5, 14] {
+    for other in [0, -1, 6, 14] {
         file.pragma_update(None, "user_version", other).unwrap();
         let e = bind().await.err().unwrap();
         assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);

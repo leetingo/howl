@@ -12,7 +12,7 @@ fn say(user: &User, server: ServerKey, text: &str) {
         .and_then(|s| s.room.as_ref());
     let me = room.and_then(|r| r.members.iter().find(|m| m.id == r.me));
     let channel = me.map_or(ChannelId(1), |m| m.channel);
-    drop(user.client.say(server, channel, text.into(), None));
+    drop(user.client.say(server, channel, text.into(), None, None));
 }
 
 fn sent(texts: &[&str]) -> Vec<(String, Delivery)> {
@@ -42,13 +42,21 @@ fn a_message_shows_at_once_as_sending_then_as_the_servers_copy() {
         let rt = tokio::runtime::Builder::new_current_thread().build();
         rt.unwrap().block_on(said)
     };
-    let elsewhere = ann.client.say(key, ChannelId(2), "hello".into(), None);
-    assert_eq!(answer(elsewhere), Err(NotSent::NotHere));
-    let long = ann
+    let elsewhere = ann
         .client
-        .say(key, ChannelId(1), "a".repeat(MAX_CHAT_CHARS + 1), None);
+        .say(key, ChannelId(2), "hello".into(), None, None);
+    assert_eq!(answer(elsewhere), Err(NotSent::NotHere));
+    let long = ann.client.say(
+        key,
+        ChannelId(1),
+        "a".repeat(MAX_CHAT_CHARS + 1),
+        None,
+        None,
+    );
     assert_eq!(answer(long), Err(NotSent::TooLong));
-    let here = ann.client.say(key, ChannelId(1), "hello".into(), None);
+    let here = ann
+        .client
+        .say(key, ChannelId(1), "hello".into(), None, None);
     assert_eq!(answer(here), Ok(()));
     ann.until("the message", |u| !u.said(key).is_empty());
     assert_eq!(ann.said(key), [("hello".into(), Delivery::Sending)]);

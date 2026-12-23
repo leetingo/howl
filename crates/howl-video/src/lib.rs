@@ -11,6 +11,8 @@
 //! ScreenCaptureKit on macOS and iOS, from process loopback on Windows,
 //! and from playback capture on Android. It owns no sockets.
 //!
+//! It also encodes WebP, still and moving, the same on every platform.
+//!
 //! The `measure` feature adds what tests and the command-line client
 //! measure a share with: stamped test pictures as a source, and what
 //! reads the stamps back. No product build turns it on.
@@ -210,6 +212,8 @@ mod sps;
 #[allow(unsafe_code)]
 mod synthetic_win;
 pub use sps::of_keyframe as keyframe_size;
+#[allow(unsafe_code)]
+mod webp;
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 mod wgc;
@@ -221,6 +225,7 @@ pub use dcomp::{Mount, Place, Screen, Shown};
 pub use loopback::{Hearing, hear, hears};
 #[cfg(target_os = "windows")]
 pub use mf::{Decoder, Picture, decodes};
+pub use webp::{MovingWebp, Pictures, WebpFormat, say_alpha, webp};
 #[cfg(target_os = "windows")]
 use wgc::listed;
 #[cfg(target_os = "windows")]

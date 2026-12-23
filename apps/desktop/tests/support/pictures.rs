@@ -30,6 +30,17 @@ pub fn pictures(app: &Headless) -> usize {
     app.screen().count("id:thumbnail").unwrap()
 }
 
+/// The sources of the images shown that no `fail_images` failed: headless
+/// runs load none, so each of them waits. The screen tells them only as it
+/// prints itself.
+pub fn sources(app: &Headless) -> Vec<String> {
+    let screen = format!("{:?}", app.screen());
+    let (_, waiting) = screen.split_once("loading_images: {").unwrap();
+    let (waiting, _) = waiting.split_once('}').unwrap();
+    let quoted = waiting.split('"').skip(1).step_by(2);
+    quoted.map(str::to_owned).collect()
+}
+
 pub fn online_app(dir: &Path) -> Driver {
     let (addr, key) = super::server();
     let mut app = start(super::config(

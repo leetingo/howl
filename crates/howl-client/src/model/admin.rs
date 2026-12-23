@@ -195,6 +195,7 @@ pub(super) fn change(change: AdminChange, room: Option<&RoomState>) -> Change {
     let relay = room.map(|r| relay_bitrates(r.relay_ceiling));
     let known = |c| room.is_some_and(|r| r.channel(c).is_some());
     let extensions = room.is_some_and(RoomState::extensions);
+    let stickers = room.is_some_and(RoomState::stickers);
     let msg = match change {
         AdminChange::SetAdmin { user, admin } => ClientMsg::SetAdmin { id: user, admin },
         AdminChange::Remove(user) => ClientMsg::Remove(user),
@@ -261,6 +262,8 @@ pub(super) fn change(change: AdminChange, room: Option<&RoomState>) -> Change {
             name,
         },
         AdminChange::RemoveExtension(id) => ClientMsg::RemoveExtension(id),
+        AdminChange::RemoveSticker(_) if !stickers => return Change::Drop,
+        AdminChange::RemoveSticker(sticker) => ClientMsg::RemoveSticker(sticker),
     };
     Change::Send(msg)
 }

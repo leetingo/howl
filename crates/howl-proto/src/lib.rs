@@ -20,10 +20,11 @@ pub mod wire;
 extern crate self as howl_proto;
 
 pub use blob::{
-    AVATAR_SIDE, BLOB_LINKS, BLOBS_IN_FLIGHT, BlobRefusal, BlobReply, BlobReq, ChatFile, GET_BURST,
-    GET_BYTES, GET_WINDOW, Hash, Hashing, MAX_FILE, MAX_FILE_NAME, MAX_PICTURE, MAX_SIDE,
-    MAX_SMALL, MAX_STILL, PART, PART_TIME, PUT_BURST, PUT_REFILL, Picture, Purpose,
-    SMALL_BLOBS_IN_FLIGHT, STILL_SIDE, THUMB_SIDE, jpeg_dimensions, valid_still,
+    AVATAR_SIDE, BLOB_LINKS, BLOBS_IN_FLIGHT, BlobRefusal, BlobReply, BlobReq, ChatFile, Format,
+    GET_BURST, GET_BYTES, GET_WINDOW, Hash, Hashing, Image, MAX_FILE, MAX_FILE_NAME, MAX_PICTURE,
+    MAX_SIDE, MAX_SMALL, MAX_STICKER, MAX_STICKER_DECODED, MAX_STILL, PART, PART_TIME, PUT_BURST,
+    PUT_REFILL, Picture, Purpose, SMALL_BLOBS_IN_FLIGHT, STICKER_FRAME, STICKER_SIDE, STICKER_TIME,
+    STILL_SIDE, Sticker, THUMB_SIDE, jpeg_dimensions, valid_still, webp_dimensions, webp_still,
 };
 pub use ext::{ExtAct, ExtEvent};
 pub use identity_file::{OpenError, replace_keypair};
@@ -38,22 +39,22 @@ pub use lane::{
 pub use link::{Link, LinkError, accept, accept_as, connect, connect_as, server_key};
 pub use msg::{
     Availability, Ban, BanTarget, COMMANDS_REV, ChannelId, ChannelInfo, ChannelRead, Chat,
-    ClientMsg, CloseReason, Color, Command, CommandFault, CommandsFault, Denied,
-    EXTENSION_LINK_TIME, EXTENSION_LOGIN_WINDOW, EXTENSION_LOGINS, EXTENSIONS_REV, ExtensionInfo,
-    Game, HISTORY, IDLE_TIMEOUT, INVITE_DAYS, InviteInfo, Invoke, KEPT_MENTIONS, KEPT_SAYS,
-    MANAGE_BURST, MANAGE_REFILL, MAX_ABOUT_CHARS, MAX_ADMIN_INVITES, MAX_ARGS_CHARS, MAX_BANS,
-    MAX_CANDIDATES, MAX_CHANNELS, MAX_CHAT_CHARS, MAX_COMMAND_ABOUT_CHARS, MAX_COMMAND_NAME,
-    MAX_COMMANDS, MAX_COMMANDS_BYTES, MAX_EXTENSIONS, MAX_GAME_NAME_CHARS, MAX_INVITES,
-    MAX_KEPT_CHANNELS, MAX_MEMBERS, MAX_MENTIONS, MAX_NAME_CHARS, MAX_ONLINE, MAX_SHARES,
-    MAX_WATCHERS, MOVE_BURST, MOVE_REFILL, MemberInfo, Mention, Open, PAGE, PAGE_BURST,
-    PAGE_WINDOW, PING_INTERVAL, PLAYING_BURST, PLAYING_REFILL, PLAYING_REV, PRESENCE_LINES,
-    PRESENCE_REV, Posted, Presence, RATE_BURST, RATE_WINDOW, RENAME_BURST, RENAME_REFILL,
-    SHARE_GRACE, STATUS_BURST, STATUS_REFILL, STILL_BURST, STILL_REFILL, STILL_REV, SayId, Scopes,
-    ServerInfo, ServerMsg, ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal, Spot, Token,
-    UNREAD_MENTIONS, UNREAD_PARTS, User, UserId, VoiceState, WATCH_BURST, WATCH_REFILL,
-    WELCOME_PARTS, Wants, bound_commands, check_commands, command_char, invoked, now_ms,
-    relay_bitrates, share_fits, valid_chat, valid_chat_within, valid_line, valid_mentions,
-    valid_name, valid_say, valid_say_at,
+    ClientMsg, CloseReason, Color, Command, CommandFault, CommandsFault, Denied, EXCERPT_CHARS,
+    EXTENSION_LINK_TIME, EXTENSION_LOGIN_WINDOW, EXTENSION_LOGINS, EXTENSIONS_REV, Excerpt,
+    ExtensionInfo, Game, HISTORY, IDLE_TIMEOUT, INVITE_DAYS, InviteInfo, Invoke, KEPT_MENTIONS,
+    KEPT_RECALLS, KEPT_SAYS, MANAGE_BURST, MANAGE_REFILL, MAX_ABOUT_CHARS, MAX_ADMIN_INVITES,
+    MAX_ARGS_CHARS, MAX_BANS, MAX_CANDIDATES, MAX_CHANNELS, MAX_CHAT_CHARS,
+    MAX_COMMAND_ABOUT_CHARS, MAX_COMMAND_NAME, MAX_COMMANDS, MAX_COMMANDS_BYTES, MAX_EXTENSIONS,
+    MAX_GAME_NAME_CHARS, MAX_INVITES, MAX_KEPT_CHANNELS, MAX_MEMBERS, MAX_MENTIONS, MAX_NAME_CHARS,
+    MAX_ONLINE, MAX_SHARES, MAX_STICKERS, MAX_WATCHERS, MOVE_BURST, MOVE_REFILL, MemberInfo,
+    Mention, Open, PAGE, PAGE_BURST, PAGE_WINDOW, PING_INTERVAL, PLAYING_BURST, PLAYING_REFILL,
+    PLAYING_REV, PRESENCE_LINES, PRESENCE_REV, Posted, Presence, Quote, RATE_BURST, RATE_WINDOW,
+    RECALL_REV, RENAME_BURST, RENAME_REFILL, Recall, RecalledBy, SHARE_GRACE, STATUS_BURST,
+    STATUS_REFILL, STICKERS_REV, STILL_BURST, STILL_REFILL, STILL_REV, SayId, Scopes, ServerInfo,
+    ServerMsg, ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal, Spot, Token, UNREAD_MENTIONS,
+    UNREAD_PARTS, User, UserId, VoiceState, WATCH_BURST, WATCH_REFILL, WELCOME_PARTS, Wants,
+    bound_commands, check_commands, command_char, invoked, now_ms, relay_bitrates, share_fits,
+    valid_chat, valid_chat_within, valid_line, valid_mentions, valid_name, valid_say,
 };
 pub use rev::{Hello, MIN_PEER_REV, OutOfWindow, RELEASES, Release, VERSION, Version, WIRE_REV};
 pub use voice::{

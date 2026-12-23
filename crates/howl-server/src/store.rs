@@ -15,8 +15,10 @@ use std::time::{Duration, Instant};
 
 use howl_proto::{
     Ban, BanTarget, ChannelId, ChannelInfo, Chat, ChatFile, Color, Command, DEFAULT_RELAY_BITRATE,
-    HISTORY, Hash, Invoke, KEPT_MENTIONS, Mention, PAGE, PART, PRESENCE_LINES, Picture, Posted,
-    Presence, RELAY_BITRATES, SayId, Scopes, ServerInfo, Spot, Token, UserId, VoiceQuality, now_ms,
+    Format, HISTORY, Hash, Image, Invoke, KEPT_MENTIONS, KEPT_RECALLS, Mention, PAGE, PART,
+    PRESENCE_LINES, PRESENCE_REV, Picture, Posted, Presence, Quote, RECALL_REV, RELAY_BITRATES,
+    RecalledBy, STICKERS_REV, SayId, Scopes, ServerInfo, Spot, Sticker, Token, UserId,
+    VoiceQuality, WIRE_REV, now_ms,
 };
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
@@ -26,18 +28,20 @@ use tokio::sync::{OwnedSemaphorePermit, oneshot, watch};
 use crate::index::Meta;
 use crate::members::{Book, Extension, ExtensionLink, Invite, Member};
 use crate::reads::Reads;
+use crate::recalls::Recalls;
 
 /// The wait before a batch the disk refused is tried again.
 pub(crate) const RETRY: Duration = Duration::from_secs(1);
 /// The schema, in `PRAGMA user_version`, which SQLite keeps signed.
-const VERSION: i32 = 4;
+const VERSION: i32 = 5;
 /// The oldest schema `open` brings up to `VERSION`.
 const OLDEST: i32 = 1;
 /// `STEPS[i]` brings schema `OLDEST + i` to the next. Each takes the seed
 /// channels that `open` takes. A new database takes schema `OLDEST` and
 /// every step, so it ends as a migrated one does.
 type Step = fn(&Transaction, &[String]) -> io::Result<()>;
-const STEPS: [Step; (VERSION - OLDEST) as usize] = [extensions, commands, presence];
+const STEPS: [Step; (VERSION - OLDEST) as usize] =
+    [extensions, commands, presence, replies_recalls_and_stickers];
 /// How many copies from before a migration stay beside the database.
 const KEPT_COPIES: usize = 3;
 
@@ -104,12 +108,12 @@ pub struct Get {
 }
 
 /// A read of the channel's last `PAGE` messages before `before`, with at
-/// most `PRESENCE_LINES` presence lines among them when `events`, as
-/// `lines` bounds them.
+/// most `PRESENCE_LINES` presence lines among them, as `page` finds them for
+/// a peer of `rev`.
 pub struct PageRead {
     pub channel: ChannelId,
     pub before: u64,
-    pub events: bool,
+    pub rev: u16,
     /// Hears them, oldest first.
     pub found: oneshot::Sender<rusqlite::Result<Lines>>,
 }
@@ -124,10 +128,12 @@ pub struct Lines {
     pub start: bool,
 }
 
-/// A read of the newest `KEPT_MENTIONS` messages that mention `user`,
-/// but their own, past what they read in each channel `marks` names.
+/// A read of the newest `KEPT_MENTIONS` messages a peer of `rev` reads that
+/// mention `user`, but their own, past what they read in each channel
+/// `marks` names.
 pub struct MentionRead {
     pub user: UserId,
+    pub rev: u16,
     /// By channel: the seq of the newest message read.
     pub marks: HashMap<ChannelId, u64>,
     /// Hears them, oldest first, as the disk holds them once the writes
@@ -136,12 +142,65 @@ pub struct MentionRead {
     pub found: oneshot::Sender<Vec<Posted>>,
 }
 
+/// A recall of the message `seq` of `channel`, asked by `by`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecallWrite {
+    /// The recall's number, from the seqs of the messages.
+    pub number: u64,
+    pub channel: ChannelId,
+    pub seq: u64,
+    pub by: UserId,
+    /// `by` may recall anyone's message, as of when they asked.
+    pub admin: bool,
+}
+
+/// What the disk made of a recall. The author stands on the message's row
+/// alone, as the hub holds only each channel's last messages.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RecallEnd {
+    Done(Box<Recalled>),
+    /// Someone else's message, and `by` is no admin.
+    NotYours,
+    /// The channel has no such message, or it is recalled already.
+    Nothing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recalled {
+    /// The message as the chat keeps it now.
+    pub posted: Posted,
+    /// The newest message its channel has left, of those before the recall;
+    /// 0 for none.
+    pub last: u64,
+    /// The last `HISTORY` messages before the recall that a peer of
+    /// `PLAIN_REV` reads in its channel, oldest first.
+    pub plain: VecDeque<Chat>,
+    /// The blobs it named that no other message names.
+    pub unnamed: Vec<Hash>,
+}
+
+/// What the disk made of the writes whose end the hub waits for, until the
+/// hub takes it. Each is one the hub holds, so at most its `WRITES`.
+#[derive(Default)]
+pub struct Ends {
+    /// The seqs of the chat messages and presence lines, and the numbers of
+    /// the recalls, that failed on their own: dropped, as one may fail every
+    /// time.
+    pub dropped: Vec<u64>,
+    /// The quote of each reply, by the reply's seq: `None` when its channel
+    /// has no such message.
+    pub quotes: Vec<(u64, Option<Quote>)>,
+    /// By number.
+    pub recalls: Vec<(u64, RecallEnd)>,
+}
+
 /// What waits for the disk but the blob writes, and what the writer takes
 /// at once. A write the disk refused stays first, in order, until it lands.
 #[derive(Default)]
 pub struct Batch {
     pub chats: VecDeque<(ChannelId, Chat)>,
     pub events: VecDeque<(ChannelId, Presence)>,
+    pub recalls: VecDeque<RecallWrite>,
     /// The newest read mark of each member in each channel.
     pub reads: HashMap<(UserId, ChannelId), u64>,
     pub book: Option<Book>,
@@ -155,17 +214,20 @@ pub struct Batch {
 }
 
 impl Batch {
-    /// The seq of the newest chat message or presence line queued: the
-    /// hub queues both in seq order.
+    /// The seq of the newest chat message or presence line queued, or the
+    /// number of the newest recall: the hub queues all three in the order of
+    /// these.
     fn last_seq(&self) -> Option<u64> {
         let chat = self.chats.back().map(|(_, c)| c.seq);
         let event = self.events.back().map(|(_, e)| e.seq);
-        chat.max(event)
+        let recall = self.recalls.back().map(|r| r.number);
+        chat.max(event).max(recall)
     }
 
     fn is_empty(&self) -> bool {
         self.chats.is_empty()
             && self.events.is_empty()
+            && self.recalls.is_empty()
             && self.reads.is_empty()
             && self.book.is_none()
             && self.used.is_empty()
@@ -185,6 +247,8 @@ impl Batch {
         self.chats = taken.chats;
         taken.events.append(&mut self.events);
         self.events = taken.events;
+        taken.recalls.append(&mut self.recalls);
+        self.recalls = taken.recalls;
         taken.gets.append(&mut self.gets);
         self.gets = taken.gets;
         for (hash, at) in taken.used {
@@ -201,9 +265,9 @@ impl Batch {
 pub struct Saved {
     /// The number of the newest book on the disk.
     pub book: u64,
-    /// The seq of the newest chat message or presence line the disk is
-    /// done with: each queued up to it is on the disk, or
-    /// `Writes::take_dropped` gives it as one that failed on its own.
+    /// The seq of the newest chat message or presence line, or the number
+    /// of the newest recall, that the disk is done with: `Writes::take_ends`
+    /// says what became of each queued up to it.
     pub chat: u64,
     /// How many puts the disk took or refused.
     pub puts: u64,
@@ -218,10 +282,7 @@ struct Queue {
     /// How many books were ever queued: the last one's number.
     queued: u64,
     saved: watch::Sender<Saved>,
-    /// The seqs of the chat messages and presence lines the disk dropped,
-    /// until the hub takes them. At most the hub's `WRITES`, as each is one
-    /// it holds.
-    dropped: Vec<u64>,
+    ends: Ends,
     /// What became of the last put, until the hub takes it.
     put_end: Option<PutEnd>,
     closed: bool,
@@ -230,11 +291,13 @@ struct Queue {
 }
 
 impl Queue {
-    /// Notes what a committed transaction kept: the chat messages up to
-    /// the seq `chat` but those `dropped`, and the book numbered `book`.
-    fn landed(&mut self, chat: Option<u64>, book: Option<u64>, dropped: Vec<u64>) {
+    /// Notes what a committed transaction kept: the writes up to the seq
+    /// `chat`, each with its end, and the book numbered `book`.
+    fn landed(&mut self, chat: Option<u64>, book: Option<u64>, ends: Ends) {
         // Before `saved` moves, which wakes the hub.
-        self.dropped.extend(dropped);
+        self.ends.dropped.extend(ends.dropped);
+        self.ends.quotes.extend(ends.quotes);
+        self.ends.recalls.extend(ends.recalls);
         self.saved.send_if_modified(|saved| {
             let before = *saved;
             saved.chat = chat.unwrap_or(saved.chat);
@@ -278,8 +341,8 @@ impl Writes {
         self.shared.0.lock().unwrap().waiting.pages.len()
     }
 
-    /// Takes all that is queued as a disk that keeps it all would, but
-    /// answers no read, for hub unit tests.
+    /// Takes all that is queued as a disk that held nothing before would,
+    /// but answers no read, for hub unit tests.
     #[cfg(test)]
     pub fn land(&self) {
         let mut q = self.shared.0.lock().unwrap();
@@ -287,12 +350,21 @@ impl Writes {
         q.blobs.clear();
         let chat = batch.last_seq();
         let book = q.queued;
-        q.landed(chat, Some(book), Vec::new());
+        let replies = batch.chats.iter().filter(|(_, c)| c.reply.is_some());
+        let ends = Ends {
+            dropped: Vec::new(),
+            quotes: replies.map(|(_, c)| (c.seq, None)).collect(),
+            recalls: (batch.recalls.iter())
+                .map(|r| (r.number, RecallEnd::Nothing))
+                .collect(),
+        };
+        q.landed(chat, Some(book), ends);
     }
 
     /// Queues a chat message, which the hub posts once `saved` passes its
     /// seq: the hub queues them in seq order and holds at most its
-    /// `WRITES`.
+    /// `WRITES`. Of a reply, `chat.reply` gives the original's seq alone:
+    /// the disk has the original, so its quote comes with `take_ends`.
     pub fn send_chat(&self, channel: ChannelId, chat: Chat) {
         let mut q = self.shared.0.lock().unwrap();
         q.waiting.chats.push_back((channel, chat));
@@ -304,6 +376,15 @@ impl Writes {
     pub fn send_presence(&self, channel: ChannelId, presence: Presence) {
         let mut q = self.shared.0.lock().unwrap();
         q.waiting.events.push_back((channel, presence));
+        self.shared.1.notify_one();
+    }
+
+    /// Queues a recall, whose number is one of the seqs `send_chat`'s
+    /// messages take: so a recall lands after every message queued before
+    /// it.
+    pub fn send_recall(&self, recall: RecallWrite) {
+        let mut q = self.shared.0.lock().unwrap();
+        q.waiting.recalls.push_back(recall);
         self.shared.1.notify_one();
     }
 
@@ -342,10 +423,10 @@ impl Writes {
         self.shared.0.lock().unwrap().saved.subscribe()
     }
 
-    /// The seqs of the chat messages the disk dropped since the last call.
-    /// Each is dropped before `saved` passes it.
-    pub fn take_dropped(&self) -> Vec<u64> {
-        std::mem::take(&mut self.shared.0.lock().unwrap().dropped)
+    /// What became of the writes done since the last call. Each is here
+    /// before `saved` passes it.
+    pub fn take_ends(&self) -> Ends {
+        std::mem::take(&mut self.shared.0.lock().unwrap().ends)
     }
 
     /// What became of the last put, once; `None` while it waits. The put's
@@ -854,6 +935,43 @@ fn presence(db: &Transaction, _: &[String]) -> io::Result<()> {
     .map_err(io::Error::other)
 }
 
+/// Schema 5: the message each message replies to, the recalls, and the
+/// stickers.
+fn replies_recalls_and_stickers(db: &Transaction, _: &[String]) -> io::Result<()> {
+    db.execute_batch(
+        "-- reply is the id of the message it replies to, in the same
+         -- channel. recalled is the recall's number, from the numbers of
+         -- the messages, and recalled_by 0 for the author, 1 for an admin;
+         -- both NULL while it is not recalled. A recalled message keeps its
+         -- sender, name, color, at, say_id and bot, and nothing else.
+         ALTER TABLE chat ADD COLUMN reply INTEGER;
+         ALTER TABLE chat ADD COLUMN recalled INTEGER;
+         ALTER TABLE chat ADD COLUMN recalled_by INTEGER
+             CHECK ((recalled IS NULL) = (recalled_by IS NULL));
+         CREATE INDEX chat_by_reply ON chat (reply) WHERE reply IS NOT NULL;
+         CREATE INDEX chat_by_recall ON chat (recalled) WHERE recalled IS NOT NULL;
+         -- Whether a message still names a blob.
+         CREATE INDEX chat_by_image ON chat (image) WHERE image IS NOT NULL;
+         CREATE INDEX chat_by_thumb ON chat (thumb) WHERE thumb IS NOT NULL;
+         CREATE INDEX chat_by_file ON chat (file) WHERE file IS NOT NULL;
+         -- A message with a sticker has no picture, and width and height
+         -- are the sticker's.
+         ALTER TABLE chat ADD COLUMN sticker BLOB;
+         CREATE INDEX chat_by_sticker ON chat (sticker) WHERE sticker IS NOT NULL;
+         -- Whether width and height are those of a WebP, else of a JPEG. A
+         -- WebP kept before is a file of no sides until it is put again.
+         ALTER TABLE blob ADD COLUMN webp INTEGER NOT NULL DEFAULT 0;
+         -- The server's set, by the order added.
+         CREATE TABLE sticker (
+             hash BLOB PRIMARY KEY,
+             position INTEGER NOT NULL,
+             width INTEGER NOT NULL,
+             height INTEGER NOT NULL
+         ) STRICT;",
+    )
+    .map_err(io::Error::other)
+}
+
 fn put_channel(db: &Connection, position: usize, c: &ChannelInfo) -> rusqlite::Result<usize> {
     db.prepare_cached(
         "INSERT OR REPLACE INTO channel (id, position, name, icon, voice)
@@ -1009,7 +1127,19 @@ pub fn book(db: &Connection, now_ms: u64) -> io::Result<Book> {
                 Ok((Token(row.get(0)?), link))
             },
         )?;
+        let stickers = query_all(
+            db,
+            "SELECT hash, width, height FROM sticker ORDER BY position",
+            |row| {
+                Ok(Sticker {
+                    hash: Hash(row.get(0)?),
+                    width: row.get(1)?,
+                    height: row.get(2)?,
+                })
+            },
+        )?;
         let mut book = Book::new(info, members, invites.collect());
+        book.stickers = stickers;
         book.bans = bans;
         book.extensions = extensions;
         book.extension_links = (links.into_iter())
@@ -1021,14 +1151,21 @@ pub fn book(db: &Connection, now_ms: u64) -> io::Result<Book> {
     read().map_err(io::Error::other)
 }
 
+/// The last wire revision whose peers read neither recalled messages nor
+/// stickers.
+pub const PLAIN_REV: u16 = RECALL_REV - 1;
+const _: () = assert!(STICKERS_REV == RECALL_REV);
+
 /// Each channel's last `HISTORY` messages and last `PRESENCE_LINES`
-/// presence lines, oldest first.
+/// presence lines, and its last `HISTORY` messages that a peer of
+/// `PLAIN_REV` reads, oldest first.
 #[allow(clippy::type_complexity)]
 pub fn recent(
     db: &Connection,
 ) -> io::Result<(
     HashMap<ChannelId, VecDeque<Chat>>,
     HashMap<ChannelId, VecDeque<Presence>>,
+    HashMap<ChannelId, VecDeque<Chat>>,
 )> {
     let read = || -> rusqlite::Result<_> {
         let ids: Vec<_> = query_all(db, "SELECT id FROM channel", |row| {
@@ -1036,11 +1173,13 @@ pub fn recent(
         })?;
         let mut chats = HashMap::new();
         let mut events = HashMap::new();
+        let mut plain = HashMap::new();
         for id in ids {
-            chats.insert(id, older(db, id, u64::MAX, HISTORY)?.0);
+            chats.insert(id, older(db, id, u64::MAX, HISTORY, WIRE_REV)?.0);
             events.insert(id, older_events(db, id, u64::MAX, PRESENCE_LINES)?.0);
+            plain.insert(id, older(db, id, u64::MAX, HISTORY, PLAIN_REV)?.0);
         }
-        Ok((chats, events))
+        Ok((chats, events, plain))
     };
     read().map_err(io::Error::other)
 }
@@ -1048,17 +1187,13 @@ pub fn recent(
 /// The columns `chat_row` reads, in its order.
 const CHAT_COLUMNS: &str = "chat.id, chat.sender, chat.name, chat.at, chat.text, chat.image,
     chat.thumb, chat.width, chat.height, chat.file, chat.file_name, chat.file_size, chat.color,
-    chat.say_id, chat.bot, chat.command_bot, chat.command_name";
+    chat.say_id, chat.bot, chat.command_bot, chat.command_name, chat.reply, chat.recalled_by,
+    chat.sticker";
 
-/// A message from the columns `CHAT_COLUMNS` names, from the column `i`
-/// on, without its mentions.
-fn chat_row(row: &rusqlite::Row, i: usize) -> rusqlite::Result<Chat> {
-    let image = match (
-        row.get(i + 5)?,
-        row.get(i + 6)?,
-        row.get(i + 7)?,
-        row.get(i + 8)?,
-    ) {
+/// A message from the columns `CHAT_COLUMNS` names, without what `complete`
+/// adds: its mentions, and what its quote shows.
+fn chat_row(row: &rusqlite::Row) -> rusqlite::Result<Chat> {
+    let image = match (row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?) {
         (Some(full), Some(thumb), Some(width), Some(height)) => Some(Picture {
             full: Hash(full),
             thumb: Hash(thumb),
@@ -1067,7 +1202,15 @@ fn chat_row(row: &rusqlite::Row, i: usize) -> rusqlite::Result<Chat> {
         }),
         _ => None,
     };
-    let file = match (row.get(i + 9)?, row.get(i + 10)?, row.get(i + 11)?) {
+    let sticker = match (row.get(19)?, row.get(7)?, row.get(8)?) {
+        (Some(hash), Some(width), Some(height)) => Some(Sticker {
+            hash: Hash(hash),
+            width,
+            height,
+        }),
+        _ => None,
+    };
+    let file = match (row.get(9)?, row.get(10)?, row.get(11)?) {
         (Some(hash), Some(name), Some(size)) => Some(ChatFile {
             hash: Hash(hash),
             name,
@@ -1076,48 +1219,84 @@ fn chat_row(row: &rusqlite::Row, i: usize) -> rusqlite::Result<Chat> {
         _ => None,
     };
     Ok(Chat {
-        seq: row.get::<_, i64>(i)? as u64,
-        from: UserId(row.get(i + 1)?),
-        say_id: SayId(row.get(i + 13)?),
-        name: row.get(i + 2)?,
-        color: color(row, i + 12)?,
-        at: row.get::<_, i64>(i + 3)? as u64,
-        text: row.get(i + 4)?,
+        seq: row.get::<_, i64>(0)? as u64,
+        from: UserId(row.get(1)?),
+        say_id: SayId(row.get(13)?),
+        name: row.get(2)?,
+        color: color(row, 12)?,
+        at: row.get::<_, i64>(3)? as u64,
+        text: row.get(4)?,
         mentions: Vec::new(),
         image,
         file,
-        bot: row.get(i + 14)?,
-        command: match (row.get(i + 15)?, row.get(i + 16)?) {
+        bot: row.get(14)?,
+        command: match (row.get(15)?, row.get(16)?) {
             (Some(bot), Some(name)) => Some(Invoke {
                 bot: UserId(bot),
                 name,
             }),
             _ => None,
         },
+        reply: (row.get::<_, Option<i64>>(17)?).map(|seq| Quote {
+            seq: seq as u64,
+            said: None,
+        }),
+        recalled: (row.get::<_, Option<bool>>(18)?).map(|admin| match admin {
+            true => RecalledBy::Admin,
+            false => RecalledBy::Author,
+        }),
+        sticker,
     })
 }
 
-/// The channel's last `limit` messages before the seq `before`, oldest
-/// first, and whether the first of them is the channel's first.
+/// Adds to a message `chat_row` read its mentions, and to its quote what
+/// that shows.
+fn complete(db: &Connection, chat: &mut Chat) -> rusqlite::Result<()> {
+    chat.mentions = mentions(db, chat.seq)?;
+    if let Some(reply) = &chat.reply {
+        chat.reply = quote(db, reply.seq)?;
+    }
+    Ok(())
+}
+
+/// The quote of the message `seq`, as the message is now.
+fn quote(db: &Connection, seq: u64) -> rusqlite::Result<Option<Quote>> {
+    db.prepare_cached(&format!("SELECT {CHAT_COLUMNS} FROM chat WHERE id = ?1"))?
+        .query_row([seq as i64], |row| {
+            let said = chat_row(row)?.excerpt();
+            Ok(Quote { seq, said })
+        })
+        .optional()
+}
+
+/// The channel's last `limit` messages before the seq `before` that a peer
+/// of `rev` reads, oldest first, and whether the first of them is the first
+/// such message. A peer before `RECALL_REV` reads no recalled one, and one
+/// before `STICKERS_REV` no sticker: a page of those alone would come to it
+/// empty, with nothing to page on from.
 pub fn older(
     db: &Connection,
     channel: ChannelId,
     before: u64,
     limit: usize,
+    rev: u16,
 ) -> rusqlite::Result<(VecDeque<Chat>, bool)> {
     let mut query = db.prepare_cached(&format!(
-        "SELECT {CHAT_COLUMNS} FROM chat WHERE channel = ?1 AND id < ?2 ORDER BY id DESC LIMIT ?3"
+        "SELECT {CHAT_COLUMNS} FROM chat
+         WHERE channel = ?1 AND id < ?2 AND (?4 OR recalled IS NULL)
+             AND (?5 OR sticker IS NULL)
+         ORDER BY id DESC LIMIT ?3"
     ))?;
     let before = before.min(i64::MAX as u64) as i64;
-    let rows = query.query_map(params![channel.0, before, limit as i64 + 1], |row| {
-        chat_row(row, 0)
-    })?;
+    let (recalled, stickers) = (rev >= RECALL_REV, rev >= STICKERS_REV);
+    let limits = params![channel.0, before, limit as i64 + 1, recalled, stickers];
+    let rows = query.query_map(limits, chat_row)?;
     let mut chats = rows.collect::<rusqlite::Result<VecDeque<_>>>()?;
-    for chat in &mut chats {
-        chat.mentions = mentions(db, chat.seq)?;
-    }
     let first = chats.len() <= limit;
     chats.truncate(limit);
+    for chat in &mut chats {
+        complete(db, chat)?;
+    }
     chats.make_contiguous().reverse();
     Ok((chats, first))
 }
@@ -1161,18 +1340,17 @@ pub fn older_events(
     Ok((events, first))
 }
 
-/// The channel's lines before the seq `before`: the newest ones with at
-/// most `limits` messages and presence lines, and no presence line when
-/// not `events`.
+/// The channel's lines before the seq `before` that a peer of `rev` reads:
+/// the newest ones with at most `limits` messages and presence lines.
 pub fn page(
     db: &Connection,
     channel: ChannelId,
     before: u64,
     (chats, presences): (usize, usize),
-    events: bool,
+    rev: u16,
 ) -> rusqlite::Result<Lines> {
-    let chats = older(db, channel, before, chats)?;
-    let events = match events {
+    let chats = older(db, channel, before, chats, rev)?;
+    let events = match rev >= PRESENCE_REV {
         true => older_events(db, channel, before, presences)?,
         false => (VecDeque::new(), true),
     };
@@ -1223,25 +1401,33 @@ pub fn reads(db: &Connection) -> io::Result<Reads> {
 
 /// What `read` asks, from the disk.
 fn unread_mentions(db: &Connection, read: &MentionRead) -> rusqlite::Result<Vec<Posted>> {
-    let MentionRead { user, marks, .. } = read;
+    let MentionRead {
+        user, rev, marks, ..
+    } = read;
     // The scan reads no text: only the messages kept are read whole.
     let oldest = marks.values().min().copied().unwrap_or(u64::MAX);
+    // A reply to a recalled message shows no author, so it calls on no one,
+    // as `Chat::names` says. A sticker calls on someone only as a reply, and
+    // a recalled message on no one.
     let mut scan = db.prepare_cached(
         "SELECT mention.seq, chat.channel FROM mention JOIN chat ON chat.id = mention.seq
          WHERE mention.user = ?1 AND mention.seq > ?2 AND chat.sender != ?1
-         ORDER BY mention.seq DESC",
+         UNION
+         SELECT chat.id, chat.channel FROM chat INDEXED BY chat_by_reply
+             JOIN chat AS original ON original.id = chat.reply
+         WHERE chat.reply IS NOT NULL AND chat.id > ?2 AND chat.sender != ?1
+             AND original.sender = ?1 AND original.recalled IS NULL
+             AND (?3 OR chat.sticker IS NULL)
+         ORDER BY 1 DESC",
     )?;
     let oldest = oldest.min(i64::MAX as u64) as i64;
-    let mut rows = scan.query(params![user.0, oldest])?;
+    let mut rows = scan.query(params![user.0, oldest, *rev >= STICKERS_REV])?;
     let mut kept: Vec<(u64, ChannelId)> = Vec::new();
     while kept.len() < KEPT_MENTIONS
         && let Some(row) = rows.next()?
     {
         let (seq, channel) = (row.get::<_, i64>(0)? as u64, ChannelId(row.get(1)?));
-        // A message that mentions the user twice comes twice in a row.
-        if kept.last().is_none_or(|(last, _)| *last != seq)
-            && marks.get(&channel).is_some_and(|mark| seq > *mark)
-        {
+        if marks.get(&channel).is_some_and(|mark| seq > *mark) {
             kept.push((seq, channel));
         }
     }
@@ -1249,8 +1435,8 @@ fn unread_mentions(db: &Connection, read: &MentionRead) -> rusqlite::Result<Vec<
     // Oldest first: the scan found them newest first.
     (kept.into_iter().rev())
         .map(|(seq, channel)| {
-            let mut chat = whole.query_row([seq as i64], |row| chat_row(row, 0))?;
-            chat.mentions = mentions(db, seq)?;
+            let mut chat = whole.query_row([seq as i64], chat_row)?;
+            complete(db, &mut chat)?;
             Ok(Posted { channel, chat })
         })
         .collect()
@@ -1269,15 +1455,55 @@ fn mentions(db: &Connection, seq: u64) -> rusqlite::Result<Vec<Mention>> {
         .collect()
 }
 
+/// The newest recalls, oldest first, each with its number: one more than a
+/// login may hear of, so that `Recalls` knows whether it left any out.
+pub fn recalls(db: &Connection) -> io::Result<Recalls> {
+    let read = || -> rusqlite::Result<Vec<_>> {
+        let mut query = db.prepare(&format!(
+            "SELECT {CHAT_COLUMNS}, chat.recalled, chat.channel FROM chat
+             WHERE recalled IS NOT NULL ORDER BY recalled DESC LIMIT ?1"
+        ))?;
+        let mut newest = query
+            .query_map([KEPT_RECALLS as i64 + 1], |row| {
+                let posted = Posted {
+                    channel: ChannelId(row.get(21)?),
+                    chat: chat_row(row)?,
+                };
+                Ok((row.get::<_, i64>(20)? as u64, posted))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        newest.reverse();
+        let with_last = |(number, posted): (u64, Posted)| {
+            let last = last_left(db, posted.channel, i64::MAX as u64)?;
+            Ok((number, posted, last))
+        };
+        newest.into_iter().map(with_last).collect()
+    };
+    let mut recalls = Recalls::default();
+    for (number, posted, last) in read().map_err(io::Error::other)? {
+        recalls.add(number, posted, last);
+    }
+    Ok(recalls)
+}
+
 /// Every blob kept, without its bytes.
 pub fn blobs(db: &Connection) -> io::Result<HashMap<Hash, Meta>> {
     query_all(
         db,
-        "SELECT hash, width, height, size, used FROM blob",
+        "SELECT hash, width, height, size, used, webp FROM blob",
         |row| {
+            let format = match row.get(5)? {
+                true => Format::Webp,
+                false => Format::Jpeg,
+            };
+            let (width, height) = (row.get(1)?, row.get(2)?);
+            let image = Image {
+                format,
+                width,
+                height,
+            };
             let meta = Meta {
-                width: row.get(1)?,
-                height: row.get(2)?,
+                image: ((width, height) != (0, 0)).then_some(image),
                 size: row.get(3)?,
                 used: row.get::<_, i64>(4)? as u64,
             };
@@ -1295,7 +1521,8 @@ pub fn next_seq(db: &Connection, now_ms: u64) -> io::Result<u64> {
     let kept: i64 = db
         .query_row(
             "SELECT max((SELECT coalesce(max(id), 0) FROM chat),
-                        (SELECT coalesce(max(id), 0) FROM presence))",
+                        (SELECT coalesce(max(id), 0) FROM presence),
+                        (SELECT coalesce(max(recalled), 0) FROM chat))",
             [],
             |row| row.get(0),
         )
@@ -1329,9 +1556,9 @@ pub fn writer(mut db: Connection, lock: DbLock) -> (Writes, thread::JoinHandle<i
             let last_chat = batch.last_seq();
             drop(q);
             let mut error = match write_batch(&mut db, &mut batch) {
-                Ok(Landed { dropped, book }) => {
+                Ok(Landed { ends, book }) => {
                     let mut q = queue.lock().unwrap();
-                    q.landed(last_chat, book.is_ok().then_some(last), dropped);
+                    q.landed(last_chat, book.is_ok().then_some(last), ends);
                     book.err()
                 }
                 Err(e) => Some(e),
@@ -1361,9 +1588,10 @@ pub fn writer(mut db: Connection, lock: DbLock) -> (Writes, thread::JoinHandle<i
                     ""
                 };
                 let waiting = format!(
-                    "{book}{} chat messages, {} presence lines and {} blob writes",
+                    "{book}{} chat messages, {} presence lines, {} recalls and {} blob writes",
                     w.chats.len(),
                     w.events.len(),
+                    w.recalls.len(),
                     q.blobs.len()
                 );
                 if q.closed && !settled {
@@ -1399,11 +1627,9 @@ pub fn writer(mut db: Connection, lock: DbLock) -> (Writes, thread::JoinHandle<i
     (writes, thread)
 }
 
-/// What a committed transaction left out of its batch.
+/// What a committed transaction made of its batch.
 pub struct Landed {
-    /// The seqs of the chat messages and presence lines that failed on
-    /// their own: dropped, as one may fail every time.
-    pub dropped: Vec<u64>,
+    pub ends: Ends,
     /// Why the book did not land, if it did not: it stays in the batch.
     pub book: rusqlite::Result<()>,
 }
@@ -1415,13 +1641,13 @@ fn is_locked(e: &rusqlite::Error) -> bool {
 }
 
 /// Writes what waits in one transaction, as a commit costs far more than a
-/// row. Each chat and presence row fails on its own, and the book lands
-/// whole or not at all. What did not land stays in `batch`, but for the
+/// row. Each chat and presence row and each recall fails on its own, and the
+/// book lands whole or not at all. What did not land stays in `batch`, but for the
 /// rows dropped: all of it with an error when the transaction failed.
 pub fn write_batch(db: &mut Connection, batch: &mut Batch) -> rusqlite::Result<Landed> {
     let mut write = || -> rusqlite::Result<Landed> {
         let mut tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut dropped = Vec::new();
+        let mut ends = Ends::default();
         for (channel, chat) in &batch.chats {
             let saved = tx.savepoint().and_then(|sp| {
                 apply_chat(&sp, *channel, chat)?;
@@ -1429,7 +1655,7 @@ pub fn write_batch(db: &mut Connection, batch: &mut Batch) -> rusqlite::Result<L
             });
             if let Err(e) = saved {
                 eprintln!("a chat message was not saved: {e}");
-                dropped.push(chat.seq);
+                ends.dropped.push(chat.seq);
             }
         }
         for (channel, event) in &batch.events {
@@ -1439,7 +1665,33 @@ pub fn write_batch(db: &mut Connection, batch: &mut Batch) -> rusqlite::Result<L
             });
             if let Err(e) = saved {
                 eprintln!("a presence line was not saved: {e}");
-                dropped.push(event.seq);
+                ends.dropped.push(event.seq);
+            }
+        }
+        // After the messages: one of them may be recalled already, or name a
+        // blob that a recalled one named.
+        for recall in &batch.recalls {
+            let saved = tx.savepoint().and_then(|sp| {
+                let end = apply_recall(&sp, recall)?;
+                sp.commit()?;
+                Ok(end)
+            });
+            match saved {
+                Ok(end) => ends.recalls.push((recall.number, end)),
+                Err(e) => {
+                    eprintln!("a recall was not saved: {e}");
+                    ends.dropped.push(recall.number);
+                }
+            }
+        }
+        // After the recalls, so no quote holds what one took away.
+        for (_, chat) in &batch.chats {
+            if chat.reply.is_some() {
+                let quote = quote_of(&tx, chat.seq).unwrap_or_else(|e| {
+                    eprintln!("the original of a reply was not read: {e}");
+                    None
+                });
+                ends.quotes.push((chat.seq, quote));
             }
         }
         // Before the book, which drops the marks of those no longer
@@ -1463,13 +1715,14 @@ pub fn write_batch(db: &mut Connection, batch: &mut Batch) -> rusqlite::Result<L
         }
         tx.commit()?;
         Ok(Landed {
-            dropped,
+            ends,
             book: members,
         })
     };
     write().inspect(|landed| {
         batch.chats.clear();
         batch.events.clear();
+        batch.recalls.clear();
         batch.reads.clear();
         batch.used.clear();
         if landed.book.is_ok() {
@@ -1582,11 +1835,11 @@ pub fn read_batch(db: &Connection, batch: &mut Batch, waits: impl Fn(Hash) -> bo
     for PageRead {
         channel,
         before,
-        events,
+        rev,
         found,
     } in batch.pages.drain(..)
     {
-        let page = page(db, channel, before, (PAGE, PRESENCE_LINES), events);
+        let page = page(db, channel, before, (PAGE, PRESENCE_LINES), rev);
         if let Err(e) = &page {
             eprintln!("a page of chat was not read: {e}");
         }
@@ -1600,21 +1853,22 @@ fn read_part(db: &Connection, hash: Hash, n: u32) -> rusqlite::Result<Option<Vec
         .optional()
 }
 
-/// Keeps the blob's sides and time, and its bytes once: a blob kept
+/// Keeps the blob's image and time, and its bytes once: a blob kept
 /// already holds the same ones under its hash. The bytes go a `PART` at a
 /// time, so the writer holds one part and never the whole blob.
 fn apply_put(tx: &Transaction, put: &Put) -> rusqlite::Result<()> {
     let kept = has_blob(tx, put.hash)?;
     tx.prepare_cached(
-        "INSERT OR REPLACE INTO blob (hash, size, width, height, used)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT OR REPLACE INTO blob (hash, size, width, height, used, webp)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     )?
     .execute(params![
         put.hash.0,
         put.meta.size,
-        put.meta.width,
-        put.meta.height,
-        put.meta.used as i64
+        put.meta.image.map_or(0, |i| i.width),
+        put.meta.image.map_or(0, |i| i.height),
+        put.meta.used as i64,
+        put.meta.image.is_some_and(|i| i.format == Format::Webp)
     ])?;
     if kept {
         return Ok(());
@@ -1689,8 +1943,15 @@ fn write_book(tx: &Connection, book: &Book) -> rusqlite::Result<()> {
     )?;
     tx.execute_batch(
         "DELETE FROM member; DELETE FROM invite; DELETE FROM ban;
-         DELETE FROM extension; DELETE FROM extension_command; DELETE FROM extension_link;",
+         DELETE FROM extension; DELETE FROM extension_command; DELETE FROM extension_link;
+         DELETE FROM sticker;",
     )?;
+    let mut sticker = tx.prepare_cached(
+        "INSERT INTO sticker (hash, position, width, height) VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    for (position, s) in book.stickers.iter().enumerate() {
+        sticker.execute(params![s.hash.0, position as u32, s.width, s.height])?;
+    }
     let mut extension = tx.prepare_cached(
         "INSERT INTO extension
              (user, name, avatar, version, wants, granted, decided, enabled, approver, at,
@@ -1766,14 +2027,16 @@ fn write_book(tx: &Connection, book: &Book) -> rusqlite::Result<()> {
 }
 
 /// Inserts the message and its mentions together; the caller's savepoint
-/// rolls back both when either fails.
+/// rolls back both when either fails. It keeps a reply only to a message its
+/// channel holds.
 fn apply_chat(tx: &Connection, channel: ChannelId, chat: &Chat) -> rusqlite::Result<()> {
-    let (image, file) = (chat.image, chat.file.as_ref());
+    let (image, file, sticker) = (chat.image, chat.file.as_ref(), chat.sticker);
     tx.prepare_cached(
         "INSERT INTO chat (id, channel, sender, name, color, at, text, image, thumb, width,
-             height, file, file_name, file_size, say_id, bot, command_bot, command_name)
+             height, file, file_name, file_size, say_id, bot, command_bot, command_name, sticker,
+             reply)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-             ?18)",
+             ?18, ?19, (SELECT id FROM chat WHERE id = ?20 AND channel = ?2))",
     )?
     .execute(params![
         chat.seq as i64,
@@ -1785,15 +2048,17 @@ fn apply_chat(tx: &Connection, channel: ChannelId, chat: &Chat) -> rusqlite::Res
         chat.text,
         image.map(|p| p.full.0),
         image.map(|p| p.thumb.0),
-        image.map(|p| p.width),
-        image.map(|p| p.height),
+        image.map(|p| p.width).or(sticker.map(|s| s.width)),
+        image.map(|p| p.height).or(sticker.map(|s| s.height)),
         file.map(|f| f.hash.0),
         file.map(|f| &f.name),
         file.map(|f| f.size),
         chat.say_id.0,
         chat.bot,
         chat.command.as_ref().map(|c| c.bot.0),
-        chat.command.as_ref().map(|c| &c.name)
+        chat.command.as_ref().map(|c| &c.name),
+        sticker.map(|s| s.hash.0),
+        chat.reply.as_ref().map(|q| q.seq as i64)
     ])?;
     let mut mention =
         tx.prepare_cached("INSERT INTO mention (seq, user, start, end) VALUES (?1, ?2, ?3, ?4)")?;
@@ -1801,6 +2066,84 @@ fn apply_chat(tx: &Connection, channel: ChannelId, chat: &Chat) -> rusqlite::Res
         mention.execute(params![chat.seq as i64, m.user.0, m.start, m.end])?;
     }
     Ok(())
+}
+
+/// The quote the message `seq` shows, if it is a reply.
+fn quote_of(db: &Connection, seq: u64) -> rusqlite::Result<Option<Quote>> {
+    let original: Option<i64> = db
+        .prepare_cached("SELECT reply FROM chat WHERE id = ?1")?
+        .query_row([seq as i64], |row| row.get(0))
+        .optional()?
+        .flatten();
+    match original {
+        Some(original) => quote(db, original as u64),
+        None => Ok(None),
+    }
+}
+
+/// Takes from the message's row what `Chat::recall` takes, for its author
+/// or an admin.
+fn apply_recall(tx: &Connection, recall: &RecallWrite) -> rusqlite::Result<RecallEnd> {
+    let (seq, channel) = (recall.seq as i64, recall.channel);
+    let found = tx
+        .prepare_cached(&format!(
+            "SELECT {CHAT_COLUMNS} FROM chat WHERE id = ?1 AND channel = ?2"
+        ))?
+        .query_row(params![seq, channel.0], chat_row)
+        .optional()?;
+    let Some(mut chat) = found.filter(|c| c.recalled.is_none()) else {
+        return Ok(RecallEnd::Nothing);
+    };
+    let by = match chat.from == recall.by {
+        true => RecalledBy::Author,
+        false if recall.admin => RecalledBy::Admin,
+        false => return Ok(RecallEnd::NotYours),
+    };
+    let named: Vec<Hash> = chat.blobs().collect();
+    chat.recall(by);
+    tx.prepare_cached(
+        "UPDATE chat SET text = '', image = NULL, thumb = NULL, width = NULL, height = NULL,
+             file = NULL, file_name = NULL, file_size = NULL, command_bot = NULL,
+             command_name = NULL, sticker = NULL, reply = NULL, recalled = ?2,
+             recalled_by = ?3
+         WHERE id = ?1",
+    )?
+    .execute(params![seq, recall.number as i64, by == RecalledBy::Admin])?;
+    tx.prepare_cached("DELETE FROM mention WHERE seq = ?1")?
+        .execute([seq])?;
+    let mut still_named = tx.prepare_cached(
+        "SELECT 1 FROM chat WHERE image = ?1
+         UNION ALL SELECT 1 FROM chat WHERE thumb = ?1
+         UNION ALL SELECT 1 FROM chat WHERE file = ?1
+         UNION ALL SELECT 1 FROM chat WHERE sticker = ?1",
+    )?;
+    let mut unnamed = Vec::new();
+    for hash in named {
+        if !still_named.exists([hash.0])? {
+            unnamed.push(hash);
+        }
+    }
+    Ok(RecallEnd::Done(Box::new(Recalled {
+        posted: Posted { channel, chat },
+        last: last_left(tx, channel, recall.number)?,
+        plain: older(tx, channel, recall.number, HISTORY, PLAIN_REV)?.0,
+        unnamed,
+    })))
+}
+
+/// The newest message of `channel` with a seq below `before` that is not
+/// recalled; 0 for none.
+fn last_left(db: &Connection, channel: ChannelId, before: u64) -> rusqlite::Result<u64> {
+    let last = db
+        .prepare_cached(
+            "SELECT id FROM chat WHERE channel = ?1 AND id < ?2 AND recalled IS NULL
+             ORDER BY id DESC LIMIT 1",
+        )?
+        .query_row(params![channel.0, before as i64], |row| {
+            row.get::<_, i64>(0)
+        })
+        .optional()?;
+    Ok(last.unwrap_or(0) as u64)
 }
 
 fn apply_presence(tx: &Connection, channel: ChannelId, p: &Presence) -> rusqlite::Result<()> {
@@ -1852,13 +2195,19 @@ mod tests {
             file: None,
             bot: false,
             command: None,
+            reply: None,
+            recalled: None,
+            sticker: None,
         }
     }
 
     fn meta(size: u32) -> Meta {
         Meta {
-            width: 1,
-            height: 1,
+            image: Some(Image {
+                format: Format::Jpeg,
+                width: 1,
+                height: 1,
+            }),
             size,
             used: 0,
         }
@@ -1967,7 +2316,7 @@ mod tests {
             ..Batch::default()
         };
         let landed = write_batch(&mut db, &mut batch).unwrap();
-        assert_eq!(landed.dropped, [2], "the hub hears which");
+        assert_eq!(landed.ends.dropped, [2], "the hub hears which");
         let saved = recent(&db).unwrap().0.remove(&LOBBY).unwrap();
         let texts: Vec<_> = saved.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(texts, ["before", "after"]);
@@ -2168,7 +2517,7 @@ mod tests {
         let kept = recent(&db).unwrap().0;
         assert_eq!(kept[&LOBBY], [pictured, filed]);
         assert!(!kept.contains_key(&ChannelId(2)));
-        let (side, first) = older(&db, ChannelId(2), u64::MAX, HISTORY).unwrap();
+        let (side, first) = older(&db, ChannelId(2), u64::MAX, HISTORY, WIRE_REV).unwrap();
         assert!(side.is_empty() && first, "Side's messages went with it");
     }
 
@@ -2184,7 +2533,7 @@ mod tests {
         };
         write_batch(&mut db, &mut batch).unwrap();
         let seqs = |before| {
-            let (page, first) = older(&db, LOBBY, before, 3).unwrap();
+            let (page, first) = older(&db, LOBBY, before, 3, WIRE_REV).unwrap();
             (page.iter().map(|c| c.seq).collect::<Vec<_>>(), first)
         };
         assert_eq!(seqs(u64::MAX), (vec![50, 60, 70], false));
@@ -2237,7 +2586,8 @@ mod tests {
         };
         write_batch(&mut db, &mut batch).unwrap();
         let seqs = |before, limits, events| {
-            let lines = page(&db, LOBBY, before, limits, events).unwrap();
+            let rev = if events { WIRE_REV } else { PRESENCE_REV - 1 };
+            let lines = page(&db, LOBBY, before, limits, rev).unwrap();
             let mut seqs: Vec<u64> = lines.chats.iter().map(|c| c.seq).collect();
             seqs.extend(lines.events.iter().map(|e| e.seq));
             seqs.sort();
@@ -2253,7 +2603,7 @@ mod tests {
         assert_eq!(seqs(u64::MAX, tight, false), (vec![10, 20, 30], true));
         let all: Vec<u64> = [10, 11, 12, 13, 14, 15, 20, 30, 31].into();
         assert_eq!(seqs(u64::MAX, (3, 6), true), (all, true));
-        let side = page(&db, SIDE, u64::MAX, tight, true).unwrap();
+        let side = page(&db, SIDE, u64::MAX, tight, WIRE_REV).unwrap();
         assert_eq!(side.events, [line(16, None, Some((2, false)))]);
         assert!(side.chats.is_empty() && side.start);
         assert_eq!(
@@ -2704,17 +3054,17 @@ mod tests {
                     let mut row = row.clone();
                     if table == "chat" {
                         use rusqlite::types::Value::{Integer, Null};
-                        row.extend([Integer(0), Null, Null]);
+                        row.extend([Integer(0), Null, Null, Null, Null, Null, Null]);
                     }
                     row
                 })
                 .collect();
             assert_eq!(
                 *new, old,
-                "{table}, a message not an extension's, of no command"
+                "{table}, a plain message: no extension's, of no command, no reply, no sticker"
             );
         }
-        let (chats, _) = older(&db, ChannelId(1), u64::MAX, 1).unwrap();
+        let (chats, _) = older(&db, ChannelId(1), u64::MAX, 1, WIRE_REV).unwrap();
         assert_eq!(chats[0], chat(7, "old"));
         let (fresh, _fresh_lock) =
             super::open(&dir.path().join("new.db"), &["Lobby".into()]).unwrap();
@@ -2777,7 +3127,7 @@ mod tests {
             ("骰子", Scopes(15), Scopes(1))
         );
         assert_eq!((e.about.as_str(), e.commands.len()), ("", 0));
-        let (chats, _) = older(&db, ChannelId(1), u64::MAX, 1).unwrap();
+        let (chats, _) = older(&db, ChannelId(1), u64::MAX, 1, WIRE_REV).unwrap();
         let said = Chat {
             bot: true,
             ..chat(7, "4")
@@ -2816,7 +3166,7 @@ mod tests {
             .unwrap();
         }
         let (db, _lock) = super::open(&path, &[]).unwrap();
-        let (chats, _) = older(&db, ChannelId(1), u64::MAX, 1).unwrap();
+        let (chats, _) = older(&db, ChannelId(1), u64::MAX, 1, WIRE_REV).unwrap();
         assert_eq!(chats, [chat(7, "4")]);
         let (events, start) = older_events(&db, ChannelId(1), u64::MAX, 1).unwrap();
         assert!(events.is_empty() && start);
@@ -2829,6 +3179,161 @@ mod tests {
         let (fresh, _fresh_lock) =
             super::open(&dir.path().join("new.db"), &["Lobby".into()]).unwrap();
         assert_eq!(columns(&db), columns(&fresh));
+    }
+
+    /// A database of schema 4 keeps its messages, none of them a reply or
+    /// recalled, and a copy of itself, and ends as a new one.
+    #[test]
+    fn a_schema_4_database_keeps_its_messages_and_ends_as_a_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.db");
+        {
+            let mut db = Connection::open(&path).unwrap();
+            let tx = db.transaction().unwrap();
+            create(&tx, &["Lobby".into()]).unwrap();
+            for step in &STEPS[..3] {
+                step(&tx, &[]).unwrap();
+            }
+            tx.pragma_update(None, "user_version", 4).unwrap();
+            tx.commit().unwrap();
+            // As a schema 4 server wrote it.
+            db.execute(
+                "INSERT INTO chat (id, channel, sender, name, color, at, text, say_id)
+                 VALUES (7, 1, ?1, 'Ann', 6, 0, '5', ?2)",
+                params![[1u8; 32], [0u8; 6]],
+            )
+            .unwrap();
+        }
+        let (db, _lock) = super::open(&path, &[]).unwrap();
+        let (chats, _) = older(&db, LOBBY, u64::MAX, 1, WIRE_REV).unwrap();
+        assert_eq!(chats, [chat(7, "5")]);
+        assert_eq!(recalls(&db).unwrap().after(0, |_| 0), None);
+        let copies = fs::read_dir(dir.path()).unwrap().filter(|f| {
+            let name = f.as_ref().unwrap().file_name();
+            name.to_str().unwrap().starts_with("server.db.schema-4.")
+        });
+        assert_eq!(copies.count(), 1);
+        let (fresh, _fresh_lock) =
+            super::open(&dir.path().join("new.db"), &["Lobby".into()]).unwrap();
+        assert_eq!(columns(&db), columns(&fresh));
+    }
+
+    fn recall_of(number: u64, seq: u64) -> RecallWrite {
+        RecallWrite {
+            number,
+            channel: LOBBY,
+            seq,
+            by: UserId([1; 32]),
+            admin: false,
+        }
+    }
+
+    /// One batch holds a message, a reply to it, one more that names its
+    /// file, and its recall: the reply quotes a recalled message, and the
+    /// file is still named. The next number to give is past the recall's.
+    #[test]
+    fn a_recall_counts_for_what_is_queued_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, _lock) = open(&dir.path().join("server.db")).unwrap();
+        let with_file = |seq, file| Chat {
+            file: Some(ChatFile {
+                hash: Hash([file; 32]),
+                name: "a.zip".into(),
+                size: 1,
+            }),
+            ..chat(seq, "take it")
+        };
+        let reply = Chat {
+            reply: Some(Quote { seq: 1, said: None }),
+            ..with_file(2, 9)
+        };
+        let mut batch = Batch {
+            chats: VecDeque::from([
+                (LOBBY, with_file(1, 9)),
+                (LOBBY, reply.clone()),
+                (LOBBY, with_file(3, 8)),
+            ]),
+            recalls: VecDeque::from([recall_of(4, 1), recall_of(5, 3), recall_of(6, 3)]),
+            ..Batch::default()
+        };
+        let ends = write_batch(&mut db, &mut batch).unwrap().ends;
+        assert_eq!(ends.quotes, [(2, Some(Quote { seq: 1, said: None }))]);
+        // What the messages before each recall leave an older peer.
+        let done = |mut chat: Chat, last, plain: &[Chat], unnamed| {
+            chat.recall(RecalledBy::Author);
+            let posted = Posted {
+                channel: LOBBY,
+                chat,
+            };
+            RecallEnd::Done(Box::new(Recalled {
+                posted,
+                last,
+                plain: plain.iter().cloned().collect(),
+                unnamed,
+            }))
+        };
+        assert_eq!(
+            ends.recalls,
+            [
+                (
+                    4,
+                    done(
+                        with_file(1, 9),
+                        3,
+                        &[reply.clone(), with_file(3, 8)],
+                        vec![]
+                    )
+                ),
+                (5, done(with_file(3, 8), 2, &[reply], vec![Hash([8; 32])])),
+                (6, RecallEnd::Nothing),
+            ]
+        );
+        assert_eq!(next_seq(&db, 0).unwrap(), 6);
+    }
+
+    /// A recall the disk refuses while another connection holds the lock
+    /// has no end until it lands; one refused for itself is given back as
+    /// dropped, and its message stays whole.
+    #[test]
+    fn a_refused_recall_waits_or_leaves_its_message_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.db");
+        let (db, lock) = open(&path).unwrap();
+        db.busy_timeout(Duration::ZERO).unwrap();
+        let side = Connection::open(&path).unwrap();
+        let (writes, thread) = writer(db, lock);
+        let mut saved = writes.saved();
+        let mut until = |seq| {
+            while saved.borrow_and_update().chat < seq {
+                thread::sleep(Duration::from_millis(1));
+            }
+        };
+        writes.send_chat(LOBBY, chat(1, "one"));
+        writes.send_chat(LOBBY, chat(2, "two"));
+        until(2);
+        side.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        writes.send_recall(recall_of(3, 1));
+        thread::sleep(RETRY / 2);
+        assert_eq!(writes.take_ends().recalls, [], "not on the disk yet");
+        side.execute_batch("COMMIT").unwrap();
+        until(3);
+        assert!(matches!(
+            writes.take_ends().recalls[..],
+            [(3, RecallEnd::Done(_))]
+        ));
+        side.execute_batch(
+            "CREATE TRIGGER refuse BEFORE UPDATE ON chat
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;",
+        )
+        .unwrap();
+        writes.send_recall(recall_of(4, 2));
+        until(4);
+        let ends = writes.take_ends();
+        assert_eq!((ends.dropped, ends.recalls), (vec![4], vec![]));
+        drop(writes);
+        thread.join().unwrap().unwrap();
+        let (chats, _) = older(&side, LOBBY, u64::MAX, 1, WIRE_REV).unwrap();
+        assert_eq!(chats, [chat(2, "two")]);
     }
 
     /// Extensions with what they say they do, their links still open, and
@@ -2893,7 +3398,7 @@ mod tests {
         );
         let open: Vec<_> = book.extension_links.keys().collect();
         assert_eq!(open, [&Token([2; 16])], "the expired one is gone");
-        let (chats, _) = older(&db, ChannelId(1), u64::MAX, 2).unwrap();
+        let (chats, _) = older(&db, ChannelId(1), u64::MAX, 2, WIRE_REV).unwrap();
         assert_eq!(chats, [said, invoking]);
     }
 
@@ -2958,6 +3463,7 @@ mod tests {
             let marks = marks.iter().copied().collect();
             (batch.mentions).push(MentionRead {
                 user: bob,
+                rev: WIRE_REV,
                 marks,
                 found,
             });
@@ -3021,6 +3527,7 @@ mod tests {
             q.waiting.chats.push_back((LOBBY, said));
             q.waiting.mentions.push(MentionRead {
                 user: bob,
+                rev: WIRE_REV,
                 marks: HashMap::from([(LOBBY, 0)]),
                 found,
             });

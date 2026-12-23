@@ -13,20 +13,21 @@ use std::task::{Context, Poll};
 
 pub use howl_client::trigger::{Hotkey, Key};
 use howl_client::{
-    Action, AdminChange, CallControl, Client, Codec, IdentityError, Imported, Opened, valid_name,
+    Action, Added, AdminChange, CallControl, Client, Codec, IdentityError, Imported, NewSticker,
+    Opened, valid_name,
 };
 pub use howl_client::{
     Audio, AudioDevice, AudioDirection, AudioError, AudioEvent, AudioPlayback, Availability, Ban,
     BanTarget, CanShare, Channel, ChannelId, Chat, Color, Cue, DEFAULT_RELAY_BITRATE, Delivery,
     Denied, DeviceKind, DeviceName, Failure, FileState, Game, Hash, ImageError, Img, ImgState,
     Invite, LEVEL_FLOOR, Lens, MAX_CHAT_CHARS, MAX_DB, MAX_FILE, MAX_IMAGE_BYTES, MAX_NAME_CHARS,
-    MAX_PIXELS, MAX_REACH, MIN_DB, Media, Member, MemberInfo, Message, MessageFile, MessageImage,
-    MicLevel, NotSent, Notice, NoticeKind, Older, Pick, Playback, RELAY_BITRATES, Refusal, Room,
-    STATS_HISTORY, Sample, SendStats, Sent, Server, ServerKey, Settings, ShareBitrate, ShareFps,
-    ShareId, ShareKind, ShareLayer, ShareProblem, ShareQuality, ShareSource, ShareStats, Sharing,
-    Source, Status, Still, Talk, Threshold, Token, Transmit, Transport, Unfetched, Update, UserId,
-    VERSION, Version, Video, VoiceQuality, Volume, WatchLayers, WatchStats, WatcherStats,
-    config_dir, now_ms,
+    MAX_PIXELS, MAX_REACH, MAX_STICKERS, MIN_DB, Media, Member, MemberInfo, Message, MessageFile,
+    MessageImage, MicLevel, NotAdded, NotSent, Notice, NoticeKind, Older, Pick, Playback,
+    RELAY_BITRATES, RecalledBy, Refusal, Room, STATS_HISTORY, Sample, SendStats, Sent, Server,
+    ServerKey, Settings, ShareBitrate, ShareFps, ShareId, ShareKind, ShareLayer, ShareProblem,
+    ShareQuality, ShareSource, ShareStats, Sharing, ShownSticker, Source, Status, Sticker, Still,
+    Talk, Threshold, Token, Transmit, Transport, Unfetched, Update, UserId, VERSION, Version,
+    Video, VoiceQuality, Volume, WatchLayers, WatchStats, WatcherStats, config_dir, now_ms,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -37,7 +38,7 @@ use crate::images::Target;
 use crate::invite::Named;
 pub use crate::invite::{FieldProblem, InviteInfo};
 use crate::language::Word;
-use crate::scene::{Leave, MicButton, PersonAction, Phase};
+use crate::scene::{ChatPowers, Leave, MicButton, PersonAction, Phase};
 use crate::share::{Asked, ShareChoices};
 use crate::{grace, invite, scene, theme};
 
@@ -56,6 +57,10 @@ const EXPORTED_DIR: &str = "exported";
 /// Each invite link stays valid for two weeks, within the days a server
 /// allows. The user picks no other.
 const INVITE_DAYS: u8 = 14;
+
+/// Whose set of stickers: a server's, or 我的表情 for `None`, as the core
+/// names them.
+pub type Set = Option<ServerKey>;
 
 /// Names each invite request, so its answer finds the window that asked.
 static REQUESTS: AtomicU64 = AtomicU64::new(0);
@@ -334,6 +339,9 @@ impl Core {
         /// Moves someone online to a channel (admins only).
         pub fn move_user(server: ServerKey, user: UserId, channel: ChannelId) => Action::Admin { server, change: AdminChange::MoveUser { user, channel } };
         pub fn discard(message: i64) => Action::Discard(message);
+        /// The stickers of `server` are open to send or to manage: the core
+        /// fetches the files of its set, which come one by one.
+        pub fn open_stickers(server: ServerKey) => Action::OpenStickers(server);
         /// One person's level and 只对我静音, for this user only.
         pub fn set_volume(user: UserId, volume: Volume) => Action::SetVolume { user, volume };
         /// How loud every share this user watches plays, and 只对我静音.
@@ -523,21 +531,61 @@ impl Core {
             at.channel,
             sent.text.clone(),
             sent.command.clone(),
+            sent.reply.as_ref().map(|o| o.seq),
         );
         let _ = self.sending.send((sent, Box::pin(kept)));
     }
 
     /// Sends a file the user chose, as its name and its bytes or path, to
     /// `at`, and only there: as a picture if the core can make one of it,
-    /// else as a file. The core answers once it has made the picture or
-    /// named the file: kept, or why not.
+    /// else as a file. With `reply` it answers the message of that number.
+    /// The core answers once it has made the picture or named the file:
+    /// kept, or why not.
     pub fn attach(
         &self,
         at: &Place,
         name: String,
         source: Source,
+        reply: Option<u64>,
     ) -> impl Future<Output = Sent> + use<> {
-        (self.client).attach(at.server, at.channel, name, source)
+        (self.client).attach(at.server, at.channel, name, source, reply)
+    }
+
+    /// Sends a sticker to `at`, and only there, as `attach` sends a file.
+    pub(crate) fn say_sticker(
+        &self,
+        at: &Place,
+        sticker: Sticker,
+        reply: Option<u64>,
+    ) -> impl Future<Output = Sent> + use<> {
+        (self.client).say_sticker(at.server, at.channel, sticker, reply)
+    }
+
+    /// Adds a sticker made of a file the user chose to `set`, which takes
+    /// seconds for a long moving one: `Client::add_sticker`.
+    pub(crate) fn make_sticker(
+        &self,
+        set: Set,
+        image: Source,
+    ) -> impl Future<Output = Added> + use<> {
+        self.client.add_sticker(set, NewSticker::Image(image))
+    }
+
+    /// 添加到我的表情: keeps a sticker of a message.
+    pub(crate) fn keep_sticker(&self, sticker: Sticker) -> impl Future<Output = Added> + use<> {
+        self.client.add_sticker(None, NewSticker::Shown(sticker))
+    }
+
+    /// Takes a sticker from `set`: a server's as an admin. Messages keep
+    /// theirs.
+    pub fn remove_sticker(&self, set: Set, hash: Hash) {
+        self.client.act(match set {
+            None => Action::RemoveSticker(hash),
+            Some(server) => Action::Admin {
+                server,
+                change: AdminChange::RemoveSticker(hash),
+            },
+        });
     }
 
     /// Where a phone puts the file it hands to another app: only the last
@@ -615,14 +663,22 @@ impl Core {
     }
 
     /// Sends `m`, a failed message of the chat of `server`, again, only
-    /// while `scene::can_resend` lets it: a menu keeps the items it
+    /// while `ChatPowers::resends` lets it: a menu keeps the items it
     /// opened with. The core answers as it does a new message.
     pub fn resend(
         &self,
         server: Option<&Server>,
         m: &Message,
     ) -> Option<impl Future<Output = Sent> + use<>> {
-        scene::can_resend(server, m).then(|| self.client.resend(m.id))
+        ChatPowers::of(server)
+            .resends(m)
+            .then(|| self.client.resend(m.id))
+    }
+
+    /// 撤回 or an admin's 删除: takes message `id` of the chat shown from
+    /// everyone. The core drops it while the server is not online.
+    pub(crate) fn recall(&self, id: i64) {
+        self.run(vec![Action::Recall(id)]);
     }
 
     /// The name for every server without one of its own. A name the
@@ -1545,17 +1601,17 @@ mod tests {
     fn a_resend_goes_only_while_online_and_as_its_author() {
         let mine = fixture::message(1, 1);
         let online = server(A, Status::Online, true);
-        assert!(scene::can_resend(Some(&online), &mine));
+        assert!(ChatPowers::of(Some(&online)).resends(&mine));
         let before_import = fixture::message(2, 7);
-        assert!(!scene::can_resend(Some(&online), &before_import));
+        assert!(!ChatPowers::of(Some(&online)).resends(&before_import));
         let retrying = Status::Retrying {
             attempt: 1,
             retry_at_ms: 0,
             error: Failure::Dropped,
         };
         let down = server(A, retrying, true);
-        assert!(!scene::can_resend(Some(&down), &mine));
-        assert!(!scene::can_resend(None, &mine));
+        assert!(!ChatPowers::of(Some(&down)).resends(&mine));
+        assert!(!ChatPowers::of(None).resends(&mine));
     }
 
     /// The call's leave key, on the call bar and on the system's call
