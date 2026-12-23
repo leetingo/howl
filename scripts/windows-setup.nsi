@@ -1,8 +1,8 @@
 ; The Windows installer, which scripts/package.sh builds with makensis from
 ; the folder of the Windows zip. Defines: VERSION (x.y.z), SCHEME (of
-; invite links), STAGE (the folder that holds Howl.exe and LICENSE), OUT
-; (the installer), and PLAIN to store everything uncompressed, for the scan
-; of paths.
+; invite links), STAGE (the folder that holds Howl.exe, LICENSE and
+; THIRD-PARTY-NOTICES.txt), OUT (the installer), and PLAIN to store
+; everything uncompressed, for the scan of paths.
 ;
 ; It installs for the current user, with no administrator prompt. The
 ; uninstaller keeps the user's data (%APPDATA%\Howl, %LOCALAPPDATA%\Howl).
@@ -174,6 +174,7 @@ retry:
         Return
     ${EndIf}
     File "${STAGE}/LICENSE"
+    File "${STAGE}/THIRD-PARTY-NOTICES.txt"
     WriteUninstaller "$INSTDIR\uninstall.exe"
     CreateShortcut "$SMPROGRAMS\Howl.lnk" "$INSTDIR\Howl.exe"
     StrCpy $0 "$SMPROGRAMS\Howl.lnk"
@@ -219,6 +220,7 @@ retry:
     Abort
 deleted:
     Delete "$INSTDIR\LICENSE"
+    Delete "$INSTDIR\THIRD-PARTY-NOTICES.txt"
     Delete "$INSTDIR\uninstall.exe"
     ; Only when empty: the user may have installed into a folder of theirs.
     RMDir "$INSTDIR"

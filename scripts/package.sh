@@ -36,7 +36,8 @@
 # The apps keep the identifiers of the releases before them (Mac and
 # Android app.howl, iPhone app.howl.ios), so each installs over the one
 # before, and claim the scheme of invite links. Every package holds
-# LICENSE.
+# LICENSE and THIRD-PARTY-NOTICES.txt, which scripts/notices.py writes from
+# the sources of the crates that the package's binary links.
 #
 # Release checklist:
 # 1. Version PR: raise `version` in [workspace.package] of Cargo.toml and
@@ -75,6 +76,7 @@ mac_min=14.0
 android_id=app.howl
 ios_id=app.howl.ios
 repo=leetingo/howl
+notices=THIRD-PARTY-NOTICES.txt
 team=false
 # The packages of this run in target/dist, by name.
 built=()
@@ -141,9 +143,10 @@ search() {
 }
 
 # Fails when a file in package $1 holds this machine's home directory or
-# the user's name. Unpacks it under $work first.
+# the user's name, or when the package lacks the licences. Unpacks it under
+# $work first.
 scan_package() {
-    local package=$1 dir=$work/scan hits status=0
+    local package=$1 dir=$work/scan hits found status=0
     rm -rf "$dir"
     mkdir -p "$dir/files"
     case $package in
@@ -162,9 +165,13 @@ scan_package() {
             return 1
             ;;
     esac
+    found=$(find "$dir/files" -name "$notices" -size +0 -print -quit)
     # The name as a word: inside one ("writing objects") it is no trace of
     # this machine.
     hits=$(search "$dir/files" -F -e "$HOME" && search "$dir/files" -F -w -e "$(id -un)") || status=$?
+    if [ -n "$found" ] && [ ! -f "$(dirname "$found")/LICENSE" ]; then
+        found=
+    fi
     if [[ $package == *.dmg ]]; then
         hdiutil detach -quiet "$dir/files"
     fi
@@ -178,6 +185,18 @@ scan_package() {
         sed -e "s|^$dir/files/|  |" <<<"$hits" | sort -u >&2
         return 1
     fi
+    # An installer shows no files: make_setup fails without the notices.
+    if [ -z "$found" ] && [[ $package != *.exe ]]; then
+        echo "$(basename "$package") holds no $notices beside a LICENSE" >&2
+        return 1
+    fi
+}
+
+# Puts LICENSE, and the notices of the third-party code that crate $2 links
+# for target $3, into the folder $1.
+put_licences() {
+    cp "$root/LICENSE" "$1/"
+    "$root/scripts/notices.py" "$2" "$3" >"$1/$notices"
 }
 
 # Scans the package $1 of this run and counts it among the release's.
@@ -284,7 +303,7 @@ android_paths() {
 # missing, so a run stops before its first build, not at the target that
 # needs it.
 check_tools() {
-    local need=(git cargo jq rg shasum unzip awk) files=() rust_targets=() target missing=() tool
+    local need=(git cargo jq rg shasum unzip awk python3) files=() rust_targets=() target missing=() tool
     for target; do
         case $target in
             mac)
@@ -462,7 +481,7 @@ EOF
     plutil -lint -s "$app/Contents/Info.plist" "$app/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
     sign_mac "$app"
     codesign --verify --strict "$app"
-    cp LICENSE "$stage/"
+    put_licences "$stage" howl-desktop aarch64-apple-darwin
     ln -s /Applications "$stage/Applications"
     hdiutil create -quiet -ov -volname Howl -srcfolder "$stage" -format UDZO "$out/Howl-$version.dmg"
     if $team; then
@@ -481,7 +500,7 @@ package_windows() {
     rm -rf "$work/windows"
     mkdir -p "$stage"
     cp "$bin" "$stage/Howl.exe"
-    cp LICENSE "$stage/"
+    put_licences "$stage" howl-desktop "$target"
     check_mingw_runtime "$stage/Howl.exe"
     (cd "$work/windows" && zip -qr -X "$dist/$name.zip" "$name")
     record "$dist/$name.zip"
@@ -515,8 +534,8 @@ check_glibc() {
     fi
 }
 
-# Builds the Windows installer $2 of Howl.exe and LICENSE in the folder $1,
-# with the makensis options $3...
+# Builds the Windows installer $2 of Howl.exe and the licences in the folder
+# $1, with the makensis options $3...
 make_setup() {
     local stage=$1 out=$2
     shift 2
@@ -541,9 +560,11 @@ package_android() {
     # No nsh.json key ships a file in assets/. zipalign aligns the native
     # library to 16 KB pages again after the APK changed.
     mkdir -p "$out/add/assets"
-    cp LICENSE "$out/add/assets/"
+    # The crate as the workspace resolves it, here and for iOS: nsh builds it
+    # with a runner that adds crates of nsh's own alone, all Apache-2.0.
+    put_licences "$out/add/assets" howl-mobile aarch64-linux-android
     cp "$out/Howl.apk" "$out/licensed.apk"
-    (cd "$out/add" && zip -q -X "$out/licensed.apk" assets/LICENSE)
+    (cd "$out/add" && zip -qrD -X "$out/licensed.apk" assets)
     "$tools/zipalign" -P 16 -f 4 "$out/licensed.apk" "$out/aligned.apk"
     sign_apk "$out/aligned.apk" "$apk"
     "$tools/zipalign" -c -P 16 4 "$apk"
@@ -592,7 +613,7 @@ package_ios() {
     local app=$out/Payload/Howl.app
     mkdir "$out/Payload"
     mv "$out/Howl.app" "$out/Payload/"
-    cp LICENSE "$app/"
+    put_licences "$app" howl-mobile aarch64-apple-ios
     if [ "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" != "$ios_id" ] ||
         [ "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" != "$build" ] ||
         [ "$(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw "$app/Info.plist")" != "$scheme" ]; then
@@ -623,7 +644,8 @@ package_server() {
         check_glibc "$bin" "$arch"
         name=howl-server-$version-linux-$arch
         mkdir -p "$work/server/$name"
-        cp "$bin" LICENSE "$work/server/$name/"
+        cp "$bin" "$work/server/$name/"
+        put_licences "$work/server/$name" howl-server "$target"
         # Owned by root, with no local user or group name in a public archive.
         tar --uid 0 --gid 0 --numeric-owner -czf "$dist/$name.tar.gz" -C "$work/server" "$name"
         record "$dist/$name.tar.gz"
@@ -656,7 +678,7 @@ package_bot() {
         stage=$work/bot/$name
         mkdir -p "$stage"
         cp "$bin" "$stage/$exe"
-        cp LICENSE "$stage/"
+        put_licences "$stage" howl-bot "$target"
         # From the commit, not the folder: a run of an example leaves its
         # key in examples/<plugin>/.howl-bot, which git ignores.
         git -C "$root" archive --format=tar HEAD crates/howl-bot/README.md crates/howl-bot/examples |
