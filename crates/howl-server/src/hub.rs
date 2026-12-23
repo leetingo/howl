@@ -8,9 +8,9 @@ use howl_proto::{
     ExtEvent, GET_BURST, GET_BYTES, GET_WINDOW, Game, HISTORY, Hash, Invoke, KEPT_MENTIONS,
     KEPT_SAYS, LaneId, MANAGE_BURST, MAX_CHANNELS, MAX_FILE, MAX_INVITES, MAX_ONLINE, MAX_PICTURE,
     PRESENCE_LINES, PRESENCE_REV, PUT_BURST, PUT_REFILL, Picture, Posted, Presence, Purpose, Quote,
-    RECALL_REV, RELAY_BITRATES, STICKERS_REV, STILL_REV, SayId, Scopes, ServerInfo, ServerMsg,
-    ShareEnd, ShareId, ShareRefusal, Spot, Sticker, Token, UNREAD_PARTS, User, UserId, VoiceId,
-    VoiceSetup, VoiceState, WELCOME_PARTS, WIRE_REV, Wants, invoked, now_ms,
+    RECALL_REV, RELAY_BITRATES, STILL_REV, SayId, Scopes, ServerInfo, ServerMsg, ShareEnd, ShareId,
+    ShareRefusal, Spot, Sticker, Token, UNREAD_PARTS, User, UserId, VoiceId, VoiceSetup,
+    VoiceState, WELCOME_PARTS, WIRE_REV, Wants, invoked, now_ms,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
@@ -26,7 +26,7 @@ use crate::recalls::{Recalls, recall};
 use crate::share::{self, Shares, To};
 use crate::stills::{Jpeg, Stills};
 use crate::store::{
-    self, MentionRead, Put, PutEnd, RecallEnd, RecallWrite, Recalled, Saved, Writes,
+    self, MentionRead, PLAIN_REV, Put, PutEnd, RecallEnd, RecallWrite, Recalled, Saved, Writes,
 };
 use crate::voice::{Place, ToVoice};
 
@@ -323,6 +323,9 @@ pub struct Kept {
     pub recent: HashMap<ChannelId, VecDeque<Chat>>,
     /// As `recent`: each channel's last `PRESENCE_LINES` presence lines.
     pub events: HashMap<ChannelId, VecDeque<Presence>>,
+    /// As `recent`, of the messages a peer of `PLAIN_REV` reads: a run of
+    /// others in `recent` leaves it these.
+    pub plain: HashMap<ChannelId, VecDeque<Chat>>,
     pub book: Book,
     pub index: Index,
     pub next_seq: u64,
@@ -340,6 +343,7 @@ pub fn relay_ceiling(relay_mbps: u32) -> u32 {
 struct Hub {
     recent: HashMap<ChannelId, VecDeque<Chat>>,
     events: HashMap<ChannelId, VecDeque<Presence>>,
+    plain: HashMap<ChannelId, VecDeque<Chat>>,
     reads: Reads,
     recalls: Recalls,
     online: HashMap<UserId, Session>,
@@ -431,7 +435,7 @@ struct Parked {
     login: Login,
     found: oneshot::Receiver<Vec<Posted>>,
     /// The newest `KEPT_MENTIONS` messages said since the read was queued
-    /// that mention the user, oldest first.
+    /// that mention the user and that the login reads, oldest first.
     said: VecDeque<Posted>,
 }
 
@@ -493,6 +497,7 @@ impl Hub {
         let Kept {
             recent,
             events,
+            plain,
             mut book,
             index,
             next_seq,
@@ -507,6 +512,7 @@ impl Hub {
         let hub = Self {
             recent,
             events,
+            plain,
             reads,
             recalls,
             online: HashMap::new(),
@@ -558,6 +564,7 @@ impl Hub {
         let (found, read) = oneshot::channel();
         self.writes.mentions(MentionRead {
             user,
+            rev: login.rev,
             marks: marks.collect(),
             found,
         });
@@ -1384,6 +1391,7 @@ impl Hub {
         }
         self.recent.remove(&channel);
         self.events.remove(&channel);
+        self.plain.remove(&channel);
         self.set_info(by, |info| info.channels.retain(|c| c.id != channel))
     }
 
@@ -1832,11 +1840,14 @@ impl Hub {
                 None => self.send(To::User(chat.from), ServerMsg::NotSaid(chat.say_id)),
             };
         }
-        let recent = self.recent.entry(channel).or_default();
-        if recent.len() == HISTORY {
-            recent.pop_front();
+        let plain = chat.readable_at(PLAIN_REV).then_some(&mut self.plain);
+        for kept in [&mut self.recent].into_iter().chain(plain) {
+            let kept = kept.entry(channel).or_default();
+            if kept.len() == HISTORY {
+                kept.pop_front();
+            }
+            kept.push_back(chat.clone());
         }
-        recent.push_back(chat.clone());
         // Its author has read it, and those it mentions have it to read.
         // An extension keeps no reads.
         if !chat.bot {
@@ -1844,8 +1855,8 @@ impl Hub {
         }
         let posted = Posted { channel, chat };
         for parked in &mut self.parked {
-            let user = parked.login.id;
-            if posted.chat.names(user) {
+            let Login { id, rev, .. } = parked.login;
+            if posted.chat.names(id) && posted.chat.readable_at(rev) {
                 if parked.said.len() == KEPT_MENTIONS {
                     parked.said.pop_front();
                 }
@@ -1875,6 +1886,7 @@ impl Hub {
         let Recalled {
             posted,
             last,
+            plain,
             unnamed,
         } = match end {
             RecallEnd::Done(recalled) => *recalled,
@@ -1899,6 +1911,10 @@ impl Hub {
                 quote.said = None;
             }
         }
+        // Those before the recall are all the hub posted yet.
+        if let Some(kept) = self.plain.get_mut(&posted.channel) {
+            *kept = plain;
+        }
         let news = recall(&posted, last);
         self.recalls.add(number, posted, last);
         for parked in &mut self.parked {
@@ -1921,32 +1937,33 @@ impl Hub {
     /// its newest line of either kind. A recalled message is a line, and
     /// nothing to read. An older client takes a newest line past those it
     /// holds as a gap, and drops the lines it holds, so it never hears of
-    /// one it does not get, but where the last `HISTORY` are all beyond it:
-    /// then it hears of one before them, which has it page for its lines.
+    /// one it does not get.
     fn lasts(&self, rev: u16) -> Vec<(ChannelId, u64, u64)> {
         let channels = self.book.info.channels.iter();
         let last = |c| {
-            let recent = self.recent.get(&c).into_iter().flatten();
-            let oldest = recent.clone().nth_back(HISTORY - 1);
-            let line = recent.rev().find(|m| m.readable_at(rev));
-            let last = self.last(c, rev);
+            let line = self.chats(c, rev).and_then(|m| m.back());
             let event = self.events.get(&c).and_then(|e| e.back());
-            let before = oldest.map_or(last, |m| last.max(m.seq - 1));
-            let tail = line.map_or(before, |m| m.seq);
-            (c, last, tail.max(event.map_or(0, |e| e.seq)))
+            let tail = line.map_or(0, |m| m.seq);
+            (c, self.last(c, rev), tail.max(event.map_or(0, |e| e.seq)))
         };
         channels.map(|c| last(c.id)).collect()
     }
 
+    /// The channel's last `HISTORY` messages that a peer of `rev` reads.
+    fn chats(&self, channel: ChannelId, rev: u16) -> Option<&VecDeque<Chat>> {
+        match rev <= PLAIN_REV {
+            true => self.plain.get(&channel),
+            false => self.recent.get(&channel),
+        }
+    }
+
     /// The seq of the channel's newest message not recalled that a peer of
-    /// `rev` reads, 0 for none. Past the last `HISTORY` it may be a sticker,
-    /// so to a peer that reads none it is 0 there.
+    /// `rev` reads, 0 for none.
     fn last(&self, channel: ChannelId, rev: u16) -> u64 {
-        let recent = self.recent.get(&channel).into_iter().flatten();
-        let mut left = recent.rev().filter(|m| m.recalled.is_none());
-        match left.find(|m| m.readable_at(rev)) {
+        let chats = self.chats(channel, rev).into_iter().flatten();
+        match chats.rev().find(|m| m.recalled.is_none()) {
             Some(message) => message.seq,
-            None if rev < STICKERS_REV => 0,
+            None if rev <= PLAIN_REV => 0,
             None => self.recalls.last(channel),
         }
     }
@@ -1963,7 +1980,7 @@ impl Hub {
     /// The channel's newest lines as a peer of `rev` reads them, as
     /// `store::lines` bounds them: before revision 5, its last messages.
     fn history(&self, channel: ChannelId, rev: u16) -> ServerMsg {
-        let chats = self.recent.get(&channel).cloned().unwrap_or_default();
+        let chats = self.chats(channel, rev).cloned().unwrap_or_default();
         let events = match rev < PRESENCE_REV {
             true => VecDeque::new(),
             false => self.events.get(&channel).cloned().unwrap_or_default(),
@@ -2680,6 +2697,7 @@ mod tests {
         let kept = Kept {
             recent: HashMap::new(),
             events: HashMap::new(),
+            plain: HashMap::new(),
             book,
             index: Index::new(HashMap::new(), 1 << 30),
             next_seq: 1,
@@ -3113,6 +3131,44 @@ mod tests {
         let (mentions, _, _) = told(&link.received());
         let seqs: Vec<u64> = mentions.iter().map(|p| p.chat.seq).collect();
         assert_eq!(seqs, (1..=newest).collect::<Vec<_>>());
+    }
+
+    /// More stickers that call on a user of an older client than a login hears
+    /// of, posted while the login waits for the disk, take no place of a
+    /// mention that client reads.
+    #[test]
+    fn stickers_posted_while_an_older_login_waits_hide_no_mention() {
+        let (mut hub, _voice) = hub();
+        let mut ann = join(&mut hub, [1; 32], 1, 64);
+        let bob = join(&mut hub, [2; 32], 2, 64).id;
+        hub.leave(2, Ending::Lost);
+        let (mut again, mut link) = login([2; 32], 3, 64, None);
+        again.rev = PLAIN_REV;
+        hub.park(again);
+        hub.act(ann.id, 1, at_u2(bob));
+        land(&mut hub);
+        let got = ann.received();
+        let [(channel, said)] = chats(&got)[..] else {
+            panic!("{got:?}")
+        };
+        for _ in 0..KEPT_MENTIONS {
+            let sticker = Chat {
+                seq: hub.next_seq,
+                sticker: Some(Sticker {
+                    hash: Hash([1; 32]),
+                    width: 100,
+                    height: 100,
+                }),
+                ..said.clone()
+            };
+            assert!(hub.say(channel, sticker, None));
+            land(&mut hub);
+            ann.received();
+        }
+        hub.unpark(Vec::new());
+        let (mentions, _, _) = told(&link.received());
+        let chat = said.clone();
+        assert_eq!(mentions, [Posted { channel, chat }]);
     }
 
     /// A user who comes in while chat the disk kept waits for the hub is
@@ -4192,6 +4248,7 @@ mod tests {
         let kept = Kept {
             recent: hub.recent,
             events: hub.events,
+            plain: hub.plain,
             book: hub.book,
             index: Index::new(HashMap::new(), quota),
             next_seq: 1,
@@ -5749,6 +5806,7 @@ mod tests {
         let kept = Kept {
             recent: std::mem::take(&mut hub.recent),
             events: std::mem::take(&mut hub.events),
+            plain: std::mem::take(&mut hub.plain),
             book: hub.book.clone(),
             index: Index::new(HashMap::new(), 1 << 30),
             next_seq: 1,

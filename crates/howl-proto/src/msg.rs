@@ -811,9 +811,9 @@ pub struct ChannelRead {
     /// The seq of the newest message the user has read there, as a `Read`
     /// or a message of theirs there told; 0 for none.
     pub read: u64,
-    /// The seq of the channel's newest line, a message or a `Presence`; 0
-    /// while it has none. Presence lines never count as unread, so `last`
-    /// names the newest message alone.
+    /// The seq of the channel's newest line that the session's wire revision
+    /// reads, a message or a `Presence`; 0 while it has none. Presence lines
+    /// never count as unread, so `last` names the newest message alone.
     #[wire(since = 5)]
     pub tail: u64,
 }

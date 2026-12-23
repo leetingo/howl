@@ -7,7 +7,7 @@ use crate::common::{
     webp,
 };
 use howl_proto::{
-    BlobReply, ChannelId, Chat, ClientMsg, Denied, ExtEvent, HISTORY, Hash, Hello, Keypair,
+    BlobReply, ChannelId, Chat, ClientMsg, Denied, ExtEvent, Hash, Hello, KEPT_MENTIONS, Keypair,
     Picture, PublicKey, RATE_WINDOW, STICKERS_REV, SayId, Scopes, ServerMsg, Sticker, Wants,
 };
 use howl_server::Server;
@@ -275,8 +275,8 @@ async fn a_recalled_stickers_bytes_go_unless_something_names_them() {
     assert!(get(&mut down, of_set.hash).await.is_some());
 }
 
-/// The set's blobs stay under a quota that drops any other, with no admin
-/// online, until they leave the set.
+/// The set's blobs stay under a quota that drops any other, until they
+/// leave the set.
 #[tokio::test]
 async fn an_eviction_drops_no_sticker_of_the_set() {
     let mut t = start(Some(60_000)).await;
@@ -300,34 +300,45 @@ async fn an_eviction_drops_no_sticker_of_the_set() {
 }
 
 /// A peer before `STICKERS_REV` hears of no sticker, live, in its history,
-/// in its pages or among what it has to read, and still finds the messages
-/// before a run of them longer than a history.
+/// in its pages or among what it has to read. More of them than a history or
+/// the mentions of a login hold hide none of the messages before them, also
+/// once the server starts again.
 #[tokio::test(start_paused = true)]
-async fn an_older_peer_pages_past_the_stickers() {
+async fn stickers_hide_no_message_from_an_older_peer() {
     held(async {
-        let mut t = start(None).await;
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("chat.db");
+        let (addr, key, admin, server) = start_running(&["Lobby"], &db).await;
+        let mut t = two((addr, key), admin).await;
         let sticker = sticker(&mut t.ann_up, (320, 200), 1).await;
-        let first = says(&mut t.ann, say(None, "first", None)).await;
-        let bobs = says(&mut t.bob, say(None, "I", None)).await;
-        assert_eq!(bobs, first, "Bob hears Ann's first");
-        let ServerMsg::Chat { chat: bobs, .. } = news(&mut t.bob).await else {
-            panic!("no echo")
-        };
-        for _ in 0..HISTORY + 1 {
-            // Each calls on Bob, as a reply to his message.
-            t.ann.send(say(Some(sticker), "", Some(bobs.seq))).await;
-            assert!(matches!(news(&mut t.ann).await, ServerMsg::Chat { .. }));
+        let bobs = says(&mut t.bob, say(None, "who comes?", None)).await;
+        assert!(matches!(news(&mut t.ann).await, ServerMsg::Chat { .. }));
+        // It calls on Bob, as each sticker does.
+        let mut first = says(&mut t.ann, say(None, "me", Some(bobs.seq))).await;
+        for _ in 0..KEPT_MENTIONS {
+            says(&mut t.ann, say(Some(sticker), "", Some(bobs.seq))).await;
+            // Bob stays online, so no presence line comes after the stickers.
+            t.bob.send(ClientMsg::Ping).await;
             advance(RATE_WINDOW).await;
         }
-        let (addr, key) = t.server;
-        let old = released(STICKERS_REV - 1);
-        let mut bob = Session::log_in_as(addr, &key, &t.bob_key, &open("Bob", None), old)
-            .await
-            .unwrap();
-        assert_eq!((&bob.history[..], &bob.mentions[..]), (&[][..], &[][..]));
-        let read = bob.reads[0];
-        assert_eq!(read.last, 0, "nothing new that it reads");
-        assert!(read.tail > bobs.seq, "but older lines to page for");
+        first.reply = None;
+        // What Bob's older client reads as it logs in, `chats` being all but
+        // the stickers.
+        let old = async |addr, key, chats: &[Chat]| {
+            let old = released(STICKERS_REV - 1);
+            let bob = Session::log_in_as(addr, &key, &t.bob_key, &open("Bob", None), old).await;
+            let bob = bob.unwrap();
+            assert_eq!(bob.history, chats);
+            let mentions: Vec<_> = bob.mentions.iter().map(|p| p.chat.clone()).collect();
+            assert_eq!(mentions, std::slice::from_ref(&first));
+            let read = bob.reads[0];
+            let last = chats.last().unwrap().seq;
+            assert_eq!((read.last, read.read), (last, bobs.seq));
+            bob
+        };
+        let mut chats = vec![bobs.clone(), first.clone()];
+        let mut bob = old(addr, key, &chats).await;
+        assert_eq!(bob.reads[0].tail, first.seq, "no line past those it reads");
         let (channel, before) = (LOBBY, u64::MAX);
         bob.send(ClientMsg::Page { channel, before }).await;
         let page = loop {
@@ -335,22 +346,35 @@ async fn an_older_peer_pages_past_the_stickers() {
                 break (chats, start);
             }
         };
-        assert_eq!(page, (vec![first, bobs], true));
+        assert_eq!(page, (chats.clone(), true));
 
         t.ann.send(ClientMsg::AddSticker(sticker.hash)).await;
         t.ann.send(stuck(sticker)).await;
         t.ann.send(say(None, "last", None)).await;
-        let ServerMsg::Chat { chat, .. } = news(&mut bob).await else {
+        let ServerMsg::Chat { chat: last, .. } = news(&mut bob).await else {
             panic!("a sticker")
         };
-        assert_eq!(chat.text, "last");
+        assert_eq!(last.text, "last");
+        chats.push(last);
         drop(bob);
+
+        drop((t.ann, t.bob));
+        server.stop().await.unwrap();
+        let again = Server::bind(
+            "127.0.0.1:0",
+            Keypair::generate(),
+            vec!["Lobby".into()],
+            &db,
+        );
+        let (addr, key, _server) = run(again.await.unwrap());
+        old(addr, key, &chats).await;
 
         // One that knows of stickers has every one of them to read.
         let bob = Session::log_in(addr, &key, &t.bob_key, &open("Bob", None)).await;
         let bob = bob.unwrap();
-        assert_eq!(bob.mentions.len(), HISTORY + 1);
-        assert_eq!(bob.reads[0].last, chat.seq);
+        assert_eq!(bob.mentions.len(), KEPT_MENTIONS);
+        assert!(bob.mentions.iter().all(|p| p.chat.sticker.is_some()));
+        assert_eq!(bob.reads[0].last, chats[2].seq);
         assert_eq!(bob.stickers, [sticker]);
     })
     .await;

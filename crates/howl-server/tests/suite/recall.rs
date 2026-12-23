@@ -398,10 +398,10 @@ async fn a_login_reads_replies_to_it_and_no_recalled_mention() {
 }
 
 /// A peer of revision 7 reads neither recalled messages nor recalls, and a
-/// reply as a plain message. A page of recalled ones alone does not stop it,
-/// nor do they hide the newest message left.
+/// reply as a plain message. More recalled ones than a history holds hide
+/// none of the messages before them, nor the newest message left.
 #[tokio::test(start_paused = true)]
-async fn a_revision_7_peer_pages_past_what_was_recalled() {
+async fn a_revision_7_peer_reads_past_what_was_recalled() {
     held(async {
         let (addr, key, admin) = start_with(&["Lobby"]).await;
         let mut t = three((addr, key), admin).await;
@@ -428,7 +428,7 @@ async fn a_revision_7_peer_pages_past_what_was_recalled() {
             reply: None,
             ..last.clone()
         };
-        assert_eq!(bob.history, [plain]);
+        assert_eq!(bob.history, [first.clone(), plain]);
         assert_eq!(bob.recalled, None);
         assert_eq!(page(&mut bob, last.seq).await, (vec![first.clone()], true));
         // Now all the lines the server keeps at hand are recalled ones.
