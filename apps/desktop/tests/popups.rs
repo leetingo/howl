@@ -6,7 +6,7 @@
 mod support;
 
 use howl_client::harness::{Extension, FakeVideo, Wants};
-use howl_client::{Action, Scopes, ServerKey, ShareSource};
+use howl_client::{Scopes, ShareSource};
 use howl_desktop::{ActionMenu, Config, Popover, ValueMenu};
 use howl_server::Keypair;
 use howl_ui::core::{AudioDevice, AudioEvent, AudioPlayback, DeviceName, Media};
@@ -277,11 +277,11 @@ fn check_popover(
     let id = match which {
         Popover::Person => "id:popover",
         Popover::Bot => "id:bot-card",
-        Popover::Events => "id:presence-events",
         Popover::Inbox | Popover::WelcomeInbox => "id:inbox",
         Popover::Network => "id:network",
         Popover::Live => "id:my-live",
         Popover::Audio => "id:audio-settings",
+        Popover::Stickers => "id:sticker-picker",
     };
     app.press(key).unwrap_or_else(|e| panic!("{what}: {e}"));
     until(app, &what, |a| a.screen().count(id).unwrap() == 1);
@@ -311,9 +311,7 @@ fn check_popover(
 struct Room {
     app: Driver,
     video: FakeVideo,
-    quiet: Peer,
-    key: ServerKey,
-    _others: (Peer, Extension, tempfile::TempDir),
+    _others: ([Peer; 2], Extension, tempfile::TempDir),
 }
 
 fn room(case: &Case) -> Room {
@@ -359,9 +357,7 @@ fn room(case: &Case) -> Room {
     Room {
         app,
         video,
-        quiet,
-        key,
-        _others: (sharer, dice, dirs),
+        _others: ([sharer, quiet], dice, dirs),
     }
 }
 
@@ -403,18 +399,6 @@ fn the_main_windows_popups_keep_the_rules() {
     for case in &CASES {
         let mut room = room(case);
         open_chat(&mut room.app);
-        // More changes than a tip lists make the line a key.
-        for n in 0..16 {
-            let (server, channel) = (room.key, room.quiet.channel);
-            room.quiet.client.act(match n % 2 {
-                0 => Action::LeaveVoice(server),
-                _ => Action::JoinVoice { server, channel },
-            });
-            let there = room.quiet.sees_in_voice(case.peer);
-            until(&mut room.app, "the peer's voice changed", |_| {
-                room.quiet.sees_in_voice(case.peer) != there
-            });
-        }
         let app = &mut room.app;
         on_a_screen(app, "id:server");
         for window in main_windows() {
@@ -424,11 +408,11 @@ fn the_main_windows_popups_keep_the_rules() {
                 let key = match which {
                     Popover::Person => person(case),
                     Popover::Bot => "id:tree >> role:button[/^Dice/]".into(),
-                    Popover::Events => "id:presence".into(),
                     Popover::Inbox => "id:bell".into(),
                     Popover::Network => "id:signal".into(),
                     Popover::Live => "id:share".into(),
                     Popover::Audio => "id:audio".into(),
+                    Popover::Stickers => "id:stickers".into(),
                     // `the_first_windows_inbox_stays_in_it` has it.
                     Popover::WelcomeInbox => continue,
                 };

@@ -18,10 +18,12 @@ use crate::language::{self, Lang, Word};
 use crate::theme::Palette;
 use crate::{strings, theme};
 
+mod message;
 mod runs;
 mod talk;
 mod timeline;
 mod voice;
+pub use message::*;
 pub use runs::*;
 pub use talk::*;
 pub use timeline::*;
@@ -542,6 +544,9 @@ pub struct ServerMenu {
     /// admin's 扩展 page of the server settings. Only a server that has
     /// them (`Room::extensions`), online.
     pub extensions: bool,
+    /// An admin's 表情 page of the server settings, on a server that has
+    /// stickers, online.
+    pub stickers: bool,
     /// Forget the server on this device, after `remove_server_confirm`:
     /// any saved server, online or not.
     pub remove: bool,
@@ -565,6 +570,7 @@ pub fn server_menu(server: Option<&Server>) -> ServerMenu {
         server_settings: admin,
         members: online && !admin,
         extensions: online && room.is_some_and(|r| r.extensions),
+        stickers: admin && room.is_some_and(|r| r.rights.manage_stickers),
         remove: true,
         disconnect: Phase::of(Some(server)).call_state().is_some(),
     }
@@ -1017,8 +1023,10 @@ pub fn denied_line(d: Denied) -> Word {
         Denied::NoChannel => strings::DENIED_NO_CHANNEL,
         Denied::LastChannel => strings::DENIED_LAST_CHANNEL,
         Denied::TooManyChannels => strings::DENIED_TOO_MANY_CHANNELS,
+        Denied::TooManyStickers => strings::DENIED_TOO_MANY_STICKERS,
         Denied::ChannelTaken => strings::DENIED_CHANNEL_TAKEN,
         Denied::NotOnline => strings::DENIED_NOT_ONLINE,
+        Denied::Busy => strings::DENIED_BUSY,
         // Only an extension's link hears it.
         Denied::NoScope => strings::NOT_DONE,
     }
@@ -1526,16 +1534,6 @@ pub fn countdown(retry_at_ms: u64, now_ms: u64) -> String {
     )
 }
 
-/// Whether 重新发送 can send `m`, a failed message of the chat shown:
-/// only while the server is online, and only as its author. A message of
-/// an identity this device used before an import stays failed.
-pub fn can_resend(server: Option<&Server>, m: &Message) -> bool {
-    Phase::of(server) == Phase::Online
-        && server
-            .and_then(|s| s.room.as_ref())
-            .is_some_and(|r| r.me == m.author)
-}
-
 /// Whether a server needs the user: it retries, or it refused them. The
 /// server rail marks it.
 pub fn needs_user(server: &Server) -> bool {
@@ -1607,9 +1605,7 @@ pub struct Head {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Follow {
     chat: Option<(ServerKey, ChannelId)>,
-    /// The last row's key, and a presence line's last event, which
-    /// changes as the line takes events.
-    last: Option<(RowKey, u64)>,
+    last: Option<RowKey>,
     mine: Option<i64>,
     at_end: bool,
 }
@@ -1652,22 +1648,18 @@ impl Follow {
     }
 
     /// The rows of `chat`, a server's channel, changed: where the list
-    /// goes. Another chat opens at its end. In one chat, a change at its
-    /// end, a presence line's growth too, follows only while the user
-    /// reads at the end; else only a new message this user, `me`, wrote
-    /// takes the list there, so nothing else pulls the user away from
-    /// what they scrolled back to read. A page of older rows, which may
-    /// merge into the first line, is never this user's new message.
+    /// goes. Another chat opens at its end. In one chat, a new row at its
+    /// end follows only while the user reads at the end; else only a new
+    /// message this user, `me`, wrote takes the list there, so nothing
+    /// else pulls the user away from what they scrolled back to read. A
+    /// page of older rows is never this user's new message.
     pub fn changed(
         &mut self,
         chat: (ServerKey, ChannelId),
         rows: &[ChatRow],
         me: UserId,
     ) -> Option<Scroll> {
-        let last = rows.last().map(|r| match r {
-            ChatRow::Presence(p) => (r.key(), p.last_seq()),
-            ChatRow::Message(..) => (r.key(), 0),
-        });
+        let last = rows.last().map(ChatRow::key);
         let mine = (rows.iter().rev()).find_map(|r| match r {
             ChatRow::Message(_, m) if m.author == me && (m.live || m.seq.is_none()) => Some(m.id),
             _ => None,
@@ -1688,11 +1680,16 @@ impl Follow {
             return None;
         }
         // Below the row that was last: a message this user discarded
-        // leaves an older one of theirs last, which is not new.
+        // leaves an older one of theirs last, which is not new. A person's
+        // row that was last goes as they do something else, and takes no
+        // message with it.
         let at = |key: RowKey| rows.iter().rposition(|r| r.key() == key);
         let new_mine = mine != before.mine
             && match (mine.and_then(|id| at(RowKey::Message(id))), before.last) {
-                (Some(m), Some((was, _))) => at(was).is_some_and(|b| m > b),
+                (Some(m), Some(was)) => match at(was) {
+                    Some(b) => m > b,
+                    None => matches!(was, RowKey::Presence(_)),
+                },
                 _ => false,
             };
         (self.at_end || new_mine).then_some(Scroll::Follow)
@@ -2148,8 +2145,8 @@ pub fn audio_error_line(error: &AudioError, output_carries_mic: bool) -> Word {
 }
 
 /// A message as assistive technology reads it: who, a bot's mark, when,
-/// what, a picture if it has one, and whether it is still on its way or
-/// failed.
+/// what it answers, what it says, a picture if it has one, and whether it
+/// is still on its way or failed.
 pub fn spoken_message(m: &Message) -> String {
     let state = match m.delivery {
         Delivery::Sending => Some(strings::SENDING),
@@ -2160,19 +2157,28 @@ pub fn spoken_message(m: &Message) -> String {
     if m.bot {
         name = format!("{name} {}", strings::BOT.get());
     }
-    let said = strings::said(&format!("{name} {}", clock(m.at_ms)), &message_words(m));
-    match state {
-        Some(state) => strings::spoken(&[&said, state.get()]),
-        None => said,
-    }
+    let words = message_words(m);
+    let quote = Quoted::of(m).and_then(|q| q.spoken());
+    let parts = [quote.as_deref(), Some(&words), state.map(|s| s.get())];
+    let parts: Vec<&str> = parts.into_iter().flatten().collect();
+    strings::said(
+        &format!("{name} {}", clock(m.at_ms)),
+        &strings::spoken(&parts),
+    )
 }
 
 /// What comes before a chat's oldest line, which the line above it says:
 /// nothing for an empty chat, whose start is in view, also while its
-/// history is on its way. A chat of presence lines alone has older
+/// history is on its way. A chat of presence rows alone has older
 /// messages to ask for too.
 pub fn older(chat: &Chat) -> Option<Older> {
     (!chat.messages.is_empty() || !chat.events.is_empty()).then_some(chat.older)
+}
+
+/// The seq of a chat's oldest line, which a page of older ones lowers.
+pub fn oldest(chat: &Chat) -> Option<u64> {
+    let said = chat.messages.iter().filter_map(|m| m.seq);
+    said.chain(chat.events.iter().map(|e| e.seq)).min()
 }
 
 /// The line above a chat's oldest message.
@@ -2184,15 +2190,11 @@ pub fn older_line(older: Older) -> Word {
     }
 }
 
-/// What a message says in words: its text, then `strings::IMAGE` for a
-/// picture or a file's name, so a picture or a file alone is never an
-/// empty line.
+/// What a message says in words: its text, then what else it is, so a
+/// picture, a file or a sticker alone is never an empty line.
 pub fn message_words(m: &Message) -> String {
-    let attached = match (&m.image, &m.file) {
-        (Some(_), _) => Some(strings::IMAGE.get()),
-        (None, Some(f)) => Some(f.name.as_str()),
-        (None, None) => None,
-    };
+    let file = m.file.as_ref().map(|f| f.name.as_str());
+    let attached = message::kind_word(m.image.is_some(), file, m.sticker.is_some());
     match (attached, m.text.as_str()) {
         (None, text) => text.to_owned(),
         (Some(attached), "") => attached.to_owned(),
@@ -2216,8 +2218,8 @@ mod tests {
         }
     }
 
-    /// A chat follows a new message or presence line while the user reads
-    /// at its end, or a message this user wrote; scrolled back, someone else's message
+    /// A chat follows a new message while the user reads at its end, or a
+    /// message this user wrote; scrolled back, someone else's message
     /// leaves the list where it is. A new conversation opens at its end.
     #[test]
     fn a_chat_follows_only_at_its_end_or_for_this_users_own_message() {
@@ -2276,52 +2278,52 @@ mod tests {
         );
     }
 
-    /// A presence line follows as someone else's message does, its growth
-    /// too; one that leaves the end never pulls back a user who reads
-    /// history.
+    /// A person's row follows as someone else's message does; one that
+    /// leaves the end never pulls back a user who reads history. This
+    /// user's own message goes to the end though the person's row that was
+    /// last went in the same change.
     #[test]
-    fn a_presence_line_follows_only_at_the_end() {
+    fn a_presence_row_follows_only_at_the_end() {
         let me = UserId([1; 32]);
         let lobby = (ServerKey([1; 32]), ChannelId(1));
-        let line = |seq, events: &[u64]| {
-            ChatRow::Presence(PresenceLine {
+        let row = |seq| {
+            ChatRow::Presence(PresenceRow {
+                key: RowKey::Presence(seq),
                 day: None,
                 seq,
                 mark: PresenceMark::Came,
-                runs: Vec::new(),
+                name: String::new(),
+                did: Vec::new(),
                 at_ms: 0,
-                events: (events.iter())
-                    .map(|&seq| PresenceEvent {
-                        seq,
-                        at_ms: 0,
-                        runs: Vec::new(),
-                    })
-                    .collect(),
             })
         };
-        let message = ChatRow::Message(
-            Head {
+        let said = |id, author| {
+            let head = Head {
                 day: None,
                 author: true,
-            },
-            fixture::message(1, 2),
-        );
+            };
+            let m = Message {
+                live: true,
+                ..fixture::message(id, author)
+            };
+            ChatRow::Message(head, m)
+        };
         let mut follow = Follow::default();
         let mut changed = |rows: &[ChatRow]| follow.changed(lobby, rows, me);
-        assert_eq!(changed(std::slice::from_ref(&message)), Some(Scroll::Open));
-        let one = [message.clone(), line(2, &[2])];
-        assert_eq!(changed(&one), Some(Scroll::Follow), "a line at the end");
-        let grown = [message.clone(), line(2, &[2, 3])];
-        assert_eq!(changed(&grown), Some(Scroll::Follow), "it grows");
+        assert_eq!(changed(&[said(1, 2)]), Some(Scroll::Open));
+        let one = [said(1, 2), row(2)];
+        assert_eq!(changed(&one), Some(Scroll::Follow), "a row at the end");
+        let next = [said(1, 2), row(3)];
+        assert_eq!(changed(&next), Some(Scroll::Follow), "their next event");
         follow.scrolled(0.0, 1000.0, 400.0);
         let mut changed = |rows: &[ChatRow]| follow.changed(lobby, rows, me);
-        let more = [message.clone(), line(2, &[2, 3, 4])];
-        assert_eq!(changed(&more), None, "grows while the user reads back");
-        let next = [message.clone(), line(2, &[2, 3, 4]), line(9, &[9])];
-        assert_eq!(changed(&next), None, "a new line while reading back");
-        // A page of older events merges into the first line: its key
-        // changes, and the user reading back stays.
-        assert_eq!(changed(&[line(1, &[1, 2, 3, 4])]), None, "a page");
+        assert_eq!(changed(&[said(1, 2), row(4)]), None, "while reading back");
+        assert_eq!(changed(&[row(0), said(1, 2), row(4)]), None, "a page");
+        assert_eq!(
+            changed(&[row(0), said(1, 2), row(5), said(6, 1)]),
+            Some(Scroll::Follow),
+            "this user's own"
+        );
     }
 
     #[test]
@@ -2732,6 +2734,12 @@ mod tests {
         assert_eq!(spoken_message(&m), format!("林 {at}：报告.pdf"));
         m.bot = true;
         assert_eq!(spoken_message(&m), format!("林 机器人 {at}：报告.pdf"));
+        m.bot = false;
+        m.reply = Some(howl_client::Quote { seq: 1, said: None });
+        assert_eq!(
+            spoken_message(&m),
+            format!("林 {at}：原消息已撤回，报告.pdf")
+        );
     }
 
     fn dropped_at(at_ms: u64) -> Retry {
@@ -2913,7 +2921,7 @@ mod tests {
         s.room = Some(room(1, vec![member(1, 1)]));
         assert_eq!(Phase::of(Some(&s)), Phase::Online);
         let mine = fixture::message(1, 1);
-        assert!(can_resend(Some(&s), &mine));
+        assert!(ChatPowers::of(Some(&s)).resends(&mine));
         s.status = Status::Connecting { attempt: 1 };
         assert!(Phase::of(Some(&s)).shows_room());
         s.status = retrying(2, 3200);
@@ -2924,7 +2932,10 @@ mod tests {
                 room: true
             }
         );
-        assert!(!can_resend(Some(&s), &mine), "a room shown, but offline");
+        assert!(
+            !ChatPowers::of(Some(&s)).resends(&mine),
+            "a room shown, but offline"
+        );
         s.status = Status::Refused(Refusal::Full);
         assert_eq!(Phase::of(Some(&s)), Phase::Lobby(Some(Refusal::Full)));
         assert!(Phase::of(Some(&s)).asks_to_join());
@@ -3260,10 +3271,10 @@ mod tests {
             events: Vec::new(),
             older: Default::default(),
         };
-        (chat_rows(&chat, &[]).into_iter())
+        (chat_rows(&chat, &[], &Folds::default()).into_iter())
             .map(|row| match row {
                 ChatRow::Message(head, _) => head,
-                ChatRow::Presence(p) => panic!("{p:?}"),
+                other => panic!("{other:?}"),
             })
             .collect()
     }
@@ -4067,6 +4078,7 @@ mod tests {
                 server_settings: false,
                 members: false,
                 extensions: false,
+                stickers: false,
                 remove: false,
                 disconnect: false,
             }
@@ -4090,6 +4102,7 @@ mod tests {
                 server_settings: true,
                 members: false,
                 extensions: true,
+                stickers: true,
                 remove: true,
                 disconnect: true,
             }
@@ -4106,6 +4119,7 @@ mod tests {
                 server_settings: false,
                 members: false,
                 extensions: false,
+                stickers: false,
                 remove: true,
                 disconnect: true,
             }
@@ -4116,6 +4130,8 @@ mod tests {
             !server_menu(Some(&older)).extensions,
             "a server before extensions"
         );
+        older.room.as_mut().unwrap().rights.manage_stickers = false;
+        assert!(!server_menu(Some(&older)).stickers, "one before stickers");
         let mut plain_bob = bob.clone();
         plain_bob.admin = false;
         let closed_member = server(Status::Online, Some(room(2, vec![ann, plain_bob])));
@@ -4128,6 +4144,7 @@ mod tests {
                 server_settings: false,
                 members: true,
                 extensions: true,
+                stickers: false,
                 remove: true,
                 disconnect: true,
             }

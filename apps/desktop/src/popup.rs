@@ -95,14 +95,13 @@ table! {
     Popover {
         Person,
         Bot,
-        /// Who came and went, from their line in the chat.
-        Events,
         Inbox,
         /// The inbox before there is a dock.
         WelcomeInbox,
         Network,
         Live,
         Audio,
+        Stickers,
     }
 }
 
@@ -178,20 +177,21 @@ impl ActionMenu {
 impl Popover {
     fn width(self) -> f32 {
         match self {
-            Self::Person | Self::Bot | Self::Events => theme::POPOVER_WIDTH,
+            Self::Person | Self::Bot => theme::POPOVER_WIDTH,
             Self::Inbox | Self::WelcomeInbox => theme::INBOX_WIDTH,
             Self::Network => theme::NET_PANEL_WIDTH,
             Self::Live | Self::Audio => theme::POPOVER_VALUE_WIDTH,
+            Self::Stickers => theme::STICKER_PICKER,
         }
     }
 
     fn spot(self) -> Spot {
         match self {
             Self::Person | Self::Bot => Spot::new(Placement::Bottom, Align::Center, 0.0),
-            Self::Events => Spot::new(Placement::Top, Align::Center, 0.0),
             Self::Inbox | Self::Network => Spot::new(Placement::Top, Align::Start, theme::SPACE_6),
             Self::WelcomeInbox => Spot::new(Placement::Bottom, Align::End, theme::SPACE_6),
             Self::Live => Spot::new(Placement::Top, Align::Center, theme::SPACE_6),
+            Self::Stickers => Spot::new(Placement::Top, Align::End, theme::SPACE_6),
             // Over the call bar, not only over its key.
             Self::Audio => Spot::new(Placement::Top, Align::End, theme::SPACE_8 + theme::SPACE_4),
         }
@@ -199,23 +199,23 @@ impl Popover {
 
     /// Drawn as the dock and the call bar under it are.
     fn glass(self) -> bool {
-        !matches!(self, Self::Person | Self::Bot | Self::Events)
+        !matches!(self, Self::Person | Self::Bot | Self::Stickers)
     }
 
     /// Its content has a list of its own that scrolls under a fixed head.
     fn scrolls(self) -> bool {
-        matches!(self, Self::Inbox | Self::WelcomeInbox)
+        matches!(self, Self::Inbox | Self::WelcomeInbox | Self::Stickers)
     }
 
     pub fn id(self) -> &'static str {
         match self {
             Self::Person => "popover",
             Self::Bot => "bot-card",
-            Self::Events => "presence-events",
             Self::Inbox | Self::WelcomeInbox => "inbox",
             Self::Network => "network",
             Self::Live => "my-live",
             Self::Audio => "audio-settings",
+            Self::Stickers => "sticker-picker",
         }
     }
 }

@@ -155,26 +155,25 @@ impl Cache {
         })
     }
 
+    /// Every blob the cache has or is getting a file ready of.
+    pub fn blobs(&self) -> impl Iterator<Item = Hash> + '_ {
+        self.files.keys().copied()
+    }
+
     /// What the files task did. A file it could not write, or that did
-    /// not hold its image, is gone.
-    pub fn done(&mut self, done: FileDone) {
+    /// not hold its image, is gone: returns its hash.
+    pub fn done(&mut self, done: FileDone) -> Option<Hash> {
         let (hash, ok, was) = match done {
             FileDone::Saved(hash, ok) => (hash, ok, State::Saving),
             FileDone::Checked(hash, ok) => (hash, ok, State::Checking),
         };
         // A later job may have changed it since.
-        let Some(file) = self.files.get_mut(&hash).filter(|f| f.state == was) else {
-            return;
-        };
+        let file = self.files.get_mut(&hash).filter(|f| f.state == was)?;
         if ok {
             file.state = State::Ready;
-        } else {
-            let gone = self.files.remove(&hash).unwrap();
-            self.total -= gone.size;
-            if is_large(gone.size) {
-                self.large_total -= gone.size;
-            }
+            return None;
         }
+        self.remove(hash).map(|_| hash)
     }
 
     pub fn over(&self) -> bool {
@@ -203,26 +202,35 @@ impl Cache {
                 if !large {
                     continue;
                 }
-                let removed = self.files.remove(&hash).unwrap();
-                self.total -= removed.size;
-                self.large_total -= removed.size;
+                self.remove(hash);
                 gone.push(hash);
             }
         }
-        for (_, hash, large) in old {
+        for (_, hash, _) in old {
             if self.total <= self.quota {
                 break;
             }
-            let Some(removed) = self.files.remove(&hash) else {
-                continue;
-            };
-            self.total -= removed.size;
-            if large {
-                self.large_total -= removed.size;
+            if self.remove(hash).is_some() {
+                gone.push(hash);
             }
-            gone.push(hash);
         }
         (!gone.is_empty()).then_some(FileJob::Delete(gone))
+    }
+
+    /// Forgets the files, and returns the job that deletes them.
+    pub fn drop(&mut self, hashes: Vec<Hash>) -> Option<FileJob> {
+        let held = |h: &Hash| self.remove(*h).is_some();
+        let gone: Vec<_> = hashes.into_iter().filter(held).collect();
+        (!gone.is_empty()).then_some(FileJob::Delete(gone))
+    }
+
+    fn remove(&mut self, hash: Hash) -> Option<File> {
+        let gone = self.files.remove(&hash)?;
+        self.total -= gone.size;
+        if is_large(gone.size) {
+            self.large_total -= gone.size;
+        }
+        Some(gone)
     }
 
     fn add(&mut self, hash: Hash, size: u64, state: State) {

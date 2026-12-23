@@ -1,13 +1,12 @@
 //! What every Howl app shows and does the same way, whatever its
 //! platform: the one door to the core (its state, with a drop repaired at
 //! once never shown, and the user's intents), the core's latest state as
-//! the apps hold it, the chat drafts and the mention list over the field,
-//! the design tokens, the design's rules
-//! over the core's state and its images, the cues and the notifications it
-//! makes, the screen sharing rules, the words in Chinese and English and the
-//! language the user picks, the icons, the network panel's chart, the
-//! invite link,
-//! and the voice and video media entry.
+//! the apps hold it, the chat drafts, the mention list over the field,
+//! the way to a quoted message, the design tokens, the design's rules
+//! over the core's state, its images and its stickers, the cues and the
+//! notifications it makes, the screen sharing rules, the words in Chinese
+//! and English and the language the user picks, the icons, the network
+//! panel's chart, the invite link, and the voice and video media entry.
 
 pub mod bot_card;
 pub mod core;
@@ -28,6 +27,7 @@ pub mod identity;
 pub mod images;
 pub mod inbox;
 pub mod invite;
+pub mod jump;
 pub mod language;
 pub mod link_chart;
 pub mod live;
@@ -41,6 +41,7 @@ pub mod scene;
 pub mod share;
 pub mod slash;
 pub mod stats;
+pub mod stickers;
 pub mod strings;
 pub mod task;
 pub mod theme;

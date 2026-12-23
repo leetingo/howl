@@ -25,6 +25,10 @@ use crate::wire::{self, Wire};
 /// the Unix epoch by the server's clock), and `Left` and `Moved` the
 /// channel the user left.
 #[derive(Clone, Debug, PartialEq, Eq, Wire)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "each lives as long as its way through a link's queue, and a box costs every reader"
+)]
 pub enum ExtEvent {
     /// The answer to `Open::Extension`: the extension's own id, its scopes
     /// for this link, the server, and the users online that fit, which

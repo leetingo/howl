@@ -42,6 +42,7 @@ async fn log_in(
         invite,
         off: false,
         channel: None,
+        recalled: 0,
     };
     Session::log_in(addr, &key, me, &open).await.unwrap()
 }
@@ -215,6 +216,8 @@ async fn a_picture_reaches_the_channel_and_stays_in_its_history() {
         image: Some(image),
         file: None,
         command: None,
+        reply: None,
+        sticker: None,
     })
     .await;
     let ServerMsg::Chat { chat, .. } = b.answer().await else {
@@ -236,6 +239,8 @@ async fn a_picture_reaches_the_channel_and_stays_in_its_history() {
         image: None,
         file: None,
         command: None,
+        reply: None,
+        sticker: None,
     })
     .await;
     assert_eq!(a.closed().await, CloseReason::BadMessage);
@@ -296,6 +301,8 @@ async fn a_picture_that_does_not_fit_is_not_said() {
             image: Some(bad),
             file: None,
             command: None,
+            reply: None,
+            sticker: None,
         })
         .await;
         assert_eq!(a.answer().await, ServerMsg::NotSaid(say_id), "{bad:?}");
@@ -337,6 +344,8 @@ async fn a_file_reaches_the_channel_and_anyone_fetches_it() {
         image: None,
         file: Some(sent.clone()),
         command: None,
+        reply: None,
+        sticker: None,
     })
     .await;
     let ServerMsg::Chat { chat, .. } = b.answer().await else {
@@ -384,6 +393,8 @@ async fn a_file_that_does_not_fit_is_not_said() {
             image: None,
             file: Some(bad.clone()),
             command: None,
+            reply: None,
+            sticker: None,
         })
         .await;
         assert_eq!(a.answer().await, ServerMsg::NotSaid(say_id), "{bad:?}");
@@ -401,6 +412,8 @@ async fn a_file_that_does_not_fit_is_not_said() {
             image,
             file: Some(bad.clone()),
             command: None,
+            reply: None,
+            sticker: None,
         })
         .await;
         assert_eq!(a.closed().await, CloseReason::BadMessage, "{bad:?}");
@@ -594,6 +607,8 @@ async fn a_picture_said_outlasts_a_blob_stored_before_it_was_said() {
         image: Some(image),
         file: None,
         command: None,
+        reply: None,
+        sticker: None,
     })
     .await;
     a.answer().await;
@@ -690,6 +705,8 @@ async fn a_picture_just_stored_outlasts_an_eviction_until_named() {
         image: Some(image),
         file: None,
         command: None,
+        reply: None,
+        sticker: None,
     })
     .await;
     let ServerMsg::Chat { chat, .. } = a.answer().await else {
@@ -863,6 +880,8 @@ fn say(say_id: SayId, text: &str, file: Option<ChatFile>) -> ClientMsg {
         image: None,
         file,
         command: None,
+        reply: None,
+        sticker: None,
     }
 }
 

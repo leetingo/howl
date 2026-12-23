@@ -140,6 +140,7 @@ const UNSAFE: &[&str] = &[
     "crates/howl-video/src/lib.rs mod synthetic",
     "crates/howl-video/src/lib.rs mod synthetic_win",
     "crates/howl-video/src/lib.rs mod upright",
+    "crates/howl-video/src/lib.rs mod webp",
     "crates/howl-video/src/lib.rs mod wgc",
     "crates/howl-video/src/mediacodec.rs mod encoder",
     "crates/howl-video/src/mediacodec.rs mod still",

@@ -12,12 +12,13 @@ use std::time::Duration;
 
 use howl_proto::probe;
 use howl_proto::{
-    ChannelId, Chat, ClientMsg, CloseReason, Game, Hash, IDLE_TIMEOUT, KEEPALIVE_INTERVAL, Keypair,
-    Link, LinkError, MAX_BANS, MAX_CANDIDATES, MAX_DATAGRAM, MAX_EXTENSIONS, MAX_INVITES,
-    MAX_MEMBERS, MAX_ONLINE, MAX_VOICE, Open, Opener, PAGE, PING_INTERVAL, PRESENCE_LINES,
-    Presence, PublicKey, Purpose, Sealer, ServerInfo, ServerMsg, ShareRefusal, Token,
-    UNREAD_MENTIONS, User, UserId, VoiceId, VoiceSetup, benchmarking_v4, datagram_seq, global_v6,
-    host_of, parse_downlink, uplink, valid_mentions, valid_name, valid_say, valid_still,
+    ChannelId, Chat, ClientMsg, CloseReason, Game, Hash, IDLE_TIMEOUT, KEEPALIVE_INTERVAL,
+    KEPT_RECALLS, Keypair, Link, LinkError, MAX_BANS, MAX_CANDIDATES, MAX_DATAGRAM, MAX_EXTENSIONS,
+    MAX_INVITES, MAX_MEMBERS, MAX_ONLINE, MAX_STICKERS, MAX_VOICE, Open, Opener, PAGE,
+    PING_INTERVAL, PRESENCE_LINES, Presence, PublicKey, Sealer, ServerInfo, ServerMsg,
+    ShareRefusal, Sticker, Token, UNREAD_MENTIONS, User, UserId, VoiceId, VoiceSetup,
+    benchmarking_v4, datagram_seq, global_v6, host_of, parse_downlink, uplink, valid_mentions,
+    valid_name, valid_say, valid_still,
 };
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::{Notify, mpsc};
@@ -91,6 +92,8 @@ pub struct Dial {
     /// The channel the session opens in; the server's first for `None`, or
     /// for one it lacks.
     pub channel: Option<ChannelId>,
+    /// The newest recall this device knows, as `Open::Session` tells it.
+    pub recalled: u64,
 }
 
 pub enum FromLink {
@@ -307,6 +310,7 @@ async fn login(dial: &Dial) -> Result<Welcome, LinkFailure> {
         invite,
         off,
         channel,
+        recalled: dial.recalled,
     })
     .await?;
     match link.recv().await? {
@@ -409,10 +413,12 @@ impl Rules {
     }
 
     fn allow_said(chat: &Chat) -> bool {
-        let fits = |p: &howl_proto::Picture| Purpose::Full.allows(p.width, p.height, 0);
-        valid_say(&chat.text, chat.image.is_some(), chat.file.as_ref())
-            && valid_mentions(&chat.text, &chat.mentions)
-            && chat.image.as_ref().is_none_or(fits)
+        let (picture, sticker) = (chat.image.as_ref(), chat.sticker.as_ref());
+        let said = valid_say(&chat.text, picture.is_some(), chat.file.as_ref(), sticker)
+            && valid_mentions(&chat.text, &chat.mentions);
+        (said || chat.recalled.is_some())
+            && chat.whole()
+            && picture.is_none_or(howl_proto::Picture::valid)
     }
 
     /// This user's own session is the link itself: the server never
@@ -473,6 +479,9 @@ impl Rules {
             // One share for each user online at most.
             ServerMsg::Shares(list) => unique_within(list, MAX_ONLINE, |s| s.user),
             ServerMsg::Invites(list) => unique_within(list, MAX_INVITES, |i| i.token),
+            ServerMsg::Stickers(list) => {
+                unique_within(list, MAX_STICKERS, |s| s.hash) && list.iter().all(Sticker::valid)
+            }
             // An extension the operator granted at the server has no
             // version until its runner connects.
             ServerMsg::Extensions(list) => {
@@ -486,6 +495,8 @@ impl Rules {
                 peer, candidates, ..
             } => *peer != self.me && candidates.len() <= MAX_CANDIDATES,
             ServerMsg::Candidates { candidates, .. } => candidates.len() <= MAX_CANDIDATES,
+            // One may name a channel deleted since.
+            ServerMsg::Recalled { recalls, .. } => recalls.len() <= KEPT_RECALLS,
             ServerMsg::State { .. }
             | ServerMsg::Admins(_)
             | ServerMsg::Avatar { .. }

@@ -2,8 +2,8 @@
 //! the server's channels and settings, and the notices of their changes.
 
 use howl_proto::{
-    COMMANDS_REV, ChannelInfo, EXTENSIONS_REV, MAX_CHANNELS, PLAYING_REV, PRESENCE_REV, STILL_REV,
-    ServerInfo, ServerMsg, User, VoiceState,
+    COMMANDS_REV, ChannelInfo, EXTENSIONS_REV, MAX_CHANNELS, PLAYING_REV, PRESENCE_REV, RECALL_REV,
+    RecalledBy, STICKERS_REV, STILL_REV, ServerInfo, ServerMsg, Sticker, User, VoiceState,
 };
 use tokio::time::Instant;
 
@@ -12,8 +12,9 @@ use super::fx::Fx;
 use super::media::Voices;
 use super::shares::Lanes;
 use super::{NOTICE_LIFETIME, Out, Setting};
+use crate::chat::Line;
 use crate::view::{
-    ChannelId, Color, Hash, Names, Notice, NoticeKind, Rights, ServerKey, UserId, Version,
+    ChannelId, Color, Delivery, Hash, Names, Notice, NoticeKind, Rights, ServerKey, UserId, Version,
 };
 
 pub(super) struct RoomState {
@@ -27,6 +28,9 @@ pub(super) struct RoomState {
     pub(super) relay_bitrate: u32,
     pub(super) relay_ceiling: u32,
     pub(super) open: bool,
+    /// The server's set, newest last; as an earlier session last heard it
+    /// until this one does.
+    pub(super) set: Vec<Sticker>,
     /// `ServerInfo::max_file`.
     pub(super) max_file: usize,
     pub(super) members: Vec<Mem>,
@@ -71,6 +75,7 @@ impl RoomState {
             relay_bitrate: server.relay_bitrate,
             relay_ceiling: server.relay_ceiling,
             open: server.open,
+            set: Vec::new(),
             members,
             admins: 0,
             notice: None,
@@ -91,6 +96,29 @@ impl RoomState {
     /// The session speaks of bot commands: an older one never names them.
     pub(super) fn commands(&self) -> bool {
         self.rev >= COMMANDS_REV
+    }
+
+    /// The session speaks of stickers.
+    pub(super) fn stickers(&self) -> bool {
+        self.rev >= STICKERS_REV
+    }
+
+    /// The session speaks of replies and recalls.
+    pub(super) fn recalls(&self) -> bool {
+        self.rev >= RECALL_REV
+    }
+
+    /// As whom this user may recall the message `line`, if they may, as
+    /// `Message::may_recall`.
+    pub(super) fn may_recall(&self, line: &Line) -> Option<RecalledBy> {
+        if !self.recalls() || line.delivery != Delivery::Sent || line.recalled.is_some() {
+            return None;
+        }
+        let me = &self.me().user;
+        match line.author == me.id {
+            true => Some(RecalledBy::Author),
+            false => me.admin.then_some(RecalledBy::Admin),
+        }
     }
 
     /// The session hears the presence lines of each channel's history.
@@ -245,6 +273,10 @@ impl RoomState {
                 lists.patch(key, id, |m| m.name = name, fx);
             }
             ServerMsg::Admin { id, admin } => {
+                // Whose messages this user may recall changes with it.
+                if id == self.me().user.id {
+                    fx.chat_changed(key);
+                }
                 if let Some(m) = self.member(id) {
                     m.user.admin = admin;
                 }
@@ -333,6 +365,8 @@ impl RoomState {
             create_channel: admin && self.channels.len() < MAX_CHANNELS,
             delete_channel: admin && self.channels.len() > 1,
             drop_admin: admin && self.admins > 1,
+            send_stickers: self.stickers(),
+            manage_stickers: admin && self.stickers(),
         }
     }
 
@@ -375,6 +409,7 @@ impl RoomState {
             Setting::Avatar => self.me().user.avatar == image,
             Setting::ServerIcon => self.icon == image,
             Setting::ChannelIcon(channel) => self.channel(channel).map(|c| c.icon) == Some(image),
+            Setting::Sticker(hash) => self.set.iter().any(|s| s.hash == hash),
         }
     }
 

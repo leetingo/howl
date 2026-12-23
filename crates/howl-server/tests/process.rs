@@ -6,7 +6,9 @@ use std::net::SocketAddr;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use howl_proto::{ClientMsg, Invite, Keypair, Open, PublicKey, SayId, ServerMsg, Token, parse_key};
+use howl_proto::{
+    ChannelId, ClientMsg, Invite, Keypair, Open, PublicKey, SayId, ServerMsg, Token, parse_key,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// Few enough that the idle connections below use them all up.
@@ -64,6 +66,7 @@ fn open(token: Token) -> Open {
         invite: Some(token),
         off: false,
         channel: None,
+        recalled: 0,
     }
 }
 
@@ -128,6 +131,8 @@ async fn sigterm_stops_the_server_with_the_chat_saved_and_reports_a_reader() {
         image: None,
         file: None,
         command: None,
+        reply: None,
+        sticker: None,
     })
     .await
     .unwrap();
@@ -211,6 +216,81 @@ async fn the_printed_admin_invite_makes_its_user_an_admin() {
     assert_eq!(used, ServerMsg::Closed(howl_proto::CloseReason::BadInvite));
 }
 
+/// A server killed before the disk took a recall told no one of it, and
+/// still has the message: it can be recalled again.
+#[tokio::test]
+async fn a_recall_lost_in_a_crash_was_told_to_no_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, addr, key, invite) = start_server(dir.path());
+    let ann = Keypair::generate();
+    let log_in = async |addr, key: &PublicKey, invite| {
+        let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut link = howl_proto::connect(stream, &ann, key).await.unwrap();
+        let open = Open::Session {
+            name: "Ann".into(),
+            avatar: None,
+            invite,
+            off: false,
+            channel: None,
+            recalled: 0,
+        };
+        link.send(&open).await.unwrap();
+        link
+    };
+    let mut link = log_in(addr, &key, invite.token).await;
+    link.send(&ClientMsg::Say {
+        channel: None,
+        say_id: SayId::generate(),
+        text: "regretted".into(),
+        mentions: Vec::new(),
+        image: None,
+        file: None,
+        command: None,
+        reply: None,
+        sticker: None,
+    })
+    .await
+    .unwrap();
+    let said = loop {
+        if let ServerMsg::Chat { chat, .. } = link.recv().await.unwrap() {
+            break chat;
+        }
+    };
+    let recall = ClientMsg::Recall {
+        channel: ChannelId(1),
+        seq: said.seq,
+    };
+    let holder = rusqlite::Connection::open(dir.path().join("server.db")).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    link.send(&recall).await.unwrap();
+    // The answer comes after the server took the recall.
+    link.send(&ClientMsg::Members).await.unwrap();
+    loop {
+        match link.recv().await.unwrap() {
+            ServerMsg::Recalled { .. } => panic!("told before the disk took it"),
+            ServerMsg::Members(_) => break,
+            _ => {}
+        }
+    }
+    drop(server);
+    drop(holder);
+
+    let (_server, addr, key, _) = start_server_with(dir.path(), "", false);
+    let mut link = log_in(addr, &key, None).await;
+    loop {
+        match link.recv().await.unwrap() {
+            ServerMsg::Recalled { .. } => panic!("a recall that never landed"),
+            ServerMsg::History { chats, .. } => {
+                assert_eq!(chats, [said]);
+                break;
+            }
+            _ => {}
+        }
+    }
+    link.send(&recall).await.unwrap();
+    while !matches!(link.recv().await.unwrap(), ServerMsg::Recalled { .. }) {}
+}
+
 /// `backup` copies the database of a running server, readable by this
 /// account alone. The restore its help gives (stop, find the real path,
 /// put the copy there, delete that path's -wal and -shm) brings back the
@@ -279,6 +359,7 @@ async fn a_backup_of_a_running_server_restores_its_members() {
         invite: None,
         off: false,
         channel: None,
+        recalled: 0,
     };
     let welcome = log_in(addr, &key, &ann, &back).await;
     assert!(matches!(welcome, ServerMsg::Welcome { .. }), "{welcome:?}");

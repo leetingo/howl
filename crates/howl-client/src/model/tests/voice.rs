@@ -487,6 +487,8 @@ fn a_message_goes_to_the_channel_viewed_in_voice_or_out_of_it() {
         image: None,
         file: None,
         command: None,
+        reply: None,
+        sticker: None,
     };
     t.m.updates();
     t.act(Action::ViewChat {
@@ -499,15 +501,15 @@ fn a_message_goes_to_the_channel_viewed_in_voice_or_out_of_it() {
     });
     assert_eq!(sent, Some(Some(SIDE)), "the apps hear of it at once");
     assert_eq!(t.room(A).viewing, Some(SIDE));
-    assert_eq!(t.m.say(A, SIDE, "in voice", None), Ok(()));
+    assert_eq!(t.m.say(A, SIDE, "in voice", None, None), Ok(()));
     assert_eq!(masked(t.step()), [Out::Send(A, say("in voice", SIDE))]);
     t.act(Action::LeaveVoice(A));
-    assert_eq!(t.m.say(A, SIDE, "out", None), Ok(()));
+    assert_eq!(t.m.say(A, SIDE, "out", None, None), Ok(()));
     assert_eq!(masked(t.step()), [Out::Send(A, say("out", SIDE))]);
-    assert_eq!(t.m.say(A, LOBBY, "own", None), Ok(()));
+    assert_eq!(t.m.say(A, LOBBY, "own", None, None), Ok(()));
     assert_eq!(masked(t.step()), [Out::Send(A, say("own", LOBBY))]);
     assert_eq!(
-        t.m.say(A, ChannelId(9), "gone", None),
+        t.m.say(A, ChannelId(9), "gone", None, None),
         Err(NotSent::NotHere),
         "a channel the server lacks"
     );

@@ -164,22 +164,21 @@ words! {
     /// After the admin's name, in the channel the admin moved this user to.
     MOVED_YOU: "将你移至此频道", "moved you to this channel";
 
-    // A presence line of the chat: what a person did, after their name.
+    // A person's presence row in the chat: what they did, after their name.
     // `{}` stands for a channel's name, which shows apart from the words.
     WENT_ONLINE: "上线", "came online";
-    WENT_ONLINE_IN_VOICE: "上线并加入语音", "came online and joined voice";
     JOINED_VOICE: "加入语音", "joined voice";
     LEFT_VOICE: "离开语音", "left voice";
     WENT_OFFLINE: "下线", "went offline";
     MOVED_IN_FROM: "从 {} 移入", "moved in from {}";
     MOVED_OUT_TO: "移至 {}", "moved to {}";
-    /// One thing a person did, then another: 上线后下线, 下线后上线.
-    FIRST_THEN: "{}后{}", "{}, then {}";
-    /// Between the different things the people of one line did.
-    THEN_ALSO: "，", "; ";
-    /// The title of the list of a presence line's events.
-    PRESENCE_EVENTS: "上下线记录", "Who came and went";
-    /// A channel a presence line names that this device does not know,
+    // A recalled message's row, after its author's name.
+    RECALLED: "撤回了一条消息", "recalled a message";
+    /// An admin took it away: the row names no admin.
+    RECALLED_BY_ADMIN: "的消息已被管理员删除", "had a message removed";
+    /// Folds the rows an open fold shows; closed, it says `presence_more`.
+    SHOW_LESS: "收起", "Show less";
+    /// A channel a presence row names that this device does not know,
     /// such as one deleted since.
     OTHER_CHANNEL: "其他频道", "another channel";
 
@@ -283,8 +282,10 @@ words! {
     DENIED_NO_CHANNEL: "频道不存在", "Channel does not exist";
     DENIED_LAST_CHANNEL: "无法删除最后一个频道", "Cannot delete the last channel";
     DENIED_TOO_MANY_CHANNELS: "频道数量已达上限", "Too many channels";
+    DENIED_TOO_MANY_STICKERS: "表情数量已达上限", "Too many stickers";
     DENIED_CHANNEL_TAKEN: "频道名称已被使用", "Channel name is in use";
     DENIED_NOT_ONLINE: "该用户不在线", "This user is not online";
+    DENIED_BUSY: "服务器繁忙，请稍后重试", "The server is busy. Try again later.";
     /// What the user asked of a server as its link dropped did not reach
     /// it in the hold of the drop.
     NOT_DONE: "连接断开，操作未完成", "Connection lost. Request not sent.";
@@ -329,9 +330,18 @@ words! {
     NOT_SENT: "未发送", "Not sent";
     /// The day over its first message, as `jiff`'s `strftime` writes it.
     DAY_FORMAT: "%Y年%-m月%-d日", "%b %-d, %Y";
-    // A failed message's menu.
+    // A message's menu.
+    REPLY: "回复", "Reply";
+    /// The author takes their message back for everyone.
+    RECALL: "撤回", "Recall";
     RESEND: "重新发送", "Resend";
-    DISCARD: "删除", "Delete";
+    /// Forgets this user's failed message, or an admin takes another's away.
+    DELETE: "删除", "Delete";
+    /// The line over a reply whose original was recalled.
+    ORIGINAL_RECALLED: "原消息已撤回", "Original message recalled";
+    /// What a press on that line does, for a screen reader.
+    GO_TO_ORIGINAL: "跳到原消息", "Go to the original";
+    CANCEL_REPLY: "取消回复", "Cancel reply";
     /// The message field, as a screen reader names it on every app.
     WRITE: "发消息", "Message";
     SEND: "发送", "Send";
@@ -375,6 +385,27 @@ words! {
     IMAGE_UNREADABLE: "无法读取这张图片", "Cannot read this image";
     IMAGE_TOO_LARGE: "图片太大，无法使用", "This image is too large";
     IMAGE_NOT_SAVED: "无法保存这张图片", "Cannot save this image";
+
+    // Stickers.
+    /// A sticker, as a screen reader and a quote say it; the key that opens
+    /// the picker, and the server settings page of the set.
+    STICKER: "表情", "Sticker";
+    STICKERS: "表情", "Stickers";
+    /// The picker's tabs: the server's set and this user's own.
+    SERVER_STICKERS: "服务器", "Server";
+    MY_STICKERS: "我的", "Mine";
+    ADD_STICKERS: "添加表情", "Add stickers";
+    /// Keeps the sticker of a message in this user's own set.
+    KEEP_STICKER: "添加到我的表情", "Add to my stickers";
+    REMOVE_STICKER: "删除表情", "Remove sticker";
+    NO_STICKERS: "没有表情", "No stickers";
+    /// The server let go of the sticker.
+    STICKER_EXPIRED: "表情已过期", "Sticker expired";
+    /// Its file did not come to this device yet.
+    STICKER_NOT_HERE: "表情尚未下载", "Sticker not downloaded yet";
+    /// The key that brings the keyboard back in place of the picker, on a
+    /// phone.
+    KEYBOARD: "键盘", "Keyboard";
 
     // Older messages, above the oldest one shown.
     /// Asks for them (the desktop; a phone asks as the user scrolls up).
@@ -736,6 +767,7 @@ words! {
     /// After a share that stopped, in its notification.
     ENDED: "已结束", "Ended";
     MENTIONED_YOU: "提到了你", "mentioned you";
+    REPLIED_TO_YOU: "回复了你", "replied to you";
     STARTED_SHARING: "开始共享屏幕", "started sharing their screen";
     STARTED_WINDOW: "开始共享窗口", "started sharing a window";
     STARTED_CAMERA: "开始共享摄像头", "started sharing their camera";
@@ -916,31 +948,22 @@ fn listed(names: &[&str]) -> String {
     }
 }
 
-/// The people of one part of a presence line, then what comes between
-/// them and what they did: `names`, three at most, of `total` people.
-/// `阿青、老陈、小林` and a space, or `阿青、老陈、小林` and `等 5 人`, which
-/// takes the words without a space.
-pub fn presence_people(names: &[&str], total: usize) -> (String, String) {
-    let more = total.saturating_sub(names.len());
-    if more == 0 {
-        return (listed(names), " ".to_owned());
-    }
+/// A closed fold of presence rows: how many more people came or went.
+pub fn presence_more(people: usize) -> String {
+    by(|| format!("另有 {people} 人"), || format!("{people} more"))
+}
+
+/// How many of the images chosen for a set have not joined it yet.
+pub fn adding_stickers(left: usize) -> String {
     by(
-        || (names.join("、"), format!("等 {total} 人")),
-        || {
-            let others = if more == 1 { "other" } else { "others" };
-            (names.join(", "), format!(" and {more} {others} "))
-        },
+        || format!("正在添加表情，剩余 {left} 个"),
+        || format!("Adding stickers, {left} left"),
     )
 }
 
-/// The end of a presence line that shows only some of what its people
-/// did: how many more people it leaves out.
-pub fn presence_more(people: usize) -> String {
-    by(
-        || format!("另有 {people} 人"),
-        || format!("and {people} more"),
-    )
+/// How many stickers a set holds, of `most`.
+pub fn stickers_of(held: usize, most: usize) -> String {
+    format!("{held} / {most}")
 }
 
 /// Where the call is: the channel, then the server; only the server
@@ -953,7 +976,7 @@ pub fn call_place(channel: &str, server: &str) -> String {
     }
 }
 
-/// A room's notice: who, then what they did.
+/// Who, then what they did.
 pub fn did(name: &str, what: &str) -> String {
     format!("{name} {what}")
 }
@@ -980,6 +1003,13 @@ macro_rules! formatters {
 formatters! {
     /// A message: who said it, then what.
     said(who: &str => "Ann", what: &str => "hi") => "{who}：{what}", "{who}: {what}";
+    /// Whom a message answers, as a screen reader says it.
+    reply_to(name: &str => "Ann") => "回复 {name}", "Reply to {name}";
+    /// The line over the field while the user writes a reply, as a screen
+    /// reader says it.
+    replying_to(name: &str => "Ann") => "正在回复 {name}", "Replying to {name}";
+    /// Who answered whom, in a notification.
+    replied_to(who: &str => "Ann", name: &str => "Bob") => "{who} 回复 {name}", "{who} replied to {name}";
     /// A bot's name where no tag can follow it, as in a notification.
     bot_name(name: &str => "Dice") => "{name}（机器人）", "{name} (Bot)";
     /// The server needs a newer build than this one.
@@ -1041,6 +1071,15 @@ formatters! {
     /// Why a file went nowhere: it is over `max`, as `file_size` gives the
     /// most the server takes.
     file_too_large(max: &str => "100 MB") => "文件不能超过 {max}", "Files can be {max} at most";
+    /// A pick, a paste or a drop held more than it may.
+    only_first(most: usize => 10) => "一次最多 {most} 个，只取前 {most} 个", "{most} at most at once: only the first {most} were taken";
+    /// Several of the images chosen for a set of stickers did not join it, and
+    /// why the last one did not.
+    not_added(failed: usize => 3, why: &str => IMAGE_TOO_LARGE.get()) => "{failed} 个表情未添加：{why}", "{failed} stickers not added: {why}";
+    /// A sticker of a set, as a screen reader says it, by its place from 1.
+    sticker_at(place: usize => 3) => "{STICKER} {place}", "{STICKER} {place}";
+    /// The key that takes it out of the set, so.
+    remove_sticker_at(place: usize => 3) => "{REMOVE_STICKER} {place}", "{REMOVE_STICKER} {place}";
     /// The line beside 正在重连: the wait to the next try.
     retry_in(left: &str => "3 s") => "{left} 后重试", "Retry in {left}";
     shares_screen(name: &str => "Ann") => "{name} 正在共享屏幕", "{name} is sharing their screen";
@@ -1402,11 +1441,9 @@ mod tests {
             ("spoken", spoken(&["a", "b"])),
             ("call_place", call_place("Lobby", "Hangzhou")),
             ("did", did("Ann", ENTERED.get())),
-            ("presence_people", {
-                let (who, then) = presence_people(&["阿岚", "Bob", "Cy"], 5);
-                who + &then
-            }),
             ("presence_more", presence_more(3)),
+            ("adding_stickers", adding_stickers(3)),
+            ("stickers_of", stickers_of(9, 200)),
             ("address_example", address_example()),
             ("bar_place", bar_place("Lobby", "Hangzhou")),
             ("count", count(120)),
@@ -1489,7 +1526,7 @@ mod tests {
         assert_eq!(zh["speaking"], "Ann 正在说话");
         assert_eq!(zh["who_watches"], "阿岚、Bob 等 3 人");
         assert_eq!(zh["watched_by"], "Bob、Cy 正在观看");
-        assert_eq!(zh["presence_people"], "阿岚、Bob、Cy等 5 人");
+        assert_eq!(zh["presence_more"], "另有 3 人");
         assert_eq!(zh["tenths"], "5.0");
         assert_eq!(zh["percent"], "6.2%");
         assert_eq!(zh["connected_for"], "已连接 1 小时 2 分钟");

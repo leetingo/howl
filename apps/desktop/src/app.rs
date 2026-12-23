@@ -122,6 +122,9 @@ fn start() -> Option<State> {
         .take()
         .expect("the entry configures the app before it runs");
     TAKEN.notify_all();
+    // NSH keeps up to 256 MiB of decoded pictures by default. The pictures of
+    // a moving sticker take tens of MiB, and a chat closed keeps them.
+    nsh_core::image::budget().set_limit(64 << 20);
     theme::start_pick(&config.dir);
     language::start_pick(&config.dir);
     let state = State::new(

@@ -1,14 +1,14 @@
 //! The blocks the front end gets, built from the whole state, and what it
 //! was last told: only a change is sent.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use howl_proto::{ChatFile, host_of};
+use howl_proto::{ChatFile, Sticker, host_of};
 
 use super::{Entry, MIC, Model, RoomState};
 use crate::view::{
     Channel, Chat, Feed, Hash, Img, Member, MemberInfo, Message, MessageFile, MessageImage, Room,
-    Server, ServerKey, Settings, Talk, Update,
+    Server, ServerKey, Settings, ShownSticker, Talk, Update,
 };
 
 /// The blocks as the front end last got them.
@@ -17,6 +17,8 @@ pub(super) struct Shown {
     settings: Option<Settings>,
     servers: Option<Vec<Server>>,
     chats: HashMap<ServerKey, Chat>,
+    /// By server, `None` for 我的表情; none is empty.
+    stickers: HashMap<Option<ServerKey>, Vec<ShownSticker>>,
     talk: Option<Talk>,
     members: HashMap<ServerKey, Vec<MemberInfo>>,
 }
@@ -32,7 +34,10 @@ impl Model {
     /// The blocks whose value changed since the last call. The flags only
     /// say which blocks to build and compare.
     pub fn updates(&mut self) -> Vec<Update> {
-        let mut updates = Vec::new();
+        // The recalls go first: the blocks after them hold none of what they
+        // took, and may bring messages said since.
+        let (mut updates, answers): (Vec<_>, Vec<_>) = (self.fx.take_answers().into_iter())
+            .partition(|u| matches!(u, Update::Recalled { .. }));
         let settings = Some(self.settings());
         if settings != self.shown.settings {
             self.shown.settings.clone_from(&settings);
@@ -47,7 +52,7 @@ impl Model {
         }
         let chats = self.fx.take_chats();
         let members_keys = self.fx.take_members();
-        updates.append(&mut self.fx.take_answers());
+        updates.extend(answers);
         for server in members_keys {
             let list = self
                 .servers
@@ -76,6 +81,21 @@ impl Model {
                     None => self.shown.chats.remove(&server),
                 };
                 updates.push(Update::Chat { server, chat });
+            }
+        }
+        if self.fx.take_stickers_changed() {
+            let sets = self.servers.iter().map(|e| Some(e.saved.key)).chain([None]);
+            // A server removed has no set any more.
+            let sets: HashSet<_> = sets.chain(self.shown.stickers.keys().copied()).collect();
+            for server in sets {
+                let stickers = self.stickers(server);
+                let was = match stickers.is_empty() {
+                    true => self.shown.stickers.remove(&server),
+                    false => self.shown.stickers.insert(server, stickers.clone()),
+                };
+                if was.unwrap_or_default() != stickers {
+                    updates.push(Update::Stickers { server, stickers });
+                }
             }
         }
         updates.extend(self.media.audio_update());
@@ -127,6 +147,7 @@ impl Model {
             version: r.version,
             extensions: r.extensions(),
             presence_lines: r.presence_lines(),
+            replies: r.recalls(),
             link: e.health.marks(),
             online_ms: e.conn.session().map(|c| c.since_ms),
             icon: r.icon.map(|h| self.img(e, h)),
@@ -224,7 +245,7 @@ impl Model {
                 at_ms: l.at,
                 text: l.text.clone(),
                 mentions: l.mentions.clone(),
-                mentions_me: l.author != self.me && l.mentions.iter().any(|m| m.user == self.me),
+                mentions_me: l.names(self.me),
                 image: l.image.map(|p| MessageImage {
                     thumb: self.img(e, p.thumb),
                     full: self.img(e, p.full),
@@ -232,9 +253,13 @@ impl Model {
                     height: p.height,
                 }),
                 file: l.file.as_ref().map(|f| self.file(e, f)),
+                sticker: l.sticker.map(|s| self.sticker(e, s)),
                 delivery: l.delivery,
                 bot: l.bot,
                 command: l.command.clone(),
+                reply: l.reply.clone(),
+                recalled: l.recalled,
+                may_recall: room.may_recall(l),
                 live: l.live,
             })
             .collect();
@@ -247,6 +272,29 @@ impl Model {
             events: e.messages.events(channel).cloned().collect(),
             older,
         })
+    }
+
+    /// The set of stickers of `server`, or 我的表情.
+    pub(super) fn stickers(&self, server: Option<ServerKey>) -> Vec<ShownSticker> {
+        let Some(key) = server else {
+            let mine = self.images.names().mine().into_iter();
+            let shown = mine.map(|sticker| ShownSticker {
+                sticker,
+                state: self.own_img(sticker.hash).state,
+            });
+            return shown.collect();
+        };
+        let e = self.servers.iter().find(|e| e.saved.key == key);
+        let room = e.and_then(|e| Some((e, e.room.as_ref()?)));
+        room.map_or(Vec::new(), |(e, room)| {
+            room.set.iter().map(|s| self.sticker(e, *s)).collect()
+        })
+    }
+
+    /// One of this server's stickers, as far as it got.
+    fn sticker(&self, e: &Entry, sticker: Sticker) -> ShownSticker {
+        let state = self.img(e, sticker.hash).state;
+        ShownSticker { sticker, state }
     }
 
     /// One of this server's images, as far as it got.

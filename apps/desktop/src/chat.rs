@@ -1,32 +1,35 @@
 //! The chat panel at the card's right, open from the stage's toggle: 聊天,
 //! then the chat of this user's channel on the server in view. It reads
 //! as flat rows by day, a person's messages close together under one
-//! name, and between them quiet lines of who came and went. Scrolled near
-//! its top, it asks for older messages. Over the field, the room's notice
-//! strip.
+//! name, and between them quiet lines of who came and went and of messages
+//! recalled. Scrolled near its top, it asks for older messages. Over the
+//! field, the room's notice strip, then the message a draft answers.
 
 use howl_ui::core::{Delivery, Message, Older};
 use howl_ui::files::{self, Chosen};
 use howl_ui::images::{self, Shown};
+use howl_ui::jump::Jump;
 use howl_ui::language::Word;
 use howl_ui::live::{Shell, core};
 use howl_ui::mention::{Picker, Row};
 use howl_ui::motion::{self, Feedback};
 use howl_ui::picker::{self, Field};
-use howl_ui::scene::{ChatRow, Follow, Head, NoticeLine, PresenceLine};
+use howl_ui::scene::{
+    ChatPowers, FoldRow, Head, MessageAction, MessageItem, NoticeLine, Original, PresenceRow,
+    Quoted,
+};
 use howl_ui::theme::{self, box_shadow, colors, shadows};
-use howl_ui::widgets::{a11y_selected, presence_spans};
+use howl_ui::widgets::{InView, Timeline, a11y_expanded, a11y_selected, presence_did};
 use howl_ui::{scene, slash, strings};
-use nsh_core::element::{FileDropEvent, set_clipboard_text};
+use nsh_core::element::FileDropEvent;
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 use nsh_core::{Checked, LiveRegion, PasteEvent};
 
 use crate::parts::{
     Typeset, avatar, bot_badge, card_avatar, card_fill, card_tertiary, face, icon, name_line, tip,
-    tip_of,
 };
-use crate::popup::{self, At, MenuItem, Popover, Trigger};
+use crate::popup::{self, At, MenuItem};
 use crate::state::State;
 
 /// The panel while it is open and there is a room; the stage takes its
@@ -116,39 +119,12 @@ fn ask_older(state: State) {
 /// The chat's rows, the notice strip and the field. A file dropped on it
 /// goes to the chat.
 fn body(state: State) -> impl IntoElement {
-    // Worked out once per change: each row reads its own entry. The
-    // room's other changes (a mute, speech) leave the channels as they
-    // were, so they work out no rows.
-    let channels = computed(move || state.live.room().map(|r| r.channels).unwrap_or_default());
-    let rows = computed(move || {
-        let key = state.live.server().map(|s| s.key);
-        let rows = |chat: &howl_ui::core::Chat| channels.with(|c| scene::chat_rows(chat, c));
-        (state.live.chats)
-            .with(|all| key.and_then(|k| all.get(&k)).map(rows))
-            .unwrap_or_default()
-    });
-    // A page of older messages lands before the rows in view: by their
-    // keys the list sees it as such and keeps the rows in view in place.
-    let ids = move || rows.with(|r| r.iter().map(ChatRow::key).collect::<Vec<_>>());
-    // Near the end, the list keeps to it as it grows; a new message of
-    // this user's own goes there from anywhere, by `Follow`'s rule.
-    let chat_list = element_ref();
-    let follow = signal(Follow::default());
-    let chat = move || {
-        let key = state.live.server()?.key;
-        let channel = (state.live.chats).with(|all| all.get(&key).map(|c| c.channel))?;
-        Some((key, channel))
+    let timeline = Timeline::new(state.live, move || state.live.server().map(|s| s.key));
+    let chat = Around {
+        state,
+        powers: computed(move || ChatPowers::of(state.live.server().as_ref())),
+        jump: timeline.jump,
     };
-    effect(move || {
-        let Some((me, chat)) = untracked(|| state.live.room().map(|r| r.me).zip(chat())) else {
-            return;
-        };
-        let mut f = follow.get_untracked();
-        if rows.with(|all| f.changed(chat, all, me)).is_some() {
-            chat_list.scroll_to_end(true);
-        }
-        follow.set(f);
-    });
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -160,29 +136,19 @@ fn body(state: State) -> impl IntoElement {
                 .opacity(move || theme::dimmed(state.live.phase().dims_room()))
                 .test_id("chat")
                 .child(
-                    list(
-                        move || rows.with(Vec::len),
-                        // A row is reused for other messages, so it reads
-                        // its index each time, never once.
-                        move |at: Position| {
-                            row(state, move || rows.with(|r| r.get(at.index()).cloned()))
-                        },
-                    )
-                    .keys(ids)
-                    .header(older_line(state))
-                    .alignment(ListAlignment::Bottom)
-                    .follow_end(px(theme::FOLLOW_END))
-                    .element_ref(&chat_list)
-                    .on_scroll(move |e: &ScrollEvent| {
-                        let mut f = follow.get_untracked();
-                        f.scrolled(e.offset.y.0, e.content_size.height.0, e.size.height.0);
-                        follow.set(f);
-                        if Follow::near_top(e.offset.y.0) {
-                            ask_older(state);
-                        }
-                    })
-                    .flex_1()
-                    .label(strings::MESSAGE),
+                    timeline
+                        .list(
+                            move |row, named, in_view| {
+                                said(chat, move || row.get(), named, in_view)
+                            },
+                            presence,
+                            move |row| fold(row, move |f| timeline.toggle(f)),
+                            day_line,
+                            move || ask_older(state),
+                        )
+                        .header(older_line(state))
+                        .on_wheel(move |_: &WheelEvent| chat.jump.stop())
+                        .label(strings::MESSAGE),
                 ),
         )
         .child(notice_strip(state))
@@ -236,86 +202,81 @@ fn older_line(state: State) -> impl IntoElement {
     )
 }
 
-/// One message or presence line: nothing while the list reads past the
-/// end, as it does a step after the messages shrink, when the user
-/// changes channel.
-fn row(state: State, at: impl Fn() -> Option<ChatRow> + Copy + 'static) -> impl IntoElement {
-    // One slot of each kind, not keyed by row: the row is reused for
-    // others, and a row of the other kind empties this one's slot first.
-    let message = move || match at() {
-        Some(ChatRow::Message(head, m)) => vec![(head, m)],
-        _ => Vec::new(),
-    };
-    let line = move || match at() {
-        Some(ChatRow::Presence(p)) => vec![p],
-        _ => Vec::new(),
-    };
-    view()
-        .child(each(
-            message,
-            |_| (),
-            move |row, _| said(state, move || row.get()),
-        ))
-        .child(each(line, |_| (), move |line, _| presence(line)))
+/// What each message of the list reads of the chat around it.
+#[derive(Clone, Copy)]
+struct Around {
+    state: State,
+    powers: Memo<ChatPowers>,
+    jump: Jump,
 }
 
-/// Who came and went, as one quiet line, with the day over it where a
-/// new day starts: its icon in the avatars' column, gray whatever it
-/// says, then the people and what they did in two lines at most, then
-/// its time. The pointer resting on it lists each event with its time;
-/// a list too long for that opens on a press, scrolled within the
-/// window.
-fn presence(line: ReadSignal<PresenceLine>) -> impl IntoElement {
-    let day = move || line.with(|p| p.day.clone());
-    let fits = move || line.with(|p| fits_tip(p.events.len()));
-    let shown = signal(None::<At>);
-    // A row reused for a short line closes the long one's list.
-    effect(move || {
-        if fits() {
-            shown.set(None);
-        }
-    });
-    view()
-        .child(when(move || day().is_some(), move || day_line(day)))
-        .child(
-            when(fits, move || {
-                presence_row(line).tooltip(tip_of(presence_events(line)))
-            })
-            .otherwise(move || {
-                let at = element_ref();
-                let hovered = signal(false);
-                presence_row(line)
-                    .element_ref(&at)
-                    .bg(move || {
-                        if hovered.get() {
-                            colors().fill_pressed
-                        } else {
-                            colors().clear
-                        }
-                    })
-                    .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
-                    .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
-                    .cursor_pointer()
-                    .role(AccessibilityRole::Button)
-                    .focusable(true)
-                    .focus_ring()
-                    .on_press(move || shown.set(Some(At::View(at))))
-            }),
-        )
-        .child(presence_popover(line, shown))
+/// A long name gives way to the action and time.
+/// A long channel name leaves room for the person.
+fn presence(row: ReadSignal<PresenceRow>) -> impl IntoElement {
+    view().child(
+        quiet_row(move || row.with(|p| p.mark.icon()))
+            .accessible(true)
+            .role(AccessibilityRole::Text)
+            .label(move || row.with(PresenceRow::label))
+            .test_id("presence")
+            .child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex_row()
+                    .items_baseline()
+                    .gap(px(theme::SPACE_2))
+                    .accessibility_elements_hidden(true)
+                    .child(
+                        text(move || row.with(|p| p.name.clone()))
+                            .font(theme::FONT_NOTE)
+                            .font_weight(theme::weight(theme::WEIGHT_STRONG))
+                            .text_color(|| colors().text_secondary)
+                            .truncate()
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0)),
+                    )
+                    .child(
+                        presence_did(move || row.with(|p| p.did.clone()), card_tertiary)
+                            .font(theme::FONT_NOTE)
+                            .truncate()
+                            .flex_none()
+                            .max_w(relative(scene::PRESENCE_DID_MOST)),
+                    ),
+            )
+            .child(
+                text(move || scene::clock(row.with(|p| p.at_ms)))
+                    .font(theme::FONT_META)
+                    .tabular_nums()
+                    .text_color(card_tertiary)
+                    .flex_none()
+                    .accessibility_elements_hidden(true),
+            ),
+    )
 }
 
-/// Whether a tip holds a line's `events`: above or below any row of the
-/// chat, its list stays inside even the smallest window.
-fn fits_tip(events: usize) -> bool {
-    let row = theme::FONT_NOTE.line + theme::SPACE_1;
-    let list = events as f32 * row - theme::SPACE_1 + 2.0 * theme::SPACE_2;
-    list <= theme::half(theme::WINDOW_MIN_HEIGHT - theme::ROW_DATE)
+fn fold(row: ReadSignal<FoldRow>, toggle: impl Fn(&FoldRow) + Copy + 'static) -> impl IntoElement {
+    view().child(
+        quiet_row(move || row.with(FoldRow::icon))
+            .role(AccessibilityRole::Button)
+            .label(move || row.with(FoldRow::words))
+            .accessibility_state(move || a11y_expanded(row.with(|f| f.open)))
+            .focusable(true)
+            .row_feedback()
+            .test_id("fold")
+            .on_press(move || row.with_untracked(toggle))
+            .child(
+                text(move || row.with(FoldRow::words))
+                    .font(theme::FONT_NOTE)
+                    .text_color(card_tertiary)
+                    .accessibility_elements_hidden(true),
+            ),
+    )
 }
 
-/// The line: its icon, its words and its time.
-fn presence_row(line: ReadSignal<PresenceLine>) -> View {
-    let runs = move || line.with(|p| p.runs.clone());
+/// A row quieter than a message, on its grid: `glyph` in the avatars'
+/// column.
+fn quiet_row(glyph: impl Fn() -> &'static str + Copy + 'static) -> View {
     view()
         .min_h(px(theme::ROW_DATE))
         .flex_row()
@@ -323,110 +284,25 @@ fn presence_row(line: ReadSignal<PresenceLine>) -> View {
         .gap(px(theme::MESSAGE_GUTTER))
         .px(px(theme::SPACE_8))
         .py(px(theme::SPACE_1))
-        .accessible(true)
-        .role(AccessibilityRole::Text)
-        .label(move || line.with(PresenceLine::label))
-        .test_id("presence")
         .child(
             view()
                 .w(px(theme::AVATAR_CHAT))
                 .flex_none()
                 .items_center()
                 .child(dynamic(move || {
-                    icon(line.with(|p| p.mark.icon()), theme::ICON_SM, card_tertiary)
+                    icon(glyph(), theme::ICON_SM, card_tertiary)
                 })),
         )
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex_row()
-                .items_baseline()
-                .gap(px(theme::SPACE_4))
-                .accessibility_elements_hidden(true)
-                .child(
-                    presence_spans(runs, theme::weight(theme::WEIGHT_STRONG), card_tertiary)
-                        .font(theme::FONT_NOTE)
-                        .number_of_lines(scene::PRESENCE_LINES)
-                        .flex_1()
-                        .min_w(px(0.0)),
-                )
-                .child(
-                    text(move || scene::clock(line.with(|p| p.at_ms)))
-                        .font(theme::FONT_META)
-                        .tabular_nums()
-                        .text_color(card_tertiary)
-                        .flex_none(),
-                ),
-        )
 }
 
-/// A long line's events against the line while `shown`.
-fn presence_popover(line: ReadSignal<PresenceLine>, shown: Signal<Option<At>>) -> impl IntoElement {
-    let visible = motion::Presence::new(move || shown.get());
-    when(
-        move || visible.mounted(),
-        move || {
-            let close = move || shown.set(None);
-            popup::popover(
-                Popover::Events,
-                visible,
-                Trigger::At(|anchor| anchor),
-                close,
-                Some((move || line.with(PresenceLine::label)).into_reactive()),
-                view()
-                    .px(px(theme::SPACE_6))
-                    .py(px(theme::SPACE_4))
-                    .child(presence_events(line)),
-            )
-        },
-    )
-}
-
-/// Each event of a presence line on its own row: its time, then who did
-/// what.
-fn presence_events(line: ReadSignal<PresenceLine>) -> View {
-    let events = move || line.with(|p| p.events.clone());
-    view().gap(px(theme::SPACE_1)).child(each(
-        events,
-        |e| e.seq,
-        move |event, _| {
-            view()
-                .flex_row()
-                .items_baseline()
-                .gap(px(theme::SPACE_4))
-                .accessible(true)
-                .role(AccessibilityRole::Text)
-                .label(move || event.with(|e| e.line()))
-                .test_id("presence-event")
-                .child(
-                    text(move || scene::clock(event.with(|e| e.at_ms)))
-                        .font(theme::FONT_NOTE)
-                        .tabular_nums()
-                        .text_color(card_tertiary)
-                        .accessibility_elements_hidden(true),
-                )
-                .child(
-                    presence_spans(
-                        move || event.with(|e| e.runs.clone()),
-                        theme::weight(theme::WEIGHT_STRONG),
-                        card_tertiary,
-                    )
-                    .font(theme::FONT_NOTE)
-                    .accessibility_elements_hidden(true),
-                )
-        },
-    ))
-}
-
-/// A message with the day over it where a new day starts. The first of
-/// a group shows the avatar, the name, a bot's 机器人 tag and the time;
-/// a message that continues it shows its content only, and its time on
-/// hover. A row that mentions this user sits on the mention fill with a
-/// bar at its left.
-fn said(state: State, row: impl Fn() -> (Head, Message) + Copy + 'static) -> impl IntoElement {
+fn said(
+    chat: Around,
+    row: impl Fn() -> (Head, Message) + Copy + 'static,
+    named: AnimatedValue,
+    in_view: InView,
+) -> impl IntoElement {
+    let state = chat.state;
     let get = move || row().1;
-    let day = move || row().0.day;
     let author = move || row().0.author;
     let author_face = move || {
         let (settings, server) = (state.live.settings.get(), state.live.server());
@@ -441,171 +317,265 @@ fn said(state: State, row: impl Fn() -> (Head, Message) + Copy + 'static) -> imp
     let failed = move || get().delivery == Delivery::Failed;
     let hovered = signal(false);
     let row = element_ref();
-    let menu = move |at: At| message_menu(state, untracked(get), at);
+    let menu = move |at: At| message_menu(chat, &untracked(get), at);
     let at_row = move || menu(At::View(row));
-    view()
-        .child(when(move || day().is_some(), move || day_line(day)))
-        .child(
-            view()
-                .relative()
-                .flex_row()
-                .items_start()
-                .gap(px(theme::MESSAGE_GUTTER))
-                .px(px(theme::SPACE_8))
-                .py(px(theme::SPACE_1))
-                .group()
-                .bg(move || {
-                    if mention() {
-                        colors().fill_mention_row
-                    } else if hovered.get() {
-                        colors().fill_pressed
+    let flashes = move || chat.jump.flashes(get().seq);
+    view().child(
+        view()
+            .relative()
+            .flex_row()
+            .items_start()
+            .gap(px(theme::MESSAGE_GUTTER))
+            .px(px(theme::SPACE_8))
+            .py(px(theme::SPACE_1))
+            .group()
+            .transition_colors()
+            .duration(|| motion::duration(theme::DURATION_FAST))
+            .bg(move || {
+                if flashes() {
+                    colors().fill_mention
+                } else if mention() {
+                    colors().fill_mention_row
+                } else if hovered.get() {
+                    colors().fill_pressed
+                } else {
+                    colors().clear
+                }
+            })
+            .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+            .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
+            .element_ref(&row)
+            .accessible(true)
+            .role(move || {
+                if failed() {
+                    AccessibilityRole::Button
+                } else {
+                    AccessibilityRole::Group
+                }
+            })
+            .label(move || scene::spoken_message(&get()))
+            // Only a failed message does something when pressed.
+            .focusable(failed)
+            .focus_ring()
+            .active(move |s| {
+                s.bg(move || {
+                    if failed() {
+                        colors().danger_soft
                     } else {
                         colors().clear
                     }
                 })
-                .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
-                .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
-                .element_ref(&row)
-                .accessible(true)
-                .role(move || {
-                    if failed() {
-                        AccessibilityRole::Button
-                    } else {
-                        AccessibilityRole::Group
-                    }
-                })
-                .label(move || scene::spoken_message(&get()))
-                // Only a failed message does something when pressed.
-                .focusable(failed)
-                .focus_ring()
-                .active(move |s| {
-                    s.bg(move || {
-                        if failed() {
-                            colors().danger_soft
-                        } else {
-                            colors().clear
-                        }
-                    })
-                })
-                .on_press(move || {
-                    if untracked(failed) {
-                        at_row();
-                    }
-                })
-                .on_context_menu(move |e: &ContextMenuEvent| menu(At::Pointer(e.page_position)))
-                .child(when(mention, move || {
+            })
+            .on_press(move || {
+                if untracked(failed) {
+                    at_row();
+                }
+            })
+            .on_context_menu(move |e: &ContextMenuEvent| menu(At::Pointer(e.page_position)))
+            .child(when(mention, move || {
+                view()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(0.0))
+                    .bottom(px(0.0))
+                    .w(px(theme::SPACE_1))
+                    .bg(move || colors().text_primary)
+                    .test_id("mention-bar")
+            }))
+            .child(
+                when(author, move || {
+                    let face = move || {
+                        view().child(card_avatar(author_face, theme::AVATAR_CHAT, || false))
+                    };
                     view()
-                        .absolute()
-                        .left(px(0.0))
-                        .top(px(0.0))
-                        .bottom(px(0.0))
-                        .w(px(theme::SPACE_1))
-                        .bg(move || colors().text_primary)
-                        .test_id("mention-bar")
-                }))
-                .child(
-                    when(author, move || {
-                        let face = move || {
-                            view().child(card_avatar(author_face, theme::AVATAR_CHAT, || false))
-                        };
-                        opens_card(state, get, face, true)
-                    })
-                    .otherwise(move || {
-                        view()
-                            .w(px(theme::AVATAR_CHAT))
-                            .flex_none()
-                            .items_center()
-                            .opacity(0.0_f32)
-                            .transition_opacity()
-                            .duration(|| motion::duration(theme::DURATION_FAST))
-                            .group_hover(|s| s.opacity(1.0))
-                            .test_id("time")
-                            .child(clock(get))
-                    }),
-                )
-                // Every block, text, picture or file, ends inside this
-                // column. NSH keeps a set width even past a narrower
-                // parent, so no block sets a width wider than the column.
-                // The file card sets a max width. A picture's box, at
-                // most PICTURE_MAX, is narrower than the column.
-                .child(
+                        .bind_opacity(&named)
+                        .child(opens_card(state, get, face, true))
+                })
+                .otherwise(move || {
                     view()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .gap(px(theme::SPACE_1))
-                        .child(when(author, move || {
-                            let who = move || {
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .min_w(px(0.0))
-                                    .flex_shrink(1.0)
-                                    .gap(px(theme::SPACE_4))
-                                    .child(name_line(
-                                        move || get().name,
-                                        move || get().suffix,
-                                        false,
-                                        theme::FONT_MESSAGE_AUTHOR,
-                                        move || colors().text_primary,
-                                        || FontWeight(theme::FONT_MESSAGE_AUTHOR.weight),
-                                    ))
-                                    .child(when(move || get().bot, bot_badge))
-                            };
+                        .w(px(theme::AVATAR_CHAT))
+                        .flex_none()
+                        .items_center()
+                        .opacity(0.0_f32)
+                        .transition_opacity()
+                        .duration(|| motion::duration(theme::DURATION_FAST))
+                        .group_hover(|s| s.opacity(1.0))
+                        .test_id("time")
+                        .child(clock(get))
+                }),
+            )
+            // Every block, text, picture, sticker or file, ends inside this
+            // column. NSH keeps a set width even past a narrower
+            // parent, so no block sets a width wider than the column.
+            // The file card sets a max width. A picture's box, at
+            // most PICTURE_MAX, and a sticker's are narrower than the column.
+            .child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .gap(px(theme::SPACE_1))
+                    .child(when(author, move || {
+                        let who = move || {
                             view()
                                 .flex_row()
                                 .items_center()
+                                .min_w(px(0.0))
+                                .flex_shrink(1.0)
                                 .gap(px(theme::SPACE_4))
-                                .test_id("author")
-                                .child(opens_card(state, get, who, false))
-                                .child(when(sending, spinner).otherwise(move || clock(get)))
-                        }))
-                        .child(when(
-                            move || !get().text.is_empty() || failed(),
-                            move || {
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(theme::SPACE_3))
-                                    .test_id("body")
-                                    .opacity(move || {
-                                        if sending() {
-                                            theme::OPACITY_SENDING
+                                .child(name_line(
+                                    move || get().name,
+                                    move || get().suffix,
+                                    false,
+                                    theme::FONT_MESSAGE_AUTHOR,
+                                    move || colors().text_primary,
+                                    || FontWeight(theme::FONT_MESSAGE_AUTHOR.weight),
+                                ))
+                                .child(when(move || get().bot, bot_badge))
+                        };
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(theme::SPACE_4))
+                            .test_id("author")
+                            .bind_opacity(&named)
+                            .child(opens_card(state, get, who, false))
+                            .child(when(sending, spinner).otherwise(move || clock(get)))
+                    }))
+                    .child(when(
+                        move || get().reply.is_some(),
+                        move || quote(chat, get),
+                    ))
+                    .child(when(
+                        move || !get().text.is_empty() || failed(),
+                        move || {
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(theme::SPACE_3))
+                                .test_id("body")
+                                .opacity(move || {
+                                    if sending() {
+                                        theme::OPACITY_SENDING
+                                    } else {
+                                        1.0
+                                    }
+                                })
+                                .child(
+                                    said_text(move || {
+                                        state.live.text_runs(Shell::chat_shown(state), &get())
+                                    })
+                                    .font(theme::FONT_MESSAGE_BODY)
+                                    .text_color(move || {
+                                        if mention() {
+                                            colors().text_primary
                                         } else {
-                                            1.0
+                                            colors().text_body
                                         }
                                     })
-                                    .child(
-                                        said_text(move || {
-                                            state.live.text_runs(Shell::chat_shown(state), &get())
-                                        })
-                                        .font(theme::FONT_MESSAGE_BODY)
-                                        .text_color(move || {
-                                            if mention() {
-                                                colors().text_primary
-                                            } else {
-                                                colors().text_body
-                                            }
-                                        })
-                                        .flex_shrink(1.0),
-                                    )
-                                    .child(when(move || sending() && !author(), spinner))
-                                    .child(when(failed, move || {
-                                        icon("alert", theme::ICON_SM, move || colors().danger)
-                                    }))
-                            },
-                        ))
-                        .child(when(
-                            move || get().image.is_some(),
-                            move || picture(state, get, at_row),
-                        ))
-                        .child(when(
-                            move || get().file.is_some(),
-                            move || file(state, get, at_row),
-                        ))
-                        .child(when(failed, move || failed_line(state, get))),
+                                    .flex_shrink(1.0),
+                                )
+                                .child(when(move || sending() && !author(), spinner))
+                                .child(when(failed, move || {
+                                    icon("alert", theme::ICON_SM, move || colors().danger)
+                                }))
+                        },
+                    ))
+                    .child(when(
+                        move || get().image.is_some(),
+                        move || picture(state, get, at_row),
+                    ))
+                    .child(when(
+                        move || get().sticker.is_some(),
+                        move || crate::stickers::message(get, in_view),
+                    ))
+                    .child(when(
+                        move || get().file.is_some(),
+                        move || file(state, get, at_row),
+                    ))
+                    .child(when(failed, move || failed_line(state, get))),
+            )
+            .child(when(move || hovered.get(), move || tools(chat, get))),
+    )
+}
+
+/// The line over a reply: a press goes to the message it answers, unless
+/// that is recalled.
+fn quote(chat: Around, get: impl Fn() -> Message + Copy + 'static) -> impl IntoElement {
+    let quoted = move || Quoted::of(&get());
+    let original = move || match quoted() {
+        Some(Quoted::Said(original)) => Some(original),
+        _ => None,
+    };
+    let line = move || {
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(theme::SPACE_3))
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
+            .test_id("quote")
+            .child(icon("reply", theme::ICON_XS, card_tertiary))
+    };
+    view()
+        .flex_row()
+        .child(when(
+            move || original().is_some(),
+            move || {
+                let spoken = move || original().map(|o| o.spoken()).unwrap_or_default();
+                original_line(line(), original)
+                    .flex_1()
+                    .focusable(true)
+                    .key_feedback()
+                    .role(AccessibilityRole::Button)
+                    .label(move || strings::spoken(&[&spoken(), strings::GO_TO_ORIGINAL.get()]))
+                    .on_press(move || {
+                        let server = chat.state.server_untracked();
+                        if let (Some(server), Some(original)) = (server, untracked(original)) {
+                            chat.jump.to(server.key, original.seq);
+                        }
+                    })
+            },
+        ))
+        .child(when(
+            move || original().is_none(),
+            move || {
+                line().child(
+                    text(move || quoted().and_then(|q| q.spoken()).unwrap_or_default())
+                        .font(theme::FONT_NOTE)
+                        .text_color(card_tertiary)
+                        .one_line(),
                 )
-                .child(when(move || hovered.get(), move || tools(state, get))),
+            },
+        ))
+}
+
+/// `line` with the author and the words of a message replied to, in the
+/// width the rest of it leaves: `QUOTED_NAME_MOST` is of that width.
+fn original_line(line: View, original: impl Fn() -> Option<Original> + Copy + 'static) -> View {
+    let said = (view().flex_1().min_w(px(0.0)))
+        .flex_row()
+        .gap(px(theme::SPACE_3));
+    let said = said
+        .child(
+            text(move || original().map(|o| o.name().to_owned()).unwrap_or_default())
+                .font(theme::FONT_NOTE)
+                .font_weight(theme::weight(theme::WEIGHT_STRONG))
+                .text_color(move || colors().text_secondary)
+                .one_line()
+                .flex_none()
+                .max_w(relative(scene::QUOTED_NAME_MOST))
+                .accessibility_elements_hidden(true),
         )
+        .child(
+            text(move || original().map(|o| o.words()).unwrap_or_default())
+                .font(theme::FONT_NOTE)
+                .text_color(card_tertiary)
+                .one_line()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .accessibility_elements_hidden(true),
+        );
+    line.child(said)
 }
 
 /// A bot's avatar or name, as `make` builds it, opens its card at it,
@@ -655,7 +625,7 @@ fn bot_opens_card(
 }
 
 /// The day between two days' messages, between hairlines.
-fn day_line(day: impl Fn() -> Option<String> + Copy + 'static) -> impl IntoElement {
+fn day_line(day: String) -> impl IntoElement {
     let line = || {
         view()
             .flex_1()
@@ -671,7 +641,7 @@ fn day_line(day: impl Fn() -> Option<String> + Copy + 'static) -> impl IntoEleme
         .test_id("day")
         .child(line())
         .child(
-            text(move || day().unwrap_or_default())
+            text(day)
                 .font(theme::FONT_META)
                 .font_weight(theme::weight(theme::WEIGHT_STRONG))
                 .text_color(card_tertiary)
@@ -710,87 +680,89 @@ fn failed_line(state: State, get: impl Fn() -> Message + Copy + 'static) -> impl
         .test_id("resend")
         // The row is the keyboard's stop; its menu holds 重新发送.
         .focusable(false)
-        .on_press(move || resend(state, &untracked(get)))
+        .on_press(move || act(state, &untracked(get), MessageAction::Resend))
 }
 
-fn resend(state: State, m: &Message) {
-    let server = untracked(|| state.live.server());
-    state.live.resend(server.as_ref(), m);
+/// Runs `action` on `m`, a message of the chat in view.
+fn act(state: State, m: &Message, action: MessageAction) {
+    if let Some(at) = untracked(|| state.conversation()) {
+        state.live.message_action(&at, m.id, action);
+    }
 }
 
-/// The keys over a message's top right while the pointer is on it: 复制
-/// for its text, and 重新发送 for a failed one.
-fn tools(state: State, get: impl Fn() -> Message + Copy + 'static) -> impl IntoElement {
-    let key = |name: &'static str, label: Word, id: &'static str| {
+/// The items of a message's menu that have a key over it too.
+fn has_key(item: &MessageItem) -> bool {
+    match item.action {
+        MessageAction::Reply | MessageAction::Copy | MessageAction::Resend => true,
+        MessageAction::KeepSticker | MessageAction::Recall(_) | MessageAction::Discard => false,
+    }
+}
+
+/// The keys over a message's top right while the pointer is on it: those
+/// of its menu that change nothing for others, and 重新发送.
+fn tools(chat: Around, get: impl Fn() -> Message + Copy + 'static) -> impl IntoElement {
+    let items = computed(move || {
+        let mut items = (chat.state.live).message_menu(chat.powers.get(), &get());
+        items.retain(has_key);
+        items
+    });
+    let key = move |item: MessageItem| {
+        let action = item.action;
         view()
             .w(px(theme::HIT_MIN))
             .h(px(theme::HIT_MIN))
             .items_center()
             .justify_center()
             .rounded(px(theme::RADIUS_CONTROL))
+            .opacity(theme::dimmed(!item.enabled))
+            .disabled(!item.enabled)
             .key_feedback()
             .hover(move |s| s.bg(colors().fill_pressed))
             .role(AccessibilityRole::Button)
-            .label(label)
-            .tooltip(tip(label))
-            .test_id(id)
-            .child(icon(name, theme::ICON_SM, move || colors().text_secondary))
+            .label(action.label())
+            .tooltip(tip(action.label()))
+            .test_id(&format!("{}-key", action.id()))
+            .child(icon(action.icon(), theme::ICON_SM, move || {
+                colors().text_secondary
+            }))
+            .on_press(move || act(chat.state, &untracked(get), action))
     };
-    view()
-        .absolute()
-        .top(px(-theme::SPACE_6))
-        .right(px(theme::SPACE_8))
-        .flex_row()
-        .rounded(px(theme::RADIUS_CONTROL))
-        .bg(move || colors().surface_popover)
-        .style_with(move |s| s.shadow(box_shadow(shadows().shadow_e3)))
-        .child(when(
-            move || !get().text.is_empty(),
-            move || {
-                key("copy", strings::COPY, "copy").on_press(move || {
-                    drop(set_clipboard_text(untracked(get).text));
-                })
-            },
-        ))
-        .child(when(
-            move || get().delivery == Delivery::Failed,
-            move || {
-                key("rotate", strings::RESEND, "resend-key")
-                    .on_press(move || resend(state, &untracked(get)))
-            },
-        ))
+    when(
+        move || items.with(|i| !i.is_empty()),
+        move || {
+            view()
+                .absolute()
+                .top(px(-theme::SPACE_6))
+                .right(px(theme::SPACE_8))
+                .flex_row()
+                .rounded(px(theme::RADIUS_CONTROL))
+                .bg(move || colors().surface_popover)
+                .style_with(move |s| s.shadow(box_shadow(shadows().shadow_e3)))
+                .test_id("message-keys")
+                .child(each(
+                    move || items.get(),
+                    |i| (i.action.id(), i.enabled),
+                    move |item, _| key(item.get_untracked()),
+                ))
+        },
+    )
 }
 
-/// A message's menu: 复制 for its text; for a failed one, 重新发送 and
-/// 删除.
-fn message_menu(state: State, m: Message, at: At) {
-    let mut items = Vec::new();
-    if !m.text.is_empty() {
-        let words = m.text.clone();
-        items.push(MenuItem::new(strings::COPY.get()).on_select(move || {
-            drop(set_clipboard_text(words.clone()));
-        }));
-    }
-    if m.delivery == Delivery::Failed {
-        let id = m.id;
-        let server = move || untracked(|| state.live.server());
-        let can = scene::can_resend(server().as_ref(), &m);
-        items.push(
-            MenuItem::new(strings::RESEND.get())
-                .disabled(!can)
-                .on_select(move || {
-                    core(|c| c.resend(server().as_ref(), &m));
-                }),
-        );
-        items.push(
-            MenuItem::new(strings::DISCARD.get())
-                .destructive(true)
-                .on_select(move || {
-                    core(|c| c.discard(id));
-                }),
-        );
-    }
-    popup::context_menu(items, at);
+/// Shows the menu of `m`, `Live::message_menu`.
+fn message_menu(chat: Around, m: &Message, at: At) {
+    let items = untracked(|| (chat.state.live).message_menu(chat.powers.get(), m));
+    let Some(place) = untracked(|| chat.state.conversation()) else {
+        return;
+    };
+    let id = m.id;
+    let items = items.into_iter().map(|MessageItem { action, enabled }| {
+        let place = place.clone();
+        MenuItem::new(action.label().get())
+            .disabled(!enabled)
+            .destructive(action.is_danger())
+            .on_select(move || chat.state.live.message_action(&place, id, action))
+    });
+    popup::context_menu(items.collect(), at);
 }
 
 /// A notice as a chat row: an icon in the avatars' column, then who in
@@ -992,11 +964,13 @@ fn send_chosen(state: State, chosen: impl FnOnce() -> Vec<Chosen>) {
     }
 }
 
-/// The field to write in one frame, which Return sends; the key that
-/// picks photos; and the + that picks files of any type. The core sends
-/// each file as a picture if it can make one, else as a file. Over it,
+/// The field to write in one frame, which Return sends, with the key of
+/// the stickers at its end; the key that picks photos; and the + that picks
+/// files of any type. The core sends each file as a picture if it can make
+/// one, else as a file. Over it,
 /// while the user writes a mention, the list of whom it may name, and
-/// while they write a command, the list of the bots' commands.
+/// while they write a command, the list of the bots' commands. A reply
+/// shows what it answers right over the field.
 fn composer(state: State) -> impl IntoElement {
     let drafts = state.live.drafts;
     let input = Field::new();
@@ -1044,6 +1018,12 @@ fn composer(state: State) -> impl IntoElement {
         }
     };
     let online = move || state.live.online() && Shell::chat_shown(state).is_some();
+    let original = move || replies_to(state);
+    let drop_reply = move || {
+        if let Some(at) = untracked(|| state.conversation()) {
+            state.live.reply_to(&at, None);
+        }
+    };
     let key = |label: Word, glyph: &'static str| {
         crate::look::header_key(move || glyph, move || label, || false).disabled(move || !online())
     };
@@ -1068,41 +1048,36 @@ fn composer(state: State) -> impl IntoElement {
     } else {
         field.rounded_full()
     };
-    view()
-        .relative()
-        .flex_none()
-        .px(px(theme::SPACE_6))
-        .pt(px(theme::SPACE_6))
-        .pb(px(theme::SPACE_8))
+    let row = view()
         .flex_row()
         .items_center()
         .gap(px(theme::SPACE_3))
-        .opacity(move || theme::dimmed(!online()))
-        .test_id("composer")
         .child(
-            field.child(
-                theme::field()
-                    .value(draft)
-                    .element_ref(&input.at)
-                    .on_change(move |v: &str| write(v))
-                    .on_selection_change(move |s: &Selection| input.selected(s))
-                    .on_focus(move || input.focus(true))
-                    .on_blur(move || input.focus(false))
-                    .on_submit(move |_: &str| send())
-                    .auto_correct(corrects)
-                    .paste_max_size(files::READ_MAX)
-                    .on_paste(move |e: &PasteEvent| send_chosen(state, || files::pasted(e)))
-                    .disabled(move || !online())
-                    .placeholder(move || strings::write_to(&state.chat_channel_name()))
-                    .label(strings::WRITE)
-                    .test_id("message")
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .h_full()
-                    .bg(move || colors().clear)
-                    .font(theme::FONT_MESSAGE_BODY)
-                    .text_color(move || colors().text_primary),
-            ),
+            field
+                .child(
+                    theme::field()
+                        .value(draft)
+                        .element_ref(&input.at)
+                        .on_change(move |v: &str| write(v))
+                        .on_selection_change(move |s: &Selection| input.selected(s))
+                        .on_focus(move || input.focus(true))
+                        .on_blur(move || input.focus(false))
+                        .on_submit(move |_: &str| send())
+                        .auto_correct(corrects)
+                        .paste_max_size(files::READ_MAX)
+                        .on_paste(move |e: &PasteEvent| send_chosen(state, || files::pasted(e)))
+                        .disabled(move || !online())
+                        .placeholder(move || strings::write_to(&state.chat_channel_name()))
+                        .label(strings::WRITE)
+                        .test_id("message")
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .h_full()
+                        .bg(move || colors().clear)
+                        .font(theme::FONT_MESSAGE_BODY)
+                        .text_color(move || colors().text_primary),
+                )
+                .child(crate::stickers::key(state)),
         )
         .child(
             key(strings::SEND_IMAGE, "image")
@@ -1113,9 +1088,98 @@ fn composer(state: State) -> impl IntoElement {
             key(strings::SEND_FILE, "plus")
                 .test_id("attach")
                 .on_press(attach),
-        )
-        .child(mention_list(picker))
-        .child(command_list(commands))
+        );
+    view()
+        .relative()
+        .flex_none()
+        .px(px(theme::SPACE_6))
+        .pt(move || {
+            px(match original() {
+                Some(_) => theme::SPACE_2,
+                None => theme::SPACE_6,
+            })
+        })
+        .pb(px(theme::SPACE_8))
+        .gap(px(theme::SPACE_2))
+        .opacity(move || theme::dimmed(!online()))
+        .test_id("composer")
+        .child(when(
+            move || original().is_some(),
+            move || reply_bar(original, drop_reply),
+        ))
+        .child(row)
+        // A list open over the field takes Escape first.
+        .child(when(
+            move || original().is_some() && input.focused() && !picker.shows() && !commands.shows(),
+            move || {
+                on_key_with(
+                    "escape",
+                    KeyOptions {
+                        when: When::Always,
+                        ..KeyOptions::default()
+                    },
+                    move |_| drop_reply(),
+                );
+                view().absolute()
+            },
+        ))
+        .child(mention_list(state, picker))
+        .child(command_list(state, commands))
+}
+
+/// The message the draft of the chat in view answers.
+fn replies_to(state: State) -> Option<Original> {
+    let at = state.conversation()?;
+    (state.live.drafts).with(|d| d.reply(&at).cloned())
+}
+
+/// Over the field while the user writes a reply: whose message it answers,
+/// what that says, and the key that drops it.
+fn reply_bar(
+    original: impl Fn() -> Option<Original> + Copy + 'static,
+    drop_reply: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    let line = view()
+        .h(px(theme::HIT_MIN))
+        .flex_row()
+        .items_center()
+        .gap(px(theme::SPACE_3))
+        .pl(px(theme::SPACE_7))
+        .pr(px(theme::SPACE_1))
+        .role(AccessibilityRole::Group)
+        .label(move || {
+            original()
+                .map(|o| strings::said(&strings::replying_to(o.name()), &o.words()))
+                .unwrap_or_default()
+        })
+        .test_id("reply-bar")
+        .child(icon("reply", theme::ICON_SM, card_tertiary))
+        .child(
+            text(strings::REPLY)
+                .font(theme::FONT_NOTE)
+                .text_color(card_tertiary)
+                .flex_none()
+                .accessibility_elements_hidden(true),
+        );
+    original_line(line, original).child(
+        view()
+            .w(px(theme::HIT_MIN))
+            .h(px(theme::HIT_MIN))
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(px(theme::RADIUS_CONTROL))
+            .key_feedback()
+            .hover(move |s| s.bg(colors().fill_pressed))
+            // The field keeps the focus; Escape does the same there.
+            .focusable(false)
+            .role(AccessibilityRole::Button)
+            .label(strings::CANCEL_REPLY)
+            .tooltip(tip(strings::CANCEL_REPLY))
+            .test_id("cancel-reply")
+            .on_press(drop_reply)
+            .child(icon("x", theme::ICON_SM, move || colors().text_secondary)),
+    )
 }
 
 /// Whom the `@` before the caret may name, over the composer, while the
@@ -1123,7 +1187,7 @@ fn composer(state: State) -> impl IntoElement {
 /// click picks; Up and Down move the highlight, Return and Tab pick it,
 /// and Escape closes the list until the query changes. While it shows,
 /// Return picks and sends nothing.
-fn mention_list(picker: Picker) -> impl IntoElement {
+fn mention_list(state: State, picker: Picker) -> impl IntoElement {
     when(
         move || picker.shows(),
         move || {
@@ -1132,7 +1196,7 @@ fn mention_list(picker: Picker) -> impl IntoElement {
                 move || picker.choose(),
                 move || picker.close(),
             );
-            list_surface()
+            list_surface(state)
                 .label(strings::MENTION)
                 .test_id("mentions")
                 .child(
@@ -1173,16 +1237,20 @@ fn list_keys(
 }
 
 /// A list's surface over the composer.
-fn list_surface() -> View {
+fn list_surface(state: State) -> View {
     crate::look::popover_surface()
         .absolute()
         .left(px(theme::SPACE_6))
         .right(px(theme::SPACE_6))
-        // Over the composer: its field and its padding, then a gap.
-        .bottom(px(theme::SPACE_6
-            + theme::INPUT_HEIGHT
-            + theme::SPACE_8
-            + theme::SPACE_4))
+        // Over the composer: its field, the bar of a reply and its padding,
+        // then a gap.
+        .bottom(move || {
+            let top = match replies_to(state) {
+                Some(_) => theme::SPACE_2 + theme::HIT_MIN + theme::SPACE_2,
+                None => theme::SPACE_6,
+            };
+            px(top + theme::INPUT_HEIGHT + theme::SPACE_8 + theme::SPACE_4)
+        })
         .p(px(theme::SPACE_3))
         // A press on a row would end the field's editing first, its blur
         // would hide the list, and the click would pick nothing.
@@ -1194,7 +1262,7 @@ fn list_surface() -> View {
 /// draft starts with `/` and a name the caret is in, or names a command
 /// two bots declare and no pick was made: `picker::SHOWN` rows, then it
 /// scrolls. Keys and clicks as in the mention list.
-fn command_list(picker: slash::Picker) -> impl IntoElement {
+fn command_list(state: State, picker: slash::Picker) -> impl IntoElement {
     when(
         move || picker.shows(),
         move || {
@@ -1203,7 +1271,7 @@ fn command_list(picker: slash::Picker) -> impl IntoElement {
                 move || picker.choose(),
                 move || picker.close(),
             );
-            list_surface()
+            list_surface(state)
                 .label(strings::COMMANDS)
                 .test_id("commands")
                 .child(

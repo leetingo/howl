@@ -96,6 +96,8 @@ fn a_picture_goes_once_both_blobs_are_stored_and_text_goes_at_once() {
                 image,
                 file,
                 command: None,
+                reply: None,
+                sticker: None,
             },
         )
     };
@@ -107,7 +109,7 @@ fn a_picture_goes_once_both_blobs_are_stored_and_text_goes_at_once() {
     let q = picture(2);
     let (_, out) = t.show(q);
     assert_eq!(out, [Out::Put(A, q.full), Out::Put(A, q.thumb)]);
-    assert_eq!(t.m.say(A, LOBBY, "", None), Err(NotSent::Empty));
+    assert_eq!(t.m.say(A, LOBBY, "", None, None), Err(NotSent::Empty));
     // The second picture's blobs are stored first, but it waits for the
     // first picture.
     t.blob(A, link, BlobEvent::Stored(q.full));
@@ -159,6 +161,8 @@ fn a_picture_whose_upload_failed_fails_and_lets_the_next_message_go() {
         image: Some(q),
         file: None,
         command: None,
+        reply: None,
+        sticker: None,
     };
     assert_eq!(masked(out), [Out::Send(A, next)]);
     assert_eq!(t.said(A)[0], s("", Delivery::Failed));
@@ -198,6 +202,8 @@ fn a_picture_does_not_follow_the_user_to_another_channel() {
         image: Some(p),
         file: None,
         command: None,
+        reply: None,
+        sticker: None,
     };
     assert_eq!(masked(out), [Out::Send(A, say)]);
 }
