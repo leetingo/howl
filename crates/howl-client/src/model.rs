@@ -77,6 +77,9 @@ pub enum Out {
     /// watchers stop waiting for it.
     Bye(ServerKey),
     Send(ServerKey, ClientMsg),
+    /// The network changed under the link: it must answer now, or it ends
+    /// as `LinkEvent::Lost`.
+    Check(ServerKey),
     /// Learns the key of the server at `addr`; `Model::probed` takes it.
     Probe {
         request: u64,
@@ -175,6 +178,8 @@ pub enum BlobEvent {
     Missing(Hash),
     /// The link failed, or the bytes were not the blob asked for.
     Unfetched(Hash),
+    /// This device's disk did not take the bytes.
+    Unwritten(Hash),
 }
 
 /// The answer to `Model::attach`.
@@ -647,7 +652,11 @@ impl Model {
                 // A copy found at the start is checked now, online or not.
                 self.images.touch(file, &mut self.fx);
             }
-            Action::NetworkChanged => self.dial_each(Entry::redial),
+            Action::NetworkChanged => {
+                self.dial_each(Entry::redial);
+                let online = self.servers.iter().filter(|e| e.conn.session().is_some());
+                self.fx.extend(online.map(|e| Out::Check(e.saved.key)));
+            }
             Action::Background(background) => {
                 if background {
                     self.media.background();
@@ -980,21 +989,26 @@ impl Model {
                 self.save(hash, content);
                 self.evict();
             }
+            outbox::Landed::Unwritten(hash) => self.unwritten(hash, now),
+        }
+    }
+
+    /// The disk did not take the blob, from any server: it is not fetched
+    /// again at once, and a file the user asked for not until they ask.
+    fn unwritten(&mut self, hash: Hash, now: Instant) {
+        for e in &mut self.servers {
+            (e.asked).unfetched(e.saved.key, hash, Unfetched::Failed, &mut self.fx);
+            if let Some(c) = e.conn.session_mut() {
+                c.outbox.unwritten(hash, now);
+            }
         }
     }
 
     /// What the files task did with a file: the images it names show, or
     /// go, in any server's blocks.
     pub fn on_file(&mut self, done: FileDone, now: Instant) {
-        // A disk that fails to write is not asked again at once, and a file
-        // the user asked for is not asked again until they ask.
         if let FileDone::Saved(hash, false) = done {
-            for e in &mut self.servers {
-                (e.asked).unfetched(e.saved.key, hash, Unfetched::Failed, &mut self.fx);
-                if let Some(c) = e.conn.session_mut() {
-                    c.outbox.unwritten(hash, now);
-                }
-            }
+            self.unwritten(hash, now);
         }
         self.images.done(done);
         self.fx.server_changed();

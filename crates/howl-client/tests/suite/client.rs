@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::common::{TestServer, User, WAIT};
+use howl_client::harness::Pipe;
 use howl_client::{
     Action, AdminChange, ChannelId, MicLevel, NoticeKind, Refusal, ServerKey, Status, UserId,
 };
@@ -193,6 +194,35 @@ fn a_restarted_server_gets_the_user_back_in_their_channel_and_state() {
     bob.act(Action::Connect(key));
     bob.until("Ann in Side, muted, as the server holds her", placed);
     ann.until("Ann's own view agrees", placed);
+}
+
+/// A link whose way to the server is gone, with no word to this device,
+/// ends some 3 s after the network change, and the user is back at once.
+#[test]
+fn a_network_change_ends_a_dead_link_and_the_user_comes_back() {
+    let server = TestServer::start(&["Lobby"]);
+    let pipe = Pipe::to(server.addr);
+    let dir = tempfile::tempdir().unwrap();
+    let mut ann = User::start(dir.path(), "Ann", &[]);
+    let key = server.key();
+    ann.act(Action::AddServer {
+        key,
+        addr: pipe.addr.to_string(),
+        invite: server.invite(),
+        channel: None,
+    });
+    ann.connect(key);
+    ann.act(Action::NetworkChanged);
+    let past_the_check = Duration::from_millis(3_500);
+    ann.stays("online", past_the_check, |u| u.online(key));
+
+    pipe.hold();
+    ann.act(Action::NetworkChanged);
+    ann.until("retrying", |u| {
+        matches!(u.status(key), Some(Status::Retrying { .. }))
+    });
+    pipe.cut(false);
+    ann.until("online again", |u| u.online(key));
 }
 
 #[test]

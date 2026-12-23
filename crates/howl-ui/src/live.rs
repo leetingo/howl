@@ -494,10 +494,10 @@ impl Reach {
         }
     }
 
-    /// Whether links waiting to retry may dial now: a new network, a wake
-    /// from sleep, or a phone back in front (phones sleep into the
-    /// background). Losing the network gives nothing to dial. The core
-    /// lets one such dial in per wait.
+    /// Whether links waiting to retry may dial now, and those online must
+    /// show they still work: a new network, a wake from sleep, or a phone
+    /// back in front (phones sleep into the background). Losing the network
+    /// gives nothing to dial. The core lets one such dial in per wait.
     fn redials(self, now: Reach) -> bool {
         now.wakes != self.wakes
             || (now.front && !self.front)

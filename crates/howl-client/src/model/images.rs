@@ -317,6 +317,7 @@ impl Asked {
     /// Answers that `file` did not come, if it was asked for.
     pub(super) fn unfetched(&mut self, key: ServerKey, file: Hash, why: Unfetched, fx: &mut Fx) {
         if self.files.remove(&file) {
+            fx.chat_changed(key);
             let got = Err(why);
             fx.answer(Update::Fetched {
                 server: key,

@@ -329,6 +329,72 @@ async fn a_link_whose_server_falls_silent_is_lost() {
     .await;
 }
 
+/// A network change asks the server for an answer at once: a link that
+/// gets none in 3 s is lost, though its idle time is far from over. An
+/// answer to a ping from before the change is none.
+#[tokio::test(start_paused = true)]
+async fn a_link_that_does_not_answer_after_a_network_change_is_lost() {
+    held(async {
+        let (handle, mut events, mut link, mut voice) = connect_to_test_server().await;
+        advance(Duration::from_secs(1)).await;
+        handle.check();
+        assert_eq!(link.recv::<ClientMsg>().await.unwrap(), ClientMsg::Ping);
+        assert!(voice.recv().await.is_empty(), "voice's address goes too");
+        advance(Duration::from_secs(1)).await;
+        link.send(&ServerMsg::Pong).await.unwrap();
+        assert!(matches!(next(&mut events).await, Some(LinkEvent::Rtt(_))));
+
+        advance(CHECK_WAIT - TICK).await;
+        yield_now().await;
+        assert!(timeout(Duration::ZERO, next(&mut events)).await.is_err());
+        advance(TICK).await;
+        let end = next(&mut events).await;
+        assert!(
+            matches!(end, Some(LinkEvent::Lost(Failure::Timeout))),
+            "{end:?}"
+        );
+    })
+    .await;
+}
+
+/// A link that answers goes on, its voice unbroken, however often the
+/// network changes: the changes share one ping, and each gives the answer
+/// more time.
+#[tokio::test(start_paused = true)]
+async fn a_link_that_answers_after_network_changes_goes_on() {
+    held(async {
+        let (handle, mut events, mut link, mut voice) = connect_to_test_server().await;
+        link.send(&ServerMsg::Pong).await.unwrap();
+        assert!(matches!(next(&mut events).await, Some(LinkEvent::Rtt(_))));
+        for n in 0..5 {
+            handle.check();
+            handle.check();
+            handle.voice(n, b"on");
+            // Among the keepalives of the changes.
+            while voice.recv().await != uplink(n, b"on") {}
+            advance(Duration::from_secs(1)).await;
+        }
+        assert_eq!(link.recv::<ClientMsg>().await.unwrap(), ClientMsg::Ping);
+        link.send(&ServerMsg::Pong).await.unwrap();
+        let Some(LinkEvent::Rtt(rtt)) = next(&mut events).await else {
+            panic!("no round trip")
+        };
+        assert_eq!(rtt, Duration::from_secs(5));
+
+        // Past every wait of the changes, and up to the next ping, which is
+        // the first since theirs.
+        advance(PING_INTERVAL - Duration::from_secs(5)).await;
+        assert_eq!(link.recv::<ClientMsg>().await.unwrap(), ClientMsg::Ping);
+        let stranger = UserId([1; 32]);
+        link.send(&ServerMsg::Left(stranger)).await.unwrap();
+        let Some(LinkEvent::Msg(ServerMsg::Left(left))) = next(&mut events).await else {
+            panic!("the link ended")
+        };
+        assert_eq!(left, stranger);
+    })
+    .await;
+}
+
 /// With howl-server's test that a user who pings stays online, this shows
 /// that a link left alone stays online.
 #[tokio::test(start_paused = true)]

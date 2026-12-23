@@ -424,6 +424,54 @@ fn a_file_the_disk_could_not_keep_waits_for_the_user_to_ask_again() {
     );
 }
 
+/// A disk that takes no more of a file ends its request as well: the user
+/// hears it at once, nothing repeats the download, and asking again starts
+/// it at once.
+#[test]
+fn a_file_the_disk_takes_no_more_of_is_not_fetched_again_until_asked_for() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    t.msg(A, link, their_file(1, 100));
+    t.m.updates();
+    for _ in 0..3 {
+        assert_eq!(t.fetch_file(1), [get(hash(1), Purpose::File)]);
+        assert_eq!(t.blob(A, link, BlobEvent::Unwritten(hash(1))), []);
+        assert_eq!(t.fetched(), [(hash(1), Err(Unfetched::Failed))]);
+        assert_eq!(t.file_state(A, 1), FileState::Remote);
+    }
+    assert_eq!(t.pass(Duration::from_secs(3600)), [], "not fetched again");
+}
+
+/// A picture the disk does not take is a whole download each time, so each
+/// wait before the next one is twice the last, to 5 min 20 s. The user who
+/// opens it has it fetched at once.
+#[test]
+fn a_picture_the_disk_does_not_take_is_fetched_again_ever_more_rarely() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    let full = picture(1).full;
+    let again = [get(full, Purpose::Full)];
+    t.msg(A, link, theirs(1, 1));
+    t.blob(A, link, fetched(101, 100));
+    t.bad_files.insert(full);
+    let open = Action::OpenImage {
+        server: A,
+        image: full,
+    };
+    assert_eq!(t.act(open.clone()), again);
+    for wait in [5, 10, 20, 40, 80, 160, 320, 320] {
+        assert_eq!(t.blob(A, link, fetched(1, 100)), []);
+        let wait = Duration::from_secs(wait);
+        assert_eq!(t.pass(wait - Duration::from_millis(1)), [], "{wait:?}");
+        assert_eq!(t.pass(Duration::from_millis(1)), again, "{wait:?}");
+    }
+    t.blob(A, link, fetched(1, 100));
+    t.bad_files.clear();
+    assert_eq!(t.act(open), again);
+    t.blob(A, link, fetched(1, 100));
+    assert_eq!(t.image(A, 0).full.state, ready(&t, 1));
+}
+
 /// A file found at the start is not on its way until asked for; asked
 /// for offline, the copy is checked and shows.
 #[test]

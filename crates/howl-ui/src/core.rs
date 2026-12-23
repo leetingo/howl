@@ -346,7 +346,8 @@ impl Core {
         /// running; `feeds::Feed::Preview` turns it on and off.
         pub(crate) fn set_preview(on: bool) => Action::Preview(on);
         /// The network changed or the device woke: links waiting to retry
-        /// dial now rather than at the end of their backoff.
+        /// dial now rather than at the end of their backoff, and one online
+        /// that hears nothing from its server for 3 s drops and dials.
         pub fn network_changed() => Action::NetworkChanged;
         /// Forgets `server` on this device: it hangs up there and leaves the
         /// list. The shown server falls back to the next by `scene::shown`.

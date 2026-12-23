@@ -5878,6 +5878,36 @@ fn a_message_in_the_back_shows_a_note_that_opens_its_chat() {
     });
 }
 
+/// A message in another channel marks it unread and shows no note, also
+/// when this user goes there later; one said once they are there does.
+#[test]
+fn an_old_message_shows_no_note_as_its_channel_is_entered() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let peer = Peer::join(&dir.join("lan"), &link, "阿岚", 1, false);
+        let mut app = enter(os, &dir.join("me"), &link);
+        app.set_environment("a platform that shows notifications", |e| {
+            e.notifications = true;
+        })
+        .unwrap();
+        peer.say("之前");
+        until(&mut app, "游戏开黑 unread", |a| {
+            named(a, "游戏开黑，有新消息").is_some()
+        });
+        app.tap("role:button[游戏开黑，有新消息]");
+        until(&mut app, "in 游戏开黑", |a| in_channel(a, "游戏开黑"));
+        assert_eq!(asked(&app), [], "{os:?}: 之前 is no news");
+        peer.say("现在");
+        until(&mut app, "the first note asks", |a| asked(a).len() == 1);
+        permit(&mut app, 0, "granted");
+        until(&mut app, "the note", |a| asked(a).len() == 2);
+        let NotificationCommand::Show { notification, .. } = &asked(&app)[1] else {
+            panic!("{os:?}: {:?}", asked(&app));
+        };
+        assert_eq!(notification.body, "阿岚：现在", "{os:?}");
+    });
+}
+
 /// Fullscreen with chat closed permits notifications in the foreground.
 /// Opening the notification must keep the watch alive in its tile.
 #[test]

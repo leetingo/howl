@@ -239,6 +239,19 @@ fn a_refusal_is_not_retried_and_other_closes_are() {
     }
 }
 
+/// A network change breaks no session: each one online is only asked
+/// whether it still works.
+#[test]
+fn a_network_change_checks_the_links_online() {
+    let mut t = T::new();
+    t.online(A, vec![]);
+    assert_eq!(t.act(Action::NetworkChanged), [Out::Check(A)]);
+    assert_eq!(t.server(A).status, Status::Online);
+    t.online(B, vec![]);
+    let both = [Out::Check(A), Out::Check(B)];
+    assert_eq!(t.act(Action::NetworkChanged), both);
+}
+
 #[test]
 fn a_network_change_retries_at_once() {
     let mut t = T::new();

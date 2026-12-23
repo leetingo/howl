@@ -183,7 +183,8 @@ pub enum Action {
     },
     /// The network changed or the device woke: every link waiting to retry
     /// or still dialing starts again now, unless a change did so since its
-    /// last wait ran its course.
+    /// last wait ran its course. One online must hear from its server
+    /// within 3 s, or it drops and starts again.
     NetworkChanged,
     /// The app is in the background, or back in front. A camera share
     /// pauses there, as the system stops the camera of an app it cannot
@@ -1517,9 +1518,11 @@ pub struct Message {
     /// The bot command it invokes, as the server kept it: its text starts
     /// with `/` and the command's name.
     pub command: Option<Invoke>,
-    /// News to this run: it came as the server got it, or in a history that
-    /// caught up after the link dropped; not in the first history of a
-    /// channel, a page, or from local storage.
+    /// News to this run in the chat shown: it came while its channel was
+    /// the one viewed, as the server got it or in the history that caught
+    /// up after the link dropped. Not news: what came to a channel not
+    /// viewed then, the first history of a channel, a page, and what local
+    /// storage held.
     pub live: bool,
 }
 

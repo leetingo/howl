@@ -602,6 +602,89 @@ fn history_messages_are_not_live_and_chat_messages_are() {
     assert_eq!(flags, [("old", false), ("now", true)]);
 }
 
+/// What came to a channel while its chat did not show is no news once
+/// this user goes there, by their own move, an admin's or a look back at
+/// their own channel, also when it came as the link was down. A mention
+/// is news as it comes, in any channel.
+#[test]
+fn what_came_to_a_channel_not_viewed_is_no_news_there() {
+    let bob = UserId([2; 32]);
+    let moved = |channel, by| ServerMsg::Moved {
+        id: ME,
+        channel,
+        by,
+    };
+    let news = |t: &mut T, channel| -> Vec<_> {
+        let shown = t.chat(A).unwrap();
+        assert_eq!(shown.channel, channel);
+        (shown.messages.into_iter())
+            .map(|m| (m.text, m.live))
+            .collect()
+    };
+    for by in [None, Some(bob)] {
+        let mut t = T::new();
+        let link = t.online(A, vec![user(2, 2)]);
+        let to_me = howl_proto::Chat {
+            mentions: vec![Mention {
+                user: ME,
+                start: 0,
+                end: 3,
+            }],
+            ..chat(bob, 5, "@me hi")
+        };
+        t.msg(A, link, heard(2, chat(bob, 4, "before")));
+        t.msg(A, link, heard(2, to_me.clone()));
+        assert!(t.room(A).mentions[0].live);
+        if by.is_none() {
+            t.act(Action::Join {
+                server: A,
+                channel: SIDE,
+            });
+            // On its way: the chat shows Side already.
+            t.msg(A, link, heard(2, chat(bob, 6, "on the way")));
+        }
+        t.msg(A, link, moved(SIDE, by));
+        let held = vec![chat(bob, 4, "before"), to_me];
+        t.msg(
+            A,
+            link,
+            ServerMsg::History {
+                events: Vec::new(),
+                channel: SIDE,
+                chats: held,
+            },
+        );
+        t.msg(A, link, heard(2, chat(bob, 7, "there")));
+        let mut lines = vec![("before".into(), false), ("@me hi".into(), false)];
+        lines.extend(by.is_none().then(|| ("on the way".into(), true)));
+        lines.push(("there".into(), true));
+        assert_eq!(news(&mut t, SIDE), lines, "moved by {by:?}");
+    }
+
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 2)]);
+    let lobby = |chats| ServerMsg::History {
+        events: Vec::new(),
+        channel: LOBBY,
+        chats,
+    };
+    let view = |t: &mut T, channel| t.act(Action::ViewChat { server: A, channel });
+    t.msg(A, link, lobby(vec![chat(bob, 1, "first")]));
+    view(&mut t, Some(SIDE));
+    t.msg(A, link, heard(1, chat(bob, 2, "live")));
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    let link = T::dialed(&t.act(Action::NetworkChanged), A);
+    t.welcome(A, link, &["Lobby", "Side"]);
+    let all = [(1, "first"), (2, "live"), (3, "missed")];
+    let all = all.map(|(seq, text)| chat(bob, seq, text));
+    t.msg(A, link, lobby(all.to_vec()));
+    view(&mut t, None);
+    assert_eq!(
+        news(&mut t, LOBBY),
+        ["first", "live", "missed"].map(|text| (text.into(), false))
+    );
+}
+
 /// A link that drops again before the `History` of the channel this
 /// user goes back to keeps what this device had held there: the messages
 /// it had are no news, though the `Unread` between dropped them.
