@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use howl_client::{CallControl, CallNotice, MicNotice, NewerStore, ShareNotice};
+use howl_client::{CallControl, CallNotice, ImgState, MicNotice, NewerStore, ShareNotice};
 use nsh_core::element::set_clipboard_text;
 use nsh_core::file_dialog::SaveDialog;
 use nsh_core::platform::{Lifecycle, NetworkKind};
@@ -22,9 +22,10 @@ use nsh_core::prelude::*;
 use crate::core::{
     AddressJoin, Audio, Ban, CanShare, ChannelId, Chat, Core, Event, FieldProblem, Hash, Held,
     ImageError, InviteCopy, InviteInfo, Lens, Media, Member, MemberInfo, Message, MessageFile,
-    MessageImage, MicLevel, NotSent, Pick, Room, Server, ServerKey, Settings, ShareBitrate,
-    ShareFps, ShareProblem, ShareQuality, ShareSource, ShareStats, Talk, Unfetched, Update, UserId,
-    Video, Volume, address_answer, invite_to_copy, now_ms,
+    MessageImage, MicLevel, NotAdded, NotSent, Pick, Room, Sent, Server, ServerKey, Set, Settings,
+    ShareBitrate, ShareFps, ShareProblem, ShareQuality, ShareSource, ShareStats, ShownSticker,
+    Sticker, Talk, Unfetched, Update, UserId, Video, Volume, address_answer, invite_to_copy,
+    now_ms,
 };
 use crate::cues::{self, Heard};
 use crate::drafts::{self, Drafts, Fill, Place};
@@ -38,9 +39,11 @@ use crate::inbox::{self, Inbox, NoteTarget};
 use crate::language::Word;
 use crate::notify::{self, Looking, Notes, Open};
 use crate::scene::{
-    self, Answer, Confirm, Leave, Mark, MicButton, PersonAction, Phase, VoiceSettings,
+    self, Answer, ChatPowers, Confirm, Leave, Mark, MessageAction, MessageItem, MicButton,
+    Original, PersonAction, Phase, VoiceSettings,
 };
 use crate::share::{self, Asked, PhoneShare, ShareButton, Watch};
+use crate::stickers;
 use crate::task::{outlive, owned};
 use crate::theme;
 use crate::transfer::Transfer;
@@ -52,18 +55,30 @@ thread_local! {
     // Clippy misreads a const initializer on Android, whose TLS is emulated.
     #[allow(clippy::missing_const_for_thread_local)]
     static CORE: RefCell<Option<Core>> = const { RefCell::new(None) };
+    // The same misread as on `CORE`.
+    #[allow(clippy::missing_const_for_thread_local)]
+    #[cfg(feature = "testing")]
+    static LIVE: std::cell::Cell<Option<Live>> = const { std::cell::Cell::new(None) };
+}
+
+/// The state of the app that runs, for a test of the real app, which no
+/// view gives it.
+#[cfg(feature = "testing")]
+pub fn running() -> Option<Live> {
+    LIVE.get()
 }
 
 fn notice_until() -> u64 {
     now_ms() + theme::DURATION_NOTICE as u64
 }
 
-/// Why the last message, picture or file went nowhere: what the app found,
-/// or what the core said.
+/// Why the last message, picture or file went nowhere, or a sticker of the
+/// chat did not join 我的表情: what the app found, or what the core said.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChatProblem {
     File(FileProblem),
     Unsent(NotSent),
+    NotKept(NotAdded),
 }
 
 impl ChatProblem {
@@ -71,6 +86,7 @@ impl ChatProblem {
         match self {
             ChatProblem::File(why) => files::problem_line(why),
             ChatProblem::Unsent(why) => drafts::unsent_line(why),
+            ChatProblem::NotKept(why) => stickers::not_added_line(why).get().to_owned(),
         }
     }
 }
@@ -274,6 +290,8 @@ pub struct Live {
     /// The microphone, while a page shows the meter: `Core::show_meter`.
     pub meter: Signal<MicLevel>,
     pub chats: Signal<HashMap<ServerKey, Chat>>,
+    /// Only messages already in the open chat before this batch can fade.
+    pub(crate) recalls: Stored<Vec<i64>>,
     /// Each server's member list as it last gave it, once this user asked
     /// for it: every member to an admin, those online then to anyone else.
     pub members: Signal<HashMap<ServerKey, Vec<MemberInfo>>>,
@@ -300,6 +318,12 @@ pub struct Live {
     pub invites: Signal<HashMap<ServerKey, Vec<InviteInfo>>>,
     /// Each server's extensions, as the server last told them.
     pub extensions: Signal<HashMap<ServerKey, Vec<ExtensionInfo>>>,
+    /// Each server's set of stickers, in the order added, and 我的表情,
+    /// newest first, as the core last told them. A set that is not here is
+    /// empty.
+    pub stickers: Signal<HashMap<Set, Vec<ShownSticker>>>,
+    /// What became of the images the user chose for each set.
+    adding_stickers: Signal<HashMap<Set, stickers::Adding>>,
     /// The extension link 添加扩展 asked for, until its sheet closes.
     pub extension_link: Signal<Option<ExtensionLinkAsk>>,
     /// A command a bot's card wrote into a draft, until its composer
@@ -365,6 +389,7 @@ impl Default for Live {
             talk: signal(Talk::default()),
             meter: signal(MicLevel::default()),
             chats: signal(HashMap::new()),
+            recalls: stored(Vec::new()),
             members: signal(HashMap::new()),
             drafts: signal(Drafts::default()),
             inbox: signal(Inbox::default()),
@@ -376,6 +401,8 @@ impl Default for Live {
             bans: signal(HashMap::new()),
             invites: signal(HashMap::new()),
             extensions: signal(HashMap::new()),
+            stickers: signal(HashMap::new()),
+            adding_stickers: signal(HashMap::new()),
             extension_link: signal(None),
             fill: signal(None),
             now: signal(now_ms()),
@@ -534,6 +561,8 @@ pub fn start(
             None => NotStarted::Io(e),
         })?;
     CORE.set(Some(started));
+    #[cfg(feature = "testing")]
+    LIVE.set(Some(live));
     notify::on_press(move |place| {
         batch(|| {
             shell.pressed(&place);
@@ -612,6 +641,7 @@ pub fn start(
                 // A retry's time arrives with its block: its countdown
                 // starts from now, not from the last tick.
                 live.now.set(now_ms());
+                live.recalls.with(Vec::clear);
                 for block in blocks {
                     live.apply(shell, block);
                 }
@@ -634,7 +664,10 @@ pub fn start(
     live.close_gone_viewer();
     live.forget_opening_elsewhere();
     let ticks = computed(move || {
-        let lines = live.bad_image_line().is_some() || live.chat_problem_line().is_some();
+        let lines = live.bad_image_line().is_some()
+            || live.chat_problem_line().is_some()
+            || (live.adding_stickers)
+                .with(|all| all.values().any(|a| a.line(live.now.get()).is_some()));
         shell.shows_time() || lines
     });
     effect(move || {
@@ -705,6 +738,10 @@ impl Live {
                 {
                     self.extensions.update(|all| all.retain(|k, _| listed(k)));
                 }
+                let gone = |set: &Set| set.is_some_and(|k| !listed(&k));
+                if (self.stickers).with_untracked(|all| all.keys().any(gone)) {
+                    self.stickers.update(|all| all.retain(|set, _| !gone(set)));
+                }
                 shell.listed(&servers);
                 self.servers.set(servers);
                 self.loaded.set(true);
@@ -713,12 +750,41 @@ impl Live {
             Update::Audio(audio) => self.audio.set(audio),
             Update::Talk(talk) => self.talk.set(talk),
             Update::Meter(level) => self.meter.set(level),
-            Update::Chat { server, chat } => self.chats.update(|all| match chat {
-                Some(chat) => {
-                    all.insert(server, chat);
+            Update::Chat { server, chat } => {
+                self.chats.update(|all| match chat {
+                    Some(chat) => {
+                        all.insert(server, chat);
+                    }
+                    None => {
+                        all.remove(&server);
+                    }
+                });
+            }
+            Update::Recalled {
+                server,
+                which,
+                live,
+            } => {
+                if live && untracked(|| shell.chat_shown()) == Some(server) {
+                    self.chats.with_untracked(|chats| {
+                        if let Some(chat) = chats.get(&server) {
+                            self.recalls.with(|heard| {
+                                heard.extend(chat.messages.iter().filter_map(|m| {
+                                    which.takes(chat.channel, m.seq?).then_some(m.id)
+                                }));
+                            });
+                        }
+                    });
                 }
-                None => {
+                if (self.drafts).with_untracked(|d| !d.answering(server, &which).is_empty()) {
+                    self.drafts.update(|d| d.recalled(server, &which));
+                }
+            }
+            Update::Stickers { server, stickers } => self.stickers.update(|all| {
+                if stickers.is_empty() {
                     all.remove(&server);
+                } else {
+                    all.insert(server, stickers);
                 }
             }),
             Update::Invite { server, .. } => {
@@ -837,9 +903,74 @@ impl Live {
         self.drafts.update(|d| d.answer(answer));
     }
 
+    /// Runs `action`, one of `scene::message_menu`, on message `id` of the
+    /// chat at `at`, as that menu would offer it now: a menu keeps the
+    /// items it opened with, also for a message recalled since.
+    pub fn message_action(self, at: &Place, id: i64, action: MessageAction) {
+        let server = (self.servers).with_untracked(|all| {
+            let server = all.iter().find(|s| s.key == at.server);
+            server.cloned()
+        });
+        let message = self.chats.with_untracked(|all| {
+            let chat = all.get(&at.server).filter(|c| c.channel == at.channel)?;
+            chat.messages.iter().find(|m| m.id == id).cloned()
+        });
+        let Some(m) = message else { return };
+        let run = MessageItem {
+            action,
+            enabled: true,
+        };
+        let powers = ChatPowers::of(server.as_ref());
+        if !untracked(|| self.message_menu(powers, &m)).contains(&run) {
+            return;
+        }
+        match action {
+            MessageAction::Reply => self.reply_to(at, Original::of(&m)),
+            MessageAction::Copy => drop(set_clipboard_text(m.text)),
+            MessageAction::KeepSticker => {
+                if let Some(shown) = m.sticker {
+                    self.keep_sticker(shown.sticker);
+                }
+            }
+            MessageAction::Recall(_) => {
+                core(|c| c.recall(id));
+            }
+            MessageAction::Resend => self.resend(server.as_ref(), &m),
+            MessageAction::Discard => {
+                core(|c| c.discard(id));
+            }
+        }
+    }
+
+    /// `scene::message_menu` of `m` in a chat of `powers`, for this user's
+    /// 我的表情.
+    pub fn message_menu(&self, powers: ChatPowers, m: &Message) -> Vec<MessageItem> {
+        // Only a sticker's menu follows the set.
+        if m.sticker.is_none() {
+            return scene::message_menu(powers, m, &[]);
+        }
+        self.stickers.with(|all| {
+            let mine = all.get(&None).map_or(&[][..], Vec::as_slice);
+            scene::message_menu(powers, m, mine)
+        })
+    }
+
+    /// The draft at `at` answers `original`, and the field takes the focus
+    /// at the draft's end; `None` drops what it answers.
+    pub fn reply_to(self, at: &Place, original: Option<Original>) {
+        let fill = original.is_some().then(|| Fill {
+            at: at.clone(),
+            caret: (self.drafts).with_untracked(|d| d.get(at).encode_utf16().count()),
+        });
+        self.drafts.update(|d| d.answers(at.clone(), original));
+        if fill.is_some() {
+            self.fill.set(fill);
+        }
+    }
+
     /// Sends a failed message of the chat of `server` again; the line
     /// says why it stays failed, as for a new message.
-    pub fn resend(self, server: Option<&Server>, m: &Message) {
+    fn resend(self, server: Option<&Server>, m: &Message) {
         let Some(sent) = core(|c| c.resend(server, m)).flatten() else {
             return;
         };
@@ -879,29 +1010,146 @@ impl Live {
         })
     }
 
+    /// Has the core send a picture, a file or a sticker to `at` as `send`
+    /// says, given the message it answers: the one the draft there answers,
+    /// which goes with it. If it goes nowhere, a line says why, and the draft
+    /// has its reply again. The draft's text stays.
+    fn send_alone<F>(self, at: &Place, send: impl FnOnce(&Core, Option<u64>) -> F)
+    where
+        F: Future<Output = Sent> + 'static,
+    {
+        let mut reply = None;
+        if (self.drafts).with_untracked(|d| d.reply(at).is_some()) {
+            self.drafts.update(|d| reply = d.take_reply(at));
+        }
+        let seq = reply.as_ref().map(|o| o.seq);
+        let Some(sent) = core(|c| send(c, seq)) else {
+            return;
+        };
+        let at = at.clone();
+        outlive(async move {
+            if let Err(why) = sent.await {
+                self.refuse_send(why);
+                self.drafts.update(|d| d.give_back(&at, reply));
+            }
+        });
+    }
+
+    /// Sends `shown` to `at` as a message of its own, once its picture is
+    /// here for the user to see; whether it is.
+    pub fn send_sticker(self, at: &Place, shown: &ShownSticker) -> bool {
+        let here = matches!(shown.state, ImgState::Ready(_));
+        if here {
+            self.chat_problem.set(None);
+            self.send_alone(at, |c, reply| c.say_sticker(at, shown.sticker, reply));
+        }
+        here
+    }
+
+    /// Adds a sticker of the chat to 我的表情.
+    fn keep_sticker(self, sticker: Sticker) {
+        let Some(added) = core(|c| c.keep_sticker(sticker)) else {
+            return;
+        };
+        outlive(async move {
+            if let Err(why) = added.await {
+                (self.chat_problem).set(Some((ChatProblem::NotKept(why), notice_until())));
+            }
+        });
+    }
+
+    /// Whether the server in view takes stickers, as the apps show it.
+    pub fn sends_stickers(&self) -> bool {
+        (self.server().map(|s| self.shown(s)).and_then(|s| s.room))
+            .is_some_and(|room| room.rights.send_stickers)
+    }
+
+    /// The stickers of `set`.
+    pub fn stickers_in(&self, set: Set) -> Vec<ShownSticker> {
+        (self.stickers).with(|all| all.get(&set).cloned().unwrap_or_default())
+    }
+
+    /// How many images the user chose for `set` have not joined it yet.
+    pub fn adding_to(&self, set: Set) -> usize {
+        (self.adding_stickers).with(|all| all.get(&set).map_or(0, |a| a.left))
+    }
+
+    /// The line that says why not all the images the user chose for `set`
+    /// join it, while it shows.
+    pub fn sticker_line(&self, set: Set) -> Option<String> {
+        let now = self.now.get();
+        (self.adding_stickers).with(|all| all.get(&set)?.line(now))
+    }
+
+    /// Makes a sticker of each image the user chose and adds it to `set`,
+    /// one after another. A line says why one did not join.
+    pub fn add_stickers(self, set: Set, chosen: Vec<files::Chosen>) {
+        if chosen.is_empty() {
+            return;
+        }
+        let adding = move |change: &dyn Fn(&mut stickers::Adding)| {
+            (self.adding_stickers).update(|all| change(all.entry(set).or_default()));
+        };
+        adding(&stickers::Adding::pick);
+        for one in chosen {
+            let source = match one {
+                Ok((_, source)) => source,
+                Err(FileProblem::TooMany(most)) => {
+                    adding(&|a| a.cut(most, notice_until()));
+                    continue;
+                }
+                Err(why) => {
+                    let why = match why {
+                        FileProblem::TooLarge => strings::IMAGE_TOO_LARGE,
+                        _ => strings::IMAGE_UNREADABLE,
+                    };
+                    adding(&|a| a.fail(why, notice_until()));
+                    continue;
+                }
+            };
+            let Some(added) = core(|c| c.make_sticker(set, source)) else {
+                continue;
+            };
+            adding(&|a| a.left += 1);
+            outlive(async move {
+                let added = added.await;
+                adding(&|a| a.settle(added, notice_until()));
+            });
+        }
+    }
+
+    /// Shows the system's picker of files, and adds what the user picks to
+    /// `set`.
+    pub fn pick_sticker_files(self, set: Set) {
+        let picking = pick_files(stickers::files());
+        outlive(async move {
+            self.add_stickers(set, files::picked(picking.await, stickers::AT_ONCE));
+        });
+    }
+
+    /// Shows the system's photo picker, as `pick_sticker_files` does.
+    pub fn pick_sticker_photos(self, set: Set) {
+        let picking = pick_images(stickers::photos());
+        outlive(async move {
+            self.add_stickers(set, files::picked(picking.await, stickers::AT_ONCE));
+        });
+    }
+
     /// Sends each file the user chose to `at`, in a message of its own: the
-    /// core makes a picture of it if it can, else sends it as a file. A
-    /// line says why one went nowhere.
+    /// core makes a picture of it if it can, else sends it as a file. The
+    /// first answers what the draft there answers. A line says why one went
+    /// nowhere.
     pub fn send_chosen(self, at: &Place, chosen: Vec<files::Chosen>) {
         if !chosen.is_empty() {
             self.chat_problem.set(None);
         }
         for one in chosen {
-            let (name, source) = match one {
-                Ok(file) => file,
-                Err(why) => {
-                    self.refuse_file(why);
-                    continue;
+            match one {
+                Ok((name, source)) => {
+                    self.send_alone(at, |c, reply| c.attach(at, name, source, reply));
                 }
-            };
-            let Some(sent) = core(|c| c.attach(at, name, source)) else {
-                continue;
-            };
-            outlive(async move {
-                if let Err(why) = sent.await {
-                    self.refuse_send(why);
-                }
-            });
+                Err(why) => self.refuse_file(why),
+            }
         }
     }
 
@@ -912,7 +1160,7 @@ impl Live {
     ) {
         outlive(async move {
             let picked = picking.await;
-            self.send_chosen(&at, files::picked(picked));
+            self.send_chosen(&at, files::picked(picked, files::AT_ONCE));
         });
     }
 
@@ -2140,6 +2388,43 @@ mod tests {
         });
     }
 
+    /// Each set shows as the core last told it. An empty one, and the set of
+    /// a server that is gone, hold nothing.
+    #[test]
+    fn a_set_of_stickers_shows_as_the_core_told_it() {
+        with_live(|live, _app| {
+            let shell = fixture::Bare(live);
+            let one = vec![fixture::sticker(320, 200)];
+            let told = |server, stickers| live.apply(shell, Update::Stickers { server, stickers });
+            live.apply(shell, Update::Servers(vec![online(A)]));
+            told(Some(A), one.clone());
+            told(None, one.clone());
+            assert_eq!(untracked(|| live.stickers_in(Some(A))), one);
+            told(None, Vec::new());
+            assert_eq!(untracked(|| live.stickers_in(None)), []);
+            live.apply(shell, Update::Servers(vec![online(B)]));
+            assert_eq!(untracked(|| live.stickers_in(Some(A))), []);
+        });
+    }
+
+    /// An image too large to read says so at the set it was chosen for, and
+    /// at no other. A pick for another set does not end the line, nor does an
+    /// avatar's failure show at a set or a sticker's at the avatar.
+    #[test]
+    fn an_image_that_did_not_join_a_set_says_so_there() {
+        with_live(|live, app| {
+            live.add_stickers(None, vec![Err(FileProblem::TooLarge)]);
+            let line = |set| untracked(|| live.sticker_line(set));
+            let too_large = Some(strings::IMAGE_TOO_LARGE.get().to_owned());
+            assert_eq!((line(None), line(Some(A))), (too_large.clone(), None));
+            assert_eq!(untracked(|| live.bad_image_line()), None);
+            live.apply(app, Update::BadImage(ImageError::NotSaved));
+            live.add_stickers(Some(A), vec![Err(FileProblem::TooMany(30))]);
+            let cut = Some(strings::only_first(30));
+            assert_eq!((line(None), line(Some(A))), (too_large, cut));
+        });
+    }
+
     /// A note pressed for a server still on its way opens only while the
     /// user looks at that server: picking another forgets it.
     #[test]
@@ -2236,6 +2521,60 @@ mod tests {
             live.apply(app, Update::Servers(vec![s_a, s_b]));
             assert!(live.invites.with_untracked(|m| !m.contains_key(&A)));
             assert!(live.invites.with_untracked(|m| m.contains_key(&B)));
+        });
+    }
+
+    /// 回复 writes what the draft answers and puts the caret at its end; a
+    /// menu kept open past a recall does nothing, and the recall takes the
+    /// reply from the draft.
+    #[test]
+    fn a_reply_waits_in_the_draft_until_its_original_is_recalled() {
+        with_live(|live, app| {
+            let mut server = online(A);
+            server.room.as_mut().unwrap().replies = true;
+            let at = Place {
+                server: A,
+                channel: ChannelId(1),
+            };
+            let chat = |recalled| Update::Chat {
+                server: A,
+                chat: Some(Chat {
+                    events: Vec::new(),
+                    channel: at.channel,
+                    older: Default::default(),
+                    messages: vec![Message {
+                        text: "人齐了吗？".into(),
+                        recalled,
+                        ..fixture::message(4, 2)
+                    }],
+                }),
+            };
+            live.apply(app, Update::Servers(vec![server]));
+            live.apply(app, chat(None));
+            live.drafts.update(|d| d.write(at.clone(), "快了🙂"));
+            live.message_action(&at, 4, MessageAction::Reply);
+            let answers = || (live.drafts).with_untracked(|d| d.reply(&at).map(|o| o.seq));
+            assert_eq!(answers(), Some(4));
+            let fill = Fill {
+                at: at.clone(),
+                caret: 4,
+            };
+            assert_eq!(live.fill.get_untracked(), Some(fill), "in UTF-16 units");
+
+            // The chat may hold its line no longer.
+            let which = howl_client::Recalled::These(vec![(at.channel, 4)]);
+            live.apply(
+                app,
+                Update::Recalled {
+                    server: A,
+                    which,
+                    live: false,
+                },
+            );
+            assert_eq!(answers(), None);
+            live.apply(app, chat(Some(howl_client::RecalledBy::Author)));
+            live.message_action(&at, 4, MessageAction::Reply);
+            assert_eq!(answers(), None, "recalled since the menu opened");
         });
     }
 

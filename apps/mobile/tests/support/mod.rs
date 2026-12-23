@@ -262,7 +262,15 @@ pub type Granted = (howl_server::PublicKey, &'static str, howl_server::Scopes);
 /// with `Extension::open` and no link.
 #[allow(dead_code)]
 pub fn bot_server(name: &str, granted: Vec<Granted>) -> (String, ServerKey) {
-    let (link, key, stop) = serve_granting(name, 6, granted);
+    let (link, key, stop) = serve_granting(name, 6, granted, &CHANNELS);
+    std::mem::forget(stop);
+    (link, key)
+}
+
+/// `server`, with `channels` in place of `CHANNELS`.
+#[allow(dead_code)]
+pub fn server_of(name: &str, channels: &[&str]) -> (String, ServerKey) {
+    let (link, key, stop) = serve_granting(name, 6, Vec::new(), channels);
     std::mem::forget(stop);
     (link, key)
 }
@@ -270,21 +278,22 @@ pub fn bot_server(name: &str, granted: Vec<Granted>) -> (String, ServerKey) {
 /// A server named `name`, with `invites` member invites: the link's and
 /// `invite`'s.
 fn serve(name: &str, invites: usize) -> (String, ServerKey, tokio::sync::oneshot::Sender<()>) {
-    serve_granting(name, invites, Vec::new())
+    serve_granting(name, invites, Vec::new(), &CHANNELS)
 }
 
-/// `serve`, with each of `granted` registered.
+/// `serve`, with each of `granted` registered and `channels`.
 fn serve_granting(
     name: &str,
     invites: usize,
     granted: Vec<Granted>,
+    channels: &[&str],
 ) -> (String, ServerKey, tokio::sync::oneshot::Sender<()>) {
+    let channels = channels.iter().map(|c| c.to_string()).collect();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async move {
-            let channels = CHANNELS.iter().map(|c| c.to_string()).collect();
             let mut server = howl_server::Server::bind(
                 "127.0.0.1:0",
                 Keypair::generate(),

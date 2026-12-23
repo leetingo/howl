@@ -81,11 +81,13 @@ pub fn joins_voice(state: State) -> bool {
         .is_some_and(|s| scene::can_join_voice(&state.live.shown(s)))
 }
 
-/// Where a chat's composer ends: above the keyboard while it is up,
-/// else above the home indicator or the navigation bar.
-pub fn page_end() -> f32 {
+/// Where a chat's composer ends: above the sticker picker or the keyboard
+/// while one is up, else above the home indicator or the navigation bar.
+pub fn page_end(state: State) -> f32 {
     let keyboard = keyboard_height().0;
-    if keyboard > 0.0 {
+    if state.stickers.with(Option::is_some) {
+        crate::stickers::height()
+    } else if keyboard > 0.0 {
         keyboard + PHONE.bar_stack_gap
     } else {
         safe_area().bottom.0
@@ -97,7 +99,7 @@ pub fn page_end() -> f32 {
 pub fn notes_end(state: State) -> f32 {
     let l = &PHONE;
     if state.route.get().shows_chat() {
-        page_end() + l.hit + l.bar_stack_gap
+        page_end(state) + l.hit + l.bar_stack_gap
     } else {
         room(state, state.top())
     }

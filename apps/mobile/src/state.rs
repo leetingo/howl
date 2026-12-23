@@ -23,6 +23,7 @@ use howl_ui::media::Voice;
 use howl_ui::onboarding::Guide;
 use howl_ui::scene::{self, Phase};
 use howl_ui::share::{self, Watch};
+use howl_ui::stickers::Tab;
 use howl_ui::task::outlive;
 use howl_ui::theme::DURATION_NOTICE;
 use howl_ui::update::Updater;
@@ -65,9 +66,6 @@ pub enum Sheet {
     ShareVolume,
     /// 网络: the link of the server whose room page opened it.
     Network(ServerKey),
-    /// The events of a presence line of a channel's chat: the line whose
-    /// first event has this seq.
-    Presence(ServerKey, ChannelId, u64),
 }
 
 /// That the clipboard took an invite link: for which server, and which
@@ -323,15 +321,17 @@ pub struct State {
     /// A room page whose chat page opens once this user is in its channel.
     chat_asked: Signal<Option<RoomPage>>,
     pub panel: Signal<Panel>,
+    /// The conversation whose sticker picker stands in place of the
+    /// keyboard, under the composer of its chat.
+    pub stickers: Signal<Option<Place>>,
+    /// The tab it shows, kept while the app runs.
+    pub sticker_tab: Signal<Tab>,
     /// The floating window's corner, kept across launches.
     pub corner: Signal<Corner>,
     /// The watch asked for keeps its page until the core has it.
     watch_asked: Signal<Option<WatchAsked>>,
     /// The last invite link the clipboard took, while the phone says so.
     pub copied: Signal<Option<Copied>>,
-    /// Whose the command the user held in a message is, and which hold,
-    /// so only the newest one's while ends it.
-    pub whose: Signal<Option<(String, u64)>>,
     /// A link opened outside the app, until the card that adds a server
     /// takes it into its field.
     pub opened: Signal<Option<String>>,
@@ -410,21 +410,6 @@ impl Shell for State {
 }
 
 impl State {
-    /// Says for a while whose a command in a message is, as
-    /// `strings::command_of` puts it; a later hold keeps it up for its own
-    /// while.
-    pub fn show_whose(self, whose: String) {
-        static HOLDS: AtomicU64 = AtomicU64::new(0);
-        let hold = HOLDS.fetch_add(1, Ordering::Relaxed);
-        self.whose.set(Some((whose, hold)));
-        outlive(async move {
-            timer(Duration::from_millis(DURATION_NOTICE as u64)).await;
-            if self.whose.get_untracked().is_some_and(|(_, h)| h == hold) {
-                self.whose.set(None);
-            }
-        });
-    }
-
     #[cfg(test)]
     fn new() -> State {
         State::with_dir(PathBuf::new())
@@ -439,10 +424,11 @@ impl State {
             route: signal(Route::Root(None)),
             chat_asked: signal(None),
             panel: signal(Panel::Down),
+            stickers: signal(None),
+            sticker_tab: signal(Tab::default()),
             corner: signal(Corner::default()),
             watch_asked: signal(None),
             copied: signal(None),
-            whose: signal(None),
             opened: signal(None),
             stats: signal(false),
             updater: Updater::new(dir),
@@ -1155,7 +1141,6 @@ fn settle(state: State) {
             }
             Some(Sheet::ShareVolume) => !watching,
             Some(Sheet::Network(server)) => room_of != Some(server),
-            Some(Sheet::Presence(server, ..)) => shown.as_ref().is_none_or(|s| s.key != server),
             Some(Sheet::Join) => false,
         };
         if stale {

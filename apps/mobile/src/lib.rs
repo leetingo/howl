@@ -32,6 +32,7 @@ mod settings;
 mod sheets;
 mod state;
 mod stats;
+mod stickers;
 mod viewer;
 mod voice;
 mod volume;

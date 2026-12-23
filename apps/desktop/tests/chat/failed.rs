@@ -71,12 +71,12 @@ fn a_message_the_server_never_confirmed_can_be_sent_again_or_dropped() {
         rows(a, "第一条").iter().any(|r| !r.contains("，"))
     });
     assert_eq!(rows(&app, "第一条").len(), 1, "sent again, not twice");
-    // A sent message's menu copies its words.
+    // A sent message's menu copies its words, and answers or recalls it.
     let row = rows(&app, "第一条").remove(0);
     app.right_click(&format!("label:{row}")).unwrap();
     let menu = app.menu().expect("the sent message's menu");
     let items: Vec<_> = menu.iter().map(|e| e.label.as_str()).collect();
-    assert_eq!(items, ["复制"]);
+    assert_eq!(items, ["回复", "复制", "撤回"]);
     app.choose_menu_item("复制").unwrap();
     assert_eq!(app.screen().clipboard().unwrap(), "第一条");
 

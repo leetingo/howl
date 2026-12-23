@@ -5,15 +5,18 @@ use howl_proto::ClientMsg;
 
 use super::Out;
 use crate::store::Write;
-use crate::view::{ServerKey, Update};
+use crate::view::{Added, ServerKey, Update};
 
 pub(super) struct Fx {
     out: Vec<Out>,
     /// Answers for the front end, which come once each.
     answers: Vec<Update>,
+    /// The answers to `Model::add_sticker`, each with its job's number.
+    added: Vec<(u64, Added)>,
     /// What to keep, in order, since the last `take_writes`.
     writes: Vec<Write>,
     servers: bool,
+    stickers: bool,
     chats: Vec<ServerKey>,
     members: Vec<ServerKey>,
 }
@@ -23,8 +26,10 @@ impl Fx {
         Self {
             out: Vec::new(),
             answers: Vec::new(),
+            added: Vec::new(),
             writes: Vec::new(),
             servers: true,
+            stickers: true,
             chats: Vec::new(),
             members: Vec::new(),
         }
@@ -50,6 +55,10 @@ impl Fx {
         self.answers.extend(answers);
     }
 
+    pub(super) fn added(&mut self, job: u64, added: Added) {
+        self.added.push((job, added));
+    }
+
     pub(super) fn write(&mut self, write: Write) {
         self.writes.push(write);
     }
@@ -60,6 +69,10 @@ impl Fx {
 
     pub(super) fn server_changed(&mut self) {
         self.servers = true;
+    }
+
+    pub(super) fn stickers_changed(&mut self) {
+        self.stickers = true;
     }
 
     pub(super) fn chat_changed(&mut self, key: ServerKey) {
@@ -86,8 +99,16 @@ impl Fx {
         std::mem::take(&mut self.answers)
     }
 
+    pub(super) fn take_added(&mut self) -> Vec<(u64, Added)> {
+        std::mem::take(&mut self.added)
+    }
+
     pub(super) fn take_servers_changed(&mut self) -> bool {
         std::mem::take(&mut self.servers)
+    }
+
+    pub(super) fn take_stickers_changed(&mut self) -> bool {
+        std::mem::take(&mut self.stickers)
     }
 
     /// The servers whose chat may have changed, once each.

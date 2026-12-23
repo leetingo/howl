@@ -12,6 +12,7 @@ use tokio::time::Instant;
 
 use super::fx::Fx;
 use super::media::Voices;
+use super::names::Names;
 use super::room::{Mem, RoomState};
 use super::shares::{self, Shares};
 use super::{Entry, Later, MIC, Out, Session, admin, messages, outbox, presence};
@@ -277,6 +278,7 @@ impl Entry {
             invite,
             off,
             channel,
+            recalled: self.saved.recalled,
         });
     }
 
@@ -291,6 +293,7 @@ impl Entry {
         rev: u16,
         voices: &mut Voices,
         now: Instant,
+        names: &mut Names,
         fx: &mut Fx,
     ) {
         let key = self.saved.key;
@@ -322,9 +325,15 @@ impl Entry {
         self.conn = Conn::Online(Box::new(session));
         self.health.online();
         let title = server.name.clone();
+        let set = self.room.take().map(|r| r.set);
         let room = self
             .room
             .insert(RoomState::new(me, version, rev, server, members));
+        match room.stickers() {
+            true => room.set = set.unwrap_or_default(),
+            false => names.set(key, &[], fx),
+        }
+        fx.stickers_changed();
         // A server that knows no voice apart from being online holds the
         // user in it.
         if !room.presence() {
@@ -342,7 +351,7 @@ impl Entry {
         let asks = (self.lists).asks(admin, room.extensions(), room.commands());
         self.messages.welcome(key, &room.channels, fx);
         fx.write(Write::Server(self.saved.clone()));
-        self.messages.forget_gone(key, None, room, fx);
+        self.messages.forget_gone(key, None, room, names, fx);
         fx.chat_changed(key);
         if let Some(token) = later {
             fx.send(key, ClientMsg::Redeem(token));
@@ -380,6 +389,7 @@ impl Entry {
         let key = self.saved.key;
         self.leave(conn, fx);
         self.room = None;
+        fx.stickers_changed();
         // The next session the user starts starts in voice.
         if !self.saved.voice {
             self.saved.voice = true;

@@ -1,16 +1,17 @@
-//! The blobs the server keeps, as the hub knows them: their sides and
-//! sizes, so it checks a reference without the disk, and the order they
+//! The blobs the server keeps, as the hub knows them: the images they hold
+//! and their sizes, so it checks a reference without the disk, and the order they
 //! were last used in, so it knows which to drop once they outgrow the
 //! quota.
 
 use std::collections::{HashMap, HashSet};
 
-use howl_proto::{Hash, MAX_FILE, MAX_PICTURE, Purpose};
+use howl_proto::{Hash, Image, MAX_FILE, MAX_PICTURE, Purpose};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Meta {
-    pub width: u16,
-    pub height: u16,
+    /// The image its bytes hold, by their headers; `None` for any other
+    /// file.
+    pub image: Option<Image>,
     pub size: u32,
     /// When a message last named it or a client last fetched it, in
     /// milliseconds since the Unix epoch.
@@ -71,7 +72,7 @@ impl Index {
 
     pub fn fits(&self, hash: Hash, purpose: Purpose) -> bool {
         self.get(hash)
-            .is_some_and(|m| purpose.allows(m.width, m.height, m.size as usize))
+            .is_some_and(|m| purpose.allows(m.image, m.size as usize))
     }
 
     /// Marks the blob used at `now`; false when the server has none.
@@ -156,6 +157,8 @@ impl Index {
 
 #[cfg(test)]
 mod tests {
+    use howl_proto::Format;
+
     use super::*;
 
     fn evict(index: &mut Index, pinned: &HashSet<Hash>) -> Vec<Hash> {
@@ -164,8 +167,11 @@ mod tests {
 
     fn meta(size: u32, used: u64) -> Meta {
         Meta {
-            width: 256,
-            height: 256,
+            image: Some(Image {
+                format: Format::Jpeg,
+                width: 256,
+                height: 256,
+            }),
             size,
             used,
         }
@@ -219,11 +225,12 @@ mod tests {
     }
 
     #[test]
-    fn a_blob_fits_a_purpose_by_its_kept_sides_and_size() {
+    fn a_blob_fits_a_purpose_by_its_kept_image_and_size() {
         let h = Hash([1; 32]);
         let index = Index::new(HashMap::from([(h, meta(100, 0))]), 1 << 30);
         assert!(index.fits(h, Purpose::Avatar));
         assert!(index.fits(h, Purpose::Thumb));
+        assert!(!index.fits(h, Purpose::Sticker));
         assert!(!index.fits(Hash([2; 32]), Purpose::Thumb));
     }
 

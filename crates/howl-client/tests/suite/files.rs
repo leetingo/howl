@@ -12,7 +12,7 @@ fn send(user: &User, key: ServerKey, name: &str, bytes: Vec<u8>) -> Sent {
 }
 
 fn send_from(user: &User, key: ServerKey, name: &str, source: Source) -> Sent {
-    let sent = (user.client).attach(key, howl_client::ChannelId(1), name.into(), source);
+    let sent = (user.client).attach(key, howl_client::ChannelId(1), name.into(), source, None);
     let rt = tokio::runtime::Builder::new_current_thread().build();
     rt.unwrap().block_on(sent)
 }
@@ -103,7 +103,7 @@ fn a_file_empty_too_large_or_badly_named_says_why_and_a_path_is_cut() {
     assert_eq!(send("a.bin", large), Err(NotSent::TooLarge { max }));
     assert_eq!(send("..", b"a".to_vec()), Err(NotSent::BadName));
     let at = howl_client::ChannelId(2);
-    let elsewhere = (ann.client).attach(key, at, "a".into(), Source::Bytes(vec![1]));
+    let elsewhere = (ann.client).attach(key, at, "a".into(), Source::Bytes(vec![1]), None);
     let rt = tokio::runtime::Builder::new_current_thread().build();
     assert_eq!(rt.unwrap().block_on(elsewhere), Err(NotSent::NotHere));
     assert_eq!(send("notes\\old.txt", b"a".to_vec()), Ok(()));

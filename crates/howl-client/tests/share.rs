@@ -548,7 +548,7 @@ fn a_capture_slow_to_start_holds_up_nothing_else_on_the_link() {
     drop(
         t.ann
             .client
-            .say(t.key, howl_client::ChannelId(1), "hi".into(), None),
+            .say(t.key, howl_client::ChannelId(1), "hi".into(), None, None),
     );
     let key = t.key;
     t.ann.until("the server has it", |u| {

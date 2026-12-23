@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use howl_proto::{
     Availability, ChatFile, ClientMsg, CloseReason, Codecs, Denied, Game, Invoke, MAX_CHAT_CHARS,
-    MAX_FILE, OutOfWindow, Picture, Purpose, ServerInfo, ServerMsg, Token, User, VoiceId,
-    VoiceQuality, VoiceState, now_ms, valid_name,
+    MAX_FILE, MAX_STICKERS, OutOfWindow, Picture, Purpose, ServerInfo, ServerMsg, Sticker, Token,
+    User, VoiceId, VoiceQuality, VoiceState, now_ms, valid_name,
 };
 use tokio::time::Instant;
 
@@ -19,14 +19,14 @@ use howl_audio::trigger::{Bindings, Report};
 use crate::cache::Content;
 use crate::cache::{Cache, FileDone, FileJob};
 use crate::chat;
-use crate::prepare::{Made, Shape, Source};
+use crate::prepare::{Made, Shape};
 use crate::send::{chat_file, chat_text_within};
 use crate::share::{self, PlaneEvent};
-use crate::store::{Kept, Mic, Prefs, Saved, Write};
+use crate::store::{Kept, Mic, NamedBy, Prefs, Saved, Write};
 use crate::view::{
-    Action, AudioEvent, ChannelId, Failure, Hash, ImageError, Invite, MAX_DB, MIN_DB, MicLevel,
-    NotSent, NoticeKind, Refusal, Sent, ServerKey, ShareProblem, ShareSource, Threshold, Unfetched,
-    Update, UserId, Version, Volume,
+    Action, Added, AudioEvent, ChannelId, Failure, Hash, ImageError, Invite, MAX_DB, MIN_DB,
+    MicLevel, NewSticker, NotAdded, NotSent, NoticeKind, Refusal, Sent, ServerKey, ShareProblem,
+    ShareSource, Source, Threshold, Unfetched, Update, UserId, Version, Volume,
 };
 
 mod admin;
@@ -36,6 +36,7 @@ mod health;
 mod images;
 mod media;
 mod messages;
+mod names;
 mod outbox;
 mod presence;
 mod probe;
@@ -69,6 +70,8 @@ pub enum Out {
         invite: Option<Token>,
         off: bool,
         channel: Option<ChannelId>,
+        /// The newest recall the lines kept know, as `Saved::recalled`.
+        recalled: u64,
     },
     /// Ends the link at once.
     Hang(ServerKey),
@@ -85,9 +88,10 @@ pub enum Out {
         request: u64,
         addr: String,
     },
-    /// Makes the image into JPEGs of this shape, or names a file by its
-    /// hash, off the core's thread; `Model::made` takes the result. One at
-    /// a time, as each takes the memory of a whole photo.
+    /// Makes the image into the blobs of this shape, or names a file by its
+    /// hash, off the core's thread; `Model::made` takes the result. One
+    /// sticker and one of the rest at a time, as each takes the memory of a
+    /// whole photo.
     Make {
         job: u64,
         shape: Shape,
@@ -144,6 +148,10 @@ pub enum Out {
 }
 
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "each comes boxed from the link and is taken at once"
+)]
 pub enum LinkEvent {
     Welcome {
         /// Everyone online, this user included.
@@ -186,7 +194,7 @@ pub enum BlobEvent {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Answer {
     Now(Sent),
-    /// Once the job's picture or file is made, from `Model::made`.
+    /// Once the job's image or file is made, from `Model::made`.
     Later(u64),
 }
 
@@ -197,14 +205,18 @@ enum Said {
     Text(Option<Invoke>),
     Picture(Picture),
     File(ChatFile),
+    Sticker(Sticker),
 }
 
-/// The avatar or icon an image message sets on its server.
+/// The avatar or icon an image message sets on its server, or the sticker
+/// it puts in the server's set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Setting {
     Avatar,
     ServerIcon,
     ChannelIcon(ChannelId),
+    /// The image is this sticker, never `None`.
+    Sticker(Hash),
 }
 
 impl Setting {
@@ -216,6 +228,7 @@ impl Setting {
                 channel,
                 icon: image,
             },
+            Self::Sticker(sticker) => ClientMsg::AddSticker(sticker),
         }
     }
 }
@@ -313,10 +326,11 @@ impl Model {
         prefs.active = (prefs.active).filter(|a| servers.iter().any(|e| e.saved.key == *a));
         let mut fx = Fx::new();
         let media = media::Media::new(&prefs, &mut fx);
+        let images = images::Images::new(cache, kept.named, &mut fx);
         let mut model = Self {
             me,
             lines: messages::LineIds::new(kept.next_line),
-            images: images::Images::new(cache),
+            images,
             media,
             voices: media::Voices::new(kept.volumes),
             keys: talk::Keys::new(prefs.transmit, prefs.keys),
@@ -332,6 +346,7 @@ impl Model {
             prefs,
         };
         model.dial_each(|e| e.saved.connect.then(conn::Tries::default));
+        model.drop_nameless();
         model.evict();
         model.reconcile();
         model
@@ -476,8 +491,24 @@ impl Model {
                 (false, kept) => kept,
             }),
             Action::Discard(id) => {
-                for e in &mut self.servers {
-                    e.messages.discard(e.saved.key, id, &mut self.fx);
+                let Some(e) = self.servers.iter_mut().find(|e| e.messages.holds(id)) else {
+                    return;
+                };
+                let (key, names) = (e.saved.key, self.images.names_mut());
+                e.messages.discard(key, id, names, &mut self.fx);
+                self.let_go(Some(key));
+            }
+            Action::Recall(id) => {
+                let Some(e) = self.servers.iter().find(|e| e.messages.holds(id)) else {
+                    return;
+                };
+                let line = e.messages.chats().find(id);
+                if let (Some(room), Some(_), Some((channel, line))) =
+                    (&e.room, e.conn.session(), line)
+                    && let (Some(seq), Some(_)) = (line.seq, room.may_recall(line))
+                {
+                    let recall = ClientMsg::Recall { channel, seq };
+                    self.fx.send(e.saved.key, recall);
                 }
             }
             Action::SetVolume { user, volume } => {
@@ -592,6 +623,27 @@ impl Model {
                 if let Some(c) = e.conn.session_mut() {
                     c.outbox.renew([image]);
                 }
+            }
+            Action::OpenStickers(server) => {
+                let Some(e) = entry(&mut self.servers, server) else {
+                    return;
+                };
+                if let Some(room) = &e.room {
+                    e.asked.open_stickers();
+                    if let Some(c) = e.conn.session_mut() {
+                        c.outbox.renew(room.set.iter().map(|s| s.hash));
+                    }
+                }
+                // Copies found at the start are checked now.
+                for sticker in self.images.names().mine() {
+                    self.images.touch(sticker.hash, &mut self.fx);
+                }
+                self.fx.stickers_changed();
+            }
+            Action::RemoveSticker(sticker) => {
+                self.images.names_mut().lose_mine(sticker, &mut self.fx);
+                self.fx.stickers_changed();
+                self.let_go(None);
             }
             Action::Older(server) => {
                 let Some(e) = entry(&mut self.servers, server) else {
@@ -897,8 +949,8 @@ impl Model {
                 rev,
             } => {
                 let voices = &mut self.voices;
-                let fx = &mut self.fx;
-                e.welcome(self.me, users, server, version, rev, voices, now, fx);
+                let (names, fx) = (self.images.names_mut(), &mut self.fx);
+                e.welcome(self.me, users, server, version, rev, voices, now, names, fx);
                 if e.expire_later(now, self.next_notice) {
                     self.next_notice += 1;
                 }
@@ -933,6 +985,7 @@ impl Model {
             }
             LinkEvent::Blob(event) => self.on_blob(key, event, now),
         }
+        self.let_go(Some(key));
         self.reconcile();
     }
 
@@ -982,6 +1035,7 @@ impl Model {
             outbox::Landed::Lost(lost) => self.unsent(key, lost),
             outbox::Landed::Missing(hash) => {
                 self.fx.chat_changed(key);
+                self.fx.stickers_changed();
                 let e = entry(&mut self.servers, key).unwrap();
                 e.asked.unfetched(key, hash, Unfetched::Gone, &mut self.fx);
             }
@@ -1010,15 +1064,16 @@ impl Model {
         if let FileDone::Saved(hash, false) = done {
             self.unwritten(hash, now);
         }
-        self.images.done(done);
+        self.fx.stickers_changed();
+        self.images.done(done, &mut self.fx);
         self.fx.server_changed();
         let rooms = self.servers.iter().filter(|e| e.room.is_some());
         self.fx.chats_changed(rooms.map(|e| e.saved.key));
         self.reconcile();
     }
 
-    /// Ends the messages that cannot go: a line fails, and an image
-    /// setting says it was not saved.
+    /// Ends the messages that cannot go: a line fails, and an avatar or an
+    /// icon says it was not saved.
     fn unsent(&mut self, key: ServerKey, unsent: outbox::Unsent) {
         for image in unsent.images {
             match image {
@@ -1029,6 +1084,8 @@ impl Model {
                         self.fx.answer(Update::BadImage(ImageError::NotSaved));
                     }
                 }
+                // Answered by `Images::settle_added`.
+                (Setting::Sticker(_), _) => {}
                 _ => self.fx.answer(Update::BadImage(ImageError::NotSaved)),
             }
         }
@@ -1052,10 +1109,20 @@ impl Model {
         | ServerMsg::Page { .. }
         | ServerMsg::Presence { .. } = msg
         {
-            if e.on_chat(msg, &mut self.lines, &mut self.fx) {
+            let names = self.images.names_mut();
+            if e.on_chat(msg, &mut self.lines, names, &mut self.fx) {
                 self.flush(key);
             }
             return;
+        }
+        if let ServerMsg::Recalled {
+            recalls,
+            newest,
+            cut,
+        } = msg
+        {
+            let names = self.images.names_mut();
+            return e.on_recalled((&recalls, newest, cut), names, &mut self.fx);
         }
         let Entry {
             saved,
@@ -1076,6 +1143,16 @@ impl Model {
             s.outbox.retry_images(&mut self.fx);
             return self.reconcile();
         }
+        let refused = match msg {
+            ServerMsg::Denied(Denied::TooManyStickers) => Some(NotAdded::Full),
+            ServerMsg::Denied(Denied::NotAdmin) => Some(NotAdded::NotAdmin),
+            _ => None,
+        };
+        if let Some(why) = refused
+            && let Some(sticker) = s.outbox.sticker_refused()
+        {
+            self.images.refused(key, sticker, why, &mut self.fx);
+        }
         // A message that names a blob again asks for it again.
         let named: Vec<Hash> = match &msg {
             ServerMsg::Joined(user) => user.avatar.into_iter().collect(),
@@ -1084,6 +1161,7 @@ impl Model {
                 .chain(info.channels.iter().filter_map(|c| c.icon.as_ref()))
                 .copied()
                 .collect(),
+            ServerMsg::Stickers(set) => set.iter().map(|s| s.hash).collect(),
             _ => Vec::new(),
         };
         s.outbox.renew(named);
@@ -1138,7 +1216,13 @@ impl Model {
                     saved.title = title;
                     self.fx.write(Write::Server(saved.clone()));
                 }
-                messages.forget_gone(key, s.presence.going(), room, &mut self.fx);
+                let (going, names) = (s.presence.going(), self.images.names_mut());
+                messages.forget_gone(key, going, room, names, &mut self.fx);
+            }
+            ServerMsg::Stickers(set) => {
+                self.images.names_mut().set(key, &set, &mut self.fx);
+                room.set = set;
+                self.fx.stickers_changed();
             }
             ServerMsg::Members(members) => lists.set(key, members, &mut self.fx),
             ServerMsg::Bans(bans) => self.fx.answer(Update::Bans { server: key, bans }),
@@ -1241,6 +1325,7 @@ impl Model {
             | ServerMsg::Unread { .. }
             | ServerMsg::Page { .. }
             | ServerMsg::Presence { .. }
+            | ServerMsg::Recalled { .. }
             | ServerMsg::NotSaid(_)
             | ServerMsg::SayBusy(_)
             | ServerMsg::Welcome { .. }
@@ -1273,28 +1358,31 @@ impl Model {
     /// only while this user is in `channel` and no move of theirs is on
     /// its way. With the link down it is kept as failed. The text goes as
     /// `chat_text_within` makes it. A bot command goes to `picked`, the bot
-    /// the user picked it from, as `chat::command` tells.
+    /// the user picked it from, as `chat::command` tells. It replies to the
+    /// message `reply` of that channel, if any.
     pub fn say(
         &mut self,
         key: ServerKey,
         channel: ChannelId,
         text: &str,
         picked: Option<Invoke>,
+        reply: Option<u64>,
     ) -> Sent {
         let text = chat_text_within(text, MAX_CHAT_CHARS)?;
-        self.say_now(key, channel, text, Said::Text(picked))
+        self.say_now(key, channel, text, Said::Text(picked), reply)
     }
 
     /// Keeps what the user chose as a message of its own: a picture if
     /// the core can make one of it, else a file under the name `chat_file`
     /// makes. The core makes it off its thread, and the user may move
-    /// meanwhile, so the answer comes later.
+    /// meanwhile, so the answer comes later. It replies as `say` does.
     pub fn attach(
         &mut self,
         key: ServerKey,
         channel: ChannelId,
         name: String,
         source: Source,
+        reply: Option<u64>,
     ) -> Answer {
         let checked = match source {
             Source::Bytes(ref bytes) if bytes.is_empty() => Err(NotSent::EmptyFile),
@@ -1307,8 +1395,115 @@ impl Model {
             server: key,
             channel,
             name,
+            reply,
         };
         Answer::Later(self.images.make(job, source, &mut self.fx))
+    }
+
+    /// Keeps the sticker as a message of its own to `channel`, as `say` keeps
+    /// a text, on a server that takes stickers. The server need not have it.
+    pub fn say_sticker(
+        &mut self,
+        key: ServerKey,
+        channel: ChannelId,
+        sticker: Sticker,
+        reply: Option<u64>,
+    ) -> Sent {
+        let e = self.servers.iter().find(|e| e.saved.key == key);
+        if !e.is_some_and(|e| e.room.as_ref().is_some_and(RoomState::stickers)) {
+            return Err(NotSent::NotHere);
+        }
+        if !sticker.valid() {
+            return Err(NotSent::Unreadable);
+        }
+        self.say_now(key, channel, String::new(), Said::Sticker(sticker), reply)
+    }
+
+    /// Adds a sticker to the set of server `to`, or to 我的表情. Returns the
+    /// number its answer comes with, from `take_added`, once the set has it
+    /// or never will.
+    pub fn add_sticker(&mut self, to: Option<ServerKey>, new: NewSticker) -> u64 {
+        let job = self.images.number();
+        let refused = match new {
+            NewSticker::Shown(sticker) if !sticker.valid() => {
+                Err(NotAdded::Image(ImageError::Unreadable))
+            }
+            NewSticker::Shown(sticker) if !self.images.cache().has(sticker.hash) => {
+                Err(NotAdded::NoFile)
+            }
+            NewSticker::Shown(sticker) => self.put_in_set(job, to, sticker, None),
+            NewSticker::Image(source) => self.takes_sticker(to).map(|()| {
+                (self.images).make_as(job, Job::Sticker(to), source, &mut self.fx);
+            }),
+        };
+        if refused.is_err() {
+            self.fx.added(job, refused);
+        }
+        self.reconcile();
+        job
+    }
+
+    /// The answers to `add_sticker` since the last call.
+    pub fn take_added(&mut self) -> Vec<(u64, Added)> {
+        self.fx.take_added()
+    }
+
+    /// Whether the set, as this device knows it, takes one more sticker of
+    /// this user's.
+    fn takes_sticker(&self, to: Option<ServerKey>) -> Added {
+        let held = match to {
+            None => self.images.names().mine().len(),
+            Some(key) => {
+                let e = self.servers.iter().find(|e| e.saved.key == key);
+                let room = e.filter(|e| e.conn.session().is_some());
+                let room = room.and_then(|e| e.room.as_ref()).filter(|r| r.stickers());
+                let room = room.ok_or(NotAdded::Unavailable)?;
+                if !room.rights().manage_stickers {
+                    return Err(NotAdded::NotAdmin);
+                }
+                room.set.len()
+            }
+        };
+        match held < MAX_STICKERS {
+            true => Ok(()),
+            false => Err(NotAdded::Full),
+        }
+    }
+
+    /// Starts to put the sticker in the set, unless that has it, for `job`,
+    /// which `Images::settle_added` answers, or says why it cannot. `webp` is
+    /// its bytes when it was just made.
+    fn put_in_set(
+        &mut self,
+        job: u64,
+        to: Option<ServerKey>,
+        sticker: Sticker,
+        webp: Option<Vec<u8>>,
+    ) -> Added {
+        let has = |set: &[Sticker]| set.iter().any(|s| s.hash == sticker.hash);
+        let e = to.and_then(|key| self.servers.iter().find(|e| e.saved.key == key));
+        let room = e.and_then(|e| e.room.as_ref());
+        let there = match to {
+            None => has(&self.images.names().mine()),
+            Some(_) => room.is_some_and(|r| has(&r.set)),
+        };
+        if there {
+            self.images.add(job, to, sticker.hash);
+            return Ok(());
+        }
+        self.takes_sticker(to)?;
+        self.images.add(job, to, sticker.hash);
+        if let Some(webp) = webp {
+            self.save(sticker.hash, Content::Bytes(webp));
+        }
+        match to {
+            None => {
+                self.images.names_mut().add_mine(sticker, &mut self.fx);
+                self.fx.stickers_changed();
+            }
+            Some(key) => self.queue_image(key, Setting::Sticker(sticker.hash), Some(sticker.hash)),
+        }
+        Ok(())
     }
 
     /// Whether a message to `channel` may be kept now: with no room there
@@ -1332,18 +1527,38 @@ impl Model {
         }
     }
 
-    fn say_now(&mut self, key: ServerKey, channel: ChannelId, text: String, said: Said) -> Sent {
+    fn say_now(
+        &mut self,
+        key: ServerKey,
+        channel: ChannelId,
+        text: String,
+        said: Said,
+        reply: Option<u64>,
+    ) -> Sent {
         self.here(key, channel)?;
         let e = entry(&mut self.servers, key).unwrap();
         let mentions = chat::mentions(&text, &e.people());
         // A command is a message of text alone.
         let (command, attached) = match said {
-            Said::Text(picked) => (chat::command(&text, picked, e.lists.bots()), (None, None)),
-            Said::Picture(picture) => (None, (Some(picture), None)),
-            Said::File(file) => (None, (None, Some(file))),
+            Said::Text(picked) => {
+                let command = chat::command(&text, picked, e.lists.bots());
+                (command, (None, None, None))
+            }
+            Said::Picture(picture) => (None, (Some(picture), None, None)),
+            Said::File(file) => (None, (None, Some(file), None)),
+            Said::Sticker(sticker) => (None, (None, None, Some(sticker))),
         };
+        let reply = reply.map(|seq| e.messages.quote(channel, seq));
         let me = &e.room.as_ref().unwrap().me().user;
-        let line = messages::own(&mut self.lines, me, text, mentions, attached, command);
+        let line = messages::own(
+            &mut self.lines,
+            me,
+            text,
+            mentions,
+            attached,
+            command,
+            reply,
+        );
         let outbox = e.conn.session_mut().map(|c| &mut c.outbox);
         e.messages.say(key, channel, line, outbox, &mut self.fx);
         self.flush(key);
@@ -1396,9 +1611,9 @@ impl Model {
     }
 
     /// What the job's image made, or why it made nothing. For a chat
-    /// message, the answer `say` left for later.
-    pub fn made(&mut self, job: u64, made: Result<Made, ImageError>) -> Option<Sent> {
-        let job = self.images.made(job, &mut self.fx)?;
+    /// message, the answer left for later.
+    pub fn made(&mut self, id: u64, made: Result<Made, ImageError>) -> Option<Sent> {
+        let job = self.images.made(id, &mut self.fx)?;
         let answer = match (job, made) {
             // A later change made it moot.
             (None, _) => None,
@@ -1410,25 +1625,40 @@ impl Model {
                 ImageError::Unreadable => NotSent::Unreadable,
                 ImageError::NotSaved => NotSent::NotSaved,
             })),
+            (Some(Job::Sticker(_)), Err(e)) => {
+                self.fx.added(id, Err(NotAdded::Image(e)));
+                None
+            }
+            (Some(Job::Sticker(to)), Ok(Made::Sticker(sticker, webp))) => {
+                if let Err(why) = self.put_in_set(id, to, sticker, Some(webp)) {
+                    self.fx.added(id, Err(why));
+                }
+                None
+            }
             (Some(_), Err(e)) => {
                 self.fx.answer(Update::BadImage(e));
                 None
             }
             (
                 Some(Job::Attach {
-                    server, channel, ..
+                    server,
+                    channel,
+                    reply,
+                    ..
                 }),
                 Ok(Made::Picture(picture, [full, thumb])),
             ) => {
                 self.save(picture.full, Content::Bytes(full));
                 self.save(picture.thumb, Content::Bytes(thumb));
-                Some(self.say_now(server, channel, String::new(), Said::Picture(picture)))
+                let said = Said::Picture(picture);
+                Some(self.say_now(server, channel, String::new(), said, reply))
             }
             (
                 Some(Job::Attach {
                     server,
                     channel,
                     name,
+                    reply,
                 }),
                 Ok(Made::File(hash, content)),
             ) => {
@@ -1436,7 +1666,8 @@ impl Model {
                 if file.is_ok() {
                     self.save(hash, content);
                 }
-                Some(file.and_then(|f| self.say_now(server, channel, String::new(), Said::File(f))))
+                let said = |f| self.say_now(server, channel, String::new(), Said::File(f), reply);
+                Some(file.and_then(said))
             }
             (Some(Job::Set(target)), Ok(Made::Avatar(hash, bytes))) => {
                 self.save(hash, Content::Bytes(bytes));
@@ -1467,6 +1698,7 @@ impl Model {
 
     /// Keeps the image or file in the cache, written off the core's thread.
     fn save(&mut self, hash: Hash, content: Content) {
+        self.hold(hash);
         self.images.save(hash, content, &mut self.fx);
     }
 
@@ -1505,6 +1737,24 @@ impl Model {
         }
         let not_saved = Update::BadImage(ImageError::NotSaved);
         self.fx.answers(std::iter::repeat_n(not_saved, lost));
+    }
+
+    /// Answers each sticker added that its set has now, or never will: the
+    /// link it was on its way over ended, or its file is lost.
+    fn settle_added(&mut self) {
+        let servers = &self.servers;
+        let online = |key| {
+            let e = servers.iter().find(|e| e.saved.key == key);
+            e.and_then(|e| Some((e.conn.session()?, e.room.as_ref()?)))
+        };
+        (self.images).drop_unaddable(|key| online(key).is_some(), &mut self.fx);
+        let there = |key, sticker| match online(key) {
+            None => Some(Err(NotAdded::Unavailable)),
+            Some((_, room)) if room.set.iter().any(|s| s.hash == sticker) => Some(Ok(())),
+            Some((c, _)) if c.outbox.adds(sticker) => None,
+            Some(_) => Some(Err(NotAdded::Image(ImageError::NotSaved))),
+        };
+        self.images.settle_added(there, &mut self.fx);
     }
 
     /// An admin's icon change: a new one is made first, and goes once the
@@ -1570,6 +1820,7 @@ impl Model {
     fn pinned(&self) -> HashSet<Hash> {
         let mut pins: HashSet<Hash> = self.prefs.avatar.into_iter().collect();
         pins.extend(self.images.pending_hashes());
+        pins.extend(self.images.names().mine().iter().map(|s| s.hash));
         for e in &self.servers {
             pins.extend(e.saved.avatar);
             pins.extend(e.asked.opened());
@@ -1580,12 +1831,69 @@ impl Model {
             let here = e.room.as_ref().map(|r| {
                 pins.extend(r.icon);
                 pins.extend(r.channels.iter().filter_map(|c| c.icon));
+                pins.extend(r.set.iter().map(|s| s.hash));
                 pins.extend(r.members.iter().filter_map(|m| m.user.avatar));
                 r.here()
             });
             pins.extend(e.messages.pins(here));
         }
         pins
+    }
+
+    /// This device is about to get the blob: from now on it remembers
+    /// what names it, also once the lines that do are gone.
+    fn hold(&mut self, blob: Hash) {
+        if self.images.names().knows(blob) {
+            return;
+        }
+        let named = (self.servers.iter()).flat_map(|e| e.messages.named(e.saved.key));
+        let by = named.filter(|(b, _)| *b == blob).map(|(_, by)| by);
+        let in_set = |e: &&Entry| {
+            let mut set = e.room.iter().flat_map(|r| &r.set);
+            set.any(|s| s.hash == blob)
+        };
+        let sets = self.servers.iter().filter(in_set);
+        let by = by.chain(sets.map(|e| NamedBy::Set(e.saved.key))).collect();
+        self.images.names_mut().hold(blob, by, &mut self.fx);
+    }
+
+    /// Deletes the files that lost a name on server `key`, or in 我的表情,
+    /// whatever the quota, but for those another message, a set of stickers,
+    /// a block or this user names: a recalled picture or file stays on no
+    /// device.
+    fn let_go(&mut self, key: Option<ServerKey>) {
+        let mut blobs = self.images.names_mut().take_lost();
+        if blobs.is_empty() {
+            return;
+        }
+        let names = self.images.names();
+        if let Some(key) = key
+            && let Some(e) = entry(&mut self.servers, key)
+        {
+            for &blob in &blobs {
+                if !names.said_on(blob).any(|server| server == key) {
+                    e.asked.close(blob);
+                    (e.asked).unfetched(key, blob, Unfetched::Gone, &mut self.fx);
+                }
+            }
+        }
+        let pinned = self.pinned();
+        blobs.retain(|b| !pinned.contains(b) && !names.keep(*b));
+        for s in self.servers.iter_mut().filter_map(|e| e.conn.session_mut()) {
+            blobs.iter().for_each(|b| s.outbox.unwant(*b));
+        }
+        self.images.drop(blobs, &mut self.fx);
+    }
+
+    /// Deletes the files that nothing names. A crash may leave one of a
+    /// message recalled, or whose line and names the store never got, and
+    /// a build before schema 7 remembered no names: the server has what
+    /// still shows, such as an avatar, and it is fetched again.
+    fn drop_nameless(&mut self) {
+        let pinned = self.pinned();
+        let nameless = self.images.names().nameless();
+        let gone = nameless.filter(|b| !pinned.contains(b)).collect();
+        self.images.drop(gone, &mut self.fx);
     }
 
     /// Expires notices, share problems, device holds and the waits of
@@ -1824,6 +2132,14 @@ impl Model {
         let asked = self.servers[at].lists.asked_members();
         self.servers[at].hang(&mut self.shares, &mut self.fx);
         self.servers.retain(|e| e.saved.key != key);
+        let its = |by: &NamedBy| match by {
+            NamedBy::Message { server, .. } | NamedBy::Face(server) | NamedBy::Set(server) => {
+                *server == key
+            }
+            NamedBy::Mine { .. } => false,
+        };
+        self.images.names_mut().lose(its, &mut self.fx);
+        self.let_go(Some(key));
         self.shown.forget_members(key);
         if asked {
             self.fx.members_changed(key);
@@ -1871,6 +2187,7 @@ impl Model {
         used.extend(self.images.pending_hashes());
         let (muted, deafened) = (self.prefs.mic.muted(), self.prefs.mic.sound_off());
         let availability = self.availability();
+        let (mut wanted, mut shown) = (Vec::new(), Vec::new());
         for (e, want_avatar) in self.servers.iter_mut().zip(wants) {
             let key = e.saved.key;
             used.extend(e.saved.avatar);
@@ -1905,8 +2222,20 @@ impl Model {
                     .map(|h| (h, Purpose::Avatar));
                 let opened = e.asked.opened().map(|h| (h, Purpose::Full));
                 let files = e.asked.files().map(|h| (h, Purpose::File));
+                let set = room.set.iter().filter(|_| e.asked.stickers());
+                let stickers = (e.messages.stickers(room.here())).chain(set.map(|s| s.hash));
+                let stickers = stickers.map(|h| (h, Purpose::Sticker));
                 // Shown, so used: each is fetched, or touched.
-                for (blob, purpose) in faces.chain(thumbs).chain(opened).chain(files) {
+                let shows = faces.chain(thumbs).chain(opened).chain(files);
+                for (blob, purpose) in shows.chain(stickers) {
+                    let names = self.images.names();
+                    let face = NamedBy::Face(key);
+                    if purpose == Purpose::Avatar && !names.has(blob, face) {
+                        shown.push((blob, face));
+                    }
+                    if !names.knows(blob) {
+                        wanted.push(blob);
+                    }
                     if self.images.cache().has(blob) {
                         used.push(blob);
                     } else if outbox.fetch(blob) {
@@ -1931,6 +2260,12 @@ impl Model {
         for blob in used {
             self.images.touch(blob, &mut self.fx);
         }
+        for blob in wanted {
+            self.hold(blob);
+        }
+        for (blob, face) in shown {
+            self.images.names_mut().add(blob, face, &mut self.fx);
+        }
         let online: Vec<_> = (self.servers.iter())
             .filter(|e| e.conn.session().is_some())
             .map(|e| e.saved.key)
@@ -1939,6 +2274,7 @@ impl Model {
             self.flush(key);
         }
         self.settle_avatars();
+        self.settle_added();
         let bitrate = self.voice_quality().bitrate();
         self.media.bitrate(bitrate, &mut self.fx);
         // Before the mic opens, so the key mode never starts by voice.

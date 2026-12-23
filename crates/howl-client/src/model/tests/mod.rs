@@ -28,10 +28,12 @@ mod messages;
 mod outbox;
 mod presence;
 mod probe;
+mod recall;
 mod room;
 mod settings;
 mod shares;
 mod show;
+mod stickers;
 mod talk;
 mod voice;
 
@@ -242,7 +244,7 @@ impl T {
     /// Says `text` in Lobby on A: whether the model kept it, and what it
     /// sent.
     fn say(&mut self, text: &str) -> (bool, Vec<Out>) {
-        let kept = self.m.say(A, LOBBY, text, None) == Ok(());
+        let kept = self.m.say(A, LOBBY, text, None, None) == Ok(());
         (kept, self.step())
     }
 
@@ -435,6 +437,9 @@ fn chat(from: UserId, at: u64, text: &str) -> howl_proto::Chat {
         file: None,
         bot: false,
         command: None,
+        reply: None,
+        recalled: None,
+        sticker: None,
     }
 }
 
@@ -464,18 +469,20 @@ fn echoes(out: &[Out], seq: u64) -> Vec<howl_proto::Chat> {
                 mentions,
                 image,
                 file,
+                sticker,
                 ..
             },
-        ) => Some((*say_id, text, mentions, *image, file)),
+        ) => Some((*say_id, text, mentions, *image, file, *sticker)),
         _ => None,
     });
     (says.zip(seq..))
         .map(
-            |((say_id, text, mentions, image, file), seq)| howl_proto::Chat {
+            |((say_id, text, mentions, image, file, sticker), seq)| howl_proto::Chat {
                 say_id,
                 mentions: mentions.clone(),
                 image,
                 file: file.clone(),
+                sticker,
                 ..chat(ME, seq, text)
             },
         )
@@ -750,7 +757,7 @@ impl T {
     fn ask(&mut self) -> Vec<Out> {
         let answer = self
             .m
-            .attach(A, LOBBY, "a.jpg".into(), Source::Bytes(vec![1]));
+            .attach(A, LOBBY, "a.jpg".into(), Source::Bytes(vec![1]), None);
         assert!(matches!(answer, Answer::Later(_)));
         self.step()
     }

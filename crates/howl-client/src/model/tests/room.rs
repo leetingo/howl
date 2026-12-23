@@ -303,7 +303,11 @@ fn the_room_states_what_the_servers_limits_allow() {
     let mut t = T::new();
     let link = t.online(A, vec![user(2, 1), user(3, 1), user(4, 1), user(5, 2)]);
     let rights = |t: &mut T| t.room(A).rights;
-    assert_eq!(rights(&mut t), Rights::default());
+    let member = Rights {
+        send_stickers: true,
+        ..Rights::default()
+    };
+    assert_eq!(rights(&mut t), member);
     t.msg(
         A,
         link,
@@ -317,6 +321,8 @@ fn the_room_states_what_the_servers_limits_allow() {
         create_channel: true,
         delete_channel: true,
         drop_admin: false,
+        send_stickers: true,
+        manage_stickers: true,
     };
     assert_eq!(rights(&mut t), last_admin);
     t.msg(A, link, ServerMsg::Admins(2));

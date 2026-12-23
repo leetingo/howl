@@ -424,7 +424,7 @@ pub fn action(line: &str) -> Line {
                     end: m.end,
                 });
             }
-            if !valid_say(&say.text, false, None) {
+            if !valid_say(&say.text, false, None, None) {
                 return invalid(
                     "say: the text is empty, too long, or has control characters".into(),
                 );
@@ -515,6 +515,9 @@ mod tests {
                 file: None,
                 bot: false,
                 command: None,
+                reply: None,
+                recalled: None,
+                sticker: None,
             },
         }
     }

@@ -177,7 +177,7 @@ fn made(
                 .child(when(under, move || {
                     motion::enter(view(), SPACE_3, 1.0)
                         .flex_1()
-                        .min_h(move || px(chat_least()))
+                        .min_h(move || px(chat_least(state)))
                         .child(chat::body(state, chat_fit(false)))
                 }))
                 // A fixed inner width preserves line breaks as the host moves the clip with the picture.
@@ -215,8 +215,8 @@ fn made(
 /// The least height of the chat under the picture: its composer, whole over
 /// the keyboard, and enough of the messages to read the newest, as those
 /// count as read.
-fn chat_least() -> f32 {
-    crate::dock::page_end() + PHONE.bar_stack_gap + PHONE.touch + PHONE.watch_list_min
+fn chat_least(state: State) -> f32 {
+    crate::dock::page_end(state) + PHONE.bar_stack_gap + PHONE.touch + PHONE.watch_list_min
 }
 
 fn chat_fit(fullscreen: bool) -> Fit {
@@ -231,7 +231,7 @@ fn chat_fit(fullscreen: bool) -> Fit {
             above: |state| {
                 let head = safe_area().top.0 + PHONE.hit;
                 // As the page shrinks it for `chat_least`.
-                let most = (window().height.0 - head - chat_least()).max(0.0);
+                let most = (window().height.0 - head - chat_least(state)).max(0.0);
                 if wide() {
                     return head + PHONE.hit;
                 }

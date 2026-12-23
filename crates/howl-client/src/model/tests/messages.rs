@@ -26,6 +26,8 @@ fn a_mention_goes_by_id_and_marks_the_message_that_names_this_user() {
                 image: None,
                 file: None,
                 command: None,
+                reply: None,
+                sticker: None,
             }
         )]
     );
@@ -309,6 +311,8 @@ fn an_own_message_shows_at_once_and_turns_into_the_servers_copy() {
         image: None,
         file: None,
         command: None,
+        reply: None,
+        sticker: None,
     };
     assert_eq!((kept, masked(out)), (true, vec![Out::Send(A, say)]));
     let second = echo(&t.say("one").1, 6);
@@ -849,6 +853,8 @@ fn a_failed_message_is_resent_in_its_channel_only() {
             image: None,
             file: None,
             command: None,
+            reply: None,
+            sticker: None,
         }
     )),);
     assert_eq!(t.said(A), [s("again", Delivery::Sending)]);
@@ -953,7 +959,7 @@ fn a_message_said_while_a_move_is_on_its_way_is_refused() {
     });
     assert_eq!(t.say("hi"), (false, vec![]), "leaving Lobby");
     assert_eq!(
-        t.m.say(A, SIDE, "hi", None),
+        t.m.say(A, SIDE, "hi", None, None),
         Err(NotSent::NotHere),
         "not yet in Side"
     );
@@ -967,10 +973,10 @@ fn a_message_said_while_a_move_is_on_its_way_is_refused() {
             by: None,
         },
     );
-    assert_eq!(t.m.say(A, SIDE, "hi", None), Ok(()));
+    assert_eq!(t.m.say(A, SIDE, "hi", None, None), Ok(()));
     assert_eq!(t.said(A), [s("hi", Delivery::Sending)]);
     assert_eq!(
-        t.m.say(B, LOBBY, "hi", None),
+        t.m.say(B, LOBBY, "hi", None, None),
         Err(NotSent::NotHere),
         "no room"
     );
@@ -1060,6 +1066,8 @@ fn a_failed_message_stays_until_the_user_resends_or_discards_it() {
             image: None,
             file: None,
             command: None,
+            reply: None,
+            sticker: None,
         }
     )));
 }
@@ -1264,6 +1272,8 @@ fn a_message_the_server_lost_a_blob_of_goes_again_once() {
             image: None,
             file: None,
             command: None,
+            reply: None,
+            sticker: None,
         }
     )));
 }
@@ -1831,6 +1841,7 @@ fn a_cache_kept_before_presence_lines_comes_back_whole_from_the_server() {
         t.msg(A, link, heard(1, chat(bob, seq, "hi")));
     }
     drop(t);
+    crate::store::before_schema_7(&path);
     rusqlite::Connection::open(&path)
         .unwrap()
         .execute_batch(
