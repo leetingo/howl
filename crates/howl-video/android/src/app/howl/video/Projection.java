@@ -27,7 +27,8 @@ import android.view.Surface;
  * requires, from the user's answer until the share ends or the system ends
  * it, as it does when the screen locks. Its virtual display draws into
  * the relay of whichever encoder runs, so no picture reaches the CPU; with
- * no encoder it draws nothing.
+ * no encoder it draws nothing. It takes the shape of what it records, as
+ * the phone turns.
  */
 public final class Projection extends Service {
     private static final String CHANNEL_ID = "howl_share";
@@ -55,6 +56,9 @@ public final class Projection extends Service {
     // stops before it is in the foreground, so a stop waits for it.
     private static boolean pending, cancelled;
     private BroadcastReceiver locked;
+    // Tells when the screen turns, up to Android 13; from 14 on the
+    // projection itself tells, also of one app that is recorded alone.
+    private DisplayManager.DisplayListener turns;
 
     /** From any thread: the running recording's projection, or null. */
     static synchronized MediaProjection current() {
@@ -147,6 +151,30 @@ public final class Projection extends Service {
         }
     }
 
+    /**
+     * On the main thread: what is recorded is now `w` by `h`, so the
+     * virtual display takes that shape, and the native side hears its new
+     * size. The surface it draws into keeps the old shape until the next
+     * encoder attaches its own.
+     */
+    private static void resize(int w, int h, int density) {
+        int[] fit = fit(w, h, density);
+        synchronized (Projection.class) {
+            if (display == null || (fit[0] == width && fit[1] == height)) return;
+            width = fit[0];
+            height = fit[1];
+            dpi = fit[2];
+            display.resize(width, height, dpi);
+        }
+        resized(width, height);
+    }
+
+    /** On the main thread: takes the shape the whole screen has now. */
+    private static void follow(Context context) {
+        int[] real = screen(context);
+        resize(real[0], real[1], real[2]);
+    }
+
     @Override
     public IBinder onBind(Intent intent) {
         return null;
@@ -179,6 +207,11 @@ public final class Projection extends Service {
                     stopped();
                     stopSelf();
                 }
+
+                @Override
+                public void onCapturedContentResize(int w, int h) {
+                    if (projection == p) resize(w, h, screen(Projection.this)[2]);
+                }
             }, MAIN);
             synchronized (Projection.class) {
                 projection = p;
@@ -203,6 +236,23 @@ public final class Projection extends Service {
             }
         };
         registerReceiver(locked, new IntentFilter(Intent.ACTION_SCREEN_OFF));
+        if (Build.VERSION.SDK_INT < 34) {
+            turns = new DisplayManager.DisplayListener() {
+                @Override
+                public void onDisplayAdded(int id) {}
+
+                @Override
+                public void onDisplayRemoved(int id) {}
+
+                @Override
+                public void onDisplayChanged(int id) {
+                    if (id == Display.DEFAULT_DISPLAY) follow(Projection.this);
+                }
+            };
+            getSystemService(DisplayManager.class).registerDisplayListener(turns, MAIN);
+            // It may have turned since the start was asked for.
+            follow(this);
+        }
         if (cancelled) {
             end();
             stopSelf();
@@ -235,6 +285,10 @@ public final class Projection extends Service {
         if (service != null) {
             if (service.locked != null) service.unregisterReceiver(service.locked);
             service.locked = null;
+            if (service.turns != null) {
+                service.getSystemService(DisplayManager.class).unregisterDisplayListener(service.turns);
+            }
+            service.turns = null;
             service.stopForeground(STOP_FOREGROUND_REMOVE);
         }
         if (p != null) p.stop();
@@ -262,6 +316,15 @@ public final class Projection extends Service {
 
     /** Whether the projection started, after `start`. */
     private static native void started(boolean ok);
+
+    /**
+     * The size and the density, {width, height, dpi}, that a screen or an
+     * app of this size is recorded at.
+     */
+    private static native int[] fit(int width, int height, int density);
+
+    /** The recording is now `width` by `height`. */
+    private static native void resized(int width, int height);
 
     /** The system ended the projection, or the screen locked. */
     private static native void stopped();
