@@ -15,6 +15,7 @@ use windows::Graphics::Capture::{
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
+use windows::System::{DispatcherQueueController, DispatcherQueueHandler};
 use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
     DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
@@ -200,6 +201,8 @@ pub(crate) struct Capture {
     /// removes the ones it got as it drops.
     arrived: Option<i64>,
     closed: Option<i64>,
+    // Last: its thread outlives the item made there.
+    _events: Events,
 }
 
 impl Capture {
@@ -223,7 +226,8 @@ impl Capture {
     {
         supported()?;
         let target = Target::of(source)?;
-        let item = target.item()?;
+        let events = Events::start()?;
+        let item = events.item(target)?;
         let device = gpu().ok_or(Error::Unsupported)?.device.clone();
         let size = item.Size().map_err(failed)?;
         let (sink, shown) = sink_for(pixels(size))?;
@@ -245,6 +249,7 @@ impl Capture {
             session,
             arrived: None,
             closed: None,
+            _events: events,
         };
         let arrival = arrival(capture.outlet.clone(), shown, device, size);
         capture.arrived = Some(capture.pool.FrameArrived(&arrival).map_err(failed)?);
@@ -259,6 +264,11 @@ impl Capture {
             ))
             .map_err(failed)?;
         capture.closed = Some(closed);
+        // The event does not come again for a source that went before the
+        // handler was there.
+        if !target.present() {
+            return Err(Error::NoWindow);
+        }
         capture.session.StartCapture().map_err(failed)?;
         Ok(capture)
     }
@@ -277,6 +287,41 @@ impl Drop for Capture {
         }
         let _ = self.session.Close();
         let _ = self.pool.Close();
+    }
+}
+
+/// A thread of the system's with a message loop, for one capture. The
+/// system raises an item's `Closed` through the dispatcher queue of the
+/// thread that made the item, and never raises it for an item made on a
+/// thread without one. The drop ends the thread.
+struct Events(DispatcherQueueController);
+
+impl Events {
+    fn start() -> Result<Self, Error> {
+        DispatcherQueueController::CreateOnDedicatedThread()
+            .map(Self)
+            .map_err(failed)
+    }
+
+    /// The item of `target`, made on the thread.
+    fn item(&self, target: Target) -> Result<GraphicsCaptureItem, Error> {
+        let (tx, made) = std::sync::mpsc::channel();
+        let make = DispatcherQueueHandler::new(move || {
+            let _ = tx.send(target.item());
+            Ok(())
+        });
+        let queue = self.0.DispatcherQueue().map_err(failed)?;
+        queue.TryEnqueue(&make).map_err(failed)?;
+        // Now only the queue holds it, so one that never runs it ends the
+        // wait.
+        drop(make);
+        made.recv().unwrap_or(Err(Error::Unsupported))
+    }
+}
+
+impl Drop for Events {
+    fn drop(&mut self) {
+        let _ = self.0.ShutdownQueueAsync().and_then(|ended| ended.join());
     }
 }
 
