@@ -3131,6 +3131,8 @@ fn recall(os: Os) {
     until(&mut app, "the quote without its words", |a| {
         (nodes(a).iter()).any(|n| n.name.ends_with("：原消息已撤回，啥意思"))
     });
+    assert!(!nodes(&app).iter().any(|n| n.name.contains("发错了")));
+    app.wait_gone("text:发错了");
     assert_eq!(
         app.count("text:发错了"),
         0,
@@ -10290,4 +10292,18 @@ fn check_update(os: Os) {
 fn check_update_downloads_verifies_and_hands_to_installer() {
     let Some(_one) = own_app() else { return };
     check_update(Os::Android);
+}
+
+#[path = "../../../tests/recall.rs"]
+mod recall;
+
+fn run_recall(position: recall::Position, lines: usize) {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let peer = Peer::join(&dir.join("peer"), &link, "阿岚", 0, false);
+        let mut app = enter(os, &dir.join("me"), &link);
+        open_chat(&mut app);
+        app.wait_id("id:message");
+        recall::check(&mut app, &peer, "id:messages", position, lines);
+    });
 }

@@ -160,7 +160,10 @@ fn a_recalled_message_leaves_a_gray_line_and_no_quote() {
             .iter()
             .any(|n| n.name.starts_with("林舟 撤回了一条消息，"))
     });
-    assert!(!app.has_text("发错了"), "gone, from the quote too");
+    assert!(!nodes(&app).iter().any(|n| n.name.contains("发错了")));
+    until(&mut app, "the outgoing layer gone", |a| {
+        !a.screen().shows("发错了")
+    });
     until(&mut app, "the reply to it", |a| {
         row(a, "啥意思").is_some_and(|r| r.ends_with("：原消息已撤回，啥意思"))
     });
@@ -346,4 +349,13 @@ fn a_quote_leads_to_its_original_pages_back() {
     until(&mut app, "the original again", |a| {
         row(a, "第10条").is_some()
     });
+}
+
+#[path = "../../../../tests/recall.rs"]
+mod recall;
+
+fn run_recall(position: recall::Position, lines: usize) {
+    let dirs = tempfile::tempdir().unwrap();
+    let (peer, mut app) = joined(dirs.path());
+    recall::check(&mut app, &peer, "label:消息", position, lines);
 }
