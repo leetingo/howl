@@ -8,9 +8,9 @@ use howl_proto::{
     ExtEvent, GET_BURST, GET_BYTES, GET_WINDOW, Game, HISTORY, Hash, Invoke, KEPT_MENTIONS,
     KEPT_SAYS, LaneId, MANAGE_BURST, MAX_CHANNELS, MAX_FILE, MAX_INVITES, MAX_ONLINE, MAX_PICTURE,
     PRESENCE_LINES, PRESENCE_REV, PUT_BURST, PUT_REFILL, Picture, Posted, Presence, Purpose, Quote,
-    RECALL_REV, RELAY_BITRATES, STILL_REV, SayId, Scopes, ServerInfo, ServerMsg, ShareEnd, ShareId,
-    ShareRefusal, Spot, Token, UNREAD_PARTS, User, UserId, VoiceId, VoiceSetup, VoiceState,
-    WELCOME_PARTS, WIRE_REV, Wants, invoked, now_ms,
+    RECALL_REV, RELAY_BITRATES, STICKERS_REV, STILL_REV, SayId, Scopes, ServerInfo, ServerMsg,
+    ShareEnd, ShareId, ShareRefusal, Spot, Sticker, Token, UNREAD_PARTS, User, UserId, VoiceId,
+    VoiceSetup, VoiceState, WELCOME_PARTS, WIRE_REV, Wants, invoked, now_ms,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
@@ -620,9 +620,9 @@ impl Hub {
         // queue. Such a login changes nothing, so no one hears of a user who
         // was never reachable.
         // The Welcome's parts, the Recalled, the History, the Unread's
-        // parts, the Shares and the Admins. A link's queue holds `OUTBOX`; a
+        // parts, the Shares, the Admins and the Stickers. A link's queue holds `OUTBOX`; a
         // test may make one too small for a split Welcome.
-        let first = (WELCOME_PARTS + UNREAD_PARTS + 4).min(out.tx.max_capacity());
+        let first = (WELCOME_PARTS + UNREAD_PARTS + 5).min(out.tx.max_capacity());
         let Ok(first) = out.tx.try_reserve_many(first) else {
             return;
         };
@@ -683,13 +683,14 @@ impl Hub {
         let info = self.book.info.clone();
         let welcome = ServerMsg::welcome(users, info, voice.clone(), rev);
         // Before any line, as a client that is told to drops those it held.
-        let recalls = self.recalls.after(recalled, |c| self.last(c));
+        let recalls = self.recalls.after(recalled, |c| self.last(c, WIRE_REV));
         let history = self.history(place.channel, rev);
         let unread = self.reads.unread(id, &self.lasts(rev), mentions, rev);
         let shares = ServerMsg::Shares(self.shares.all());
         let admins = self.book.admins();
-        debug_assert!(welcome.len() + recalls.iter().len() + unread.len() + 3 <= first.len());
-        let rest = [shares, ServerMsg::Admins(admins)];
+        debug_assert!(welcome.len() + recalls.iter().len() + unread.len() + 4 <= first.len());
+        let stickers = ServerMsg::Stickers(self.book.stickers.clone());
+        let rest = [shares, ServerMsg::Admins(admins), stickers];
         let all = (welcome.into_iter().chain(recalls).chain([history]))
             .chain(unread)
             .chain(rest);
@@ -838,6 +839,7 @@ impl Hub {
                 channel,
                 command,
                 reply,
+                sticker,
             } => {
                 // Any member may post in any channel, as each is open to
                 // all: a message sent again lands where it was written,
@@ -849,7 +851,10 @@ impl Hub {
                 }
                 let (name, color) = (s.name.clone(), s.color);
                 let pictured = image.iter().flat_map(|p| [p.full, p.thumb]);
-                let named: Vec<_> = pictured.chain(file.as_ref().map(|f| f.hash)).collect();
+                let named: Vec<_> = pictured
+                    .chain(file.as_ref().map(|f| f.hash))
+                    .chain(sticker.map(|s| s.hash))
+                    .collect();
                 // A client sends a message again when its link dropped
                 // before the echo: the author gets the copy taken then, or
                 // its echo once the disk keeps the copy that waits for it.
@@ -871,6 +876,7 @@ impl Hub {
                 }
                 if image.is_some_and(|p| !self.fits(p))
                     || file.as_ref().is_some_and(|f| !self.holds(f))
+                    || sticker.is_some_and(|s| self.sticker(s.hash) != Some(s))
                 {
                     return self.send(To::User(id), ServerMsg::NotSaid(say_id));
                 }
@@ -892,6 +898,7 @@ impl Hub {
                     command,
                     reply: reply.map(|seq| Quote { seq, said: None }),
                     recalled: None,
+                    sticker,
                 };
                 if !self.say(channel, chat, None) {
                     return self.send(To::User(id), ServerMsg::SayBusy(say_id));
@@ -1235,6 +1242,13 @@ impl Hub {
                 self.end(id, Ending::Closed(CloseReason::Removed));
                 self.send(To::All, self.extensions());
             }),
+            ClientMsg::AddSticker(hash) => self.add_sticker(by, hash),
+            ClientMsg::RemoveSticker(hash) => (self.book.remove_sticker(by, hash)).map(|changed| {
+                if changed {
+                    self.pins_dropped = true;
+                    self.tell_stickers();
+                }
+            }),
             _ => Ok(()),
         };
         if let Err(denied) = done {
@@ -1436,6 +1450,32 @@ impl Hub {
         Ok(())
     }
 
+    /// A sticker must fit, and only an admin learns whether it does.
+    fn add_sticker(&mut self, by: UserId, hash: Hash) -> Result<(), Denied> {
+        self.admin(by)?;
+        let sticker = self.sticker(hash).ok_or(Denied::NoImage)?;
+        if self.book.add_sticker(by, sticker)? {
+            self.touch(hash);
+            self.named(by, &[hash]);
+            self.tell_stickers();
+        }
+        Ok(())
+    }
+
+    fn tell_stickers(&mut self) {
+        self.send(To::All, ServerMsg::Stickers(self.book.stickers.clone()));
+    }
+
+    /// The sticker the blob may serve as.
+    fn sticker(&self, hash: Hash) -> Option<Sticker> {
+        let image = self.index.get(hash)?.image?;
+        (self.index.fits(hash, Purpose::Sticker)).then_some(Sticker {
+            hash,
+            width: image.width,
+            height: image.height,
+        })
+    }
+
     /// The blobs a session names need their pin as stored no longer, and
     /// one its name replaced may have lost its own.
     fn named(&mut self, id: UserId, hashes: &[Hash]) {
@@ -1448,8 +1488,8 @@ impl Hub {
     /// Whether both blobs of the picture fit, and the full one has the
     /// sides the picture gives.
     fn fits(&self, p: Picture) -> bool {
-        let full = self.index.get(p.full);
-        full.is_some_and(|m| (m.width, m.height) == (p.width, p.height))
+        let full = self.index.get(p.full).and_then(|m| m.image);
+        full.is_some_and(|i| (i.width, i.height) == (p.width, p.height))
             && self.index.fits(p.full, Purpose::Full)
             && self.index.fits(p.thumb, Purpose::Thumb)
     }
@@ -1553,9 +1593,9 @@ impl Hub {
         fits_total && fits_large
     }
 
-    /// What someone online shows, which no eviction drops: the avatars,
-    /// the icons, and what each session stored last, which it is about to
-    /// name.
+    /// What no eviction drops: the avatars of those online, the icons, the
+    /// server's stickers, and what each session stored last, which it is
+    /// about to name.
     fn pinned(&self) -> HashSet<Hash> {
         self.pins(|_| UNNAMED)
     }
@@ -1567,7 +1607,10 @@ impl Hub {
             .flat_map(|(id, s)| s.stored.iter().rev().take(stored(*id)).copied());
         let avatars = self.online.values().filter_map(|s| s.avatar);
         let icons = (info.icon.into_iter()).chain(info.channels.iter().filter_map(|c| c.icon));
-        avatars.chain(icons).chain(fresh).collect()
+        let stickers = self.book.stickers.iter().map(|s| s.hash);
+        (avatars.chain(icons).chain(stickers))
+            .chain(fresh)
+            .collect()
     }
 
     /// Drops the blobs used longest ago, but none `pinned`, while they
@@ -1842,11 +1885,8 @@ impl Hub {
         };
         // A message queued since the disk looked may name one again.
         let waits = |hash: &Hash| {
-            (self.unsaved.iter()).any(|u| {
-                let pictured = u.chat.image.iter().flat_map(|p| [p.full, p.thumb]);
-                let mut named = pictured.chain(u.chat.file.iter().map(|f| f.hash));
-                named.any(|h| h == *hash)
-            })
+            let mut queued = self.unsaved.iter().flat_map(|u| u.chat.blobs());
+            queued.any(|h| h == *hash)
         };
         let unnamed: Vec<_> = unnamed.into_iter().filter(|h| !waits(h)).collect();
         self.unnamed.extend(unnamed);
@@ -1879,27 +1919,36 @@ impl Hub {
     /// Each channel, in order, with the seq of its newest message that a
     /// peer of `rev` reads and may still have to read, 0 for none, and of
     /// its newest line of either kind. A recalled message is a line, and
-    /// nothing to read. An older client takes a newest message past those it holds as
-    /// a gap, and drops the lines it holds, so it never hears of one it
-    /// does not get.
+    /// nothing to read. An older client takes a newest line past those it
+    /// holds as a gap, and drops the lines it holds, so it never hears of
+    /// one it does not get, but where the last `HISTORY` are all beyond it:
+    /// then it hears of one before them, which has it page for its lines.
     fn lasts(&self, rev: u16) -> Vec<(ChannelId, u64, u64)> {
         let channels = self.book.info.channels.iter();
         let last = |c| {
             let recent = self.recent.get(&c).into_iter().flatten();
+            let oldest = recent.clone().nth_back(HISTORY - 1);
             let line = recent.rev().find(|m| m.readable_at(rev));
-            let last = self.last(c);
+            let last = self.last(c, rev);
             let event = self.events.get(&c).and_then(|e| e.back());
-            let tail = line.map_or(last, |m| m.seq).max(event.map_or(0, |e| e.seq));
-            (c, last, tail)
+            let before = oldest.map_or(last, |m| last.max(m.seq - 1));
+            let tail = line.map_or(before, |m| m.seq);
+            (c, last, tail.max(event.map_or(0, |e| e.seq)))
         };
         channels.map(|c| last(c.id)).collect()
     }
 
-    /// The seq of the channel's newest message not recalled, 0 for none.
-    fn last(&self, channel: ChannelId) -> u64 {
+    /// The seq of the channel's newest message not recalled that a peer of
+    /// `rev` reads, 0 for none. Past the last `HISTORY` it may be a sticker,
+    /// so to a peer that reads none it is 0 there.
+    fn last(&self, channel: ChannelId, rev: u16) -> u64 {
         let recent = self.recent.get(&channel).into_iter().flatten();
-        let last = recent.rev().find(|m| m.recalled.is_none());
-        last.map_or_else(|| self.recalls.last(channel), |m| m.seq)
+        let mut left = recent.rev().filter(|m| m.recalled.is_none());
+        match left.find(|m| m.readable_at(rev)) {
+            Some(message) => message.seq,
+            None if rev < STICKERS_REV => 0,
+            None => self.recalls.last(channel),
+        }
     }
 
     /// `user` has read `channel` up to `seq`, at most its newest message.
@@ -2457,6 +2506,7 @@ impl Hub {
                         command: None,
                         reply: None,
                         recalled: None,
+                        sticker: None,
                     };
                     if self.say(channel, chat, Some((conn, re))) {
                         return;
@@ -2572,7 +2622,7 @@ impl Hub {
 mod tests {
     use howl_proto::{ChannelInfo, Codec};
 
-    use howl_proto::{Mention, ShareKind, VoiceQuality};
+    use howl_proto::{Format, Image, Mention, ShareKind, VoiceQuality};
 
     use super::*;
     use crate::index::Meta;
@@ -2688,9 +2738,9 @@ mod tests {
     #[test]
     fn a_new_user_hears_of_a_session_dropped_by_its_join() {
         let (mut hub, _voice) = hub();
-        // Its Welcome, History, Unread, Shares and Admins fill a queue of
-        // five, so the next broadcast drops it.
-        let mut slow = join(&mut hub, [1; 32], 1, 5);
+        // Its Welcome, History, Unread, Shares, Admins and Stickers fill a
+        // queue of six, so the next broadcast drops it.
+        let mut slow = join(&mut hub, [1; 32], 1, 6);
         let mut new = join(&mut hub, [2; 32], 2, 16);
         let got = new.received();
         assert!(matches!(&got[0], ServerMsg::Welcome { users, .. } if users[0].id == slow.id));
@@ -2698,7 +2748,8 @@ mod tests {
         assert!(matches!(&got[2], ServerMsg::Unread { .. }));
         assert!(matches!(&got[3], ServerMsg::Shares(_)));
         assert_eq!(got[4], ServerMsg::Admins(0));
-        assert_eq!(got[5..], [ServerMsg::Left(slow.id)]);
+        assert_eq!(got[5], ServerMsg::Stickers(Vec::new()));
+        assert_eq!(got[6..], [ServerMsg::Left(slow.id)]);
         assert_eq!(slow.closed.try_recv(), Ok(CloseReason::TooSlow));
         assert!(!hub.online.contains_key(&slow.id));
     }
@@ -2810,6 +2861,7 @@ mod tests {
                 file: None,
                 command: None,
                 reply: None,
+                sticker: None,
             });
             hub.act(ann.id, 1, said);
             lands(hub);
@@ -2865,6 +2917,7 @@ mod tests {
             file: None,
             command: None,
             reply: None,
+            sticker: None,
         });
         hub.act(first.id, 2, late);
         hub.leave(2, Ending::Lost);
@@ -2891,6 +2944,7 @@ mod tests {
             file: None,
             command: None,
             reply: None,
+            sticker: None,
         });
         hub.act(author.id, 2, say);
         hub.settle();
@@ -2937,6 +2991,7 @@ mod tests {
             file: None,
             command: None,
             reply: None,
+            sticker: None,
         });
         hub.act(ann.id, 1, at_bob);
         hub.unpark(Vec::new());
@@ -2971,6 +3026,7 @@ mod tests {
             file: None,
             command: None,
             reply: None,
+            sticker: None,
         })
     }
 
@@ -3070,9 +3126,9 @@ mod tests {
         hub.act(ann.id, 1, say_to(None, SayId::generate()));
         // The disk keeps it; the hub has not heard yet.
         hub.writes.land();
-        // Its Welcome, History, Unread, Shares and Admins fill a queue of
-        // five.
-        let mut bob = join(&mut hub, [2; 32], 2, 5);
+        // Its Welcome, History, Unread, Shares, Admins and Stickers fill a
+        // queue of six.
+        let mut bob = join(&mut hub, [2; 32], 2, 6);
         let got = ann.received();
         assert!(
             matches!(&got[..], [ServerMsg::Joined(u)] if u.id == bob.id),
@@ -3262,6 +3318,7 @@ mod tests {
                 name: name.into(),
             }),
             reply: None,
+            sticker: None,
         })
     }
 
@@ -3394,8 +3451,7 @@ mod tests {
             size: 10,
         };
         let meta = Meta {
-            width: 0,
-            height: 0,
+            image: None,
             size: 10,
             used: 0,
         };
@@ -3474,6 +3530,7 @@ mod tests {
                 file: None,
                 command: None,
                 reply: None,
+                sticker: None,
             })
         };
         let (lost, kept) = (SayId::generate(), SayId::generate());
@@ -3524,6 +3581,7 @@ mod tests {
                 file: None,
                 command: None,
                 reply: None,
+                sticker: None,
             })
         };
         // Its transaction holds no read mark, so it lands. Its post queues
@@ -3576,12 +3634,12 @@ mod tests {
 
     #[test]
     fn a_session_too_slow_for_an_answer_is_dropped() {
-        // Its Welcome, History, Unread, Shares and Admins fill all of the
-        // queue but the room for a move's own news, so the answer finds it
+        // Its Welcome, History, Unread, Shares, Admins and Stickers fill all
+        // of the queue but the room for a move's own news, so the answer finds it
         // full.
         for (act, queue) in [
-            (Act::Msg(ClientMsg::Ping), 5),
-            (Act::Msg(ClientMsg::Move(ChannelId(2))), 6),
+            (Act::Msg(ClientMsg::Ping), 6),
+            (Act::Msg(ClientMsg::Move(ChannelId(2))), 7),
         ] {
             let (mut hub, _voice) = hub();
             let mut watcher = join(&mut hub, [1; 32], 1, 64);
@@ -3834,10 +3892,11 @@ mod tests {
                 ServerMsg::History { .. },
                 ServerMsg::Unread { .. },
                 ServerMsg::Shares(_),
-                ServerMsg::Admins(_)
+                ServerMsg::Admins(_),
+                ServerMsg::Stickers(_)
             ]
         ));
-        let Some(ServerMsg::Shares(shares)) = got.iter().rev().nth(1) else {
+        let Some(ServerMsg::Shares(shares)) = got.iter().rev().nth(2) else {
             panic!("{got:?}")
         };
         let [s] = shares.as_slice() else {
@@ -4068,8 +4127,7 @@ mod tests {
         let now = Instant::now();
         let blob = |hub: &mut Hub, seed, size: usize| {
             let meta = Meta {
-                width: 0,
-                height: 0,
+                image: None,
                 size: size as u32,
                 used: 0,
             };
@@ -4174,8 +4232,11 @@ mod tests {
             hash,
             bytes,
             meta: Meta {
-                width: 256,
-                height: 256,
+                image: Some(Image {
+                    format: Format::Jpeg,
+                    width: 256,
+                    height: 256,
+                }),
                 size,
                 used: 0,
             },
@@ -4330,6 +4391,7 @@ mod tests {
             file: None,
             command: None,
             reply: None,
+            sticker: None,
         });
         hub.act(ann.id, 1, say);
         hub.settle();
@@ -4544,6 +4606,7 @@ mod tests {
                 file: None,
                 command: None,
                 reply: None,
+                sticker: None,
             }),
         );
         land(&mut hub);
@@ -4618,6 +4681,7 @@ mod tests {
                 file: None,
                 command: None,
                 reply: None,
+                sticker: None,
             }),
         );
         assert_eq!(ann.received(), vec![ServerMsg::SayBusy(say_id)]);
@@ -5374,6 +5438,7 @@ mod tests {
             file: None,
             command: None,
             reply: None,
+            sticker: None,
         })
     }
 

@@ -34,6 +34,7 @@ async fn says(who: &mut Session, text: &str) {
         file: None,
         command: None,
         reply: None,
+        sticker: None,
     })
     .await;
     loop {

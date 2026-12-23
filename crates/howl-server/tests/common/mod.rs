@@ -13,8 +13,8 @@ use std::time::Duration;
 use howl_proto::{
     BlobReply, BlobReq, ChannelId, ChannelRead, Chat, ClientMsg, CloseReason, ExtAct, ExtEvent,
     Hash, Hello, Keypair, Link, MAX_DATAGRAM, Open, Opener, PART, Posted, Presence, PublicKey,
-    Scopes, Sealer, ServerInfo, ServerMsg, ShareInfo, Token, User, UserId, VoiceId, VoiceSetup,
-    Wants, parse_downlink, uplink,
+    STICKERS_REV, Scopes, Sealer, ServerInfo, ServerMsg, ShareInfo, Sticker, Token, User, UserId,
+    VoiceId, VoiceSetup, Wants, parse_downlink, uplink,
 };
 use howl_server::Server;
 use howl_server::testing::run_or_exit;
@@ -308,6 +308,8 @@ pub struct Session {
     pub shares: Vec<ShareInfo>,
     /// How many members were admins as the session began.
     pub admins: u16,
+    /// The server's set as the session began; none before `STICKERS_REV`.
+    pub stickers: Vec<Sticker>,
     /// The relay knows its address.
     pub voice: Voice,
 }
@@ -385,6 +387,13 @@ impl Session {
         let ServerMsg::Admins(admins) = link.recv().await.unwrap() else {
             panic!("no Admins")
         };
+        let stickers = match link.rev() >= STICKERS_REV {
+            true => match link.recv().await.unwrap() {
+                ServerMsg::Stickers(stickers) => stickers,
+                other => panic!("no Stickers: {other:?}"),
+            },
+            false => Vec::new(),
+        };
         let mut voice = Voice::new(server, &setup).await;
         voice.keepalive().await;
         Ok(Self {
@@ -398,6 +407,7 @@ impl Session {
             mentions,
             shares,
             admins,
+            stickers,
             voice,
         })
     }
@@ -519,6 +529,22 @@ pub fn jpeg(width: u16, height: u16, size: usize, seed: u8) -> Vec<u8> {
     out.extend(scan);
     out.extend([0xFF, 0xD9]);
     assert_eq!(out.len(), size);
+    out
+}
+
+/// A still lossy WebP of `size` bytes with these sides, as its headers say;
+/// bytes from `seed` fill it out, which no decoder shows.
+pub fn webp(width: u16, height: u16, size: usize, seed: u8) -> Vec<u8> {
+    let picture = size.checked_sub(20).expect("too small");
+    assert!(picture > 10 && picture.is_multiple_of(2), "{size}");
+    let mut out = b"RIFF".to_vec();
+    out.extend((size as u32 - 8).to_le_bytes());
+    out.extend(b"WEBPVP8 ");
+    out.extend((picture as u32).to_le_bytes());
+    out.extend([0x10, 0, 0, 0x9D, 0x01, 0x2A]);
+    out.extend(width.to_le_bytes());
+    out.extend(height.to_le_bytes());
+    out.resize(size, seed);
     out
 }
 

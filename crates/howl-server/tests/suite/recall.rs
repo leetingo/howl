@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::common::{
     Session, blob_link, get, held, jpeg, open, put, released, run, start_at, start_running,
-    start_with,
+    start_with, wait_for,
 };
 use howl_proto::{
     BlobReply, ChannelId, Chat, ClientMsg, Denied, Excerpt, HISTORY, Hash, Keypair, Mention, Open,
@@ -28,6 +28,7 @@ fn text(text: &str, reply: Option<u64>) -> ClientMsg {
         file: None,
         command: None,
         reply,
+        sticker: None,
     }
 }
 
@@ -87,6 +88,7 @@ fn quote(of: &Chat) -> Option<Quote> {
             text: of.text.clone(),
             picture: of.image.is_some(),
             file: of.file.as_ref().map(|f| f.name.clone()),
+            sticker: false,
         }),
     })
 }
@@ -182,6 +184,7 @@ async fn a_reply_quotes_its_original_in_its_channel() {
         file: None,
         command: None,
         reply: Some(first.seq),
+        sticker: None,
     })
     .await;
     assert_eq!(heard(&mut ann).await.reply, None, "of another channel");
@@ -218,6 +221,8 @@ async fn a_recall_takes_a_message_from_everyone_and_from_the_disk() {
     recalls(&mut bob, SIDE, mine.seq).await;
     recalls(&mut bob, LOBBY, mine.seq).await;
     recalls(&mut bob, LOBBY, mine.seq).await;
+    // Ann's comes second, whichever link the server reads first.
+    wait_for(&db, "SELECT count(*) FROM chat WHERE recalled IS NOT NULL").await;
     recalls(&mut ann, LOBBY, other.seq).await;
     let of = |chat: &Chat, by, last: &Chat| Recall {
         channel: LOBBY,
@@ -358,6 +363,7 @@ async fn a_login_reads_replies_to_it_and_no_recalled_mention() {
         file: None,
         command: None,
         reply: None,
+        sticker: None,
     };
     let mut said = Vec::new();
     for msg in [
@@ -526,6 +532,7 @@ async fn a_recalled_pictures_files_go_unless_another_message_names_them() {
             file: None,
             command: None,
             reply: None,
+            sticker: None,
         };
         said.push(says(&mut t.bob, picture).await);
     }
@@ -564,6 +571,7 @@ async fn a_recall_in_a_deleted_channel_harms_no_one() {
             file: None,
             command: None,
             reply: None,
+            sticker: None,
         };
         said.push(says(&mut ann, aside).await);
     }

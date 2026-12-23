@@ -26,3 +26,5 @@ mod recall;
 mod rename;
 #[path = "suite/share.rs"]
 mod share;
+#[path = "suite/sticker.rs"]
+mod sticker;
