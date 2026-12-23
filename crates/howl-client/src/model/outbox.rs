@@ -59,7 +59,8 @@ impl Queued {
 enum Queue {
     /// One of this user's chat lines, by id.
     Line(i64),
-    /// An avatar or icon to set, or with `None` to remove.
+    /// An avatar or icon to set, or with `None` to remove, or a sticker to
+    /// add to the server's set.
     Image(Setting, Option<Hash>),
 }
 
@@ -78,6 +79,8 @@ struct Transfers {
 enum Transfer {
     Putting,
     Fetching,
+    /// On its way, and named by nothing since: it goes once here.
+    Unwanted,
     /// The server had none when last asked; a new reference asks again.
     Gone,
     /// Fetched again at `retry`.
@@ -94,7 +97,13 @@ struct Unseen {
     retried: bool,
 }
 
-/// The messages that cannot go: each line fails, and each image setting
+impl Unseen {
+    fn is_sticker(&self) -> bool {
+        matches!(self.setting, Setting::Sticker(_))
+    }
+}
+
+/// The messages that cannot go: each line fails, and each avatar and icon
 /// says it was not saved.
 #[derive(Default)]
 pub(super) struct Unsent {
@@ -174,14 +183,28 @@ impl Outbox {
         self.queue.iter().flat_map(|q| q.blobs.iter().copied())
     }
 
-    /// The images that the link lost: an avatar goes with the next login,
-    /// an icon is lost.
+    /// The icons that the link lost: an avatar goes with the next login.
     pub(super) fn lost_icons(&self) -> usize {
         let icon = |q: &&Queued| match q.msg {
-            Queue::Image(Setting::Avatar, _) | Queue::Line(_) => false,
+            Queue::Image(Setting::Avatar | Setting::Sticker(_), _) | Queue::Line(_) => false,
             Queue::Image(_, image) => image.is_some(),
         };
         self.queue.iter().filter(icon).count()
+    }
+
+    /// Whether the sticker is on its way to the server's set: it waits for
+    /// its upload, or the server has not answered.
+    pub(super) fn adds(&self, sticker: Hash) -> bool {
+        let sticker = Setting::Sticker(sticker);
+        let queued = |q: &Queued| matches!(q.msg, Queue::Image(s, _) if s == sticker);
+        self.queue.iter().any(queued) || self.unseen.iter().any(|u| u.setting == sticker)
+    }
+
+    /// The server refused a sticker for its set. It answers in order, so that
+    /// was the first one asked for, which goes no more; returns it.
+    pub(super) fn sticker_refused(&mut self) -> Option<Hash> {
+        let refused = self.unseen.iter().position(Unseen::is_sticker)?;
+        self.unseen.remove(refused).image
     }
 
     /// The image settings the room shows now need no retry.
@@ -191,11 +214,27 @@ impl Outbox {
 
     /// Whether to start downloading the blob, which is then on its way.
     pub(super) fn fetch(&mut self, hash: Hash) -> bool {
-        let new = !self.blobs.blobs.contains_key(&hash);
-        if new {
-            self.blobs.blobs.insert(hash, Transfer::Fetching);
+        match self.blobs.blobs.get_mut(&hash) {
+            None => {
+                self.blobs.blobs.insert(hash, Transfer::Fetching);
+                true
+            }
+            Some(blob) => {
+                if *blob == Transfer::Unwanted {
+                    *blob = Transfer::Fetching;
+                }
+                false
+            }
         }
-        new
+    }
+
+    /// Nothing names the blob any more: a fetch of it keeps nothing.
+    pub(super) fn unwant(&mut self, hash: Hash) {
+        match self.blobs.blobs.get_mut(&hash) {
+            Some(blob @ Transfer::Fetching) => *blob = Transfer::Unwanted,
+            Some(Transfer::Putting) | None => {}
+            Some(_) => drop(self.blobs.blobs.remove(&hash)),
+        }
     }
 
     /// Whether the server had none of the blob when last asked.
@@ -275,8 +314,9 @@ impl Outbox {
                 return Landed::Unwritten(hash);
             }
             BlobEvent::Fetched(hash, content) => {
-                self.blobs.blobs.remove(&hash);
-                return Landed::Fetched(hash, content);
+                if self.blobs.blobs.remove(&hash) != Some(Transfer::Unwanted) {
+                    return Landed::Fetched(hash, content);
+                }
             }
         }
         Landed::Nothing
@@ -336,8 +376,10 @@ impl Outbox {
                         mentions: line.mentions.clone(),
                         image: line.image,
                         file: line.file.clone(),
+                        sticker: line.sticker,
                         channel: Some(channel),
                         command: line.command.clone(),
+                        reply: line.reply.as_ref().map(|q| q.seq),
                     }
                 }
                 Queue::Image(setting, image) => {
@@ -377,7 +419,8 @@ impl Outbox {
                 continue;
             }
             if u.retried {
-                lost += 1;
+                // A sticker is answered: `Images::settle_added`.
+                lost += usize::from(!u.is_sticker());
                 continue;
             }
             self.queue.push_back(Queued {

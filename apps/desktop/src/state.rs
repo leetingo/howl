@@ -9,6 +9,7 @@ use howl_ui::live::{Live, Shell, core};
 use howl_ui::onboarding::{Guide, JoinDraft};
 use howl_ui::scene::{self, Mark, Phase, TalkLine, TalkSettings};
 use howl_ui::share::{self, Asked, ShareChoices, Watch};
+use howl_ui::stickers::Tab;
 use howl_ui::theme;
 use howl_ui::update::Updater;
 use nsh_core::element::desktop::{WindowRef, current_window};
@@ -51,6 +52,8 @@ pub struct State {
     pub picture_source: Signal<Option<Bounds<Points>>>,
     /// The popover open over the dock: the notifications or the network.
     pub dock_popover: Signal<Option<DockPopover>>,
+    /// The tab the sticker picker shows, kept while the app runs.
+    pub sticker_tab: Signal<Tab>,
     /// The share a notification's 观看 asked for, until this user can
     /// watch it there or it ends.
     pub watch_asked: Signal<Option<(ServerKey, ShareId)>>,
@@ -198,6 +201,7 @@ impl State {
             guide: Guide::new(&dir, live),
             chat_open,
             dock_popover: signal(None),
+            sticker_tab: signal(Tab::default()),
             watch_asked: signal(None),
             volume: signal(None),
             bot: signal(None),

@@ -10,10 +10,10 @@ use howl_proto::{
     Availability, BanTarget, Candidate, ChannelId, ClientMsg, CloseReason, Game, Hash,
     IDLE_TIMEOUT, INVITE_DAYS, Keypair, Link, LinkError, MANAGE_BURST, MANAGE_REFILL,
     MAX_CANDIDATES, MIN_PEER_REV, MOVE_BURST, MOVE_REFILL, Open, OutOfWindow, PAGE_BURST,
-    PAGE_WINDOW, PLAYING_BURST, PLAYING_REFILL, PRESENCE_REV, RATE_BURST, RATE_WINDOW,
-    RENAME_BURST, RENAME_REFILL, Reach, STATUS_BURST, STATUS_REFILL, STILL_BURST, STILL_REFILL,
-    ServerMsg, ShareId, UserId, VERSION, WATCH_BURST, WATCH_REFILL, benchmarking_v4, global_v6,
-    private_ip, valid_mentions, valid_name, valid_say, valid_still,
+    PAGE_WINDOW, PLAYING_BURST, PLAYING_REFILL, RATE_BURST, RATE_WINDOW, RENAME_BURST,
+    RENAME_REFILL, Reach, STATUS_BURST, STATUS_REFILL, STILL_BURST, STILL_REFILL, ServerMsg,
+    ShareId, UserId, VERSION, WATCH_BURST, WATCH_REFILL, benchmarking_v4, global_v6, private_ip,
+    valid_mentions, valid_name, valid_say, valid_still,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -110,7 +110,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     };
     // Read once the handshake is done, so a ban made during it holds too.
     let banned = bans.borrow().contains(&BanTarget::ip(ip));
-    let (name, avatar, invite, off, channel) = match first {
+    let (name, avatar, invite, off, channel, recalled) = match first {
         // A blobs link reads no `ServerMsg`.
         Ok(Open::Blobs) if banned => return Ending::Lost,
         Ok(Open::Extension { .. }) if banned => {
@@ -125,7 +125,8 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             invite,
             off,
             channel,
-        }) => (name, avatar, invite, off, channel),
+            recalled,
+        }) => (name, avatar, invite, off, channel, recalled),
         Ok(Open::Blobs) => {
             blobs::serve(link, UserId(peer), hub, shared, handshake).await;
             return Ending::Lost;
@@ -170,6 +171,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         invite,
         off,
         channel,
+        recalled,
         ip,
         conn,
         rev: link.rev(),
@@ -212,7 +214,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     (shared.disk()).page(PageRead {
                         channel,
                         before,
-                        events: link.rev() >= PRESENCE_REV,
+                        rev: link.rev(),
                         found,
                     });
                     pages.push_back((channel, before, read));
@@ -338,8 +340,9 @@ fn validate(msg: &ClientMsg, bounds: &Bounds) -> Result<(), CloseReason> {
             mentions,
             image,
             file,
+            sticker,
             ..
-        } if !valid_say(text, image.is_some(), file.as_ref())
+        } if !valid_say(text, image.is_some(), file.as_ref(), sticker.as_ref())
             || !valid_mentions(text, mentions) =>
         {
             Err(CloseReason::BadMessage)
@@ -397,6 +400,8 @@ fn is_manage(msg: &ClientMsg) -> bool {
             | ClientMsg::ExtensionLink
             | ClientMsg::SetExtension { .. }
             | ClientMsg::RemoveExtension(_)
+            | ClientMsg::AddSticker(_)
+            | ClientMsg::RemoveSticker(_)
     )
 }
 
@@ -596,7 +601,9 @@ impl Budgets {
                 Some(Topic::Share)
             }
             ClientMsg::Watch { .. } | ClientMsg::Unwatch => Some(Topic::Watch),
-            ClientMsg::Say { .. } => Some(Topic::Say),
+            // What a link said before it ended still counts, and so does
+            // what it took back.
+            ClientMsg::Say { .. } | ClientMsg::Recall { .. } => Some(Topic::Say),
             ClientMsg::Rename(_) | ClientMsg::SetAvatar(_) => Some(Topic::Profile),
             ClientMsg::SetAvailability { .. } => Some(Topic::Availability),
             ClientMsg::SetPlaying(_) => Some(Topic::Playing),
@@ -797,6 +804,7 @@ mod tests {
             invite: None,
             off: false,
             channel: None,
+            recalled: 0,
         }
     }
 
@@ -1046,6 +1054,8 @@ mod tests {
             image: None,
             file: None,
             command: None,
+            reply: None,
+            sticker: None,
         }
     }
 
@@ -1815,6 +1825,8 @@ mod tests {
             image: None,
             file: None,
             command: None,
+            reply: None,
+            sticker: None,
         };
         link.send(&empty).await.unwrap();
         let closed = link.recv::<ServerMsg>().await.unwrap();
@@ -1841,6 +1853,8 @@ mod tests {
             image: None,
             file: None,
             command: None,
+            reply: None,
+            sticker: None,
         };
         link.send(&say).await.unwrap();
         assert_eq!(

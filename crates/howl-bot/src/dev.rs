@@ -88,7 +88,7 @@ pub async fn dev(
             line = lines.next_line() => match line {
                 Ok(Some(line)) => {
                     let text = line.trim();
-                    if !valid_say(text, false, None) {
+                    if !valid_say(text, false, None, None) {
                         continue;
                     }
                     let mentions = mentions(text, bot, &manifest.name);
@@ -200,6 +200,7 @@ impl Member {
             invite,
             off: false,
             channel: None,
+            recalled: 0,
         };
         link.send(&open).await.map_err(io::Error::other)?;
         loop {
@@ -238,6 +239,8 @@ impl Member {
             file: None,
             channel: None,
             command,
+            reply: None,
+            sticker: None,
         };
         self.link.send(&say).await
     }

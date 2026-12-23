@@ -1,7 +1,7 @@
 //! An admin's server settings, and anyone else's member list, which is
 //! their 成员 group and the server's extensions. The settings: the
-//! server's name, its channels, its bans and its extensions on pages of
-//! their own, whether its address alone lets people in,
+//! server's name, its channels, its bans, its stickers and its extensions
+//! on pages of their own, whether its address alone lets people in,
 //! its icon and its channels' icons, each channel's voice quality, the
 //! relay's bitrate, and its members online first, offline ones too, each
 //! with their role and whether they are online, then the server's
@@ -29,8 +29,9 @@ use crate::parts::{
     page, picture_menu, present, scrolled, toggle, word_key,
 };
 use crate::state::State;
+use crate::stickers;
 
-/// The sheet: the main page, and 频道, 封禁列表 or 扩展 pushed over it,
+/// The sheet: the main page, and 频道, 封禁列表, 表情 or 扩展 pushed over it,
 /// with an extension or 添加扩展 over 扩展. 频道 has 编辑 at its header's
 /// end, which shows 上移 and 下移 on each channel until 完成.
 pub fn sheet(state: State, server: ServerKey, host: SheetHost) -> impl IntoElement {
@@ -71,6 +72,10 @@ pub fn sheet(state: State, server: ServerKey, host: SheetHost) -> impl IntoEleme
         page("bans", strings::BANS, Surface::Form, bans(state, server))
             .on_dismiss(move || open(None))
     };
+    let stickers_page = move || {
+        let content = stickers::page_content(state, server);
+        page("stickers", strings::STICKERS, Surface::Form, content).on_dismiss(move || open(None))
+    };
     let extensions_page = move || {
         let content = extensions::page_content(state, server, move |to| over.set(Some(to)));
         page("extensions", strings::EXTENSIONS, Surface::Form, content)
@@ -92,6 +97,7 @@ pub fn sheet(state: State, server: ServerKey, host: SheetHost) -> impl IntoEleme
             pages: vec![
                 when(move || deep.get() == Some(Deep::Channels), channels_page).into_element(),
                 when(move || deep.get() == Some(Deep::Bans), bans_page).into_element(),
+                when(move || deep.get() == Some(Deep::Stickers), stickers_page).into_element(),
                 when(
                     move || deep.get() == Some(Deep::Extensions),
                     extensions_page,
@@ -118,6 +124,7 @@ fn over_page(state: State, server: ServerKey, over: Signal<Option<Over>>) -> Any
 enum Deep {
     Channels,
     Bans,
+    Stickers,
     Extensions,
 }
 
@@ -132,6 +139,7 @@ impl Deep {
                 glyph: "ban",
                 fill: |c| c.icon_tile_red,
             },
+            Deep::Stickers => stickers::TILE,
             Deep::Extensions => extensions::TILE,
         }
     }
@@ -174,6 +182,10 @@ pub fn members(state: State, server: ServerKey, host: SheetHost) -> impl IntoEle
 
 fn main(state: State, server: ServerKey, open: impl Fn(Deep) + Copy + 'static) -> impl IntoElement {
     let rows = move || state.live.member_rows(server);
+    let offers = move || {
+        let shown = state.live.server().filter(|s| s.key == server);
+        scene::server_menu(shown.as_ref())
+    };
     scrolled(
         groups(state)
             .child(name(state, server))
@@ -190,10 +202,16 @@ fn main(state: State, server: ServerKey, open: impl Fn(Deep) + Copy + 'static) -
                             .on_press(move || open(Deep::Bans)),
                     )
                     .child(when(
+                        move || offers().stickers,
                         move || {
-                            let shown = state.live.server().filter(|s| s.key == server);
-                            scene::server_menu(shown.as_ref()).extensions
+                            let held = move || Some(stickers::held(state, server).into());
+                            link(false, Deep::Stickers.tile(), strings::STICKERS, held)
+                                .test_id("settings-stickers")
+                                .on_press(move || open(Deep::Stickers))
                         },
+                    ))
+                    .child(when(
+                        move || offers().extensions,
                         move || {
                             link(false, Deep::Extensions.tile(), strings::EXTENSIONS, || None)
                                 .test_id("settings-extensions")

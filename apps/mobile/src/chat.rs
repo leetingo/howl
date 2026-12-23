@@ -1,33 +1,32 @@
 //! The chat of the room page's channel, on a page of its own pushed over
 //! it and on the watch page: the messages, older ones as the user scrolls
-//! up, and a composer with the field and its send key, then a picture key
-//! and a file key; the keyboard's send key sends too. In voice or out of
-//! it, a message goes to the channel the page shows.
+//! up, and a composer with the field, its sticker key and its send key,
+//! then a picture key and a file key; the keyboard's send key sends too.
+//! In voice or out of it, a message goes to the channel the page shows.
 
-use std::cell::Cell;
-use std::rc::Rc;
-
-use howl_ui::core::{ChannelId, Delivery, Message, Older, Server, ServerKey};
+use howl_ui::core::{Delivery, Message, Older};
 use howl_ui::drafts;
 use howl_ui::images::{self, Shown};
+use howl_ui::jump::Jump;
 use howl_ui::language::Word;
 use howl_ui::live::core;
 use howl_ui::mention::{self, Picker};
 use howl_ui::motion::{self, Feedback};
 use howl_ui::picker::{self, Field};
 use howl_ui::scene::{
-    self, ChatRow, Follow, Head, PresenceLine, RowKey, Scroll, clock, name_tail, spoken_message,
+    self, ChatPowers, FoldRow, Head, MessageItem, Original, PresenceRow, Quoted, RunKind, clock,
+    name_tail, spoken_message,
 };
 use howl_ui::slash;
 use howl_ui::strings;
-use howl_ui::theme::{PHONE, SPACE_2, SPACE_12, colors, dimmed, field, weight};
-use howl_ui::widgets::presence_spans;
-use nsh_core::LiveRegion;
+use howl_ui::theme::{PHONE, SPACE_2, colors, dimmed, field, weight};
+use howl_ui::widgets::{InView, Timeline, a11y_expanded, presence_did};
 use nsh_core::prelude::*;
+use nsh_core::{LiveRegion, TouchEvent, TouchPhase};
 
-use crate::look::{avatar, bar_key, bot_tag, floating, icon, label, picture, styled};
-use crate::parts::{self, SheetHost, Surface, card, item, menu_key, present};
-use crate::state::{Page, Sheet, State};
+use crate::look::{avatar, bar_key, bot_tag, floating, icon, label, picture, reach, styled};
+use crate::parts::menu_key;
+use crate::state::{Page, State};
 
 /// The name of the room page's channel, whose chat this is.
 fn channel(state: State) -> String {
@@ -39,6 +38,14 @@ fn channel(state: State) -> String {
 
 /// A message with what shows above it, by `scene::chat_rows`.
 type Row = (Head, Message);
+
+/// What each message of the list reads of the chat around it.
+#[derive(Clone, Copy)]
+struct Around {
+    state: State,
+    powers: Memo<ChatPowers>,
+    jump: Jump,
+}
 
 pub fn page(state: State) -> impl IntoElement {
     nsh_base::nav_page()
@@ -69,8 +76,9 @@ pub struct Fit {
     pub attaches: bool,
 }
 
-/// The messages over the composer, which ends above the keyboard or the
-/// screen's end. It fills the column it is in: the messages give way.
+/// The messages over the composer, which ends above the keyboard, the
+/// sticker picker in its place, or the screen's end. It fills the column
+/// it is in: the messages give way.
 pub fn body(state: State, fit: Fit) -> View {
     let l = &PHONE;
     view()
@@ -91,8 +99,9 @@ pub fn body(state: State, fit: Fit) -> View {
         .child(
             view()
                 .flex_none()
-                .h(move || px(crate::dock::page_end()))
-                .mt(px(l.bar_stack_gap)),
+                .h(move || px(crate::dock::page_end(state)))
+                .mt(px(l.bar_stack_gap))
+                .child(crate::stickers::panel(state)),
         )
 }
 
@@ -117,192 +126,40 @@ fn title(state: State) -> impl IntoElement {
 }
 
 fn timeline(state: State) -> impl IntoElement {
-    // Rows change only with the chat and the channels' names, so the
-    // room's other changes (a mute, speech) neither redraw nor scroll the
-    // list.
-    let channels = computed(move || state.live.room().map(|r| r.channels).unwrap_or_default());
-    let rows = computed(move || {
-        let chat = state.chat();
-        channels
-            .with(|c| chat.map(|chat| scene::chat_rows(&chat, c)))
-            .unwrap_or_default()
-    });
-    let ids = computed(move || rows.with(|r| r.iter().map(ChatRow::key).collect::<Vec<_>>()));
+    let timeline = Timeline::new(state.live, move || state.chat_server_key());
     let older = computed(move || state.chat().and_then(|c| scene::older(&c)));
-    // Opening the page shows the newest message, and a new one follows by
-    // `Follow`'s rule.
-    let list = element_ref();
-    let follow = signal(Follow::default());
-    // Where the list is scrolled to, and how tall its content and the
-    // list are, as they last reported. A page of older messages lands
-    // above the one in view, which stays where it is: the content's
-    // growth then moves the offset by as much.
-    let at = Rc::new(Cell::new(Seen::default()));
-    let ends = Rc::new(Cell::new(None::<(RowKey, RowKey)>));
-    effect({
-        let at = at.clone();
-        move || {
-            let ids = ids.get();
-            let now = ids.first().copied().zip(ids.last().copied());
-            let before = ends.replace(now);
-            let earlier = matches!(
-                (before, now),
-                (Some((first, last)), Some((top, end))) if end == last && top != first
-            );
-            let mut seen = at.get();
-            if earlier {
-                seen.landing = Some(seen.content);
-            }
-            let ours = untracked(|| {
-                let me = state.live.room()?.me;
-                Some((me, (state.chat_server_key()?, state.chat()?.channel)))
-            });
-            // Read with tracking: a presence line that takes an event
-            // keeps its key, and at the end the list follows its growth.
-            let go = rows.with(|all| {
-                let (me, chat) = ours?;
-                let mut f = follow.get_untracked();
-                let go = f.changed(chat, all, me);
-                follow.set(f);
-                go
-            });
-            // A chat that opens, or another channel's, goes to its end at
-            // once: a scroll through it would pass near its top and ask
-            // for older messages.
-            if go == Some(Scroll::Open) {
-                seen.opened = false;
-            }
-            at.set(seen);
-            if let Some(go) = go {
-                list.scroll_to_end(go == Scroll::Follow);
-            }
-        }
-    });
-    // The page before the oldest message, for a list near its top:
-    // `Core::older` asks only while there may be one, one at a time.
-    let ask = move || {
-        if let (Some(server), Some(chat)) = (state.chat_server_key(), state.chat()) {
-            core(|c| c.older(server, &chat));
-        }
+    let ask = move || state.live.ask_older(state.chat_server_key());
+    let chat = Around {
+        state,
+        powers: computed(move || ChatPowers::of(state.chat_server().as_ref())),
+        jump: timeline.jump,
     };
-    let scrolled = at.clone();
-    let viewed = at.clone();
-    scroll()
-        .flex_1()
-        .test_id("messages")
-        .element_ref(&list)
-        .on_layout(move |b: &Bounds<Points>| {
-            let mut seen = viewed.get();
-            let shorter = b.size.height.0 < seen.view;
-            seen.view = b.size.height.0;
-            viewed.set(seen);
-            // The keyboard took from the list, whose offset stays: a user
-            // who reads at the end still sees the end.
-            if shorter && follow.with_untracked(|f| f.at_end()) {
-                list.scroll_to_end(false);
-            }
-        })
-        .on_scroll(move |e: &ScrollEvent| {
-            let mut f = follow.get_untracked();
-            f.scrolled(e.offset.y.0, e.content_size.height.0, e.size.height.0);
-            follow.set(f);
-            let mut seen = scrolled.get();
-            seen.offset = e.offset.y.0;
-            scrolled.set(seen);
-            if Follow::near_top(seen.offset) {
-                untracked(ask);
-            }
-        })
-        .child(
-            view()
-                .flex_grow(1.0)
-                .justify_end()
-                .py(px(PHONE.message_list_y))
-                .opacity(move || dimmed(state.live.phase().dims_room()))
-                .on_layout(move |b: &Bounds<Points>| {
-                    let mut seen = at.get();
-                    let content = b.size.height.0;
-                    let turned = b.size.width.0 != seen.width;
-                    seen.width = b.size.width.0;
-                    if let Some(before) = seen.landing.take()
-                        && content > before
-                    {
-                        seen.offset += content - before;
-                        seen.opened = true;
-                        list.scroll_to(point(px(0.0), px(seen.offset)), false);
-                    } else if !seen.opened && content > seen.view {
-                        // Its end is known only now.
-                        seen.opened = true;
-                        list.scroll_to_end(false);
-                    } else if turned && follow.with_untracked(|f| f.at_end()) {
-                        // The phone turned, and the messages wrap anew.
-                        list.scroll_to_end(false);
-                    }
-                    seen.content = content;
-                    at.set(seen);
-                    // So short a list that even its end is near the top
-                    // never scrolls there.
-                    if seen.view > 0.0 && Follow::near_top(content - seen.view) {
-                        untracked(ask);
-                    }
-                })
-                .child(when(
-                    move || older.get().is_some(),
-                    move || older_line(move || older.get().unwrap_or_default(), ask),
-                ))
-                .child(each(
-                    move || rows.get(),
-                    ChatRow::key,
-                    move |row, _| {
-                        let day = move || row.with(|r| r.day().map(str::to_owned));
-                        // A key names one kind of row, so the slot stays
-                        // of the kind it was made for.
-                        let content = match row.get_untracked() {
-                            ChatRow::Message(head, m) => {
-                                let said = signal((head, m));
-                                effect(move || {
-                                    if let ChatRow::Message(head, m) = row.get() {
-                                        said.set((head, m));
-                                    }
-                                });
-                                message(state, said.read_only()).into_element()
-                            }
-                            ChatRow::Presence(p) => {
-                                let line = signal(p);
-                                effect(move || {
-                                    if let ChatRow::Presence(p) = row.get() {
-                                        line.set(p);
-                                    }
-                                });
-                                presence(state, line.read_only()).into_element()
-                            }
-                        };
-                        view()
-                            .child(dynamic(move || day().map(self::day)))
-                            .child(content)
-                    },
-                )),
+    timeline
+        .list(
+            move |row, named, in_view| message(chat, row, named, in_view),
+            presence,
+            move |row| fold(row, move |f| timeline.toggle(f)),
+            day,
+            ask,
         )
-}
-
-/// What the chat's list last reported of itself.
-#[derive(Clone, Copy, Debug, Default)]
-struct Seen {
-    offset: f32,
-    content: f32,
-    width: f32,
-    view: f32,
-    /// The content's height before a page of older messages, until the
-    /// page is laid out.
-    landing: Option<f32>,
-    /// The conversation went to its end once laid out.
-    opened: bool,
+        .test_id("messages")
+        .content_padding_y(px(PHONE.message_list_y))
+        .opacity(move || dimmed(state.live.phase().dims_room()))
+        .header(when(
+            move || older.get().is_some(),
+            move || older_line(move || older.get().unwrap_or_default(), ask),
+        ))
+        .on_touch(move |e: &TouchEvent| {
+            if matches!(e.phase, TouchPhase::Move | TouchPhase::Cancel) {
+                chat.jump.stop();
+            }
+        })
 }
 
 /// The line over the oldest message: whether older ones come as the user
 /// scrolls up, are on their way, or that the chat starts there. While
-/// older ones may come, a tap asks for them too: a chat of presence lines
-/// that read as few rows may be too short to scroll.
+/// older ones may come, a tap asks for them too: a chat whose presence rows
+/// fold may be too short to scroll.
 fn older_line(
     older: impl Fn() -> Older + Copy + 'static,
     ask: impl Fn() + Copy + 'static,
@@ -366,23 +223,75 @@ fn day(name: String) -> impl IntoElement {
         .child(line())
 }
 
-/// Who came and went, as one quiet line: its icon in the avatars'
-/// column, gray whatever it says, then the people and what they did in
-/// two lines at most, then its time. A long press opens the sheet of
-/// each event with its time.
-fn presence(state: State, line: ReadSignal<PresenceLine>) -> impl IntoElement {
+/// Who came or went, or whose message was recalled, as one quiet line: its
+/// icon in the avatars' column, gray whatever it says, the person, what
+/// they did, then its time. A long name gives way to the words and the
+/// time, and a long channel name leaves room for the person.
+fn presence(row: ReadSignal<PresenceRow>) -> impl IntoElement {
     let l = &PHONE;
-    let runs = move || line.with(|p| p.runs.clone());
     let faint = || colors().text_tertiary;
-    let open = move || {
-        let (Some(server), Some(chat)) = (state.chat_server_key(), state.chat()) else {
-            return;
-        };
-        let seq = line.with_untracked(|p| p.seq);
-        state
-            .sheet
-            .set(Some(Sheet::Presence(server, chat.channel, seq)));
-    };
+    quiet_row(move || row.with(|p| p.mark.icon()))
+        .role(AccessibilityRole::Text)
+        .label(move || row.with(PresenceRow::label))
+        .test_id("presence")
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_baseline()
+                .gap(px(SPACE_2))
+                .accessibility_elements_hidden(true)
+                .child(
+                    label(move || row.with(|p| p.name.clone()), l.footnote)
+                        .font_weight(weight(l.semibold))
+                        .text_color(|| colors().text_secondary)
+                        .truncate()
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0)),
+                )
+                .child(
+                    presence_did(move || row.with(|p| p.did.clone()), faint)
+                        .text_size(px(l.footnote))
+                        .truncate()
+                        .flex_none()
+                        .max_w(relative(scene::PRESENCE_DID_MOST)),
+                ),
+        )
+        .child(
+            label(move || clock(row.with(|p| p.at_ms)), l.meta)
+                .font_family(crate::look::MONO)
+                .tabular_nums()
+                .text_color(faint)
+                .flex_none()
+                .accessibility_elements_hidden(true),
+        )
+}
+
+/// The key over a run's newest people: how many more came or went, or 收起
+/// while their rows show. It looks as low as their rows and takes touches
+/// as tall as any.
+fn fold(row: ReadSignal<FoldRow>, toggle: impl Fn(&FoldRow) + 'static) -> impl IntoElement {
+    let l = &PHONE;
+    quiet_row(move || row.with(FoldRow::icon))
+        .hit_slop(reach(l.date_header))
+        .role(AccessibilityRole::Button)
+        .label(move || row.with(FoldRow::words))
+        .accessibility_state(move || a11y_expanded(row.with(|f| f.open)))
+        .row_feedback()
+        .test_id("fold")
+        .on_press(move || row.with_untracked(&toggle))
+        .child(
+            label(move || row.with(FoldRow::words), l.footnote)
+                .text_color(|| colors().text_tertiary)
+                .accessibility_elements_hidden(true),
+        )
+}
+
+/// A row quieter than a message, on its grid: `glyph` in the avatars'
+/// column.
+fn quiet_row(glyph: impl Fn() -> &'static str + Copy + 'static) -> View {
+    let l = &PHONE;
     view()
         .min_h(px(l.date_header))
         .flex_row()
@@ -390,158 +299,123 @@ fn presence(state: State, line: ReadSignal<PresenceLine>) -> impl IntoElement {
         .gap(px(l.message_gutter))
         .px(px(l.page))
         .py(px(l.message_y))
-        .role(AccessibilityRole::Text)
-        .label(move || line.with(PresenceLine::label))
-        .test_id("presence")
-        .on_long_press(move |_: &PressEvent| open())
         .child(
             view()
                 .w(px(l.avatar_message))
                 .flex_none()
                 .items_center()
-                .text_color(faint)
-                .child(dynamic(move || {
-                    icon(line.with(|p| p.mark.icon()), l.icon_presence)
-                })),
-        )
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex_row()
-                .items_baseline()
-                .gap(px(l.message_time_gap))
-                .accessibility_elements_hidden(true)
-                .child(
-                    presence_spans(runs, weight(l.semibold), faint)
-                        .text_size(px(l.footnote))
-                        .number_of_lines(scene::PRESENCE_LINES)
-                        .flex_1()
-                        .min_w(px(0.0)),
-                )
-                .child(
-                    label(move || clock(line.with(|p| p.at_ms)), l.meta)
-                        .font_family(crate::look::MONO)
-                        .tabular_nums()
-                        .text_color(faint)
-                        .flex_none(),
-                ),
+                .text_color(|| colors().text_tertiary)
+                .child(dynamic(move || icon(glyph(), l.icon_presence))),
         )
 }
 
-/// The sheet of a presence line of `channel`'s chat on `server`, the one
-/// whose first event is `seq`: each event, oldest first, its time then
-/// who did what. It only tells; it closes once the line is gone.
-pub fn presence_sheet(
-    state: State,
-    host: SheetHost,
-    (server, channel, seq): (ServerKey, ChannelId, u64),
+/// `Live::message_menu` as the system's menus take it.
+fn menu_items(items: Vec<MessageItem>) -> Vec<nsh_base::MenuButtonItem> {
+    let item = |MessageItem { action, enabled }: MessageItem| {
+        let glyph = action.icon();
+        let item = nsh_base::MenuButtonItem::new(action.id(), action.label().get())
+            .disabled(!enabled)
+            .destructive(action.is_danger());
+        match howl_ui::icons::sf_symbol(glyph).filter(|_| crate::look::ios()) {
+            Some(symbol) => item.icon(symbol),
+            None => item.svg(howl_ui::icons::svg(glyph).unwrap_or_default()),
+        }
+    };
+    items.into_iter().map(item).collect()
+}
+
+/// A message. Held, it opens the system's menu, `Live::message_menu`,
+/// which says whose bot a command in it goes to; a failed one opens it
+/// with a tap.
+fn message(
+    chat: Around,
+    row: ReadSignal<Row>,
+    named: AnimatedValue,
+    in_view: InView,
 ) -> impl IntoElement {
     let l = &PHONE;
-    let line = computed(move || {
-        let chat = (state.chat())
-            .filter(|c| c.channel == channel && state.chat_server_key() == Some(server))?;
-        let channels = state.live.room()?.channels;
-        (scene::chat_rows(&chat, &channels).into_iter()).find_map(|r| match r {
-            ChatRow::Presence(p) if p.seq == seq => Some(p),
+    let state = chat.state;
+    let failed = move || row.with(|(_, m)| m.delivery == Delivery::Failed);
+    let spoken = move || row.with(|(_, m)| spoken_message(m));
+    let menu = move || {
+        let powers = chat.powers.get();
+        row.with(|(_, m)| state.live.message_menu(powers, m))
+    };
+    let items = move || menu_items(menu());
+    let choose = move |choice: &SharedString| {
+        let picked = untracked(menu).into_iter();
+        let picked = picked.map(|i| i.action).find(|a| a.id() == &**choice);
+        if let (Some(at), Some(action)) = (untracked(|| state.chat_place()), picked) {
+            let id = row.with_untracked(|(_, m)| m.id);
+            state.live.message_action(&at, id, action);
+        }
+    };
+    let whose = move || {
+        let server = state.chat_server_key();
+        let runs = row.with(|(_, m)| state.live.text_runs(server, m));
+        runs.into_iter().find_map(|run| match run.kind {
+            RunKind::Command(whose) => Some(SharedString::from(whose)),
             _ => None,
         })
-    });
-    effect(move || {
-        if line.with(Option::is_none) {
-            host.close();
-        }
-    });
-    let events = move || line.with(|p| p.as_ref().map(|p| p.events.clone()).unwrap_or_default());
-    let faint = || colors().text_tertiary;
-    present(
-        host,
-        || strings::PRESENCE_EVENTS.get().to_owned(),
-        PHONE.sheet_volume,
-        parts::page(
-            "presence",
-            strings::PRESENCE_EVENTS,
-            Surface::Form,
-            scroll().flex_1().test_id("presence-events").child(
-                view().pt(px(SPACE_2)).pb(px(SPACE_12)).child(card(each(
-                    events,
-                    |e| e.seq,
-                    move |event, at| {
-                        item(at.get_untracked() == 0)
-                            .role(AccessibilityRole::Text)
-                            .label(move || event.with(|e| e.line()))
-                            .test_id("presence-event")
-                            .child(
-                                label(move || clock(event.with(|e| e.at_ms)), l.body)
-                                    .font_family(crate::look::MONO)
-                                    .tabular_nums()
-                                    .text_color(faint)
-                                    .flex_none()
-                                    .accessibility_elements_hidden(true),
-                            )
-                            .child(
-                                presence_spans(
-                                    move || event.with(|e| e.runs.clone()),
-                                    weight(l.semibold),
-                                    faint,
-                                )
-                                .text_size(px(l.body))
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .accessibility_elements_hidden(true),
-                            )
-                    },
-                ))),
-            ),
-        ),
-        None,
+    };
+    let body = move || {
+        message_body(chat, row, named, in_view)
+            .rounded(px(l.message_radius))
+            .transition_colors()
+            .duration(|| motion::duration(howl_ui::theme::DURATION_RELEASE))
+            .bg(move || {
+                if chat.jump.flashes(row.with(|(_, m)| m.seq)) {
+                    colors().fill_mention
+                } else {
+                    colors().clear
+                }
+            })
+    };
+    view().child(
+        when(failed, move || {
+            menu_key()
+                .relative()
+                .items(items)
+                .title(strings::NOT_SENT)
+                .accessibility_label(move || Some(spoken().into()))
+                .test_id("failed")
+                .on_select(choose)
+                .child(body())
+        })
+        .otherwise(move || {
+            nsh_base::context_menu()
+                .items(items)
+                .disabled(move || menu().is_empty())
+                .title(whose)
+                .on_select(choose)
+                .trigger(
+                    body()
+                        // One element to a screen reader, which reaches no
+                        // key inside: the quote's press is its action.
+                        .role(AccessibilityRole::Text)
+                        .label(spoken)
+                        .accessibility_actions(move || {
+                            let goes = row.with(|(_, m)| original(m).is_some());
+                            (goes.then(|| nsh_core::AccessibilityActionDef {
+                                name: GO.into(),
+                                label: Some(strings::GO_TO_ORIGINAL.get().into()),
+                            }))
+                            .into_iter()
+                            .collect::<Vec<_>>()
+                        })
+                        .on_accessibility_action(move |name: &str| {
+                            if name == GO {
+                                go_to_original(chat, row);
+                            }
+                        })
+                        .test_id("said"),
+                )
+        }),
     )
 }
 
-/// What `m`'s menu offers, a failed message. It can go again only as
-/// `scene::can_resend` says.
-fn failed_menu(server: Option<&Server>, m: &Message) -> Vec<nsh_base::MenuButtonItem> {
-    vec![
-        nsh_base::MenuButtonItem::new("resend", strings::RESEND.get())
-            .disabled(!scene::can_resend(server, m)),
-        nsh_base::MenuButtonItem::new("discard", strings::DISCARD.get()).destructive(true),
-    ]
-}
-
-/// A message. A failed one opens the system's menu to send it again or
-/// delete it.
-fn message(state: State, row: ReadSignal<Row>) -> impl IntoElement {
-    let failed = move || row.with(|(_, m)| m.delivery == Delivery::Failed);
-    let spoken = move || row.with(|(_, m)| spoken_message(m));
-    when(failed, move || {
-        menu_key()
-            .relative()
-            .items(move || row.with(|(_, m)| failed_menu(state.chat_server().as_ref(), m)))
-            .title(strings::NOT_SENT)
-            .accessibility_label(move || Some(spoken().into()))
-            .test_id("failed")
-            .on_select(move |choice: &SharedString| {
-                let m = row.with_untracked(|(_, m)| m.clone());
-                match choice.as_ref() {
-                    "resend" => {
-                        let server = untracked(|| state.chat_server());
-                        state.live.resend(server.as_ref(), &m);
-                    }
-                    _ => {
-                        core(|c| c.discard(m.id));
-                    }
-                }
-            })
-            .child(message_body(state, row))
-    })
-    .otherwise(move || {
-        message_body(state, row)
-            .role(AccessibilityRole::Text)
-            .label(spoken)
-    })
-}
-
-fn message_body(state: State, row: ReadSignal<Row>) -> View {
+fn message_body(chat: Around, row: ReadSignal<Row>, named: AnimatedValue, in_view: InView) -> View {
+    let state = chat.state;
     let l = &PHONE;
     let m = move || row.with(|(_, m)| m.clone());
     let joined = move || row.with(|(h, _)| !h.author);
@@ -567,21 +441,27 @@ fn message_body(state: State, row: ReadSignal<Row>) -> View {
         .px(px(l.page))
         .py(px(l.message_y))
         .mt(move || px(if joined() { 0.0 } else { l.message_gap }))
-        .child(view().w(px(l.avatar_message)).flex_none().child(when(
-            move || !joined(),
-            move || {
-                when(bot, move || {
-                    view()
-                        .role(AccessibilityRole::Button)
-                        .label(move || strings::spoken(&[&name(), strings::BOT.get()]))
-                        .tile_feedback()
-                        .test_id("author-bot")
-                        .on_press(open_card)
-                        .child(avatar(face, l.avatar_message, || false, || None))
-                })
-                .otherwise(move || avatar(face, l.avatar_message, || false, || None))
-            },
-        )))
+        .child(
+            view()
+                .w(px(l.avatar_message))
+                .flex_none()
+                .bind_opacity(&named)
+                .child(when(
+                    move || !joined(),
+                    move || {
+                        when(bot, move || {
+                            view()
+                                .role(AccessibilityRole::Button)
+                                .label(move || strings::spoken(&[&name(), strings::BOT.get()]))
+                                .tile_feedback()
+                                .test_id("author-bot")
+                                .on_press(open_card)
+                                .child(avatar(face, l.avatar_message, || false, || None))
+                        })
+                        .otherwise(move || avatar(face, l.avatar_message, || false, || None))
+                    },
+                )),
+        )
         .child(
             view()
                 .flex_1()
@@ -594,6 +474,7 @@ fn message_body(state: State, row: ReadSignal<Row>) -> View {
                             .flex_row()
                             .items_baseline()
                             .gap(px(l.message_time_gap))
+                            .bind_opacity(&named)
                             .child(
                                 view()
                                     .flex_row()
@@ -634,8 +515,16 @@ fn message_body(state: State, row: ReadSignal<Row>) -> View {
                     },
                 ))
                 .child(when(
+                    move || row.with(|(_, m)| m.reply.is_some()),
+                    move || quote(chat, row),
+                ))
+                .child(when(
                     move || row.with(|(_, m)| m.image.is_some()),
                     move || picture_box(state, row),
+                ))
+                .child(when(
+                    move || row.with(|(_, m)| m.sticker.is_some()),
+                    move || crate::stickers::message(m, in_view),
                 ))
                 .child(dynamic(move || {
                     let file = row.with(|(_, m)| m.file.is_some());
@@ -644,7 +533,7 @@ fn message_body(state: State, row: ReadSignal<Row>) -> View {
                         .filter(|_| file)
                         .map(|server| crate::file::row(state, server, row))
                 }))
-                // A picture or a file alone has no text line, unless to say
+                // A picture, a sticker or a file alone has no text line, unless to say
                 // how its sending goes.
                 .child(when(
                     move || !text().is_empty() || delivery() != Delivery::Sent,
@@ -656,7 +545,7 @@ fn message_body(state: State, row: ReadSignal<Row>) -> View {
                             .child(when(
                                 move || !text().is_empty(),
                                 move || {
-                                    said_text(state, move || {
+                                    said_text(move || {
                                         let server = state.chat_server().map(|s| s.key);
                                         row.with(|(_, m)| state.live.text_runs(server, m))
                                     })
@@ -671,7 +560,6 @@ fn message_body(state: State, row: ReadSignal<Row>) -> View {
                                         }
                                     })
                                     .flex_shrink(1.0)
-                                    .selectable(true)
                                 },
                             ))
                             .child(when(
@@ -707,16 +595,112 @@ fn message_body(state: State, row: ReadSignal<Row>) -> View {
         )
 }
 
+/// The accessibility action of a message that goes to what it answers.
+const GO: &str = "original";
+
+/// What the message `m` answers, while the chat can go there.
+fn original(m: &Message) -> Option<Original> {
+    match Quoted::of(m) {
+        Some(Quoted::Said(original)) => Some(original),
+        _ => None,
+    }
+}
+
+fn go_to_original(chat: Around, row: ReadSignal<Row>) {
+    let server = untracked(|| chat.state.chat_server_key());
+    let original = row.with_untracked(|(_, m)| original(m));
+    if let (Some(server), Some(original)) = (server, original) {
+        chat.jump.to(server, original.seq);
+    }
+}
+
+/// The line over a reply: a tap goes to the message it answers, unless
+/// that is recalled.
+fn quote(chat: Around, row: ReadSignal<Row>) -> impl IntoElement {
+    let l = &PHONE;
+    let quoted = move || row.with(|(_, m)| Quoted::of(m));
+    let original = move || row.with(|(_, m)| original(m));
+    let line = move || {
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(l.tag_gap))
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
+            .text_color(|| colors().text_tertiary)
+            .test_id("quote")
+            .child(icon("reply", l.icon_tiny))
+    };
+    view()
+        .flex_row()
+        .child(when(
+            move || original().is_some(),
+            move || {
+                let spoken = move || original().map(|o| o.spoken()).unwrap_or_default();
+                original_line(line(), original)
+                    .flex_1()
+                    .hit_slop(reach(l.footnote))
+                    .key_feedback()
+                    .role(AccessibilityRole::Button)
+                    .label(move || strings::spoken(&[&spoken(), strings::GO_TO_ORIGINAL.get()]))
+                    .on_press(move || go_to_original(chat, row))
+            },
+        ))
+        .child(when(
+            move || original().is_none(),
+            move || {
+                line().child(
+                    label(
+                        move || quoted().and_then(|q| q.spoken()).unwrap_or_default(),
+                        l.footnote,
+                    )
+                    .text_color(|| colors().text_tertiary),
+                )
+            },
+        ))
+}
+
+/// `line` with the author and the words of a message replied to, in the
+/// width the rest of it leaves: `QUOTED_NAME_MOST` is of that width.
+fn original_line(line: View, original: impl Fn() -> Option<Original> + Copy + 'static) -> View {
+    let l = &PHONE;
+    let said = view().flex_1().min_w(px(0.0)).flex_row().gap(px(l.tag_gap));
+    let said = said
+        .child(
+            label(
+                move || original().map(|o| o.name().to_owned()).unwrap_or_default(),
+                l.footnote,
+            )
+            .font_weight(weight(l.semibold))
+            .text_color(|| colors().text_secondary)
+            .truncate()
+            .flex_none()
+            .max_w(relative(scene::QUOTED_NAME_MOST))
+            .accessibility_elements_hidden(true),
+        )
+        .child(
+            label(
+                move || original().map(|o| o.words()).unwrap_or_default(),
+                l.footnote,
+            )
+            .text_color(|| colors().text_tertiary)
+            .truncate()
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
+            .accessibility_elements_hidden(true),
+        );
+    line.child(said)
+}
+
 /// A message's text, each mention and bot command bold on its own fill
-/// and each link underlined, as `scene::text_runs` cuts it. A long press
-/// on a command says whose it is.
-fn said_text(state: State, runs: impl Fn() -> Vec<scene::TextRun> + Copy + 'static) -> Text {
+/// and each link underlined, as `scene::text_runs` cuts it.
+fn said_text(runs: impl Fn() -> Vec<scene::TextRun> + Copy + 'static) -> Text {
     howl_ui::widgets::text_spans(
         runs,
         weight(PHONE.semibold),
         PHONE.radius_tag,
         PHONE.mention_x,
-        move |span, whose| span.on_long_press(move || state.show_whose(whose.clone())),
+        |span, _| span,
     )
 }
 
@@ -781,13 +765,13 @@ fn picture_box(state: State, row: ReadSignal<Row>) -> impl IntoElement {
         }))
 }
 
-/// The message field with its send key at its end, then the picture key
-/// and the file key where `fit` has them, in the page's flow above the
-/// keyboard; the keyboard's send key sends too. Why a chosen image or file was of no
-/// use floats above them, so nothing moves, as do the list of whom a
-/// mention may name while the user writes one, the list of the bots'
-/// commands while the draft starts with one, and whose a command held in
-/// a message is.
+/// The message field with the sticker key and its send key at its end,
+/// then the picture key and the file key where `fit` has them, in the
+/// page's flow above the keyboard; the keyboard's send key sends too. Why
+/// what the user sent went nowhere floats above them, so nothing moves, as
+/// do the list of whom a mention may name while the user writes one, and
+/// the list of the bots' commands while the draft starts with one. A reply
+/// shows what it answers in the field's surface, over the field.
 fn composer(state: State, fit: Fit) -> impl IntoElement {
     let l = &PHONE;
     let drafts = state.live.drafts;
@@ -874,63 +858,143 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
                 .ease_out()
                 .child(icon("send", l.icon)),
         );
-    let field = floating(
+    let original = move || replies_to(state);
+    let surface = floating(
         view()
             .flex_1()
-            .h(px(l.hit))
-            .pl(px(l.field_x))
-            .rounded_full()
+            .rounded(px(l.composer_radius))
             .focus_within(|s| s.ring(px(l.hairline)).ring_color(|| colors().action))
             .transition_colors()
-            .duration(|| motion::duration(howl_ui::theme::DURATION_FAST))
-            .flex_row()
-            .items_center(),
-    )
-    .child(
-        field()
-            .flex_1()
-            // Offline, nothing is sent: the draft stays until the link is
-            // back.
-            .disabled(move || !online())
-            .opacity(move || dimmed(!online()))
-            .h(px(l.composer_field))
-            .text_size(px(l.body))
-            .placeholder(move || strings::write_to(&channel(state)))
-            .value(draft)
-            .element_ref(&input.at)
-            .on_selection_change(move |s: &Selection| input.selected(s))
-            .on_focus(move || input.focus(true))
-            .on_blur(move || input.focus(false))
-            .role(AccessibilityRole::Textbox)
-            .label(strings::WRITE)
-            .test_id("message")
-            .return_key_type(ReturnKeyType::Send)
-            .on_change(move |t: &str| {
-                if let Some(at) = untracked(|| state.chat_place()) {
-                    drafts.update(|d| d.write(at, t));
-                }
-            })
-            // A field focused as the link dropped still takes Return.
-            .on_submit(move |_: &str| send()),
-    )
-    .child(send_key);
+            .duration(|| motion::duration(howl_ui::theme::DURATION_FAST)),
+    );
+    let field = view()
+        .h(px(l.hit))
+        .pl(px(l.field_x))
+        .flex_row()
+        .items_center()
+        .child(
+            field()
+                .flex_1()
+                // Offline, nothing is sent: the draft stays until the link is
+                // back.
+                .disabled(move || !online())
+                .opacity(move || dimmed(!online()))
+                .h(px(l.composer_field))
+                .text_size(px(l.body))
+                .placeholder(move || strings::write_to(&channel(state)))
+                .value(draft)
+                .element_ref(&input.at)
+                .on_selection_change(move |s: &Selection| input.selected(s))
+                .on_focus(move || {
+                    input.focus(true);
+                    state.stickers.set(None);
+                })
+                .on_blur(move || input.focus(false))
+                .role(AccessibilityRole::Textbox)
+                .label(strings::WRITE)
+                .test_id("message")
+                .return_key_type(ReturnKeyType::Send)
+                .on_change(move |t: &str| {
+                    if let Some(at) = untracked(|| state.chat_place()) {
+                        drafts.update(|d| d.write(at, t));
+                    }
+                })
+                // A field focused as the link dropped still takes Return.
+                .on_submit(move |_: &str| send()),
+        )
+        .child(crate::stickers::key(state, input.at))
+        .child(send_key);
+    let surface = surface
+        .child(when(
+            move || original().is_some(),
+            move || reply_bar(state, original),
+        ))
+        .child(field);
+    // The keys stay by the field as the bar over it comes.
+    let beside = |key: View| view().h(px(l.touch)).justify_center().child(key);
     view()
         .relative()
         .flex_none()
         .px(px(l.room_x))
         .child(unsent(state))
-        .child(whose(state, move || picker.shows() || commands.shows()))
         .child(mention_list(state, picker, fit))
         .child(command_list(state, commands, fit))
         .child(
             view()
                 .min_h(px(l.touch))
                 .flex_row()
-                .items_center()
+                .items_end()
                 .gap(px(l.room_gap))
-                .child(field)
-                .children(fit.attaches.then_some([image, file]).into_iter().flatten()),
+                .child(surface.mb(px(l.composer_inset)))
+                .children(
+                    (fit.attaches.then_some([image, file]).into_iter().flatten()).map(beside),
+                ),
         )
+}
+
+/// The message the draft of the chat answers.
+fn replies_to(state: State) -> Option<Original> {
+    let at = state.chat_place()?;
+    (state.live.drafts).with(|d| d.reply(&at).cloned())
+}
+
+/// How much higher the composer is while its draft is a reply: what
+/// floats over it stands on the bar.
+fn reply_height(state: State) -> f32 {
+    match replies_to(state) {
+        Some(_) => PHONE.reply_bar,
+        None => 0.0,
+    }
+}
+
+/// Over the field while the user writes a reply: whose message it answers,
+/// what that says, and the key that drops it.
+fn reply_bar(
+    state: State,
+    original: impl Fn() -> Option<Original> + Copy + 'static,
+) -> impl IntoElement {
+    let l = &PHONE;
+    let line = view()
+        .h(px(l.reply_bar))
+        .flex_row()
+        .items_center()
+        .gap(px(l.tag_gap))
+        .pl(px(l.field_x))
+        .text_color(|| colors().text_tertiary)
+        .role(AccessibilityRole::Group)
+        .label(move || {
+            original()
+                .map(|o| strings::said(&strings::replying_to(o.name()), &o.words()))
+                .unwrap_or_default()
+        })
+        .test_id("reply-bar")
+        .child(icon("reply", l.icon_tiny))
+        .child(
+            label(strings::REPLY, l.footnote)
+                .text_color(|| colors().text_tertiary)
+                .flex_none()
+                .accessibility_elements_hidden(true),
+        );
+    original_line(line, original).child(
+        view()
+            .w(px(l.hit))
+            .h(px(l.reply_bar))
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .hit_slop(reach(l.reply_bar))
+            .text_color(|| colors().text_secondary)
+            .key_feedback()
+            .role(AccessibilityRole::Button)
+            .label(strings::CANCEL_REPLY)
+            .test_id("cancel-reply")
+            .on_press(move || {
+                if let Some(at) = untracked(|| state.chat_place()) {
+                    state.live.reply_to(&at, None);
+                }
+            })
+            .child(icon("x", l.icon_tiny)),
+    )
 }
 
 /// Whom the `@` before the caret may name, over the composer's row while
@@ -947,7 +1011,7 @@ fn mention_list(state: State, picker: Picker, fit: Fit) -> impl IntoElement {
                     .absolute()
                     .left(px(l.room_x))
                     .right(px(l.room_x))
-                    .bottom(px(l.touch + l.bar_stack_gap))
+                    .bottom(move || px(l.touch + reply_height(state) + l.bar_stack_gap))
                     .pt(px(l.mention_top))
                     .pb(px(l.bar_stack_gap))
                     .rounded(px(l.mention_radius))
@@ -990,8 +1054,9 @@ fn list_room(state: State, fit: Fit) -> f32 {
     let l = &PHONE;
     // The composer's row and its gaps, the list's padding.
     let taken = (fit.above)(state)
-        + crate::dock::page_end()
+        + crate::dock::page_end(state)
         + l.touch
+        + reply_height(state)
         + 3.0 * l.bar_stack_gap
         + l.mention_top
         + l.bar_stack_gap;
@@ -1074,7 +1139,7 @@ fn command_list(state: State, picker: slash::Picker, fit: Fit) -> impl IntoEleme
                     .absolute()
                     .left(px(l.room_x))
                     .right(px(l.room_x))
-                    .bottom(px(l.touch + l.bar_stack_gap))
+                    .bottom(move || px(l.touch + reply_height(state) + l.bar_stack_gap))
                     .pt(px(l.mention_top))
                     .pb(px(l.bar_stack_gap))
                     .rounded(px(l.mention_radius))
@@ -1170,48 +1235,6 @@ fn command_row(picker: slash::Picker, row: ReadSignal<slash::Row>) -> View {
         )
 }
 
-/// Whose the command the user held in a message is, for a while, where
-/// `unsent` floats, unless that line or a list over the field shows.
-fn whose(state: State, list: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
-    let l = &PHONE;
-    let line = move || state.whose.get().map(|(whose, _)| whose);
-    let shows = move || {
-        line().is_some()
-            && !list()
-            && state
-                .live
-                .composer_line(state.chat_place().as_ref())
-                .is_none()
-    };
-    when(shows, move || {
-        view()
-            .absolute()
-            .left(px(0.0))
-            .right(px(0.0))
-            .bottom(px(l.hit + l.bar_stack_gap))
-            .items_center()
-            .child(
-                floating(
-                    view()
-                        .min_h(px(l.hit))
-                        .flex_row()
-                        .items_center()
-                        .px(px(l.banner_x))
-                        .py(px(l.banner_y))
-                        .rounded(px(l.banner_radius)),
-                )
-                .role(AccessibilityRole::Text)
-                .label(move || line().unwrap_or_default())
-                .accessibility_live_region(|| LiveRegion::Polite)
-                .test_id("command-bot")
-                .child(
-                    label(move || line().unwrap_or_default(), l.emphasis)
-                        .text_color(move || colors().text_primary),
-                ),
-            )
-    })
-}
-
 /// Why a message or file the user sent went nowhere, or why the draft
 /// cannot go, while it shows: above the composer, out of the flow, so the
 /// field stays where it is.
@@ -1225,7 +1248,7 @@ fn unsent(state: State) -> impl IntoElement {
                 .absolute()
                 .left(px(0.0))
                 .right(px(0.0))
-                .bottom(px(l.hit + l.bar_stack_gap))
+                .bottom(move || px(l.hit + reply_height(state) + l.bar_stack_gap))
                 .items_center()
                 .child(
                     floating(
@@ -1251,96 +1274,4 @@ fn unsent(state: State) -> impl IntoElement {
                 )
         },
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use howl_ui::core::{
-        Channel, DEFAULT_RELAY_BITRATE, Failure, RELAY_BITRATES, Room, ServerKey, Status, UserId,
-        VoiceQuality,
-    };
-
-    use super::*;
-
-    fn server(status: Status) -> Server {
-        Server {
-            key: ServerKey([1; 32]),
-            addr: "127.0.0.1:4433".into(),
-            label: "杭州".into(),
-            name: None,
-            status,
-            avatar: None,
-            color: None,
-            room: Some(Room {
-                version: howl_client::VERSION,
-                extensions: true,
-                presence_lines: true,
-                me: UserId([1; 32]),
-                link: Default::default(),
-                online_ms: None,
-                icon: None,
-                channels: vec![Channel {
-                    id: howl_ui::core::ChannelId(1),
-                    name: "大厅".into(),
-                    icon: None,
-                    quality: VoiceQuality::Standard,
-                    unread: false,
-                }],
-                mentions: Vec::new(),
-                started: Vec::new(),
-                relay_bitrate: DEFAULT_RELAY_BITRATE,
-                relay_ceiling: *RELAY_BITRATES.end(),
-                open: false,
-                members: Vec::new(),
-                going: None,
-                viewing: None,
-                presence: true,
-                rights: Default::default(),
-                notice: None,
-                share: None,
-                shares_known: true,
-                watch: None,
-                watching: None,
-                watchers: Vec::new(),
-                previewing: false,
-                watch_layers: Default::default(),
-                playback: Default::default(),
-                reach: 0,
-                share_problem: None,
-            }),
-        }
-    }
-
-    #[test]
-    fn failed_menu_disables_resend_offline_and_marks_discard_destructive() {
-        let retrying = server(Status::Retrying {
-            attempt: 1,
-            retry_at_ms: 1000,
-            error: Failure::Dropped,
-        });
-        let mine = howl_ui::fixture::message(1, 1);
-        for offline in [
-            failed_menu(None, &mine),
-            failed_menu(Some(&retrying), &mine),
-        ] {
-            assert_eq!(offline.len(), 2);
-            assert_eq!(offline[0].id.as_ref(), "resend");
-            assert_eq!(offline[0].label.as_ref(), strings::RESEND);
-            assert!(offline[0].disabled);
-            assert!(!offline[0].destructive);
-            assert_eq!(offline[1].id.as_ref(), "discard");
-            assert_eq!(offline[1].label.as_ref(), strings::DISCARD);
-            assert!(!offline[1].disabled);
-            assert!(offline[1].destructive);
-        }
-
-        let online = failed_menu(Some(&server(Status::Online)), &mine);
-        assert!(!online[0].disabled);
-        assert!(online[1].destructive);
-        // The identity this phone used before an import cannot send it.
-        let before_import = howl_ui::fixture::message(2, 7);
-        let theirs = failed_menu(Some(&server(Status::Online)), &before_import);
-        assert!(theirs[0].disabled);
-        assert!(!theirs[1].disabled);
-    }
 }

@@ -202,4 +202,24 @@ define_flows! {
     /// goes on with 管理扩展. A bot takes no voice card and opens no
     /// volume.
     BOT_CARD = "bot_card",
+    /// A message's menu, from a right click, the keys over it or a long
+    /// press: 回复 puts a line over the field that says what the draft
+    /// answers, until it is sent, dropped or its original is recalled. A
+    /// reply shows what it answers, and a press there goes to it, also to
+    /// one older than those shown.
+    REPLY = "reply",
+    /// 撤回 in this user's own message's menu, or an admin's 删除 in
+    /// another's, takes it from everyone: a gray line stands in its place,
+    /// and a reply to it says its original was recalled.
+    RECALL = "recall",
+    /// The key in the field opens the server's stickers, and a press on one
+    /// sends it at once and closes them. A text and a reply under way: the
+    /// text stays, the reply goes with the sticker.
+    STICKER_SEND = "sticker_send",
+    /// 添加到我的表情 in the menu of another's sticker puts it under 我的, and
+    /// the menu offers it no more. Its 删除表情 there takes it out.
+    STICKER_KEEP = "sticker_keep",
+    /// An admin adds several images to the server's set at once on its
+    /// settings page, which says how many are left, and removes one.
+    STICKER_SET = "sticker_set",
 }

@@ -64,7 +64,7 @@ fn a_file_goes_by_pick_and_drop_and_saves_where_the_user_chooses() {
     // save dialog says.
     let bytes: Vec<u8> = (0..=255).cycle().take(300_000).collect();
     let source = howl_client::Source::Bytes(bytes.clone());
-    drop((peer.client).attach(peer.server, peer.channel, "数据.zip".into(), source));
+    drop((peer.client).attach(peer.server, peer.channel, "数据.zip".into(), source, None));
     let theirs = row("数据.zip", bytes.len() as u64);
     until(&mut app, "their file", |a| named(a, &theirs).is_some());
     let to = dirs.path().join("saved.zip");

@@ -8,11 +8,11 @@
 //! AppKit runs one app per process, so each flow runs in a process of its
 //! own: the first launch, a call, the settings window's pages, the
 //! network, an admin dragging a person onto another channel with the
-//! mouse, voice and status, the server's extensions, then the popups
-//! (`HOWL_APPKIT_FLOW` runs one).
+//! mouse, voice and status, the server's extensions, the popups, replies
+//! and recalls, then stickers (`HOWL_APPKIT_FLOW` runs one).
 //! The states saved: first, first-muted, inbox-empty (no note yet), room (the chat
-//! closed), chat (presence lines over the peers' messages),
-//! chat-presence-tip (the pointer resting on one), watch, watch-full and
+//! closed), chat (presence rows, folded, over the peers' messages),
+//! chat-fold (the fold open), watch, watch-full and
 //! watch-full-chat (全屏, without and with the chat), watch-chat, on-top (the
 //! share's own window, 总在最前 pressed), live (我的直播 open), notice, audio, inbox, away
 //! (another server joined in view, the call still 杭州's), back (the voice
@@ -34,6 +34,13 @@
 //! question). The popups flow saves popup-large-<what> and
 //! popup-small-<what>, the menus over the main window and the settings
 //! windows, with a long device name, at the opening size and at the least.
+//! The reply flow saves reply (quotes, recalled messages and the keys over
+//! a message), reply-menu (a message's menu, with the screen whole) and
+//! reply-bar (a reply being written). The sticker flow saves
+//! sticker-chat (one still, one moving, one small, and a reply to one),
+//! sticker-server and sticker-mine (the picker's tabs, with stickers),
+//! sticker-mine-empty, then sticker-set and sticker-adding (the server
+//! settings page, at rest and while images join).
 //! The network flow bends the path to its server, a ping each 10 s, for about
 //! three minutes: net-good, net-poor and net-reconnecting (the dock's
 //! signal), then 网络 over the dock as net-10m, net-tip (two more poor
@@ -67,6 +74,8 @@ fn main() -> std::process::ExitCode {
         "presence",
         "extensions",
         "popups",
+        "reply",
+        "stickers",
     ] {
         let ok = std::process::Command::new(std::env::current_exe().unwrap())
             .env("HOWL_APPKIT_FLOW", flow)
@@ -107,7 +116,7 @@ mod macos {
     use nsh_platform_macos::{AppOptions, AppSource, Root, run_app};
 
     use howl_client::Scopes;
-    use howl_client::harness::Extension;
+    use howl_client::harness::{Extension, face, moving_face};
 
     use crate::support::path::Path;
     use crate::support::video::FakeVideo;
@@ -681,28 +690,19 @@ mod macos {
             "AXPress on 显示聊天"
         );
         until("the chat", |t| has(t, "AXCheckBox", "隐藏聊天")).await;
-        // The peers came online before this user: a presence line over
-        // their messages, merged, gray.
-        until("a presence line", |t| {
-            t.iter()
-                .any(|e| e.id == "presence" && e.value.contains("上线并加入语音，"))
+        // Seven people came or went before the peers' messages: the newest
+        // two show under a fold.
+        let folds = |t: &[Element], label: &str| {
+            (t.iter()).any(|e| e.id == "fold" && e.role == "AXButton" && e.label == label)
+        };
+        until("the fold", |t| {
+            folds(t, "另有 5 人") && t.iter().any(|e| e.value.contains(" 加入语音，"))
         })
         .await;
         shot("chat").await;
-        // The pointer resting on the line lists each event with its time.
-        if std::env::var("HOWL_SHOTS").is_ok() {
-            let at = on_main(|| screen_frame("presence"))
-                .await
-                .expect("a presence line");
-            on_main(|| {
-                let mtm = MainThreadMarker::new().expect("main thread");
-                NSApplication::sharedApplication(mtm).activate();
-            })
-            .await;
-            hover(at).await;
-            timer(Duration::from_millis(1200)).await;
-            shot("chat-presence-tip").await;
-        }
+        assert!(on_main(|| press("fold")).await, "AXPress on 另有 5 人");
+        until("the fold open", |t| folds(t, "收起")).await;
+        shot("chat-fold").await;
         assert!(
             on_main(|| press("chat-toggle")).await,
             "AXPress on 隐藏聊天"
@@ -1555,6 +1555,153 @@ mod macos {
         std::process::exit(0);
     }
 
+    /// Replies and recalls as another member sees them, then a reply of
+    /// this user's as they write it.
+    #[component]
+    fn Reply() -> impl IntoElement {
+        spawn(reply_check());
+        app()
+    }
+
+    async fn reply_check() {
+        until("the room", |t| has(t, "AXButton", "离开语音")).await;
+        if on_main(|| press("跳过引导")).await {
+            until("the guide gone", |t| !has(t, "AXButton", "跳过引导")).await;
+        }
+        assert!(
+            on_main(|| press("chat-toggle")).await,
+            "AXPress on 显示聊天"
+        );
+        let last = until("the last message", |t| {
+            has(t, "AXButton", "回复 老陈：人齐了吗？，跳到原消息")
+                && t.iter().any(|e| e.label.ends_with("，我可以"))
+                && t.iter().any(|e| e.value.contains(" 撤回了一条消息，"))
+                && t.iter()
+                    .any(|e| e.value.contains(" 的消息已被管理员删除，"))
+                && t.iter().any(|e| e.label.contains("：原消息已撤回，"))
+                && t.iter().any(|e| e.label.ends_with("：来了，开吧"))
+        })
+        .await;
+        let row = last.iter().find(|e| e.label.ends_with("：来了，开吧"));
+        let row: &'static str = Box::leak(row.unwrap().label.clone().into_boxed_str());
+        if std::env::var("HOWL_SHOTS").is_ok() {
+            on_main(|| {
+                let mtm = MainThreadMarker::new().expect("main thread");
+                NSApplication::sharedApplication(mtm).activate();
+            })
+            .await;
+            // The chat slides in: the pointer goes to the row once it rests.
+            let mut at = on_main(move || screen_frame(row)).await;
+            loop {
+                timer(Duration::from_millis(100)).await;
+                let now = on_main(move || screen_frame(row)).await;
+                if std::mem::replace(&mut at, now) == now {
+                    break;
+                }
+            }
+            hover(at.expect("the row")).await;
+            until("the keys over it", |t| {
+                has(t, "AXButton", "回复") && has(t, "AXButton", "复制")
+            })
+            .await;
+            shot("reply").await;
+            system_menu_shot("reply-menu", async || {
+                on_main(move || {
+                    let w = window(MainThreadMarker::new().unwrap()).unwrap();
+                    let root = w.contentView().unwrap();
+                    right_click_on(&w, &find(&root, row).expect("the row"));
+                })
+                .await;
+            })
+            .await;
+            assert!(on_main(|| press("reply-key")).await, "AXPress on 回复");
+            until("the reply's line", |t| {
+                t.iter().any(|e| e.label == "正在回复 阿岚：来了，开吧")
+                    && has(t, "AXButton", "取消回复")
+            })
+            .await;
+            shot("reply-bar").await;
+        }
+        println!("ok");
+        std::process::exit(0);
+    }
+
+    /// A still face, and one that moves for 5 s, as the user chose them.
+    fn chosen(seed: u8) -> howl_ui::files::Chosen {
+        Ok((
+            "face.png".into(),
+            howl_client::Source::Bytes(face(seed, 320)),
+        ))
+    }
+
+    fn chosen_long(seed: u8) -> howl_ui::files::Chosen {
+        let gif = moving_face(seed, 320, 100);
+        Ok(("face.gif".into(), howl_client::Source::Bytes(gif)))
+    }
+
+    /// Stickers as an admin sees them: in the chat, in the picker, and on
+    /// the server settings page.
+    #[component]
+    fn Stickers() -> impl IntoElement {
+        spawn(sticker_check());
+        app()
+    }
+
+    async fn sticker_check() {
+        until("the room", |t| has(t, "AXButton", "离开语音")).await;
+        if on_main(|| press("跳过引导")).await {
+            until("the guide gone", |t| !has(t, "AXButton", "跳过引导")).await;
+        }
+        assert!(
+            on_main(|| press("chat-toggle")).await,
+            "AXPress on 显示聊天"
+        );
+        until("the stickers and a reply to one", |t| {
+            let said = |end: &str| t.iter().filter(|e| e.label.ends_with(end)).count();
+            said("：表情") >= 3 && has(t, "AXButton", "回复 阿青：表情，跳到原消息")
+        })
+        .await;
+        shot("sticker-chat").await;
+
+        assert!(on_main(|| press("stickers")).await, "AXPress on 表情");
+        let cells = |t: &[Element]| t.iter().filter(|e| e.id == "sticker-cell").count();
+        until("the server's set", move |t| cells(t) >= 8).await;
+        shot("sticker-server").await;
+        assert!(on_main(|| press("我的")).await, "AXPress on 我的");
+        until("no sticker of mine", |t| {
+            t.iter().any(|e| e.id == "add-stickers") && t.iter().any(|e| e.value == "没有表情")
+        })
+        .await;
+        shot("sticker-mine-empty").await;
+        let live = howl_ui::live::running().expect("the app's state");
+        live.add_stickers(None, (0..5).map(chosen).collect());
+        until("five of mine", move |t| cells(t) == 5).await;
+        shot("sticker-mine").await;
+        // A press sends one and closes the picker.
+        let sent = |t: &[Element]| t.iter().filter(|e| e.label.ends_with("：表情")).count();
+        let before = sent(&on_main(tree).await);
+        assert!(on_main(|| press("sticker-cell")).await, "AXPress on one");
+        until("it sent and the picker closed", move |t| {
+            sent(t) == before + 1 && !t.iter().any(|e| e.id == "sticker-picker")
+        })
+        .await;
+
+        open_server_settings().await;
+        press_setting("表情").await;
+        let tiles = |t: &[Element]| t.iter().filter(|e| e.id == "remove-sticker").count();
+        until_in(settings_tree, "the set", move |t| tiles(t) >= 8).await;
+        settings_shot("sticker-set").await;
+        let server = untracked(|| live.server()).expect("a server").key;
+        live.add_stickers(Some(server), (20..26).map(chosen_long).collect());
+        until_in(settings_tree, "how many are left", |t| {
+            t.iter().any(|e| e.label.starts_with("正在添加表情，剩余 "))
+        })
+        .await;
+        settings_shot("sticker-adding").await;
+        println!("ok");
+        std::process::exit(0);
+    }
+
     /// The server's extensions as an admin sees them: Dice's 机器人 tag
     /// in the tree and on its message, then the server settings, opened
     /// from the server's menu as a mouse and keyboard do, with 扩展 and an
@@ -1953,11 +2100,7 @@ mod macos {
 
     /// Clicks the middle of `view` with the right button.
     fn right_click_on(w: &NSWindow, view: &NSView) {
-        let f = view.convertRect_toView(view.bounds(), None);
-        let at = NSPoint::new(
-            f.origin.x + f.size.width / 2.0,
-            f.origin.y + f.size.height / 2.0,
-        );
+        let at = middle_of(view);
         for kind in [NSEventType::RightMouseDown, NSEventType::RightMouseUp] {
             w.sendEvent(&mouse_event(kind, at, w.windowNumber()));
         }
@@ -2297,6 +2440,53 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
             std::mem::forget(bob);
             configure(crate::support::config(dir, addr, key, Some(admin)));
             return run_app(AppSource::Rust(Root::of::<Drag>()), options);
+        }
+        if flow == "reply" {
+            // 老陈, the admin, and two members wrote what this user reads.
+            let (addr, key, admin, mut invites) = members_only_server_with(3);
+            let peer = |name: &str, invite| {
+                let dir = dirs.path().join(name);
+                Peer::join_with_invite(&dir, addr, key, name, 0, false, invite)
+            };
+            let chen = peer("老陈", Some(admin));
+            let (qing, lan) = (peer("阿青", invites.pop()), peer("阿岚", invites.pop()));
+            chen.say("人齐了吗？");
+            qing.reply("人齐了吗？", "快了，等阿岚");
+            // Longer than a quote's line, which ends in the chat.
+            let long = "周末想约一把大的，人够的话从下午两点一直打到晚上，中间留一个小时吃饭";
+            qing.say(long);
+            chen.reply(long, "我可以");
+            lan.say("今晚打不了");
+            chen.reply("今晚打不了", "啊？");
+            lan.recall("今晚打不了");
+            qing.say("加群领皮肤");
+            chen.recall("加群领皮肤");
+            lan.say("来了，开吧");
+            std::mem::forget((chen, qing, lan));
+            configure(crate::support::config(dir, addr, key, invites.pop()));
+            return run_app(AppSource::Rust(Root::of::<Reply>()), options);
+        }
+        if flow == "stickers" {
+            // 老陈, an admin, filled the set. This user is an admin too.
+            let (addr, key, admin, mut invites) = members_only_server_with(1);
+            let peer = |name: &str, invite| {
+                let dir = dirs.path().join(name);
+                Peer::join_with_invite(&dir, addr, key, name, 0, false, invite)
+            };
+            let chen = peer("老陈", Some(admin));
+            let qing = peer("阿青", invites.pop());
+            let mut set: Vec<_> = (0..6).map(|n| chen.add_sticker(face(n, 320))).collect();
+            set.push(chen.add_sticker(moving_face(6, 320, 20)));
+            set.push(chen.add_sticker(face(7, 48)));
+            chen.say("这把稳了");
+            qing.say_sticker(set[0]);
+            chen.reply_to_sticker(set[0], "哈哈");
+            qing.say_sticker(set[6]);
+            chen.say_sticker(set[7]);
+            let admin = chen.admin_invite();
+            std::mem::forget((chen, qing));
+            configure(crate::support::config(dir, addr, key, Some(admin)));
+            return run_app(AppSource::Rust(Root::of::<Stickers>()), options);
         }
         // Yesterday evening's chat, so the shots show a day line and one
         // name line over a person's messages close together.

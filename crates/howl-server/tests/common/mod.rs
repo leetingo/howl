@@ -13,8 +13,8 @@ use std::time::Duration;
 use howl_proto::{
     BlobReply, BlobReq, ChannelId, ChannelRead, Chat, ClientMsg, CloseReason, ExtAct, ExtEvent,
     Hash, Hello, Keypair, Link, MAX_DATAGRAM, Open, Opener, PART, Posted, Presence, PublicKey,
-    Scopes, Sealer, ServerInfo, ServerMsg, ShareInfo, Token, User, UserId, VoiceId, VoiceSetup,
-    Wants, parse_downlink, uplink,
+    STICKERS_REV, Scopes, Sealer, ServerInfo, ServerMsg, ShareInfo, Sticker, Token, User, UserId,
+    VoiceId, VoiceSetup, Wants, parse_downlink, uplink,
 };
 use howl_server::Server;
 use howl_server::testing::run_or_exit;
@@ -125,6 +125,7 @@ pub fn open(name: &str, invite: Option<Token>) -> Open {
         invite,
         off: false,
         channel: None,
+        recalled: 0,
     }
 }
 
@@ -295,6 +296,8 @@ pub struct Session {
     /// Every user online, this one included.
     pub users: Vec<User>,
     pub server: ServerInfo,
+    /// The `Recalled` before the first history, if one came.
+    pub recalled: Option<ServerMsg>,
     /// The first channel's history, as the session entered it.
     pub history: Vec<Chat>,
     /// What this user read in each channel, and the mentions they did
@@ -305,6 +308,8 @@ pub struct Session {
     pub shares: Vec<ShareInfo>,
     /// How many members were admins as the session began.
     pub admins: u16,
+    /// The server's set as the session began; none before `STICKERS_REV`.
+    pub stickers: Vec<Sticker>,
     /// The relay knows its address.
     pub voice: Voice,
 }
@@ -348,7 +353,14 @@ impl Session {
             other => panic!("{other:?}"),
         };
         assert_eq!(users.iter().filter(|u| u.id == id(me)).count(), 1);
-        let ServerMsg::History { channel, chats, .. } = link.recv().await.unwrap() else {
+        let mut first = link.recv().await.unwrap();
+        let recalled = match first {
+            ServerMsg::Recalled { .. } => {
+                Some(std::mem::replace(&mut first, link.recv().await.unwrap()))
+            }
+            _ => None,
+        };
+        let ServerMsg::History { channel, chats, .. } = first else {
             panic!("no History")
         };
         assert_eq!(channel, info.channels[0].id, "the first channel's");
@@ -375,6 +387,13 @@ impl Session {
         let ServerMsg::Admins(admins) = link.recv().await.unwrap() else {
             panic!("no Admins")
         };
+        let stickers = match link.rev() >= STICKERS_REV {
+            true => match link.recv().await.unwrap() {
+                ServerMsg::Stickers(stickers) => stickers,
+                other => panic!("no Stickers: {other:?}"),
+            },
+            false => Vec::new(),
+        };
         let mut voice = Voice::new(server, &setup).await;
         voice.keepalive().await;
         Ok(Self {
@@ -382,11 +401,13 @@ impl Session {
             link,
             users,
             server: info,
+            recalled,
             history: chats,
             reads,
             mentions,
             shares,
             admins,
+            stickers,
             voice,
         })
     }
@@ -511,6 +532,22 @@ pub fn jpeg(width: u16, height: u16, size: usize, seed: u8) -> Vec<u8> {
     out
 }
 
+/// A still lossy WebP of `size` bytes with these sides, as its headers say;
+/// bytes from `seed` fill it out, which no decoder shows.
+pub fn webp(width: u16, height: u16, size: usize, seed: u8) -> Vec<u8> {
+    let picture = size.checked_sub(20).expect("too small");
+    assert!(picture > 10 && picture.is_multiple_of(2), "{size}");
+    let mut out = b"RIFF".to_vec();
+    out.extend((size as u32 - 8).to_le_bytes());
+    out.extend(b"WEBPVP8 ");
+    out.extend((picture as u32).to_le_bytes());
+    out.extend([0x10, 0, 0, 0x9D, 0x01, 0x2A]);
+    out.extend(width.to_le_bytes());
+    out.extend(height.to_le_bytes());
+    out.resize(size, seed);
+    out
+}
+
 /// A link opened for blobs, which the server keeps only while `me` has a
 /// session.
 pub async fn blob_link(server: SocketAddr, key: &PublicKey, me: &Keypair) -> Link<TcpStream> {
@@ -593,7 +630,20 @@ impl Bot {
         link: Option<Token>,
         wants: Wants,
     ) -> Result<Self, CloseReason> {
-        let mut conn = handshake(server, key, me).await;
+        Self::connect_as(server, key, me, name, link, wants, Hello::ours()).await
+    }
+
+    /// As `connect_with`, by a bot of another build.
+    pub async fn connect_as(
+        server: SocketAddr,
+        key: &PublicKey,
+        me: &Keypair,
+        name: &str,
+        link: Option<Token>,
+        wants: Wants,
+        hello: Hello,
+    ) -> Result<Self, CloseReason> {
+        let mut conn = handshake_as(server, key, me, hello).await;
         let open = Open::Extension {
             name: name.into(),
             avatar: None,

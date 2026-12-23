@@ -5,24 +5,26 @@
 //! the focus, or its main window shows another conversation or something
 //! over it. What came while the link was down counts as live once it is
 //! back, as the core marks it. 请勿打扰 shows none on this device, a
-//! mention neither.
+//! mention neither. A reply says whom it answers.
 //! Each conversation has one notification, which its newest message
-//! replaces and which goes once the user sees that conversation; a press
-//! opens it, once its server is online. The system's permission is asked
-//! when the user turns 消息通知 on and before the first notification
-//! shows, never for the launch alone. On Android a call asks too, until
-//! the user answered, once its room shows this user in voice, also a
-//! call the launch brings back: Android 13 shows a call's notification,
-//! with its keys, only with that permission. A request the system could
-//! not put to the user, as Android's in the back, is asked again as the
-//! app comes to the front, and its notes wait until then.
+//! replaces and which goes once the user sees that conversation or the
+//! message is recalled; a press opens it, once its server is online.
+//! The system's permission is asked when the user turns 消息通知 on and
+//! before the first notification shows, never for the launch alone. On
+//! Android a call asks too, until the user answered, once its room shows
+//! this user in voice, also a call the launch brings back: Android 13
+//! shows a call's notification, with its keys, only with that permission.
+//! A request the system could not put to the user, as Android's in the
+//! back, is asked again as the app comes to the front, and its notes wait
+//! until then.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use howl_client::{
-    ChannelId, Mentioned, Server, ServerKey, Settings, Status, Update, UserId, hex, parse_key,
+    ChannelId, Mentioned, Message, Server, ServerKey, Settings, Status, Update, UserId, hex,
+    parse_key,
 };
 use nsh_core::notifications::Notification;
 pub use nsh_core::notifications::NotificationPermission as Permission;
@@ -70,6 +72,20 @@ pub(crate) struct Note {
     pub title: String,
     /// Who wrote what.
     pub body: String,
+    /// The message it tells of.
+    pub seq: u64,
+}
+
+/// Whether `blocks` tell that the message `seq`, in the conversation of the
+/// note `id`, was recalled or may be.
+fn recalled(id: &str, seq: u64, blocks: &[Update]) -> bool {
+    let Some(place) = pressed(id) else {
+        return false;
+    };
+    blocks.iter().any(|block| {
+        matches!(block, Update::Recalled { server, which, .. }
+            if *server == place.server && which.takes(place.channel, seq))
+    })
 }
 
 /// The newest message each conversation had, and the newest mention on
@@ -92,8 +108,13 @@ impl Notifier {
         looking: Looking,
     ) -> Vec<Note> {
         let mut notes = Vec::new();
-        for block in blocks {
+        for (at, block) in blocks.iter().enumerate() {
             match block {
+                // Several steps of the core may come at once: a message is
+                // said in one and recalled in a later one.
+                Update::Recalled { .. } => {
+                    notes.retain(|n: &Note| !recalled(&n.id, n.seq, &blocks[at..=at]));
+                }
                 Update::Servers(all) => {
                     servers = all;
                     let mentions = self.mentions(servers, looking);
@@ -113,9 +134,11 @@ impl Notifier {
                         continue;
                     };
                     let newest = self.newest.entry(place.clone()).or_default();
-                    let Some(last) = (chat.messages.iter())
+                    let Some((last, seq)) = (chat.messages.iter())
                         .filter(|m| m.live && m.author != me && m.id > *newest)
-                        .max_by_key(|m| m.id)
+                        .filter(|m| m.recalled.is_none())
+                        .filter_map(|m| Some((m, m.seq?)))
+                        .max_by_key(|(m, _)| m.id)
                     else {
                         continue;
                     };
@@ -126,7 +149,11 @@ impl Notifier {
                         notes.push(Note {
                             id: id_of(&place),
                             title: strings::call_place(&channel_name(s, &place), &s.label),
-                            body: strings::said(&name, &scene::message_words(last)),
+                            body: strings::said(
+                                &wrote(name, last, me),
+                                &scene::message_words(last),
+                            ),
+                            seq,
                         });
                     }
                 }
@@ -175,11 +202,29 @@ impl Notifier {
                 notes.push(Note {
                     id: id_of(&place),
                     title: strings::call_place(&channel_name(s, &place), &s.label),
-                    body: strings::said(&marked(m.name.clone(), m.bot), &m.text),
+                    body: {
+                        let name = marked(m.name.clone(), m.bot);
+                        let who = match m.reply {
+                            true => strings::did(&name, strings::REPLIED_TO_YOU.get()),
+                            false => name,
+                        };
+                        strings::said(&who, &scene::Said::of(m).words())
+                    },
+                    seq: m.seq,
                 });
             }
         }
         notes
+    }
+}
+
+/// Who wrote `m`, by `name`, and whom it answers, this user, `me`, or
+/// another.
+fn wrote(name: String, m: &Message, me: UserId) -> String {
+    match m.reply.as_ref().and_then(|q| q.said.as_ref()) {
+        Some(said) if said.from == me => strings::did(&name, strings::REPLIED_TO_YOU.get()),
+        Some(said) => strings::replied_to(&name, &said.name),
+        None => name,
     }
 }
 
@@ -236,8 +281,8 @@ struct Shown {
     front: bool,
     /// Notes the system has not let show yet: one per conversation.
     waiting: Vec<Note>,
-    /// The ids of the notes on screen.
-    shown: HashSet<String>,
+    /// The message each note on screen tells of, by the note's id.
+    shown: HashMap<String, u64>,
     /// A request for the system's permission is out.
     asking: bool,
     /// The system's answer to the last request. `Default`: the system
@@ -269,7 +314,7 @@ impl Notes {
             looking: Looking::default(),
             front: false,
             waiting: Vec::new(),
-            shown: HashSet::new(),
+            shown: HashMap::new(),
             asking: false,
             answer: signal(None),
         })));
@@ -316,11 +361,19 @@ impl Notes {
         }
     }
 
-    /// Takes in the core's `blocks` before they land: their new messages
-    /// that this user does not see wait to show as notes, which
-    /// [`Notes::settle`] shows once they landed.
+    /// Takes in the core's `blocks` before they land: the notes of messages
+    /// recalled go, and new messages that this user does not see wait to
+    /// show as notes, which [`Notes::settle`] shows once they landed.
     pub(crate) fn pass(&self, blocks: &[Update]) {
         let mut s = self.0.borrow_mut();
+        s.waiting.retain(|n| !recalled(&n.id, n.seq, blocks));
+        s.shown.retain(|id, seq| {
+            let gone = recalled(id, *seq, blocks);
+            if gone {
+                close_notification(id.clone());
+            }
+            !gone
+        });
         let (on, looking, servers) = (s.on(), s.looking, s.servers);
         let notes = servers.with_untracked(|all| s.rule.notes(all, on, blocks, looking));
         for note in notes {
@@ -350,7 +403,7 @@ impl Notes {
         let looking = s.looking;
         if let Some(id) = s.servers.with_untracked(|all| seen(all, looking)) {
             s.waiting.retain(|n| n.id != id);
-            if s.shown.remove(&id) {
+            if s.shown.remove(&id).is_some() {
                 close_notification(id);
             }
         }
@@ -391,7 +444,7 @@ impl Notes {
         match answer {
             Permission::Granted => {
                 for note in std::mem::take(&mut s.waiting) {
-                    s.shown.insert(note.id.clone());
+                    s.shown.insert(note.id.clone(), note.seq);
                     drop(show_notification(Notification::new(
                         note.id, note.title, note.body,
                     )));
@@ -492,7 +545,7 @@ pub fn permission_line(on: bool, permission: Permission) -> Option<Word> {
 
 #[cfg(test)]
 mod tests {
-    use howl_client::{ChannelId, Chat, Message, Status};
+    use howl_client::{ChannelId, Chat, Message, Recalled, Status};
 
     use super::*;
     use crate::fixture;
@@ -552,6 +605,7 @@ mod tests {
             id: format!("{}/2", hex(&A.0)),
             title: "游戏 / 杭州".into(),
             body: "m2：你好".into(),
+            seq: 3,
         };
         assert_eq!(
             notes(&mut n, std::slice::from_ref(&new), AWAY),
@@ -562,6 +616,7 @@ mod tests {
         let two = chat(A, vec![msg(4, 2, true, "一"), msg(5, 3, true, "二")]);
         let newest = Note {
             body: "m3：二".into(),
+            seq: 5,
             ..note.clone()
         };
         assert_eq!(notes(&mut n, &[two], AWAY), [newest]);
@@ -592,6 +647,10 @@ mod tests {
             read,
             live,
             bot: false,
+            picture: false,
+            file: None,
+            sticker: false,
+            reply: false,
         };
         let with = |mentions: Vec<Mentioned>| {
             let mut s = server(A, "杭州");
@@ -610,6 +669,7 @@ mod tests {
             id: format!("{}/1", hex(&A.0)),
             title: "大厅 / 杭州".into(),
             body: "m2：@m1 6".into(),
+            seq: 6,
         };
         assert_eq!(notes(&mut n, std::slice::from_ref(&new), AWAY), [note]);
         assert_eq!(notes(&mut n, &[new], AWAY), [], "the same again");
@@ -637,6 +697,10 @@ mod tests {
             read: false,
             live: true,
             bot: true,
+            picture: false,
+            file: None,
+            sticker: false,
+            reply: false,
         };
         let mut s = server(A, "杭州");
         s.room.as_mut().unwrap().mentions = vec![mention];
@@ -707,6 +771,10 @@ mod tests {
             read: false,
             live: true,
             bot: false,
+            picture: false,
+            file: None,
+            sticker: false,
+            reply: false,
         };
         let bots = Mentioned {
             seq: 5,
@@ -734,6 +802,81 @@ mod tests {
             "m2：二",
             "暂离 shows them"
         );
+    }
+
+    /// A reply says whom it answers: this user, or by name another.
+    #[test]
+    fn a_reply_notifies_as_one() {
+        let mut n = Notifier::default();
+        let reply = |id, to: u8| Message {
+            reply: Some(howl_client::Quote {
+                seq: 1,
+                said: Some(howl_client::Excerpt::new(
+                    (UserId([to; 32]), format!("m{to}"), Default::default()),
+                    "人齐了吗？",
+                    false,
+                    None,
+                    false,
+                )),
+            }),
+            ..msg(id, 2, true, "快了")
+        };
+        let body = |n: &mut Notifier, m| notes(n, &[chat(A, vec![m])], AWAY)[0].body.clone();
+        assert_eq!(body(&mut n, reply(2, 1)), "m2 回复了你：快了");
+        assert_eq!(body(&mut n, reply(3, 3)), "m2 回复 m3：快了");
+        let mut s = server(A, "杭州");
+        s.room.as_mut().unwrap().mentions = vec![Mentioned {
+            picture: false,
+            file: None,
+            sticker: false,
+            channel: ChannelId(1),
+            seq: 9,
+            author: UserId([2; 32]),
+            name: "m2".into(),
+            color: Default::default(),
+            at_ms: 9,
+            text: "快了".into(),
+            read: false,
+            live: true,
+            bot: false,
+            reply: true,
+        }];
+        let blocks = [Update::Servers(vec![s])];
+        assert_eq!(notes(&mut n, &blocks, AWAY)[0].body, "m2 回复了你：快了");
+    }
+
+    /// A note goes with its message, of whichever channel; one the core said
+    /// and took back in the same blocks shows none. One said after a recall
+    /// that names no message shows, as the recall is older.
+    #[test]
+    fn a_recalled_message_takes_its_note() {
+        let mut n = Notifier::default();
+        let said = |id| chat(A, vec![msg(id, 2, true, "嗨")]);
+        let gone = |server, which| Update::Recalled {
+            server,
+            which,
+            live: false,
+        };
+        let these = |channel, seq| Recalled::These(vec![(ChannelId(channel), seq)]);
+        let note = &notes(&mut n, &[said(3)], AWAY)[0];
+        let taken = |block| recalled(&note.id, note.seq, &[block]);
+        assert!(taken(gone(A, these(2, 3))));
+        assert!(taken(gone(A, Recalled::Any)));
+        assert!(!taken(gone(A, these(2, 2))), "another message");
+        assert!(!taken(gone(A, these(1, 3))), "another channel's");
+        assert!(!taken(gone(B, these(2, 3))), "another server's");
+        assert!(!taken(gone(B, Recalled::Any)));
+        assert!(!taken(said(3)));
+
+        let both = [said(4), gone(A, these(2, 4))];
+        assert_eq!(notes(&mut n, &both, AWAY), []);
+        let after = [gone(A, Recalled::Any), said(5)];
+        assert_eq!(notes(&mut n, &after, AWAY)[0].seq, 5);
+        let blank = Message {
+            recalled: Some(howl_client::RecalledBy::Author),
+            ..msg(6, 2, true, "")
+        };
+        assert_eq!(notes(&mut n, &[chat(A, vec![blank])], AWAY), []);
     }
 
     /// A picture sent alone says so, as the chat reads it out.

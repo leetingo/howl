@@ -1,19 +1,21 @@
-//! Turns an image the user picked into the JPEGs a server keeps, names a
-//! file the user picked by its hash, and turns a share's still into its JPEG
-//! and back. The first two run once, when the user sends,
-//! on a blocking thread, as a phone photo takes about 0.1 s, the hash of a
-//! whole chat file up to a second, and the core's thread carries the
-//! voice. Decoding and encoding again drops the EXIF, and with it a
-//! photo's GPS position, after the pixels took the orientation it gives.
-//! A file goes into a part file of the cache as it is read, so only an
-//! image is ever read whole.
+//! Turns an image the user picked into the JPEGs a server keeps or into a
+//! sticker, names a file the user picked by its hash, and turns a share's
+//! still into its JPEG and back. All but the last run once, when the user
+//! sends, on a blocking thread, as a phone photo takes about 0.1 s, the
+//! hash of a whole chat file up to a second, a long moving sticker several,
+//! and the core's thread carries the voice. Decoding and encoding again
+//! drops the EXIF, and with it a photo's GPS position, after the pixels
+//! took the orientation it gives. A file goes into a part file of the cache
+//! as it is read, so only an image is ever read whole.
+
+mod sticker;
 
 use std::io::{Cursor, Read, Seek as _};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use howl_proto::{
     AVATAR_SIDE, Hash, MAX_FILE, MAX_PICTURE, MAX_SIDE, MAX_SMALL, MAX_STILL, Picture, STILL_SIDE,
-    THUMB_SIDE,
+    Sticker, THUMB_SIDE,
 };
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::{self, FilterType};
@@ -21,7 +23,7 @@ use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageReader, Rgb, RgbImage};
 
 use crate::cache::{Content, PartWriter};
-use crate::view::{ImageError, Still};
+use crate::view::{ImageError, Source, Still};
 
 /// The most pixels the core decodes, as a 50 MP photo takes 200 MB.
 pub const MAX_PIXELS: u64 = 50_000_000;
@@ -43,6 +45,8 @@ pub enum Shape {
     Avatar,
     /// A chat picture if the bytes make one, else a file as it is.
     Attachment,
+    /// A small WebP, moving if the image moves.
+    Sticker,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,20 +98,14 @@ pub fn read_image(path: &Path) -> Result<Vec<u8>, ImageError> {
     })
 }
 
-/// What the user chose to send: its bytes, as some systems give them, or
-/// the path of a file, which the core reads only as far as it must.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Source {
-    Bytes(Vec<u8>),
-    Path(PathBuf),
-}
-
 /// The blobs made, each under its hash.
 #[derive(Debug, PartialEq)]
 pub enum Made {
     /// The full picture's bytes, then the thumbnail's.
     Picture(Picture, [Vec<u8>; 2]),
     Avatar(Hash, Vec<u8>),
+    /// The sticker, then its WebP.
+    Sticker(Sticker, Vec<u8>),
     /// A file as it is, of any size, which a server may refuse.
     File(Hash, Content),
 }
@@ -132,6 +130,8 @@ pub fn make(shape: Shape, source: Source, dir: &Path) -> Result<Made, ImageError
             Err(_) => file(&bytes[..], dir),
         },
         (Shape::Attachment, Source::Path(path)) => attachment(&path, dir),
+        (Shape::Sticker, Source::Bytes(mut bytes)) => sticker::make(&mut bytes, dir),
+        (Shape::Sticker, Source::Path(path)) => sticker::make(&mut read_image(&path)?, dir),
     }
 }
 
@@ -259,6 +259,13 @@ pub fn shown(jpeg: &[u8]) -> Option<Still> {
 /// The pixels as the EXIF says to show them, on white where they were
 /// transparent, and the color profile, if small.
 fn decode(bytes: &[u8]) -> Result<(RgbImage, Option<Vec<u8>>), ImageError> {
+    let (image, icc) = pixels(bytes)?;
+    Ok((on_white(image), icc))
+}
+
+/// The pixels as the EXIF says to show them, and the color profile, if
+/// small.
+fn pixels(bytes: &[u8]) -> Result<(DynamicImage, Option<Vec<u8>>), ImageError> {
     if bytes.len() as u64 > MAX_IMAGE_BYTES {
         return Err(ImageError::TooLarge);
     }
@@ -279,7 +286,7 @@ fn decode(bytes: &[u8]) -> Result<(RgbImage, Option<Vec<u8>>), ImageError> {
     let icc = icc.filter(|p| p.len() <= MAX_ICC);
     let mut image = DynamicImage::from_decoder(decoder).map_err(|_| ImageError::Unreadable)?;
     image.apply_orientation(orientation);
-    Ok((on_white(image), icc))
+    Ok((image, icc))
 }
 
 /// JPEG has no transparency.
@@ -295,17 +302,25 @@ fn on_white(image: DynamicImage) -> RgbImage {
     })
 }
 
-/// Shrinks the image to at most `side` a side; a smaller one stays. The
-/// short side rounds to the nearest pixel, so a thumbnail made from the
-/// full picture keeps the original's shape.
+/// Shrinks the image to at most `side` a side; a smaller one stays.
 fn fit(image: RgbImage, side: u32) -> RgbImage {
-    let (w, h) = image.dimensions();
-    let long = u64::from(w.max(h));
-    if long <= u64::from(side) {
+    let (w, h) = within(image.dimensions(), side);
+    if (w, h) == image.dimensions() {
         return image;
     }
+    imageops::resize(&image, w, h, FilterType::Triangle)
+}
+
+/// These sides shrunk to at most `side`; smaller ones stay. The short side
+/// rounds to the nearest pixel, so a thumbnail made from the full picture
+/// keeps the original's shape.
+fn within((w, h): (u32, u32), side: u32) -> (u32, u32) {
+    let long = u64::from(w.max(h));
+    if long <= u64::from(side) {
+        return (w, h);
+    }
     let scale = |n: u32| ((u64::from(n) * u64::from(side) + long / 2) / long).max(1) as u32;
-    imageops::resize(&image, scale(w), scale(h), FilterType::Triangle)
+    (scale(w), scale(h))
 }
 
 /// The JPEG at the first quality that fits `max` bytes, and the image it
@@ -341,7 +356,7 @@ fn encode(image: &RgbImage, qualities: &[u8], max: usize, icc: Option<&[u8]>) ->
 
 #[cfg(test)]
 mod tests {
-    use howl_proto::{Purpose, jpeg_dimensions};
+    use howl_proto::{Image, Purpose, jpeg_dimensions};
     use image::{ImageFormat, Rgba, RgbaImage};
 
     use super::*;
@@ -400,8 +415,8 @@ mod tests {
         assert_eq!((p.width, p.height), (2048, 1152));
         assert_eq!(jpeg_dimensions(&full), Some((2048, 1152)));
         assert_eq!(jpeg_dimensions(&thumb), Some((480, 270)));
-        assert!(Purpose::Full.allows(p.width, p.height, full.len()));
-        assert!(Purpose::Thumb.allows(480, 270, thumb.len()));
+        assert!(Purpose::Full.allows(Image::of(&full), full.len()));
+        assert!(Purpose::Thumb.allows(Image::of(&thumb), thumb.len()));
         // A small one keeps its size.
         let (small, [_, thumb]) = picture(&jpeg(&halves(300, 200))).unwrap();
         assert_eq!((small.width, small.height), (300, 200));
@@ -434,7 +449,7 @@ mod tests {
             },
         );
         let face = avatar(&jpeg(&wide)).unwrap();
-        assert!(Purpose::Avatar.allows(256, 256, face.len()));
+        assert!(Purpose::Avatar.allows(Image::of(&face), face.len()));
         assert_eq!(jpeg_dimensions(&face), Some((256, 256)));
         let out = decoded(&face);
         assert!(near(*out.get_pixel(5, 128), RED));
@@ -481,11 +496,11 @@ mod tests {
         let (p, [full, thumb]) = picture(&jpeg(&noise)).unwrap();
         assert!(p.width < 2048);
         assert_eq!(jpeg_dimensions(&full), Some((p.width, p.height)));
-        assert!(Purpose::Full.allows(p.width, p.height, full.len()));
-        let (w, h) = jpeg_dimensions(&thumb).unwrap();
-        assert!(Purpose::Thumb.allows(w, h, thumb.len()));
+        assert!(Purpose::Full.allows(Image::of(&full), full.len()));
+        assert!(Purpose::Thumb.allows(Image::of(&thumb), thumb.len()));
         let face = imageops::resize(&noise, 256, 256, FilterType::Nearest);
-        assert!(Purpose::Avatar.allows(256, 256, avatar(&jpeg(&face)).unwrap().len()));
+        let face = avatar(&jpeg(&face)).unwrap();
+        assert!(Purpose::Avatar.allows(Image::of(&face), face.len()));
     }
 
     #[test]
