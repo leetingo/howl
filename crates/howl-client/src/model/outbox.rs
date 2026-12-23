@@ -16,6 +16,9 @@ use crate::view::{ChannelId, Hash, ImageError, ServerKey, Update};
 /// A fetch that failed is tried again after this, not at once, as the
 /// server or the network may need the time.
 pub(super) const FETCH_RETRY: Duration = Duration::from_secs(5);
+/// The doublings of `FETCH_RETRY` before a blob the disk does not take is
+/// fetched again: 5 min 20 s at most.
+const UNWRITTEN_DOUBLINGS: u32 = 6;
 
 pub(super) struct Outbox {
     /// What waits to be sent. Text alone goes at once, as an upload
@@ -66,6 +69,9 @@ struct Transfers {
     blobs: HashMap<Hash, Transfer>,
     /// When the fetches that failed go again.
     retry: Option<Instant>,
+    /// How often this device's disk did not take a blob: each fetch of it
+    /// is a whole download, so the wait before the next one doubles.
+    unwritten: HashMap<Hash, u32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,6 +82,8 @@ enum Transfer {
     Gone,
     /// Fetched again at `retry`.
     Failed,
+    /// The disk did not take it: fetched again then, or once asked for.
+    Unwritten(Instant),
 }
 
 /// An image message sent whose effect the room does not show yet. The
@@ -125,6 +133,8 @@ pub(super) enum Landed {
     /// The server has no such blob.
     Missing(Hash),
     Fetched(Hash, crate::cache::Content),
+    /// The disk did not take the blob.
+    Unwritten(Hash),
 }
 
 impl Outbox {
@@ -193,10 +203,12 @@ impl Outbox {
         self.blobs.blobs.get(&hash) == Some(&Transfer::Gone)
     }
 
-    /// A message named the blobs again, so a fetch asks again.
+    /// The user or a message asked for the blobs again, so a fetch asks
+    /// again.
     pub(super) fn renew(&mut self, hashes: impl IntoIterator<Item = Hash>) {
         for hash in hashes {
-            if self.gone(hash) {
+            let blob = self.blobs.blobs.get(&hash);
+            if let Some(Transfer::Gone | Transfer::Unwritten(_)) = blob {
                 self.blobs.blobs.remove(&hash);
             }
         }
@@ -207,16 +219,24 @@ impl Outbox {
         self.blobs.retry.get_or_insert(now + FETCH_RETRY);
     }
 
-    /// The disk failed to write the blob: it is fetched again later, not
-    /// at once.
+    /// The disk did not take the blob: it is fetched again later, not at
+    /// once.
     pub(super) fn unwritten(&mut self, hash: Hash, now: Instant) {
-        if !self.blobs.blobs.contains_key(&hash) {
-            self.fail(hash, now);
+        if self.blobs.blobs.contains_key(&hash) {
+            return;
         }
+        let times = self.blobs.unwritten.entry(hash).or_default();
+        let wait = FETCH_RETRY * (1 << (*times).min(UNWRITTEN_DOUBLINGS));
+        *times += 1;
+        (self.blobs.blobs).insert(hash, Transfer::Unwritten(now + wait));
     }
 
     pub(super) fn retry_at(&self) -> Option<Instant> {
-        self.blobs.retry
+        let unwritten = self.blobs.blobs.values().filter_map(|t| match t {
+            Transfer::Unwritten(until) => Some(*until),
+            _ => None,
+        });
+        unwritten.chain(self.blobs.retry).min()
     }
 
     /// The fetches that failed may go again once due.
@@ -225,6 +245,7 @@ impl Outbox {
             self.blobs.retry = None;
             self.blobs.blobs.retain(|_, t| *t != Transfer::Failed);
         }
+        (self.blobs.blobs).retain(|_, t| !matches!(t, Transfer::Unwritten(at) if *at <= now));
     }
 
     pub(super) fn on_blob(&mut self, event: super::BlobEvent, now: Instant) -> Landed {
@@ -249,6 +270,10 @@ impl Outbox {
                 return Landed::Missing(hash);
             }
             BlobEvent::Unfetched(hash) => self.fail(hash, now),
+            BlobEvent::Unwritten(hash) => {
+                self.blobs.blobs.remove(&hash);
+                return Landed::Unwritten(hash);
+            }
             BlobEvent::Fetched(hash, content) => {
                 self.blobs.blobs.remove(&hash);
                 return Landed::Fetched(hash, content);
