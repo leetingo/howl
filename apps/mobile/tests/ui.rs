@@ -10317,3 +10317,50 @@ fn run_recall(position: recall::Position, lines: usize) {
         recall::check(&mut app, &peer, "id:messages", position, lines);
     });
 }
+
+#[test]
+fn the_chat_follows_its_end_when_the_keyboard_opens_or_the_phone_turns() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let peer = Peer::join(&dir.join("lan"), &link, "阿岚", 0, false);
+        let mut app = enter(os, &dir.join("me"), &link);
+        until(&mut app, "阿岚", |a| named(a, "阿岚").is_some());
+        open_chat(&mut app);
+        app.wait_id("id:message");
+        for i in 1..=60 {
+            peer.say(&format!("第{i}条"));
+        }
+        until(&mut app, "the messages", |a| a.screen().shows("第60条"));
+        app.settle();
+        let list = "id:messages";
+        let gap = |a: &Headless| {
+            let (_, y, _, h) = place(a, list);
+            let (_, last, _, height) = place(a, "text:第60条");
+            y + h - last - height
+        };
+        let at_end = gap(&app);
+        let whole = app
+            .screen()
+            .layout("id:page-chat")
+            .unwrap()
+            .unwrap()
+            .bounds
+            .size;
+        app.scroll(list, px(-20.0)).unwrap();
+        app.settle();
+        assert_eq!(gap(&app), at_end - 20.0);
+        app.set_environment("the keyboard", |e| e.keyboard_height = px(336.0))
+            .unwrap();
+        app.settle();
+        assert_eq!(gap(&app), at_end);
+        app.set_environment("the keyboard", |e| e.keyboard_height = px(0.0))
+            .unwrap();
+        app.settle();
+        assert_eq!(gap(&app), at_end);
+        app.scroll(list, px(-20.0)).unwrap();
+        app.settle();
+        app.set_viewport(size(whole.height, whole.width)).unwrap();
+        app.settle();
+        assert_eq!(gap(&app), at_end);
+    });
+}

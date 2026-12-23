@@ -1,6 +1,7 @@
 //! A chat keeps the same list cell across a recall. NSH can then anchor
 //! both changes of height, including the next message's new author line.
 
+use nsh_core::element::watch_measure;
 use nsh_core::prelude::*;
 
 use crate::core::{Message, ServerKey};
@@ -35,8 +36,21 @@ impl Timeline {
             })
         });
         let list = element_ref();
+        let viewport = stored((0.0, 0.0));
         let visible = stored(ViewableItems::default());
         let follow = stored(Follow::default());
+        watch_measure(
+            move || list.node(),
+            move |m, _| {
+                let height = m.frame.size.height.0;
+                let (_, was) = viewport.replace((m.page.y.0, height));
+                // follow_end also follows a recall that adds an author line.
+                // Apply the wider threshold only when the viewport shrinks.
+                if height < was && follow.with(|f| f.at_end()) {
+                    list.scroll_to_end(false);
+                }
+            },
+        );
         let offset = stored(0.0);
         let jump = Jump::new(live, server);
         effect(move || {

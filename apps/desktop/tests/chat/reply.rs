@@ -359,3 +359,27 @@ fn run_recall(position: recall::Position, lines: usize) {
     let (peer, mut app) = joined(dirs.path());
     recall::check(&mut app, &peer, "label:消息", position, lines);
 }
+
+#[test]
+fn the_chat_follows_its_end_when_the_window_gets_shorter() {
+    let dirs = tempfile::tempdir().unwrap();
+    let (peer, mut app) = joined(dirs.path());
+    for i in 1..=60 {
+        peer.say(&format!("第{i}条"));
+    }
+    until(&mut app, "the last message", |a| a.screen().shows("第60条"));
+    app.settle();
+    let gap = |a: &Headless| {
+        let (_, y, _, h) = place(a, "label:消息");
+        let (_, last, _, height) = place(a, "text:第60条");
+        y + h - last - height
+    };
+    let at_end = gap(&app);
+    app.scroll("label:消息", px(-20.0)).unwrap();
+    app.settle();
+    assert_eq!(gap(&app), at_end - 20.0);
+    app.set_viewport(size(px(crate::support::drive::WIDTH), px(HEIGHT - 160.0)))
+        .unwrap();
+    app.settle();
+    assert_eq!(gap(&app), at_end);
+}
