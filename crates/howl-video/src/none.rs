@@ -7,6 +7,11 @@
 
 use crate::{Codec, Encoded, Error, Frame, Layout, Pick, ShareNotice, Shareable, Source, Still};
 
+/// Whether `sources` lists what a share may show on this platform. It
+/// tells without a list, which on a Mac asks the user for leave to record
+/// the screen.
+pub const LISTS_SOURCES: bool = false;
+
 /// Nothing for the app's own picker to list: a phone's system picker
 /// asks what to share.
 pub fn listed() -> Result<Vec<Shareable>, Error> {

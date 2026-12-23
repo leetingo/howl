@@ -124,6 +124,8 @@ pub use meter::Meter;
 #[cfg(all(target_os = "macos", feature = "measure"))]
 pub use meter::run_window;
 #[cfg(target_os = "macos")]
+pub use screen::LISTS_SOURCES;
+#[cfg(target_os = "macos")]
 use screen::listed;
 #[cfg(all(target_vendor = "apple", not(target_abi = "sim")))]
 pub use screen::{pick, picks_screen};
@@ -184,6 +186,10 @@ mod mf_encode;
 mod pace;
 mod rate;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "windows")),
+    allow(dead_code, reason = "only its tests run here")
+)]
 mod resize;
 #[cfg(any(
     target_vendor = "apple",
@@ -192,10 +198,6 @@ mod resize;
     test
 ))]
 mod sink;
-#[cfg_attr(
-    not(any(target_os = "macos", target_os = "windows")),
-    allow(dead_code, reason = "only its tests run here")
-)]
 #[cfg(any(
     target_vendor = "apple",
     target_os = "windows",
@@ -222,7 +224,9 @@ pub use mf::{Decoder, Picture, decodes};
 #[cfg(target_os = "windows")]
 use wgc::listed;
 #[cfg(target_os = "windows")]
-pub use wgc::{Encoder, LAYERS, MOST_FPS, encodes, has_encoder, still, system_too_old};
+pub use wgc::{
+    Encoder, LAYERS, LISTS_SOURCES, MOST_FPS, encodes, has_encoder, still, system_too_old,
+};
 
 #[cfg(any(target_vendor = "apple", target_os = "windows", target_os = "android"))]
 mod still;
@@ -236,6 +240,8 @@ pub use still::still_of;
 mod none;
 #[cfg(not(any(target_vendor = "apple", target_os = "android", target_os = "windows")))]
 mod unwatched;
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub use none::LISTS_SOURCES;
 #[cfg(not(any(target_os = "android", all(target_os = "ios", not(target_abi = "sim")))))]
 pub use none::hold;
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -408,7 +414,9 @@ pub struct Shareable {
 }
 
 /// What a share may show now, each display and then each window, in the
-/// order the platform lists them. A source with no pixels, as a window
+/// order the platform lists them. A Mac may ask the user first to let the
+/// app record the screen, and fails with `Error::Permission` until they
+/// do. A source with no pixels, as a window
 /// the system keeps on screen at 0×0, would share nothing, so it is left
 /// out.
 pub fn sources() -> Result<Vec<Shareable>, Error> {

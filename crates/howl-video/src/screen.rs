@@ -187,7 +187,7 @@ mod mac {
 
     use super::*;
     use objc2::DefinedClass;
-    use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFString, CFType, CGRect};
+    use objc2_core_foundation::{CFNumber, CGRect};
     use objc2_core_graphics::CGRectMakeWithDictionaryRepresentation;
     use objc2_screen_capture_kit::{
         SCStreamConfiguration, SCStreamDelegate, SCStreamFrameInfoContentRect,
@@ -514,6 +514,11 @@ fn picked(filter: &SCContentFilter) -> Result<Source, Error> {
     };
     source.ok_or(Error::Unsupported)
 }
+
+/// As `none::LISTS_SOURCES` says: once the user lets the app record the
+/// screen, which the first list asks them.
+#[cfg(target_os = "macos")]
+pub const LISTS_SOURCES: bool = true;
 
 /// What a share may show now: each display, then each app window on
 /// screen. Menu bar items and other windows above the apps' layer are

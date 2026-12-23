@@ -454,6 +454,9 @@ fn winrt(device: &ID3D11Device) -> Result<IDirect3DDevice, Error> {
         .map_err(failed)
 }
 
+/// As `none::LISTS_SOURCES` says.
+pub const LISTS_SOURCES: bool = true;
+
 /// What a share may show now: each monitor, left to right, then each
 /// window a user would pick, front to back. One the system would not
 /// capture is left out.
