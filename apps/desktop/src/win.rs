@@ -188,17 +188,3 @@ impl NativeComponent for Shown {
 
     fn set_prop(&mut self, _: &str, _: Option<&JsonValue>) {}
 }
-
-impl Drop for Shown {
-    /// While a screen is mounted, NSH draws what lies above its visual
-    /// (the call bar, the dock) into a composition layer, not into the
-    /// window's swap chain. With the last screen the layer goes, and NSH's
-    /// next frames redraw only what changed over a buffer from before:
-    /// everything that was in the layer would stay blank. A whole frame
-    /// draws it into the swap chain.
-    fn drop(&mut self) {
-        if self.mount.is_some() {
-            self.cx.redraw();
-        }
-    }
-}
