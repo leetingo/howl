@@ -28,8 +28,27 @@ use crate::look::{
 use crate::parts::menu_key;
 use crate::state::{Sheet, Side, State};
 
+/// In a call, Android's Back on this page leaves the app as Home does. By
+/// default it may finish the activity, which ends the call: always before
+/// Android 12, and from 14 unless the launcher started the app. It listens
+/// only then, as the system shows no preview of a Back the app takes.
+fn back_keeps_the_call(state: State) {
+    let keeps = computed(move || {
+        !ios() && state.top() == crate::state::Page::Root && state.live.call().is_some()
+    });
+    effect(move || {
+        if keeps.get() {
+            on_back_press(|| {
+                crate::platform::to_back();
+                true
+            });
+        }
+    });
+}
+
 pub fn page(state: State) -> impl IntoElement {
     let l = &PHONE;
+    back_keeps_the_call(state);
     let name = move || state.live.server().map(|s| s.label).unwrap_or_default();
     nsh_base::nav_page()
         .key("home")

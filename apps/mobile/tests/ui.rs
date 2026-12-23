@@ -9433,6 +9433,49 @@ fn only_the_page_in_view_takes_the_watched_picture() {
     });
 }
 
+/// Android's Back on the root moves the app to the background while this
+/// user is in a call, which goes on. On another page it goes back, and out
+/// of a call it leaves the app as the system does. An iPhone has no Back.
+#[test]
+fn back_on_the_root_keeps_the_call() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            howl_mobile::set_to_back_hook(None);
+        }
+    }
+    both_os(|os, dir| {
+        let _reset = Reset;
+        let moves = Arc::new(AtomicUsize::new(0));
+        let moved = Arc::clone(&moves);
+        howl_mobile::set_to_back_hook(Some(Box::new(move || {
+            moved.fetch_add(1, SeqCst);
+        })));
+        let (link, _) = server("杭州");
+        let mut app = enter(os, &dir.join("me"), &link);
+        open_my_channel(&mut app);
+        app.back().unwrap();
+        app.wait_id("id:float");
+        assert_eq!(moves.load(SeqCst), 0, "{os:?}: back from the room page");
+        if os == Os::Ios {
+            assert!(app.back().is_err(), "no Back to take");
+            return;
+        }
+        for n in 1..=2 {
+            app.back().unwrap();
+            assert_eq!(moves.load(SeqCst), n, "the app goes to the background");
+            assert_eq!(app.count("id:dock-place"), 1, "the call goes on");
+        }
+
+        disconnect(&mut app, "杭州");
+        to_channels(&mut app);
+        until(&mut app, "no call", |a| a.count("id:dock-place") == 0);
+        assert!(app.back().is_err(), "the system's Back out of a call");
+        assert_eq!(moves.load(SeqCst), 2);
+    });
+}
+
 /// The room page holds the people as cards and the call bar; its chat is
 /// a page of its own from the header's key, and back leaves it for the
 /// room. The call bar's handle pulls up the audio settings.
