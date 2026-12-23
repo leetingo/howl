@@ -43,6 +43,8 @@ pub use howl_proto::{
     Codec, DEFAULT_PORT, VERSION, Version, dial_addr, fingerprint, hex, host_of, now_ms, parse_key,
     valid_name,
 };
+// The still picture of a moving sticker, for where it does not play.
+pub use howl_proto::webp_still;
 // The device's pictures, which a `DeviceVideo` shows, and on Apple
 // devices, Android and Windows the views that show them.
 pub use howl_video::Picture;

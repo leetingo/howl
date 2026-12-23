@@ -432,6 +432,26 @@ pub fn webp_dimensions(bytes: &[u8]) -> Option<(u16, u16)> {
     Some((width.try_into().ok()?, height.try_into().ok()?))
 }
 
+/// The moving WebP `bytes` cut after its first picture, which every decoder
+/// shows still, on the whole canvas. Nothing is decoded. `None` for one that
+/// does not move, or is no WebP.
+pub fn webp_still(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (b"RIFF", body, _) = chunk(bytes)? else {
+        return None;
+    };
+    let mut rest = body.strip_prefix(b"WEBP")?;
+    while !rest.is_empty() {
+        let (kind, _, after) = chunk(rest)?;
+        rest = after;
+        if kind == b"ANMF" {
+            let kept = &body[..body.len() - rest.len()];
+            let size = u32::try_from(kept.len()).ok()?;
+            return Some([b"RIFF", &size.to_le_bytes(), kept].concat());
+        }
+    }
+    None
+}
+
 /// The first chunk of a RIFF file or list: its name, its bytes, and what
 /// comes after it. One of an odd size has a byte of padding.
 fn chunk(bytes: &[u8]) -> Option<(&[u8; 4], &[u8], &[u8])> {
@@ -805,6 +825,22 @@ mod tests {
         ] {
             assert_eq!(webp_dimensions(&bad), None, "{why}");
         }
+    }
+
+    #[test]
+    fn a_moving_webp_is_cut_after_its_first_picture() {
+        let anim = || riff(b"ANIM", &[0; 6]);
+        let first = || frame((2, 4), (62, 28), &lossless(62, 28));
+        let head = || vec![extended(0x32, 64, 32), riff(b"ICCP", &[1]), anim(), first()];
+        let mut moving = head();
+        moving.extend([frame((0, 0), (64, 32), &lossy(64, 32)), riff(b"XMP ", &[1])]);
+        let still = webp_still(&webp(&moving)).unwrap();
+        assert_eq!(still, webp(&head()));
+        assert_eq!(webp_dimensions(&still), Some((64, 32)), "the whole canvas");
+        let moving = webp(&head());
+        assert_eq!(webp_still(&moving[..moving.len() - 1]), None, "cut");
+        assert_eq!(webp_still(&webp(&[lossy(64, 32)])), None, "a still");
+        assert_eq!(webp_still(&jpeg(9, 9)), None);
     }
 
     /// A small file may unfold to gigabytes in every member's app.

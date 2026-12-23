@@ -24,7 +24,7 @@ pub use blob::{
     GET_BURST, GET_BYTES, GET_WINDOW, Hash, Hashing, Image, MAX_FILE, MAX_FILE_NAME, MAX_PICTURE,
     MAX_SIDE, MAX_SMALL, MAX_STICKER, MAX_STICKER_DECODED, MAX_STILL, PART, PART_TIME, PUT_BURST,
     PUT_REFILL, Picture, Purpose, SMALL_BLOBS_IN_FLIGHT, STICKER_FRAME, STICKER_SIDE, STICKER_TIME,
-    STILL_SIDE, Sticker, THUMB_SIDE, jpeg_dimensions, valid_still, webp_dimensions,
+    STILL_SIDE, Sticker, THUMB_SIDE, jpeg_dimensions, valid_still, webp_dimensions, webp_still,
 };
 pub use ext::{ExtAct, ExtEvent};
 pub use identity_file::{OpenError, replace_keypair};

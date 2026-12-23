@@ -665,6 +665,32 @@ mod tests {
 
     /// A still keeps its shape and its alpha, a larger one shrinks, and a
     /// smaller one does not grow.
+    /// The first picture starts clear at its sides, which the encoder
+    /// leaves out of it: the still has them all the same.
+    #[test]
+    fn a_moving_sticker_s_still_is_its_first_picture() {
+        let of = |n: usize| {
+            let image = RgbaImage::from_fn(200, 100, |x, y| {
+                let inside = (60..140).contains(&x) && (20..80).contains(&y);
+                if inside { [RED, BLUE][n % 2] } else { CLEAR }
+            });
+            Frame::from_parts(image, 0, 0, Delay::from_numer_denom_ms(100, 1))
+        };
+        let moving = gif((0..4).map(of).collect());
+        let (_, webp) = sticker(Source::Bytes(moving)).unwrap();
+        let still = howl_proto::webp_still(&webp).unwrap();
+        assert!(still.len() < webp.len());
+        let decoder = WebPDecoder::new(Cursor::new(&still)).unwrap();
+        let frames = decoder.into_frames().collect_frames().unwrap();
+        assert_eq!(frames.len(), 1);
+        let first = frames[0].buffer();
+        assert_eq!(first.dimensions(), (200, 100));
+        assert!(near(*first.get_pixel(100, 50), RED));
+        assert_eq!(first.get_pixel(5, 5).0[3], 0, "clear");
+        let (_, webp) = sticker(Source::Bytes(png(&bar(60, 60, 0, BLUE)))).unwrap();
+        assert_eq!(howl_proto::webp_still(&webp), None, "it does not move");
+    }
+
     #[test]
     fn a_still_becomes_a_small_webp_with_its_alpha() {
         let disc = |side: u32| {
