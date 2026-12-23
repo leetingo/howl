@@ -644,6 +644,9 @@ impl Pipe {
         );
         std::thread::spawn(move || {
             for client in listener.incoming().flatten() {
+                // Held from the look at `blocked` on: a cut meanwhile would
+                // miss a link that is not listed yet.
+                let mut all = l.lock().unwrap();
                 if b.load(Ordering::SeqCst) {
                     let _ = client.shutdown(Shutdown::Both);
                     continue;
@@ -652,7 +655,6 @@ impl Pipe {
                     continue;
                 };
                 a.fetch_add(1, Ordering::SeqCst);
-                let mut all = l.lock().unwrap();
                 all.push(client.try_clone().unwrap());
                 all.push(upstream.try_clone().unwrap());
                 drop(all);
