@@ -641,6 +641,8 @@ fn new_channel(state: State, key: ServerKey) -> impl IntoElement {
             text(strings::NEW_CHANNEL).font(theme::FONT_BODY),
             view()
                 .flex_row()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
                 .items_center()
                 .gap(px(theme::SPACE_4))
                 .child(

@@ -238,7 +238,7 @@ fn desktop_server_settings_hides_create_at_limit_and_delete_for_one_channel() {
 }
 
 /// In the smallest window, with the longer English words, a row's name
-/// gives way and its ⋯ stays whole.
+/// gives way: its ⋯ and the last row's Create share the end edge.
 #[test]
 fn a_narrow_window_keeps_each_channel_s_menu() {
     let (addr, key, admin) = members_only_server();
@@ -260,6 +260,12 @@ fn a_narrow_window_keeps_each_channel_s_menu() {
     let (x, _, w, _) = place(&app, "role:button[游戏开黑, More]");
     let end = x + w;
     assert!(end < least.width.0, "⋯ ends at {end}");
+    let (x, _, w, _) = place(&app, "id:channel-create");
+    assert!(
+        (x + w - end).abs() < 0.5,
+        "Create ends at {}, not {end}",
+        x + w
+    );
     let (_, _, w, _) = place(&app, "id:channel-name-2");
     assert!(w > 40.0, "the name's field is {w} wide");
 }
