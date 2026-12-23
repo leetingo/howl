@@ -72,7 +72,7 @@ pub fn config(
         }),
         media: None,
         video: None,
-        at_login: || false,
+        at_login: Box::pin(std::future::ready(false)),
         check_updates: false,
     }
 }
@@ -85,7 +85,7 @@ pub fn first_launch(dir: impl Into<PathBuf>) -> Config {
         server: None,
         media: None,
         video: None,
-        at_login: || false,
+        at_login: Box::pin(std::future::ready(false)),
         check_updates: false,
     }
 }

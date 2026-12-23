@@ -1889,7 +1889,7 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
                 }),
                 media: Some(Box::new(crate::support::drive::Silent::default())),
                 video: None,
-                at_login: || false,
+                at_login: Box::pin(std::future::ready(false)),
                 check_updates: false,
             });
             *PATH.lock().unwrap() = Some(path);
@@ -1902,7 +1902,7 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
                 server: None,
                 media: Some(Box::new(crate::support::drive::Silent::default())),
                 video: None,
-                at_login: || false,
+                at_login: Box::pin(std::future::ready(false)),
                 check_updates: false,
             });
             return run_app(AppSource::Rust(Root::of::<First>()), options);
@@ -2021,7 +2021,7 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
             }),
             media: Some(media),
             video: Some(std::sync::Arc::new(video)),
-            at_login: || false,
+            at_login: Box::pin(std::future::ready(false)),
             check_updates: false,
         });
         if flow == "presence" {

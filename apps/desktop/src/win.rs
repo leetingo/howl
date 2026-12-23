@@ -63,7 +63,7 @@ pub fn run() -> std::process::ExitCode {
     });
     let mut config = howl_desktop::Config::from_env();
     config.video = Some(Arc::new(video()));
-    config.at_login = login::at_login;
+    config.at_login = Box::pin(std::future::ready(login::at_login()));
     howl_desktop::configure(config);
     howl_desktop::use_login_mark(|| login::mark(APP_ID));
     howl_desktop::use_display_hold(awake::hold);

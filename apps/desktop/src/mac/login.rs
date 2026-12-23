@@ -1,12 +1,15 @@
 //! Whether macOS opened the app as the user logged in. The open event of
 //! such a launch carries `keyAELaunchedAsLogInItem` (`AERegistry.h`), the
 //! login item of `SMAppService.mainApp` included; AppKit handles that
-//! event as it finishes launching, so the app reads it then.
+//! event as it finishes launching, so it is read then, while the app
+//! already runs on its own thread.
 
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Poll, Waker};
 
 use block2::RcBlock;
+use howl_desktop::AtLogin;
 use nsh_platform_macos::objc2::msg_send;
 use nsh_platform_macos::objc2::rc::Retained;
 use nsh_platform_macos::objc2::runtime::{AnyClass, AnyObject};
@@ -17,19 +20,32 @@ const OPEN_APPLICATION: u32 = u32::from_be_bytes(*b"oapp");
 const PROP_DATA: u32 = u32::from_be_bytes(*b"prdt");
 const LAUNCHED_AS_LOGIN_ITEM: u32 = u32::from_be_bytes(*b"lgit");
 
-static AT_LOGIN: AtomicBool = AtomicBool::new(false);
+#[derive(Default)]
+struct Launch {
+    at_login: Option<bool>,
+    waits: Option<Waker>,
+}
 
-/// Reads the launch once it finished. Called before `run_app`, so this
-/// observer comes before the delegate NSH sets there, which starts the app
-/// as the launch finishes.
-pub fn listen() {
-    let block = RcBlock::new(|_: NonNull<NSNotification>| {
-        AT_LOGIN.store(launched_at_login(), Ordering::Relaxed);
+/// Reads the launch once it finished. Called before `run_app`, or the
+/// launch would finish unheard.
+pub fn listen() -> AtLogin {
+    let launch = Arc::new(Mutex::new(Launch::default()));
+    let finished = launch.clone();
+    let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+        let waits = {
+            let mut launch = finished.lock().unwrap_or_else(PoisonError::into_inner);
+            launch.at_login = Some(launched_at_login());
+            launch.waits.take()
+        };
+        if let Some(waits) = waits {
+            waits.wake();
+        }
     });
     let name = NSString::from_str("NSApplicationDidFinishLaunchingNotification");
     // SAFETY: no object filters the notification; without a queue the
-    // block runs where AppKit posts it, on the main thread, and it only
-    // stores a flag. The center keeps the observer for the app's life.
+    // block runs where AppKit posts it, on the main thread, and what it
+    // holds may go to any thread. The center keeps the observer for the
+    // app's life.
     let _ = unsafe {
         NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
             Some(&name),
@@ -38,10 +54,16 @@ pub fn listen() {
             &block,
         )
     };
-}
-
-pub fn at_login() -> bool {
-    AT_LOGIN.load(Ordering::Relaxed)
+    Box::pin(std::future::poll_fn(move |cx| {
+        let mut launch = launch.lock().unwrap_or_else(PoisonError::into_inner);
+        match launch.at_login {
+            Some(at_login) => Poll::Ready(at_login),
+            None => {
+                launch.waits = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
+    }))
 }
 
 fn launched_at_login() -> bool {

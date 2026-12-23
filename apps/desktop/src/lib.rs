@@ -35,7 +35,9 @@ mod viewer;
 mod volume;
 mod welcome;
 
-pub use app::{App, Config, REWIND, app, configure, root, use_system_title_bar, window_size};
+pub use app::{
+    App, AtLogin, Config, REWIND, app, configure, root, use_system_title_bar, window_size,
+};
 pub use awake::use_display_hold;
 pub use howl_ui::invite::Invite;
 pub use idle::use_input_mark;

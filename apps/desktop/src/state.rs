@@ -183,12 +183,10 @@ impl Shell for State {
 
 impl State {
     /// Nothing from the core yet; the chat panel and 关闭窗口后继续在后台
-    /// 运行 as the app keeps them, and the main window open unless
-    /// `window_open` says otherwise.
+    /// 运行 as the app keeps them, and the main window not open yet.
     pub fn new(
         chat_open: Signal<bool>,
         keep_running: Signal<bool>,
-        window_open: bool,
         dir: std::path::PathBuf,
     ) -> State {
         let live = Live::default();
@@ -206,8 +204,8 @@ impl State {
             server_settings_open: signal(false),
             extension_asked: signal(None),
             invites_open: signal(false),
-            main_focused: signal(window_open),
-            window_open: signal(window_open),
+            main_focused: signal(false),
+            window_open: signal(false),
             window: stored(None),
             settings_window: stored(None),
             keep_running,
