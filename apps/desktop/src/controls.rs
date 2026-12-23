@@ -2,7 +2,9 @@
 
 use howl_ui::edit::Edit;
 use howl_ui::language::Word;
+use howl_ui::live::core;
 use howl_ui::motion::{self, Feedback};
+use howl_ui::scene::DeviceControl;
 use howl_ui::theme::{self, box_shadow, colors, shadows};
 use howl_ui::widgets::{a11y_checked, a11y_selected};
 use nsh_base::{SliderElement, SliderValue, slider as base_slider};
@@ -700,6 +702,41 @@ pub fn menu_button(
         .child(icon(chevron, theme::ICON_XS, move || {
             colors().text_tertiary
         }))
+}
+
+/// A side's device as a pop-up button that shows `value`: its menu has
+/// 跟随系统 first, then the devices, the one chosen checked. A pick goes to
+/// the core, which keeps it. The button stays as the devices change, so its
+/// open menu does.
+pub fn device_button(
+    input: bool,
+    id: &str,
+    control: impl Fn() -> DeviceControl + Copy + 'static,
+    value: impl Fn() -> String + Copy + 'static,
+) -> View {
+    let items = move || {
+        let DeviceControl::Picker { options, .. } = untracked(control) else {
+            return Vec::new();
+        };
+        (options.into_iter())
+            .map(|o| {
+                MenuItem::new(o.label)
+                    .checked(o.selected)
+                    .on_select(move || {
+                        let uid = o.uid.clone();
+                        core(|c| {
+                            if input {
+                                c.set_input_device(uid);
+                            } else {
+                                c.set_output_device(uid);
+                            }
+                        });
+                    })
+            })
+            .collect()
+    };
+    let name = move || control().name().get().to_owned();
+    menu_button(name, id, value, items)
 }
 
 pub fn nav_tab(

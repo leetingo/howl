@@ -122,8 +122,7 @@ fn voice_settings_adapt_to_android_and_ios_and_persist_across_restart() {
 
     // Pick input and turn off 降噪 and 回声消除, then restart and confirm
     // all three survive.
-    app.press("id:input-device >> role:radio[AirPods 麦]")
-        .unwrap();
+    app.press_menu("id:input-device", "AirPods 麦");
     app.press("role:switch[降噪]").unwrap();
     app.press("role:switch[回声消除]").unwrap();
     until(&mut app, "picked input, denoise and echo off", |a| {
@@ -155,17 +154,14 @@ fn voice_settings_adapt_to_android_and_ios_and_persist_across_restart() {
     assert_eq!(fake2.last_denoise(), Some(false));
 }
 
-/// Long device names, as Windows gives them, stay in their own list: the
-/// two lists keep the gap between them, and a name too long ends short.
+/// Long device names, as Windows gives them, end short in the button,
+/// which stays in its row clear of the row's name. The menu has them whole.
 #[test]
-fn long_device_names_keep_the_lists_apart() {
+fn a_long_device_name_stays_in_its_row() {
     let (addr, key) = server();
     let dirs = tempfile::tempdir().unwrap();
-    let mic = dev(
-        "mic",
-        "Headset Microphone (DualSense Wireless Controller)",
-        true,
-    );
+    let long = "Headset Microphone (DualSense Wireless Controller, 2.4 GHz USB dongle)";
+    let mic = dev("mic", long, true);
     let spk = dev("spk", "Realtek Digital Output (Realtek(R) Audio)", true);
     let fake = FakeAudio::with_events(vec![
         AudioEvent::Devices {
@@ -195,42 +191,77 @@ fn long_device_names_keep_the_lists_apart() {
     until(&mut app, "the room", |a| named(a, "离开语音").is_some());
     app.press("id:settings").unwrap();
     app.wait_id("role:tab[语音]");
-    until(&mut app, "both lists", |a| {
+    until(&mut app, "both rows", |a| {
         picked(a, "输入设备").is_some() && picked(a, "输出设备").is_some()
     });
 
-    let (input_x, _, input_w, _) = place(&app, "id:input-device");
-    let (output_x, _, output_w, _) = place(&app, "id:output-device");
-    assert!(
-        output_x - (input_x + input_w) >= theme::SPACE_12,
-        "the gap: input {input_x}+{input_w}, output {output_x}"
+    app.press("id:input-device").unwrap();
+    let items: Vec<_> = (app.menu().expect("the menu").into_iter())
+        .map(|e| e.label)
+        .collect();
+    assert_eq!(
+        items,
+        ["跟随系统", long, "Headset Microphone (INZONE H5 - Chat)"]
     );
-    for (list, x, w, names) in [
-        (
-            "input-device",
-            input_x,
-            input_w,
-            [
-                "Headset Microphone (DualSense Wireless Controller)",
-                "Headset Microphone (INZONE H5 - Chat)",
-            ],
-        ),
-        (
-            "output-device",
-            output_x,
-            output_w,
-            [
-                "Realtek Digital Output (Realtek(R) Audio)",
-                "PG27UCDM (NVIDIA High Definition Audio)",
-            ],
-        ),
-    ] {
-        for name in names {
-            let (tx, _, tw, _) = place(&app, &format!("id:{list} >> text:{name}"));
-            assert!(
-                tx >= x && tx + tw <= x + w + 0.5,
-                "{name} at {tx}+{tw} in {list} at {x}+{w}"
-            );
-        }
+    app.choose_menu_item(long).unwrap();
+    until(&mut app, "the long one chosen", |a| {
+        picked(a, "输入设备").as_deref() == Some(long)
+    });
+
+    // The switch rows share the box's sides.
+    let (switch_x, _, switch_w, _) = place(&app, "role:switch[降噪]");
+    let end = switch_x + switch_w;
+    for (id, label) in [("input-device", "输入设备"), ("output-device", "输出设备")] {
+        let (x, _, w, _) = place(&app, &format!("id:{id}"));
+        let (label_x, _, _, _) = place(&app, &format!("text:{label}"));
+        assert!(
+            (x + w - end).abs() < 0.5,
+            "{id} ends at {}, not {end}",
+            x + w
+        );
+        assert!(w <= theme::MENU_BUTTON_MAX, "{id} is {w} wide");
+        assert!(x > label_x + theme::SPACE_12, "{id} at {x} over its name");
     }
+    let (x, _, w, _) = place(&app, "id:input-device");
+    let (tx, _, tw, _) = place(&app, &format!("id:input-device >> text:{long}"));
+    assert!(tx >= x && tx + tw <= x + w, "{tx}+{tw} in {x}+{w}");
+}
+
+/// The menu stays open while a device comes, and a pick from it holds.
+#[test]
+fn an_open_device_menu_outlives_a_device_change() {
+    let (addr, key) = server();
+    let dirs = tempfile::tempdir().unwrap();
+    let (mic, usb) = (dev("mic", "内置麦克风", true), dev("usb", "USB 麦", false));
+    let outputs = vec![dev("spk", "扬声器", true)];
+    let fake = FakeAudio::with_events(vec![AudioEvent::Devices {
+        inputs: vec![mic.clone(), usb.clone()],
+        outputs: outputs.clone(),
+    }]);
+    let mut app = start_with(
+        crate::support::config(
+            dirs.path().join("me"),
+            addr,
+            key,
+            Some(crate::support::invite(addr)),
+        ),
+        fake.clone(),
+    );
+    until(&mut app, "the room", |a| named(a, "离开语音").is_some());
+    app.press("id:settings").unwrap();
+    app.wait_id("id:input-device");
+    app.press("id:input-device").unwrap();
+    assert!(app.menu().is_some(), "the menu");
+    let renamed = dev("mic", "内置麦克风 2", true);
+    fake.push(AudioEvent::Devices {
+        inputs: vec![renamed, usb, dev("bt", "AirPods 麦", false)],
+        outputs,
+    });
+    until(&mut app, "the change", |a| {
+        picked(a, "输入设备").as_deref() == Some("跟随系统（内置麦克风 2）")
+    });
+    app.choose_menu_item("USB 麦").unwrap();
+    until(&mut app, "the pick", |a| {
+        picked(a, "输入设备").as_deref() == Some("USB 麦")
+    });
 }

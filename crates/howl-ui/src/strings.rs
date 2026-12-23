@@ -614,8 +614,6 @@ words! {
     /// The system refused the change, or this build has no login item.
     LOGIN_ITEM_FAILED: "无法更改开机时启动", "Cannot change Open at login";
     // The settings window's section headers.
-    SPEECH: "发言", "Speech";
-    SOUND_PROCESSING: "声音处理", "Sound processing";
     SOUND: "声音", "Sound";
     THEME: "主题", "Theme";
     NAME_ON_SERVERS: "在各服务器显示为", "Name on each server";
@@ -1022,10 +1020,9 @@ formatters! {
     voice_quality_of(channel: &str => "Lobby") => "{channel}的{VOICE_QUALITY}", "{VOICE_QUALITY} of {channel}";
     /// A channel's voice quality, as its row shows it.
     voice_quality_is(level: &str => VOICE_HIGH.get()) => "{VOICE_QUALITY}：{level}", "{VOICE_QUALITY}: {level}";
-    /// Shown in device settings when the saved device is unplugged and a fallback
-    /// device is active.
     /// 跟随系统, and the device the system picks now.
     follow_system_device(name: &str => "USB") => "{FOLLOW_SYSTEM}（{name}）", "{FOLLOW_SYSTEM} ({name})";
+    /// The saved device is gone, and the one that runs instead.
     device_fallback(active: &str => "MacBook") => "{DEVICE_MISSING}（当前：{active}）", "{DEVICE_MISSING} (now: {active})";
     /// Under this user's name in the key mode.
     hold_to_talk(key: &str => "F1") => "按住 {key} 说话", "Hold {key} to talk";

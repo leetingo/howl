@@ -352,23 +352,20 @@ fn the_spotlight_glides_to_the_next_target_and_the_cursor_moves_on_its_own() {
     }
 }
 
-/// One microphone and seven outputs, as a PC with a few headsets and
-/// screens lists them, so 语音 shows rows below its talk choice.
+/// A microphone and a speaker, so 语音 shows both device rows.
 struct Devices(Option<AudioEvent>);
 
 impl Devices {
     fn new() -> Self {
-        let device = |uid: String, name: String, default| AudioDevice {
-            uid,
-            name: DeviceName::Given(name),
-            default,
+        let device = |uid: &str, name: &str| AudioDevice {
+            uid: uid.into(),
+            name: DeviceName::Given(name.into()),
+            default: true,
             playback: howl_ui::core::AudioPlayback::Unknown,
         };
         Self(Some(AudioEvent::Devices {
-            inputs: vec![device("mic".into(), "麦克风".into(), true)],
-            outputs: (1..=7)
-                .map(|i| device(format!("out-{i}"), format!("扬声器 {i}"), i == 1))
-                .collect(),
+            inputs: vec![device("mic", "麦克风")],
+            outputs: vec![device("out", "扬声器")],
         }))
     }
 }
@@ -447,7 +444,7 @@ fn the_guide_leaves_every_control_pressable() {
             app.wait_id(&format!("role:header[{page}]"));
             app.wait_id("id:guide-next");
             if page == "语音" {
-                app.wait_id("text:扬声器 7");
+                app.wait_id("id:output-device");
             }
             guide_clear(&app);
             app.press("id:guide-next").unwrap();

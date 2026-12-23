@@ -1771,7 +1771,8 @@ pub struct DeviceOption {
     pub detail: Option<String>,
 }
 
-/// What one device row shows on the 语音 settings page.
+/// What a side's device row shows, on 语音 and in the call's audio
+/// settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeviceControl {
     /// The platform lists no devices: hide this row.
@@ -1781,9 +1782,37 @@ pub enum DeviceControl {
         /// 输入设备, 输出设备, or 音频设备 where the output carries the
         /// microphone too.
         name: Word,
+        /// The device in use; while the one the user chose is gone and
+        /// none runs, `DEVICE_MISSING`.
         current: String,
+        /// `DEVICE_MISSING` while another device than the one chosen runs.
+        note: Option<Word>,
         options: Vec<DeviceOption>,
     },
+}
+
+impl DeviceControl {
+    /// The row's name; a hidden row has none.
+    pub fn name(&self) -> Word {
+        match self {
+            DeviceControl::Picker { name, .. } => *name,
+            DeviceControl::Hidden => Word::default(),
+        }
+    }
+
+    /// `current` and `note` as one line, where the row has no place for a
+    /// note of its own; a hidden row's is empty.
+    pub fn line(&self) -> String {
+        match self {
+            DeviceControl::Picker {
+                current,
+                note: Some(_),
+                ..
+            } => strings::device_fallback(current),
+            DeviceControl::Picker { current, .. } => current.clone(),
+            DeviceControl::Hidden => String::new(),
+        }
+    }
 }
 
 /// Everything the 语音 settings page shows, derived from the core's `Audio`
@@ -1813,7 +1842,7 @@ pub struct GateControl {
 }
 
 /// 试音 beside the meter: its button, which starts or ends it, and why it
-/// cannot start, which the button's hint and the line under it say.
+/// cannot start, which the page says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MicTestButton {
     pub label: Word,
@@ -1822,7 +1851,7 @@ pub struct MicTestButton {
     /// A press asks `mic_test_confirm` before it starts it
     /// (`Live::press_mic_test`).
     pub ask: bool,
-    /// The button is off, for this reason.
+    /// It cannot start, for this reason.
     pub blocked: Option<Word>,
 }
 
@@ -2057,17 +2086,17 @@ fn device_picker(
     let system = (devices.iter().find(|d| d.default))
         .filter(|_| chosen.is_none())
         .map(|d| device_name(&d.name));
-    let current = match chosen {
+    let (current, note) = match chosen {
         None => match &system {
-            Some(name) => strings::follow_system_device(name),
-            None => strings::FOLLOW_SYSTEM.get().to_owned(),
+            Some(name) => (strings::follow_system_device(name), None),
+            None => (strings::FOLLOW_SYSTEM.get().to_owned(), None),
         },
         Some(uid) => match devices.iter().find(|d| d.uid == uid) {
-            Some(d) => device_name(&d.name),
+            Some(d) => (device_name(&d.name), None),
             // Only a device the platform confirmed runs is current.
             None => match active {
-                Some(running) => strings::device_fallback(&device_name(&running.name)),
-                None => strings::DEVICE_MISSING.get().to_owned(),
+                Some(running) => (device_name(&running.name), Some(strings::DEVICE_MISSING)),
+                None => (strings::DEVICE_MISSING.get().to_owned(), None),
             },
         },
     };
@@ -2089,6 +2118,7 @@ fn device_picker(
     DeviceControl::Picker {
         name,
         current,
+        note,
         options,
     }
 }
@@ -3355,8 +3385,9 @@ mod tests {
         assert!(vs.echo_cancel);
         assert_eq!(vs.error, None);
 
-        // Desktop: a missing saved device shows the device that runs instead,
-        // not the default, while keeping the saved UID (none selected).
+        // Desktop: a missing saved device shows the device that runs
+        // instead, not the default, with a note that the saved one is gone,
+        // while keeping its UID (none selected).
         let desktop = Audio {
             inputs: vec![
                 dev("mic-1", "内置麦克风", true),
@@ -3377,7 +3408,8 @@ mod tests {
             vs.input,
             DeviceControl::Picker {
                 name: strings::INPUT_DEVICE,
-                current: strings::device_fallback("USB 麦"),
+                current: "USB 麦".into(),
+                note: Some(strings::DEVICE_MISSING),
                 options: vec![
                     DeviceOption {
                         uid: None,
@@ -3406,6 +3438,7 @@ mod tests {
             DeviceControl::Picker {
                 name: strings::OUTPUT_DEVICE,
                 current: strings::DEVICE_MISSING.get().into(),
+                note: None,
                 options: vec![
                     DeviceOption {
                         uid: None,
@@ -3422,6 +3455,8 @@ mod tests {
                 ],
             }
         );
+        assert_eq!(vs.input.line(), "原设备已断开（当前：USB 麦）");
+        assert_eq!(vs.output.line(), "原设备已断开");
         assert!(!vs.denoise);
         assert!(!vs.echo_cancel);
         assert_eq!(vs.error, Some(strings::AUDIO_NO_INPUT));
