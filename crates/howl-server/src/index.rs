@@ -100,6 +100,18 @@ impl Index {
         }
     }
 
+    /// Takes the blob out; false when the server has none.
+    pub fn remove(&mut self, hash: Hash) -> bool {
+        let Some(Entry { meta, .. }) = self.blobs.remove(&hash) else {
+            return false;
+        };
+        self.total -= u64::from(meta.size);
+        if is_large(meta) {
+            self.large_total -= u64::from(meta.size);
+        }
+        true
+    }
+
     /// Drops the blobs used longest ago until large files fit `large_quota`
     /// and all blobs fit `quota`, never dropping `pinned`, and returns those
     /// it dropped. A chat message keeps naming a blob it dropped; a client
@@ -120,27 +132,18 @@ impl Index {
                 if self.large_total <= large_cap {
                     break;
                 }
-                if !large {
-                    continue;
+                if large && self.remove(hash) {
+                    gone.push(hash);
                 }
-                let entry = self.blobs.remove(&hash).unwrap();
-                self.total -= u64::from(entry.meta.size);
-                self.large_total -= u64::from(entry.meta.size);
-                gone.push(hash);
             }
         }
-        for (_, hash, large) in old {
+        for (_, hash, _) in old {
             if self.total <= self.quota {
                 break;
             }
-            let Some(entry) = self.blobs.remove(&hash) else {
-                continue;
-            };
-            self.total -= u64::from(entry.meta.size);
-            if large {
-                self.large_total -= u64::from(entry.meta.size);
+            if self.remove(hash) {
+                gone.push(hash);
             }
-            gone.push(hash);
         }
         gone
     }

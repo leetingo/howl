@@ -844,3 +844,57 @@ async fn a_blob_the_disk_fails_to_read_is_not_missing() {
     up.send(&BlobReq::Get(Hash::of(&blob))).await.unwrap();
     assert!(ends(&mut up).await);
 }
+
+/// A file the disk has no room for ends its own link, as one past the
+/// quota does, and costs no one else: chat and logins go on, the server
+/// keeps no message that names the file, and smaller blobs still land. A
+/// stop then loses nothing.
+#[tokio::test]
+async fn a_file_a_full_disk_refuses_fails_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("chat.db");
+    let mut server = bind(&["Lobby"], &db).await;
+    let mut invites = server.member_invites(2).unwrap();
+    server.leave_room(1 << 20).unwrap();
+    let (addr, key, running) = run(server);
+    let (ann, bob) = (Keypair::generate(), Keypair::generate());
+    let mut a = log_in((addr, key), &ann, None, invites.pop()).await;
+    let bytes = vec![7; 4 << 20];
+    let hash = Hash::of(&bytes);
+    let mut up = blob_link(addr, &key, &ann).await;
+    let size = bytes.len() as u32;
+    up.send(&BlobReq::Put { hash, size }).await.unwrap();
+    for part in bytes.chunks(PART) {
+        up.send(&BlobReq::Data(part.to_vec())).await.unwrap();
+    }
+    assert!(ends(&mut up).await);
+
+    let say = |say_id, text: &str, file| ClientMsg::Say {
+        channel: None,
+        say_id,
+        text: text.into(),
+        mentions: Vec::new(),
+        image: None,
+        file,
+        command: None,
+    };
+    let (gone, kept) = (SayId::generate(), SayId::generate());
+    let name = "a.bin".into();
+    a.send(say(gone, "", Some(ChatFile { hash, name, size })))
+        .await;
+    assert_eq!(a.answer().await, ServerMsg::NotSaid(gone));
+
+    // A login waits for the disk to keep the new member.
+    let mut b = log_in((addr, key), &bob, None, invites.pop()).await;
+    a.send(say(kept, "still here", None)).await;
+    let ServerMsg::Chat { chat, .. } = b.answer().await else {
+        panic!("no Chat")
+    };
+    assert_eq!(chat.text, "still here");
+
+    let mut up = blob_link(addr, &key, &ann).await;
+    let small = avatar(1);
+    assert_eq!(put(&mut up, &small).await, BlobReply::Stored);
+    assert_eq!(get(&mut up, hash).await, None);
+    running.stop().await.unwrap();
+}
