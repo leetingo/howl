@@ -103,3 +103,39 @@ fn a_channel_opened_during_a_recall_does_not_move() {
     until(&mut app, "its message", |a| a.screen().shows("这里"));
     assert_eq!(shifts.lock().unwrap().last(), Some(&0.0));
 }
+
+/// Whether a view between the row of `text` and the list cuts what stands
+/// out of it.
+fn row_cuts(app: &Driver, text: &str) -> bool {
+    let nodes = app.screen().layout_nodes();
+    let list = app.screen().id("label:消息").unwrap();
+    let mut at = app.screen().id(&format!("text:{text}")).unwrap();
+    while at != list {
+        let node = nodes.iter().find(|n| n.id == at).unwrap();
+        if node.clips {
+            return true;
+        }
+        at = node.parent;
+    }
+    false
+}
+
+/// What was said is taller than the gray line it fades under, and the
+/// message under it still makes room for its author.
+#[test]
+fn a_recall_cuts_the_rows_that_resize_until_it_ends() {
+    let dirs = tempfile::tempdir().unwrap();
+    let (peer, mut app, _) = cut_by_the_top(dirs.path());
+    app.resume_clock().unwrap();
+    app.scroll("label:消息", px(-200.0)).unwrap();
+    app.settle();
+    app.pause_clock().unwrap();
+    assert!(!row_cuts(&app, "第22条"));
+    recalled(&peer, &mut app, SECOND, 1);
+    app.run_for(part(0.6)).unwrap();
+    assert!(row_cuts(&app, SECOND) && row_cuts(&app, "第22条"));
+    assert!(!row_cuts(&app, "第23条"), "it keeps its height");
+    app.run_for(part(0.6)).unwrap();
+    assert!(!app.screen().shows(SECOND));
+    assert!(!row_cuts(&app, "第22条"));
+}
