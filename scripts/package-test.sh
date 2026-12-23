@@ -70,12 +70,14 @@ test_build() {
         fail "this checkout's build number is out of range"
 }
 
-# A package of kind $2 at $1 holding the file content $3.
+# A package of kind $2 at $1 holding the file content $3 and the notices $4.
 package_with() {
     local files=$tmp/pack
     rm -rf "$files"
     mkdir -p "$files/app"
     printf '%s' "$3" >"$files/app/bin"
+    echo MIT >"$files/app/LICENSE"
+    printf '%s' "${4-notices}" >"$files/app/$notices"
     case $2 in
         zip) (cd "$files" && zip -qr "$1" app) ;;
         tar.gz) tar -czf "$1" -C "$files" app ;;
@@ -91,6 +93,9 @@ test_scan() {
         rg -q 'app/bin' "$tmp/err" || fail "the $kind's report names no file"
         package_with "$tmp/clean.$kind" "$kind" "/home/.cargo/registry/src/lib.rs writing$(id -un)objects"
         run scan_package "$tmp/clean.$kind" || fail "a clean $kind failed: $(cat "$tmp/err")"
+        package_with "$tmp/bare.$kind" "$kind" x ""
+        run scan_package "$tmp/bare.$kind" && fail "a $kind without notices passed"
+        rg -qF "bare.$kind holds no $notices" "$tmp/err" || fail "the $kind's report: $(cat "$tmp/err")"
     done
     package_with "$tmp/name.zip" zip "built by $(id -un) on"
     run scan_package "$tmp/name.zip" && fail "a zip with the user's name passed"
@@ -117,10 +122,43 @@ test_setup() {
     mkdir -p "$stage"
     printf 'MZ' >"$stage/Howl.exe"
     cp "$here/../LICENSE" "$stage/"
+    version=9.9.9 scheme=howl run make_setup "$stage" "$setup" -DPLAIN >/dev/null 2>&1 &&
+        fail "an installer without notices was made"
+    echo "notices of the installer" >"$stage/$notices"
     version=9.9.9 scheme=howl run make_setup "$stage" "$setup" -DPLAIN >/dev/null ||
         fail "makensis failed: $(cat "$tmp/err")"
+    rg -qaF "notices of the installer" "$setup" || fail "the installer holds no notices"
     # The folders of the build are in $tmp: no path of them is in the installer.
     HOME=$tmp run scan_package "$setup" || fail "the installer holds a path of its build: $(cat "$tmp/err")"
+}
+
+# The licences each target's package gets, from the workspace as it is.
+test_licences() {
+    local crate target want text dir=$tmp/licences
+    mkdir -p "$dir"
+    export CARGO_NET_OFFLINE=true
+    while read -r crate target want; do
+        if ! run put_licences "$dir" "$crate" "$target"; then
+            fail "no licences of $crate for $target: $(cat "$tmp/err")"
+            continue
+        fi
+        cmp -s "$here/../LICENSE" "$dir/LICENSE" || fail "$crate for $target has another LICENSE"
+        for text in "Rust standard library" ${want//,/ }; do
+            rg -qF -e "$text" "$dir/$notices" || fail "the notices of $crate for $target lack $text"
+        done
+        run search "$dir" -F -e "$HOME" | rg -q . && fail "the notices of $crate for $target hold the home path"
+    done <<'END'
+howl-desktop aarch64-apple-darwin opus/COPYING,rnnoise/COPYING,silero/LICENSE,icons/LICENSE,WebRTC,oniguruma/COPYING,katex.LICENSE,TypeScript/LICENSE,LICENSE-BoringSSL,libwebp-sys
+howl-desktop x86_64-pc-windows-gnu opus/COPYING,rnnoise/COPYING,silero/LICENSE,icons/LICENSE,WebRTC,mingw-w64,libwebp-sys
+howl-mobile aarch64-linux-android opus/COPYING,rnnoise/COPYING,silero/LICENSE,icons/LICENSE,WebRTC,nsh-platform-android,libwebp-sys
+howl-mobile aarch64-apple-ios opus/COPYING,rnnoise/COPYING,silero/LICENSE,icons/LICENSE,WebRTC,nsh-platform-ios,libwebp-sys
+howl-server x86_64-unknown-linux-gnu LICENSE-BoringSSL
+howl-server aarch64-unknown-linux-gnu LICENSE-BoringSSL
+howl-bot aarch64-apple-darwin LICENSE-BoringSSL
+howl-bot x86_64-pc-windows-gnu LICENSE-BoringSSL,mingw-w64
+END
+    run put_licences "$dir" howl-none aarch64-apple-darwin && fail "a crate that is not there has notices"
+    unset CARGO_NET_OFFLINE
 }
 
 test_phone_lock() {
@@ -246,7 +284,7 @@ test_tools() {
     # Only the stubs and the tools every target needs: this machine's own
     # zig and makensis are out of sight.
     mkdir -p "$tmp/base"
-    for tool in git cargo jq rg shasum unzip awk; do
+    for tool in git cargo jq rg shasum unzip awk python3; do
         ln -s "$(command -v "$tool")" "$tmp/base/$tool"
     done
     PATH=$tmp/bin:$tmp/base run check_tools windows server bot && fail "missing tools passed"
@@ -337,7 +375,7 @@ test_bot_manifest() {
     rg -qF "$tmp/no-key" "$tmp/err" && fail "a run of only bot looked for the update key"
 }
 
-for t in checkout version build scan setup phone_lock nsh nsh_json weak_framework sign_apk sign_mac tools minos mac_icon sums manifest bot_manifest; do
+for t in checkout version build scan setup licences phone_lock nsh nsh_json weak_framework sign_apk sign_mac tools minos mac_icon sums manifest bot_manifest; do
     "test_$t"
 done
 if [ "$failed" -ne 0 ]; then
