@@ -94,7 +94,7 @@ fn entry(state: State, id: u64) -> impl IntoElement {
             .unwrap_or_default()
     };
     let unread = move || e().is_some_and(|e| !e.read);
-    let mention = move || e()?.what.text().map(str::to_owned);
+    let mention = move || e()?.what.words();
     let face = move || {
         let Some(e) = e() else {
             return images::Face::default();

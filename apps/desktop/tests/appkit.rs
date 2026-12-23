@@ -8,8 +8,8 @@
 //! AppKit runs one app per process, so each flow runs in a process of its
 //! own: the first launch, a call, the settings window's pages, the
 //! network, an admin dragging a person onto another channel with the
-//! mouse, voice and status, the server's extensions, then replies and
-//! recalls (`HOWL_APPKIT_FLOW` runs one).
+//! mouse, voice and status, the server's extensions, replies and recalls,
+//! then stickers (`HOWL_APPKIT_FLOW` runs one).
 //! The states saved: first, first-muted, inbox-empty (no note yet), room (the chat
 //! closed), chat (presence rows, folded, over the peers' messages),
 //! chat-fold (the fold open), watch, watch-full and
@@ -33,7 +33,11 @@
 //! channel's ⋯, with the screen whole), then ext-remove (移除扩展's
 //! question). The reply flow saves reply (quotes, recalled messages and
 //! the keys over a message), reply-menu (a message's menu, with the screen
-//! whole) and reply-bar (a reply being written). The
+//! whole) and reply-bar (a reply being written). The sticker flow saves
+//! sticker-chat (one still, one moving, one small, and a reply to one),
+//! sticker-server and sticker-mine (the picker's tabs, with stickers),
+//! sticker-mine-empty, then sticker-set and sticker-adding (the server
+//! settings page, at rest and while images join). The
 //! network flow bends the path to its server, a ping each 10 s, for about
 //! three minutes: net-good, net-poor and net-reconnecting (the dock's
 //! signal), then 网络 over the dock as net-10m, net-tip (two more poor
@@ -67,6 +71,7 @@ fn main() -> std::process::ExitCode {
         "presence",
         "extensions",
         "reply",
+        "stickers",
     ] {
         let ok = std::process::Command::new(std::env::current_exe().unwrap())
             .env("HOWL_APPKIT_FLOW", flow)
@@ -108,6 +113,7 @@ mod macos {
     use howl_client::harness::Extension;
 
     use crate::support::path::Path;
+    use crate::support::pictures::{face, moving_face};
     use crate::support::video::FakeVideo;
     use crate::support::{
         Peer, members_only_server_with, named_server, server_with_history, stoppable_server,
@@ -1556,6 +1562,80 @@ mod macos {
         std::process::exit(0);
     }
 
+    /// A still face, and one that moves for 5 s, as the user chose them.
+    fn chosen(seed: u8) -> howl_ui::files::Chosen {
+        Ok((
+            "face.png".into(),
+            howl_client::Source::Bytes(face(seed, 320)),
+        ))
+    }
+
+    fn chosen_long(seed: u8) -> howl_ui::files::Chosen {
+        let gif = moving_face(seed, 320, 100);
+        Ok(("face.gif".into(), howl_client::Source::Bytes(gif)))
+    }
+
+    /// Stickers as an admin sees them: in the chat, in the picker, and on
+    /// the server settings page.
+    #[component]
+    fn Stickers() -> impl IntoElement {
+        spawn(sticker_check());
+        app()
+    }
+
+    async fn sticker_check() {
+        until("the room", |t| has(t, "AXButton", "离开语音")).await;
+        if on_main(|| press("跳过引导")).await {
+            until("the guide gone", |t| !has(t, "AXButton", "跳过引导")).await;
+        }
+        assert!(
+            on_main(|| press("chat-toggle")).await,
+            "AXPress on 显示聊天"
+        );
+        until("the stickers and a reply to one", |t| {
+            let said = |end: &str| t.iter().filter(|e| e.label.ends_with(end)).count();
+            said("：表情") >= 3 && has(t, "AXButton", "回复 阿青：表情，跳到原消息")
+        })
+        .await;
+        shot("sticker-chat").await;
+
+        assert!(on_main(|| press("stickers")).await, "AXPress on 表情");
+        let cells = |t: &[Element]| t.iter().filter(|e| e.id == "sticker-cell").count();
+        until("the server's set", move |t| cells(t) >= 8).await;
+        shot("sticker-server").await;
+        assert!(on_main(|| press("我的")).await, "AXPress on 我的");
+        until("no sticker of mine", |t| {
+            t.iter().any(|e| e.id == "add-stickers") && t.iter().any(|e| e.value == "没有表情")
+        })
+        .await;
+        shot("sticker-mine-empty").await;
+        let live = howl_ui::live::running().expect("the app's state");
+        live.add_stickers(None, (0..5).map(chosen).collect());
+        until("five of mine", move |t| cells(t) == 5).await;
+        shot("sticker-mine").await;
+        // A press sends one and closes the picker.
+        assert!(on_main(|| press("sticker-cell")).await, "AXPress on one");
+        until("the picker closed", |t| {
+            !t.iter().any(|e| e.id == "popover")
+        })
+        .await;
+
+        open_server_settings().await;
+        press_setting("表情").await;
+        let tiles = |t: &[Element]| t.iter().filter(|e| e.id == "remove-sticker").count();
+        until_in(settings_tree, "the set", move |t| tiles(t) >= 8).await;
+        settings_shot("sticker-set").await;
+        let server = untracked(|| live.server()).expect("a server").key;
+        live.add_stickers(Some(server), (20..26).map(chosen_long).collect());
+        until_in(settings_tree, "how many are left", |t| {
+            t.iter().any(|e| e.label.starts_with("正在添加表情，剩余 "))
+        })
+        .await;
+        settings_shot("sticker-adding").await;
+        println!("ok");
+        std::process::exit(0);
+    }
+
     /// The server's extensions as an admin sees them: Dice's 机器人 tag
     /// in the tree and on its message, then the server settings, opened
     /// from the server's menu as a mouse and keyboard do, with 扩展 and an
@@ -2076,6 +2156,28 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
             std::mem::forget((chen, qing, lan));
             configure(crate::support::config(dir, addr, key, invites.pop()));
             return run_app(AppSource::Rust(Root::of::<Reply>()), options);
+        }
+        if flow == "stickers" {
+            // 老陈, an admin, filled the set. This user is an admin too.
+            let (addr, key, admin, mut invites) = members_only_server_with(1);
+            let peer = |name: &str, invite| {
+                let dir = dirs.path().join(name);
+                Peer::join_with_invite(&dir, addr, key, name, 0, false, invite)
+            };
+            let chen = peer("老陈", Some(admin));
+            let qing = peer("阿青", invites.pop());
+            let mut set: Vec<_> = (0..6).map(|n| chen.add_sticker(face(n, 320))).collect();
+            set.push(chen.add_sticker(moving_face(6, 320, 20)));
+            set.push(chen.add_sticker(face(7, 48)));
+            chen.say("这把稳了");
+            qing.say_sticker(set[0]);
+            chen.reply_to_sticker(set[0], "哈哈");
+            qing.say_sticker(set[6]);
+            chen.say_sticker(set[7]);
+            let admin = chen.admin_invite();
+            std::mem::forget((chen, qing));
+            configure(crate::support::config(dir, addr, key, Some(admin)));
+            return run_app(AppSource::Rust(Root::of::<Stickers>()), options);
         }
         // Yesterday evening's chat, so the shots show a day line and one
         // name line over a person's messages close together.

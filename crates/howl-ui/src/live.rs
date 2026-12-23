@@ -22,9 +22,10 @@ use nsh_core::prelude::*;
 use crate::core::{
     AddressJoin, Audio, Ban, CanShare, ChannelId, Chat, Core, Event, FieldProblem, Hash, Held,
     ImageError, InviteCopy, InviteInfo, Lens, Media, Member, MemberInfo, Message, MessageFile,
-    MessageImage, MicLevel, NotSent, Pick, Room, Server, ServerKey, Settings, ShareBitrate,
-    ShareFps, ShareProblem, ShareQuality, ShareSource, ShareStats, Talk, Unfetched, Update, UserId,
-    Video, Volume, address_answer, invite_to_copy, now_ms,
+    MessageImage, MicLevel, NotAdded, NotSent, Pick, Room, Sent, Server, ServerKey, Set, Settings,
+    ShareBitrate, ShareFps, ShareProblem, ShareQuality, ShareSource, ShareStats, ShownSticker,
+    Sticker, Talk, Unfetched, Update, UserId, Video, Volume, address_answer, invite_to_copy,
+    now_ms,
 };
 use crate::cues::{self, Heard};
 use crate::drafts::{self, Drafts, Fill, Place};
@@ -42,6 +43,7 @@ use crate::scene::{
     Original, PersonAction, Phase, VoiceSettings,
 };
 use crate::share::{self, Asked, PhoneShare, ShareButton, Watch};
+use crate::stickers;
 use crate::task::{outlive, owned};
 use crate::theme;
 use crate::transfer::Transfer;
@@ -53,18 +55,28 @@ thread_local! {
     // Clippy misreads a const initializer on Android, whose TLS is emulated.
     #[allow(clippy::missing_const_for_thread_local)]
     static CORE: RefCell<Option<Core>> = const { RefCell::new(None) };
+    #[cfg(feature = "testing")]
+    static LIVE: std::cell::Cell<Option<Live>> = const { std::cell::Cell::new(None) };
+}
+
+/// The state of the app that runs, for a test of the real app, which no
+/// view gives it.
+#[cfg(feature = "testing")]
+pub fn running() -> Option<Live> {
+    LIVE.get()
 }
 
 fn notice_until() -> u64 {
     now_ms() + theme::DURATION_NOTICE as u64
 }
 
-/// Why the last message, picture or file went nowhere: what the app found,
-/// or what the core said.
+/// Why the last message, picture or file went nowhere, or a sticker of the
+/// chat did not join 我的表情: what the app found, or what the core said.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChatProblem {
     File(FileProblem),
     Unsent(NotSent),
+    NotKept(NotAdded),
 }
 
 impl ChatProblem {
@@ -72,6 +84,7 @@ impl ChatProblem {
         match self {
             ChatProblem::File(why) => files::problem_line(why),
             ChatProblem::Unsent(why) => drafts::unsent_line(why),
+            ChatProblem::NotKept(why) => stickers::not_added_line(why).get().to_owned(),
         }
     }
 }
@@ -301,6 +314,16 @@ pub struct Live {
     pub invites: Signal<HashMap<ServerKey, Vec<InviteInfo>>>,
     /// Each server's extensions, as the server last told them.
     pub extensions: Signal<HashMap<ServerKey, Vec<ExtensionInfo>>>,
+    /// Each server's set of stickers, in the order added, and 我的表情,
+    /// newest first, as the core last told them. A set that is not here is
+    /// empty.
+    pub stickers: Signal<HashMap<Set, Vec<ShownSticker>>>,
+    /// How many images the user chose for each set are still to be made
+    /// stickers.
+    adding_stickers: Signal<HashMap<Set, usize>>,
+    /// Why the last image the user chose for a set did not join it, until
+    /// the time in ms since the Unix epoch.
+    sticker_problem: Signal<Option<((Set, Word), u64)>>,
     /// The extension link 添加扩展 asked for, until its sheet closes.
     pub extension_link: Signal<Option<ExtensionLinkAsk>>,
     /// A command a bot's card wrote into a draft, until its composer
@@ -377,6 +400,9 @@ impl Default for Live {
             bans: signal(HashMap::new()),
             invites: signal(HashMap::new()),
             extensions: signal(HashMap::new()),
+            stickers: signal(HashMap::new()),
+            adding_stickers: signal(HashMap::new()),
+            sticker_problem: signal(None),
             extension_link: signal(None),
             fill: signal(None),
             now: signal(now_ms()),
@@ -535,6 +561,8 @@ pub fn start(
             None => NotStarted::Io(e),
         })?;
     CORE.set(Some(started));
+    #[cfg(feature = "testing")]
+    LIVE.set(Some(live));
     notify::on_press(move |place| {
         batch(|| {
             shell.pressed(&place);
@@ -635,7 +663,9 @@ pub fn start(
     live.close_gone_viewer();
     live.forget_opening_elsewhere();
     let ticks = computed(move || {
-        let lines = live.bad_image_line().is_some() || live.chat_problem_line().is_some();
+        let lines = live.bad_image_line().is_some()
+            || live.chat_problem_line().is_some()
+            || active_notice(live.now, live.sticker_problem).is_some();
         shell.shows_time() || lines
     });
     effect(move || {
@@ -706,6 +736,10 @@ impl Live {
                 {
                     self.extensions.update(|all| all.retain(|k, _| listed(k)));
                 }
+                let gone = |set: &Set| set.is_some_and(|k| !listed(&k));
+                if (self.stickers).with_untracked(|all| all.keys().any(gone)) {
+                    self.stickers.update(|all| all.retain(|set, _| !gone(set)));
+                }
                 shell.listed(&servers);
                 self.servers.set(servers);
                 self.loaded.set(true);
@@ -729,8 +763,13 @@ impl Live {
                     self.drafts.update(|d| d.recalled(server, &which));
                 }
             }
-            // No view shows a set of stickers.
-            Update::Stickers { .. } => {}
+            Update::Stickers { server, stickers } => self.stickers.update(|all| {
+                if stickers.is_empty() {
+                    all.remove(&server);
+                } else {
+                    all.insert(server, stickers);
+                }
+            }),
             Update::Invite { server, .. } => {
                 // A list of the server's invites asked for before goes
                 // on to show the new one.
@@ -864,12 +903,18 @@ impl Live {
             action,
             enabled: true,
         };
-        if !scene::message_menu(ChatPowers::of(server.as_ref()), &m).contains(&run) {
+        let powers = ChatPowers::of(server.as_ref());
+        if !untracked(|| self.message_menu(powers, &m)).contains(&run) {
             return;
         }
         match action {
             MessageAction::Reply => self.reply_to(at, Original::of(&m)),
             MessageAction::Copy => drop(set_clipboard_text(m.text)),
+            MessageAction::KeepSticker => {
+                if let Some(shown) = m.sticker {
+                    self.keep_sticker(shown.sticker);
+                }
+            }
             MessageAction::Recall(_) => {
                 core(|c| c.recall(id));
             }
@@ -878,6 +923,19 @@ impl Live {
                 core(|c| c.discard(id));
             }
         }
+    }
+
+    /// `scene::message_menu` of `m` in a chat of `powers`, for this user's
+    /// 我的表情.
+    pub fn message_menu(&self, powers: ChatPowers, m: &Message) -> Vec<MessageItem> {
+        // Only a sticker's menu follows the set.
+        if m.sticker.is_none() {
+            return scene::message_menu(powers, m, &[]);
+        }
+        self.stickers.with(|all| {
+            let mine = all.get(&None).map_or(&[][..], Vec::as_slice);
+            scene::message_menu(powers, m, mine)
+        })
     }
 
     /// The draft at `at` answers `original`, and the field takes the focus
@@ -935,13 +993,147 @@ impl Live {
         })
     }
 
+    /// The message the draft at `at` answers, for what goes without the
+    /// draft's text to answer.
+    fn answering(self, at: &Place) -> Option<u64> {
+        (self.drafts).with_untracked(|d| d.reply(at).map(|o| o.seq))
+    }
+
+    /// The core's answer to a picture, a file or a sticker sent to `at`,
+    /// which answers `reply`: the draft's reply goes with it, as with a
+    /// text, or stays and a line says why.
+    fn goes(self, at: &Place, reply: Option<u64>, sent: impl Future<Output = Sent> + 'static) {
+        let at = at.clone();
+        outlive(async move {
+            match sent.await {
+                Ok(()) => {
+                    if let Some(seq) = reply {
+                        self.drafts.update(|d| d.answered(&at, seq));
+                    }
+                }
+                Err(why) => self.refuse_send(why),
+            }
+        });
+    }
+
+    /// Sends `sticker` to `at` as a message of its own, which answers what
+    /// the draft there answers. A text in the draft stays.
+    pub fn send_sticker(self, at: &Place, sticker: Sticker) {
+        self.chat_problem.set(None);
+        let reply = self.answering(at);
+        if let Some(sent) = core(|c| c.say_sticker(at, sticker, reply)) {
+            self.goes(at, reply, sent);
+        }
+    }
+
+    /// Adds a sticker of the chat to 我的表情.
+    fn keep_sticker(self, sticker: Sticker) {
+        let Some(added) = core(|c| c.keep_sticker(sticker)) else {
+            return;
+        };
+        outlive(async move {
+            if let Err(why) = added.await {
+                (self.chat_problem).set(Some((ChatProblem::NotKept(why), notice_until())));
+            }
+        });
+    }
+
+    /// Whether the server in view takes stickers, as the apps show it.
+    pub fn sends_stickers(&self) -> bool {
+        (self.server().map(|s| self.shown(s)).and_then(|s| s.room))
+            .is_some_and(|room| room.rights.send_stickers)
+    }
+
+    /// The stickers of `set`.
+    pub fn stickers_in(&self, set: Set) -> Vec<ShownSticker> {
+        (self.stickers).with(|all| all.get(&set).cloned().unwrap_or_default())
+    }
+
+    /// How many images the user chose for `set` are still to be made
+    /// stickers.
+    pub fn adding_to(&self, set: Set) -> usize {
+        (self.adding_stickers).with(|all| all.get(&set).copied().unwrap_or(0))
+    }
+
+    /// The line that says why an image did not join `set`, while it shows:
+    /// what stopped its making, or that the set could not be kept.
+    pub fn sticker_line(&self, set: Set) -> Option<Word> {
+        active_notice(self.now, self.sticker_problem)
+            .filter(|(of, _)| *of == set)
+            .map(|(_, why)| why)
+            .or_else(|| self.bad_image_line())
+    }
+
+    /// Makes a sticker of each image the user chose and adds it to `set`,
+    /// one after another. A line says why one did not join.
+    pub fn add_stickers(self, set: Set, chosen: Vec<files::Chosen>) {
+        if !chosen.is_empty() {
+            self.sticker_problem.set(None);
+        }
+        let refuse = move |why: Word| {
+            (self.sticker_problem).set(Some(((set, why), notice_until())));
+        };
+        for one in chosen {
+            let source = match one {
+                Ok((_, source)) => source,
+                Err(FileProblem::TooLarge) => {
+                    refuse(strings::IMAGE_TOO_LARGE);
+                    continue;
+                }
+                Err(_) => {
+                    refuse(strings::IMAGE_UNREADABLE);
+                    continue;
+                }
+            };
+            let Some(added) = core(|c| c.make_sticker(set, source)) else {
+                continue;
+            };
+            let count = move |change: fn(usize) -> usize| {
+                self.adding_stickers.update(|all| {
+                    let left = all.entry(set).or_default();
+                    *left = change(*left);
+                    if *left == 0 {
+                        all.remove(&set);
+                    }
+                });
+            };
+            count(|left| left + 1);
+            outlive(async move {
+                let answer = added.await;
+                count(|left| left.saturating_sub(1));
+                if let Err(why) = answer {
+                    refuse(stickers::not_added_line(why));
+                }
+            });
+        }
+    }
+
+    /// Shows the system's picker of files, and adds what the user picks to
+    /// `set`.
+    pub fn pick_sticker_files(self, set: Set) {
+        let picking = pick_files(stickers::files());
+        outlive(async move {
+            self.add_stickers(set, files::picked(picking.await, stickers::AT_ONCE));
+        });
+    }
+
+    /// Shows the system's photo picker, as `pick_sticker_files` does.
+    pub fn pick_sticker_photos(self, set: Set) {
+        let picking = pick_images(stickers::photos());
+        outlive(async move {
+            self.add_stickers(set, files::picked(picking.await, stickers::AT_ONCE));
+        });
+    }
+
     /// Sends each file the user chose to `at`, in a message of its own: the
-    /// core makes a picture of it if it can, else sends it as a file. A
-    /// line says why one went nowhere.
+    /// core makes a picture of it if it can, else sends it as a file. The
+    /// first answers what the draft there answers. A line says why one went
+    /// nowhere.
     pub fn send_chosen(self, at: &Place, chosen: Vec<files::Chosen>) {
         if !chosen.is_empty() {
             self.chat_problem.set(None);
         }
+        let mut reply = self.answering(at);
         for one in chosen {
             let (name, source) = match one {
                 Ok(file) => file,
@@ -950,14 +1142,10 @@ impl Live {
                     continue;
                 }
             };
-            let Some(sent) = core(|c| c.attach(at, name, source)) else {
-                continue;
-            };
-            outlive(async move {
-                if let Err(why) = sent.await {
-                    self.refuse_send(why);
-                }
-            });
+            let reply = reply.take();
+            if let Some(sent) = core(|c| c.attach(at, name, source, reply)) {
+                self.goes(at, reply, sent);
+            }
         }
     }
 
@@ -968,7 +1156,7 @@ impl Live {
     ) {
         outlive(async move {
             let picked = picking.await;
-            self.send_chosen(&at, files::picked(picked));
+            self.send_chosen(&at, files::picked(picked, files::AT_ONCE));
         });
     }
 
@@ -2193,6 +2381,38 @@ mod tests {
             };
             assert!(!unread(b(retrying)), "not connected");
             assert!(!unread(b(Status::Off)), "left");
+        });
+    }
+
+    /// Each set shows as the core last told it. An empty one, and the set of
+    /// a server that is gone, hold nothing.
+    #[test]
+    fn a_set_of_stickers_shows_as_the_core_told_it() {
+        with_live(|live, _app| {
+            let shell = fixture::Bare(live);
+            let one = vec![fixture::sticker(320, 200)];
+            let told = |server, stickers| live.apply(shell, Update::Stickers { server, stickers });
+            live.apply(shell, Update::Servers(vec![online(A)]));
+            told(Some(A), one.clone());
+            told(None, one.clone());
+            assert_eq!(untracked(|| live.stickers_in(Some(A))), one);
+            told(None, Vec::new());
+            assert_eq!(untracked(|| live.stickers_in(None)), []);
+            live.apply(shell, Update::Servers(vec![online(B)]));
+            assert_eq!(untracked(|| live.stickers_in(Some(A))), []);
+        });
+    }
+
+    /// A file that is no image says so at the set it was chosen for, and at
+    /// no other.
+    #[test]
+    fn an_image_that_did_not_join_a_set_says_so_there() {
+        with_live(|live, _app| {
+            live.add_stickers(None, vec![Err(FileProblem::TooLarge)]);
+            let line = |set| untracked(|| live.sticker_line(set)).map(|w| w.get());
+            assert_eq!(line(None), Some(strings::IMAGE_TOO_LARGE.get()));
+            assert_eq!(line(Some(A)), None);
+            assert_eq!(untracked(|| live.adding_to(None)), 0);
         });
     }
 

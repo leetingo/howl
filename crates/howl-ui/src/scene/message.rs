@@ -1,7 +1,9 @@
 //! What one message offers in its menu, and what a reply shows of the
 //! message it answers.
 
-use howl_client::{Delivery, Excerpt, Message, RecalledBy, Server, UserId};
+use howl_client::{
+    Delivery, Excerpt, ImgState, Mentioned, Message, RecalledBy, Server, ShownSticker, UserId,
+};
 
 use super::Phase;
 use crate::language::Word;
@@ -45,6 +47,8 @@ pub enum MessageAction {
     Reply,
     /// Its text to the clipboard.
     Copy,
+    /// Its sticker to 我的表情.
+    KeepSticker,
     /// Takes it from everyone, as its author or as an admin.
     Recall(RecalledBy),
     /// Sends a failed one again.
@@ -58,6 +62,7 @@ impl MessageAction {
         match self {
             MessageAction::Reply => strings::REPLY,
             MessageAction::Copy => strings::COPY,
+            MessageAction::KeepSticker => strings::KEEP_STICKER,
             MessageAction::Recall(RecalledBy::Author) => strings::RECALL,
             MessageAction::Recall(RecalledBy::Admin) | MessageAction::Discard => strings::DELETE,
             MessageAction::Resend => strings::RESEND,
@@ -69,6 +74,7 @@ impl MessageAction {
         match self {
             MessageAction::Reply => "reply",
             MessageAction::Copy => "copy",
+            MessageAction::KeepSticker => "keep-sticker",
             MessageAction::Recall(_) => "recall",
             MessageAction::Resend => "resend",
             MessageAction::Discard => "discard",
@@ -79,6 +85,7 @@ impl MessageAction {
         match self {
             MessageAction::Reply => "reply",
             MessageAction::Copy => "copy",
+            MessageAction::KeepSticker => "plus",
             MessageAction::Recall(RecalledBy::Author) => "undo",
             MessageAction::Recall(RecalledBy::Admin) | MessageAction::Discard => "trash",
             MessageAction::Resend => "rotate",
@@ -97,9 +104,10 @@ pub struct MessageItem {
     pub enabled: bool,
 }
 
-/// The menu of `m`, in the order every app shows it. What needs the link
-/// stays in it while the link is down, and cannot run.
-pub fn message_menu(powers: ChatPowers, m: &Message) -> Vec<MessageItem> {
+/// The menu of `m`, in the order every app shows it, for a user whose
+/// 我的表情 holds `mine`. What needs the link, or a file on its way, stays in
+/// it meanwhile, and cannot run.
+pub fn message_menu(powers: ChatPowers, m: &Message, mine: &[ShownSticker]) -> Vec<MessageItem> {
     let item = |action, enabled| MessageItem { action, enabled };
     let copy = (!m.text.is_empty()).then_some(item(MessageAction::Copy, true));
     if m.delivery == Delivery::Failed {
@@ -111,8 +119,54 @@ pub fn message_menu(powers: ChatPowers, m: &Message) -> Vec<MessageItem> {
     }
     let reply = (powers.replies && Original::of(m).is_some())
         .then_some(item(MessageAction::Reply, powers.online));
+    let here = |s: &ShownSticker| matches!(s.state, ImgState::Ready(_));
+    let kept = |s: &ShownSticker| mine.iter().any(|k| k.sticker.hash == s.sticker.hash);
+    let keep = (m.sticker.as_ref())
+        .filter(|s| s.state != ImgState::Gone && !kept(s))
+        .map(|s| item(MessageAction::KeepSticker, here(s)));
     let recall = (m.may_recall).map(|by| item(MessageAction::Recall(by), powers.online));
-    [reply, copy, recall].into_iter().flatten().collect()
+    [reply, copy, keep, recall].into_iter().flatten().collect()
+}
+
+/// What a message without text is, in a word: 图片, 表情, or its file's
+/// name.
+pub(crate) fn kind_word(picture: bool, file: Option<&str>, sticker: bool) -> Option<&str> {
+    if picture {
+        Some(strings::IMAGE.get())
+    } else if sticker {
+        Some(strings::STICKER.get())
+    } else {
+        file
+    }
+}
+
+/// What a message shows in one line away from its chat.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Said {
+    pub text: String,
+    pub picture: bool,
+    pub file: Option<String>,
+    pub sticker: bool,
+}
+
+impl Said {
+    pub fn of(m: &Mentioned) -> Said {
+        Said {
+            text: m.text.clone(),
+            picture: m.picture,
+            file: m.file.clone(),
+            sticker: m.sticker,
+        }
+    }
+
+    /// Its text, or without one what it is.
+    pub fn words(&self) -> String {
+        match self.text.as_str() {
+            "" => kind_word(self.picture, self.file.as_deref(), self.sticker).unwrap_or_default(),
+            text => text,
+        }
+        .to_owned()
+    }
 }
 
 /// A message a reply answers: what its quote line, and the bar over the
@@ -146,15 +200,22 @@ impl Original {
         &self.said.name
     }
 
-    /// One line of it: its text, else 图片, else its file's name.
+    /// One line of it: its text, else what it is.
     pub fn words(&self) -> String {
-        if !self.said.text.is_empty() {
-            self.said.text.clone()
-        } else if self.said.picture {
-            strings::IMAGE.get().to_owned()
-        } else {
-            self.said.file.clone().unwrap_or_default()
-        }
+        let Excerpt {
+            text,
+            picture,
+            file,
+            sticker,
+            ..
+        } = self.said.clone();
+        let said = Said {
+            text,
+            picture,
+            file,
+            sticker,
+        };
+        said.words()
     }
 
     /// 回复 its author, then what it says, as a screen reader hears it.
@@ -222,9 +283,37 @@ mod tests {
     }
 
     fn menu(server: &Server, m: &Message) -> Vec<(&'static str, bool)> {
-        (message_menu(ChatPowers::of(Some(server)), m).into_iter())
+        menu_with(server, m, &[])
+    }
+
+    fn menu_with(server: &Server, m: &Message, mine: &[ShownSticker]) -> Vec<(&'static str, bool)> {
+        (message_menu(ChatPowers::of(Some(server)), m, mine).into_iter())
             .map(|i| (i.action.label().get(), i.enabled))
             .collect()
+    }
+
+    /// A sticker has no text to copy. It joins 我的表情 once its file is
+    /// here, and not again.
+    #[test]
+    fn a_sticker_offers_to_join_my_set() {
+        speak_alone(Lang::Zh);
+        let online = server(Status::Online, true);
+        let of = |state| Message {
+            sticker: Some(ShownSticker {
+                state,
+                ..fixture::sticker(320, 200)
+            }),
+            may_recall: Some(RecalledBy::Author),
+            ..said(3, 1, "")
+        };
+        let here = of(ImgState::Ready("/s.jpg".into()));
+        let keep = |enabled| [("回复", true), ("添加到我的表情", enabled), ("撤回", true)];
+        assert_eq!(menu(&online, &here), keep(true));
+        assert_eq!(menu(&online, &of(ImgState::Loading)), keep(false));
+        let without = [("回复", true), ("撤回", true)];
+        assert_eq!(menu(&online, &of(ImgState::Gone)), without);
+        let mine = here.sticker.clone().into_iter().collect::<Vec<_>>();
+        assert_eq!(menu_with(&online, &here, &mine), without);
     }
 
     /// 回复, 复制, then 撤回 for this user's own or 删除 for an admin over
@@ -319,6 +408,11 @@ mod tests {
             ..said(5, 2, "")
         };
         assert_eq!(line(&picture).2, "图片");
+        let sticker = Message {
+            sticker: Some(fixture::sticker(320, 200)),
+            ..said(6, 2, "")
+        };
+        assert_eq!(line(&sticker).2, "表情");
         assert_eq!(quoted(&text).spoken().unwrap(), "回复 m2：今晚八点");
         assert_eq!(Quoted::of(&text), None, "no reply");
     }

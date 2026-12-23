@@ -208,7 +208,7 @@ impl Notifier {
                             true => strings::did(&name, strings::REPLIED_TO_YOU.get()),
                             false => name,
                         };
-                        strings::said(&who, &m.text)
+                        strings::said(&who, &scene::Said::of(m).words())
                     },
                     seq: m.seq,
                 });

@@ -386,6 +386,27 @@ words! {
     IMAGE_TOO_LARGE: "图片太大，无法使用", "This image is too large";
     IMAGE_NOT_SAVED: "无法保存这张图片", "Cannot save this image";
 
+    // Stickers.
+    /// A sticker, as a screen reader and a quote say it; the key that opens
+    /// the picker, and the server settings page of the set.
+    STICKER: "表情", "Sticker";
+    STICKERS: "表情", "Stickers";
+    /// The picker's tabs: the server's set and this user's own.
+    SERVER_STICKERS: "服务器", "Server";
+    MY_STICKERS: "我的", "Mine";
+    ADD_STICKERS: "添加表情", "Add stickers";
+    /// Keeps the sticker of a message in this user's own set.
+    KEEP_STICKER: "添加到我的表情", "Add to my stickers";
+    REMOVE_STICKER: "删除表情", "Remove sticker";
+    NO_STICKERS: "没有表情", "No stickers";
+    /// The server let go of the sticker.
+    STICKER_EXPIRED: "表情已过期", "Sticker expired";
+    /// Its file did not come to this device yet.
+    STICKER_NOT_HERE: "表情尚未下载", "Sticker not downloaded yet";
+    /// The key that brings the keyboard back in place of the picker, on a
+    /// phone.
+    KEYBOARD: "键盘", "Keyboard";
+
     // Older messages, above the oldest one shown.
     /// Asks for them (the desktop; a phone asks as the user scrolls up).
     OLDER_MESSAGES: "加载更早的消息", "Load older messages";
@@ -932,6 +953,19 @@ pub fn presence_more(people: usize) -> String {
     by(|| format!("另有 {people} 人"), || format!("{people} more"))
 }
 
+/// How many stickers of a pick are still to be made.
+pub fn adding_stickers(left: usize) -> String {
+    by(
+        || format!("正在添加表情，剩余 {left} 个"),
+        || format!("Adding stickers, {left} left"),
+    )
+}
+
+/// How many stickers a set holds, of `most`.
+pub fn stickers_of(held: usize, most: usize) -> String {
+    format!("{held} / {most}")
+}
+
 /// Where the call is: the channel, then the server; only the server
 /// before the room names a channel.
 pub fn call_place(channel: &str, server: &str) -> String {
@@ -1399,6 +1433,8 @@ mod tests {
             ("call_place", call_place("Lobby", "Hangzhou")),
             ("did", did("Ann", ENTERED.get())),
             ("presence_more", presence_more(3)),
+            ("adding_stickers", adding_stickers(3)),
+            ("stickers_of", stickers_of(9, 200)),
             ("address_example", address_example()),
             ("bar_place", bar_place("Lobby", "Hangzhou")),
             ("count", count(120)),

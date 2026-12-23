@@ -10,7 +10,7 @@ use howl_client::{ChannelId, Color, Server, ServerKey, ShareId, ShareKind, Updat
 
 use crate::images::{self, Face};
 use crate::language::Word;
-use crate::scene::{clock, day_heading, initial};
+use crate::scene::{Said, clock, day_heading, initial};
 use crate::share;
 use crate::strings;
 
@@ -25,18 +25,18 @@ pub enum NoteTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum What {
     /// The message that names this user.
-    Mention(String),
+    Mention(Said),
     /// The message that replies to one of this user's.
-    Reply(String),
+    Reply(Said),
     /// A share of its kind started.
     Share(ShareId, ShareKind),
 }
 
 impl What {
-    /// The text of the message.
-    pub fn text(&self) -> Option<&str> {
+    /// The words of the message.
+    pub fn words(&self) -> Option<String> {
         match self {
-            What::Mention(text) | What::Reply(text) => Some(text),
+            What::Mention(said) | What::Reply(said) => Some(said.words()),
             What::Share(..) => None,
         }
     }
@@ -173,7 +173,7 @@ impl Entry {
         };
         let did = strings::did(&name, self.does().get());
         let mut parts = vec![did, place, time];
-        parts.extend(self.what.text().map(str::to_owned));
+        parts.extend(self.what.words());
         if !self.read {
             parts.push(strings::UNREAD.get().to_owned());
         }
@@ -297,8 +297,8 @@ impl Inbox {
                     id,
                     seq: Some(m.seq),
                     what: match m.reply {
-                        true => What::Reply(m.text.clone()),
-                        false => What::Mention(m.text.clone()),
+                        true => What::Reply(Said::of(m)),
+                        false => What::Mention(Said::of(m)),
                     },
                     server: s.key,
                     server_label: s.label.clone(),
@@ -654,7 +654,10 @@ mod tests {
         assert!(!spoken_share.contains(strings::UNREAD.get()));
 
         let mention_entry = Entry {
-            what: What::Mention("@林舟 hello".into()),
+            what: What::Mention(Said {
+                text: "@林舟 hello".into(),
+                ..Said::default()
+            }),
             read: false,
             ..share_entry
         };

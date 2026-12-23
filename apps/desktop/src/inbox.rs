@@ -189,7 +189,7 @@ fn entry(state: State, id: u64, card: Signal<Option<BotCardAt>>) -> impl IntoEle
             .unwrap_or_default()
     };
     let unread = move || e().is_some_and(|e| !e.read);
-    let mention = move || e()?.what.text().map(str::to_owned);
+    let mention = move || e()?.what.words();
     let who = move || {
         let Some(e) = e() else {
             return face(images::Face::default());

@@ -2781,6 +2781,7 @@ fn every_flow(os: Os) {
     covered.push(flows::REPLY);
     recall(os);
     covered.push(flows::RECALL);
+    covered.extend(stickers(os));
     covered.sort_unstable();
     // The phone has no windows, no tray and no login item. Once it
     // drives one of these, this fails until the exception goes.
@@ -3150,6 +3151,124 @@ fn recall(os: Os) {
         Some("没事"),
         "{os:?}"
     );
+}
+
+/// A PNG of `width` × `height` as the system's picker gives it.
+fn picked(width: u32, height: u32) -> nsh_core::picker::PickedFile {
+    let pixels = image::RgbImage::from_fn(width, height, |x, y| {
+        image::Rgb([x as u8, y as u8, (width / 2) as u8])
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    pixels.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let data = nsh_core::ImageData::from(png.into_inner());
+    nsh_core::picker::PickedFile::new("sticker.png", "image/png", data)
+}
+
+/// An admin fills the server's set on its settings page. The key in the
+/// field puts the set in place of the keyboard, where a tap sends one, with
+/// the reply and without the text of the draft. Another's joins 我的表情 from
+/// the message's menu, and leaves it from its own.
+fn stickers(os: Os) -> [&'static str; 3] {
+    let dirs = tempfile::tempdir().unwrap();
+    let dir = dirs.path();
+    let (admin, mut links) = staffed_server(1);
+    let lan = Peer::join_by_link(&dir.join("lan"), &links.pop().unwrap(), "阿岚");
+    let mut app = start(os, &dir.join("me"));
+    app.answer_picks_myself();
+    let menus = Menus::keep(&mut app);
+    welcome(&mut app, &admin);
+    open_my_channel(&mut app);
+    to_channels(&mut app);
+    server_menu(&mut app, "服务器设置…");
+    app.wait_id("id:settings-stickers");
+    app.tap("id:settings-stickers");
+    app.wait_id("id:add-stickers");
+    let shows = |a: &Headless, words: &str| a.screen().shows(words);
+    until(&mut app, "an empty set", |a| shows(a, "0 / 200"));
+    choose(&mut app, "id:add-stickers", "files");
+    until(&mut app, "the picker of files", |a| {
+        a.pending_pick().is_some()
+    });
+    app.answer_pick(vec![picked(300, 200), picked(48, 40), broken()])
+        .unwrap();
+    until(&mut app, "two of the three, and why one is not", |a| {
+        a.count("id:sticker-tile") == 2 && shows(a, "2 / 200") && shows(a, "无法读取这张图片")
+    });
+    choose(&mut app, "id:add-stickers", "photos");
+    until(&mut app, "the photo picker", |a| a.pending_pick().is_some());
+    app.answer_pick(vec![picked(90, 90)]).unwrap();
+    until(&mut app, "a third", |a| a.count("id:sticker-tile") == 3);
+    choose(&mut app, "id:sticker-tile >> nth=2", "remove");
+    until(&mut app, "it taken out", |a| {
+        a.count("id:sticker-tile") == 2 && shows(a, "2 / 200")
+    });
+    close_sheet(&mut app, 1, "id:settings-stickers");
+
+    lan.say("人齐了吗？");
+    open_chat(&mut app);
+    let asked = said(&mut app, "人齐了吗？");
+    choose_held(&mut app, &asked, "reply");
+    app.wait_id("id:reply-bar");
+    app.type_text("id:message", "先说一句").unwrap();
+    let field = place(&app, "id:message");
+    app.tap("id:stickers");
+    app.wait_id("id:sticker-picker");
+    until(&mut app, "the set", |a| a.count("id:sticker-cell") == 2);
+    let (_, top, _, high) = place(&app, "id:sticker-picker");
+    let page = place(&app, "id:page-chat");
+    assert_eq!(top + high, page.1 + page.3, "{os:?}: to the page's end");
+    let over = place(&app, "id:message");
+    assert!(
+        over.1 < field.1 && over.1 + over.3 <= top,
+        "{os:?}: under the field"
+    );
+    // The keyboard comes back in its place.
+    app.tap("id:stickers");
+    app.wait_gone("id:sticker-picker");
+    app.tap("id:stickers");
+    app.wait_id("id:sticker-cell");
+    if os == Os::Android {
+        app.back().unwrap();
+        app.wait_gone("id:sticker-picker");
+        app.wait_id("id:message");
+        app.tap("id:stickers");
+        app.wait_id("id:sticker-cell");
+    }
+    app.tap("id:sticker-cell >> nth=1");
+    until(&mut app, "it sent with the reply", |a| {
+        a.count("id:sticker") == 1 && a.count("id:quote") == 1 && answering(a).is_none()
+    });
+    assert_eq!(app.count("id:sticker-picker"), 0, "{os:?}: closed");
+    let (_, _, w, h) = place(&app, "id:sticker");
+    assert_eq!((w, h), (48.0, 40.0), "{os:?}: a small one keeps its size");
+    let text = app.screen().input_text("id:message").unwrap();
+    assert_eq!(text, Some("先说一句"), "{os:?}: the text stays");
+
+    lan.say_sticker(lan.stickers()[0]);
+    let hers = "id:sticker >> nth=1";
+    until(&mut app, "hers", |a| a.count("id:sticker") == 2);
+    let (_, _, w, h) = place(&app, hers);
+    assert_eq!((w, h), (120.0, 80.0), "{os:?}");
+    let label = "添加到我的表情";
+    let offered = |a: &Headless, enabled: bool| {
+        let (_, items) = menus.held(a, hers);
+        (items.iter()).any(|i| i.label == label && i.disabled != enabled)
+    };
+    until(&mut app, "its file here", |a| offered(a, true));
+    choose_held(&mut app, hers, "keep-sticker");
+    until(&mut app, "it kept", |a| {
+        !offered(a, true) && !offered(a, false)
+    });
+    app.tap("id:stickers");
+    app.wait_id("id:sticker-picker");
+    app.tap("role:tab[我的]");
+    app.wait_id("id:add-stickers");
+    until(&mut app, "mine", |a| a.count("id:sticker-cell") == 1);
+    choose_held(&mut app, "id:sticker-cell", "remove");
+    until(&mut app, "none of mine", |a| {
+        a.count("id:sticker-cell") == 0 && shows(a, "没有表情")
+    });
+    [flows::STICKER_SEND, flows::STICKER_KEEP, flows::STICKER_SET]
 }
 
 /// The dice bot, which says what it does and has `/roll`, on the server

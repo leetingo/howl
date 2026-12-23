@@ -5,7 +5,8 @@
 use howl_client::{
     Availability, Channel, ChannelId, Color, Delivery, ExtensionInfo, Hash, Img, ImgState, Member,
     Message, MessageImage, Room, Scopes, Server, ServerKey, Settings, ShareId, ShareKind,
-    ShareQuality, Sharing, Status, Threshold, Transmit, UserId, VoiceQuality, Volume,
+    ShareQuality, Sharing, ShownSticker, Status, Sticker, Threshold, Transmit, UserId,
+    VoiceQuality, Volume,
 };
 
 use crate::drafts::Place;
@@ -250,3 +251,23 @@ pub fn picture() -> MessageImage {
         height: 1365,
     }
 }
+
+/// A sticker whose file is on its way, its hash of its sides.
+pub fn sticker(width: u16, height: u16) -> ShownSticker {
+    ShownSticker {
+        sticker: Sticker {
+            hash: Hash([width.max(height) as u8; 32]),
+            width,
+            height,
+        },
+        state: ImgState::Loading,
+    }
+}
+
+/// A WebP of one pixel that turns from red to blue and back.
+pub const MOVING_WEBP: &[u8] = b"RIFF\x84\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\0\0\0\0\0\0\
+    ANIM\x06\0\0\0\xff\xff\xff\xff\0\0\
+    ANMF(\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0d\0\0\x02\
+    VP8L\x0f\0\0\0/\0\0\0\0\x07\x10\xfd\x8f\xfe\x07\x22\xa2\xff\x01\0\
+    ANMF(\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0d\0\0\0\
+    VP8L\x0f\0\0\0/\0\0\0\0\x07\x10\xd1\xff\xfe\x07\x22\xa2\xff\x01\0";

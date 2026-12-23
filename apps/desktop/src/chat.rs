@@ -523,11 +523,11 @@ fn said(chat: Around, row: impl Fn() -> (Head, Message) + Copy + 'static) -> imp
                             .child(clock(get))
                     }),
                 )
-                // Every block, text, picture or file, ends inside this
+                // Every block, text, picture, sticker or file, ends inside this
                 // column. NSH keeps a set width even past a narrower
                 // parent, so no block sets a width wider than the column.
                 // The file card sets a max width. A picture's box, at
-                // most PICTURE_MAX, is narrower than the column.
+                // most PICTURE_MAX, and a sticker's are narrower than the column.
                 .child(
                     view()
                         .flex_1()
@@ -601,6 +601,10 @@ fn said(chat: Around, row: impl Fn() -> (Head, Message) + Copy + 'static) -> imp
                         .child(when(
                             move || get().image.is_some(),
                             move || picture(state, get, menu),
+                        ))
+                        .child(when(
+                            move || get().sticker.is_some(),
+                            move || crate::stickers::message(get),
                         ))
                         .child(when(
                             move || get().file.is_some(),
@@ -812,7 +816,7 @@ fn act(state: State, m: &Message, action: MessageAction) {
 fn has_key(item: &MessageItem) -> bool {
     match item.action {
         MessageAction::Reply | MessageAction::Copy | MessageAction::Resend => true,
-        MessageAction::Recall(_) | MessageAction::Discard => false,
+        MessageAction::KeepSticker | MessageAction::Recall(_) | MessageAction::Discard => false,
     }
 }
 
@@ -820,7 +824,7 @@ fn has_key(item: &MessageItem) -> bool {
 /// of its menu that change nothing for others, and 重新发送.
 fn tools(chat: Around, get: impl Fn() -> Message + Copy + 'static) -> impl IntoElement {
     let items = computed(move || {
-        let mut items = scene::message_menu(chat.powers.get(), &get());
+        let mut items = (chat.state.live).message_menu(chat.powers.get(), &get());
         items.retain(has_key);
         items
     });
@@ -866,10 +870,10 @@ fn tools(chat: Around, get: impl Fn() -> Message + Copy + 'static) -> impl IntoE
     )
 }
 
-/// Shows the menu of `m`, `scene::message_menu`, at the pointer or by the
+/// Shows the menu of `m`, `Live::message_menu`, at the pointer or by the
 /// message.
 fn message_menu(chat: Around, m: &Message, at: Option<Point<Points>>) {
-    let items = scene::message_menu(chat.powers.get_untracked(), m);
+    let items = untracked(|| (chat.state.live).message_menu(chat.powers.get(), m));
     let Some(place) = untracked(|| chat.state.conversation()).filter(|_| !items.is_empty()) else {
         return;
     };
@@ -1087,9 +1091,10 @@ fn send_chosen(state: State, chosen: impl FnOnce() -> Vec<Chosen>) {
     }
 }
 
-/// The field to write in one frame, which Return sends; the key that
-/// picks photos; and the + that picks files of any type. The core sends
-/// each file as a picture if it can make one, else as a file. Over it,
+/// The field to write in one frame, which Return sends, with the key of
+/// the stickers at its end; the key that picks photos; and the + that picks
+/// files of any type. The core sends each file as a picture if it can make
+/// one, else as a file. Over it,
 /// while the user writes a mention, the list of whom it may name, and
 /// while they write a command, the list of the bots' commands. A reply
 /// shows what it answers right over the field.
@@ -1171,28 +1176,30 @@ fn composer(state: State) -> impl IntoElement {
         .items_center()
         .gap(px(theme::SPACE_3))
         .child(
-            field.child(
-                theme::field()
-                    .value(draft)
-                    .element_ref(&input.at)
-                    .on_change(move |v: &str| write(v))
-                    .on_selection_change(move |s: &Selection| input.selected(s))
-                    .on_focus(move || input.focus(true))
-                    .on_blur(move || input.focus(false))
-                    .on_submit(move |_: &str| send())
-                    .paste_max_size(files::READ_MAX)
-                    .on_paste(move |e: &PasteEvent| send_chosen(state, || files::pasted(e)))
-                    .disabled(move || !online())
-                    .placeholder(move || strings::write_to(&state.chat_channel_name()))
-                    .label(strings::WRITE)
-                    .test_id("message")
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .h_full()
-                    .bg(move || colors().clear)
-                    .font(theme::FONT_MESSAGE_BODY)
-                    .text_color(move || colors().text_primary),
-            ),
+            field
+                .child(
+                    theme::field()
+                        .value(draft)
+                        .element_ref(&input.at)
+                        .on_change(move |v: &str| write(v))
+                        .on_selection_change(move |s: &Selection| input.selected(s))
+                        .on_focus(move || input.focus(true))
+                        .on_blur(move || input.focus(false))
+                        .on_submit(move |_: &str| send())
+                        .paste_max_size(files::READ_MAX)
+                        .on_paste(move |e: &PasteEvent| send_chosen(state, || files::pasted(e)))
+                        .disabled(move || !online())
+                        .placeholder(move || strings::write_to(&state.chat_channel_name()))
+                        .label(strings::WRITE)
+                        .test_id("message")
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .h_full()
+                        .bg(move || colors().clear)
+                        .font(theme::FONT_MESSAGE_BODY)
+                        .text_color(move || colors().text_primary),
+                )
+                .child(crate::stickers::key(state)),
         )
         .child(
             key(strings::SEND_IMAGE, "image")

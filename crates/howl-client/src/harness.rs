@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 use crate::{
     Action, AdminChange, CanShare, Captured, ChannelId, Client, Codec, Codecs, Decoding, Delivery,
-    Encoding, Failed, Game, Heard, LayerFrame, Layout, Lens, Made, Media, Member, Message, Pick,
-    Picked, ServerKey, ShareProblem, ShareQuality, ShareSource, Shareable, Sharing, Status, Still,
-    Stopped, Token, Update, UserId, Video, VideoFrame,
+    Encoding, Failed, Game, Heard, LayerFrame, Layout, Lens, Made, Media, Member, Message,
+    NewSticker, Pick, Picked, ServerKey, ShareProblem, ShareQuality, ShareSource, Shareable,
+    Sharing, Source, Status, Sticker, Still, Stopped, Token, Update, UserId, Video, VideoFrame,
 };
 
 /// What an extension's link asks for, which `Extension::open_with` takes:
@@ -125,6 +125,7 @@ pub struct Peer {
     sent: Arc<AtomicUsize>,
     chat: Arc<Mutex<Vec<Message>>>,
     mentioned: Arc<Mutex<Vec<String>>>,
+    stickers: Arc<Mutex<Vec<Sticker>>>,
 }
 
 impl Peer {
@@ -155,6 +156,8 @@ impl Peer {
         let chat_of = shown.clone();
         let mentioned = Arc::new(Mutex::new(Vec::new()));
         let mentions = mentioned.clone();
+        let stickers = Arc::new(Mutex::new(Vec::new()));
+        let set = stickers.clone();
         let sink = move |blocks: Vec<Update>| {
             for b in &blocks {
                 match b {
@@ -192,6 +195,13 @@ impl Peer {
                         {
                             let _ = moved_tx.send(());
                         }
+                    }
+                    Update::Stickers {
+                        server: Some(s),
+                        stickers,
+                    } if *s == server => {
+                        *set.lock().unwrap() = stickers.iter().map(|s| s.sticker).collect();
+                        let _ = tx.send(());
                     }
                     Update::Invite {
                         invite: Ok(invite), ..
@@ -235,14 +245,24 @@ impl Peer {
             sent,
             chat: shown,
             mentioned,
+            stickers,
         }
     }
 
     pub fn invite(&self) -> Token {
+        self.new_invite(false)
+    }
+
+    /// An invite that makes whoever uses it an admin, from an admin.
+    pub fn admin_invite(&self) -> Token {
+        self.new_invite(true)
+    }
+
+    fn new_invite(&self, admin: bool) -> Token {
         self.client.act(Action::CreateInvite {
             server: self.server,
             days: 1,
-            admin: false,
+            admin,
             request: 0,
         });
         self.invites
@@ -334,17 +354,23 @@ impl Peer {
     /// The message `text` of the chat this peer sees, once the server
     /// numbered it.
     fn said(&self, text: &str) -> Message {
+        self.sees(text, |m| m.text == text)
+    }
+
+    /// The first message of the chat this peer sees that `is` it, once the
+    /// server numbered it.
+    fn sees(&self, what: &str, is: impl Fn(&Message) -> bool) -> Message {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let chat = self.chat.lock().unwrap();
-            let said = chat.iter().find(|m| m.text == text && m.seq.is_some());
+            let said = chat.iter().find(|m| is(m) && m.seq.is_some());
             if let Some(m) = said {
                 return m.clone();
             }
             drop(chat);
             let left = deadline.saturating_duration_since(Instant::now());
             let saw = self.saw.lock().unwrap().recv_timeout(left);
-            assert!(saw.is_ok(), "never saw {text}");
+            assert!(saw.is_ok(), "never saw {what}");
         }
     }
 
@@ -356,6 +382,40 @@ impl Peer {
     /// Replies `text` to the message `seq` of this peer's channel.
     pub fn reply_to(&self, seq: u64, text: &str) {
         drop((self.client).say(self.server, self.channel, text.into(), None, Some(seq)));
+    }
+
+    /// Adds the image file `image` to the server's set, as an admin, and
+    /// returns its sticker once the server has it.
+    pub fn add_sticker(&self, image: Vec<u8>) -> Sticker {
+        let held = self.stickers.lock().unwrap().clone();
+        let image = NewSticker::Image(Source::Bytes(image));
+        drop(self.client.add_sticker(Some(self.server), image));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let new = |s: &&Sticker| !held.contains(s);
+            if let Some(new) = self.stickers.lock().unwrap().iter().find(new) {
+                return *new;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            let saw = self.saw.lock().unwrap().recv_timeout(left);
+            assert!(saw.is_ok(), "the sticker never joined the set");
+        }
+    }
+
+    /// The server's set, as this peer sees it, in its order.
+    pub fn stickers(&self) -> Vec<Sticker> {
+        self.stickers.lock().unwrap().clone()
+    }
+
+    /// Sends `sticker` to this peer's channel.
+    pub fn say_sticker(&self, sticker: Sticker) {
+        drop((self.client).say_sticker(self.server, self.channel, sticker, None));
+    }
+
+    /// Replies `text` to the message of `sticker` in the chat this peer sees.
+    pub fn reply_to_sticker(&self, sticker: Sticker, text: &str) {
+        let is = |m: &Message| m.sticker.as_ref().is_some_and(|s| s.sticker == sticker);
+        self.reply_to(self.sees("the sticker", is).seq.unwrap(), text);
     }
 
     /// Recalls the message `text`, as its author or as an admin.

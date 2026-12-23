@@ -1,8 +1,8 @@
 //! The chat of the room page's channel, on a page of its own pushed over
 //! it and on the watch page: the messages, older ones as the user scrolls
-//! up, and a composer with the field and its send key, then a picture key
-//! and a file key; the keyboard's send key sends too. In voice or out of
-//! it, a message goes to the channel the page shows.
+//! up, and a composer with the field, its sticker key and its send key,
+//! then a picture key and a file key; the keyboard's send key sends too.
+//! In voice or out of it, a message goes to the channel the page shows.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -79,8 +79,9 @@ pub struct Fit {
     pub attaches: bool,
 }
 
-/// The messages over the composer, which ends above the keyboard or the
-/// screen's end. It fills the column it is in: the messages give way.
+/// The messages over the composer, which ends above the keyboard, the
+/// sticker picker in its place, or the screen's end. It fills the column
+/// it is in: the messages give way.
 pub fn body(state: State, fit: Fit) -> View {
     let l = &PHONE;
     view()
@@ -101,8 +102,9 @@ pub fn body(state: State, fit: Fit) -> View {
         .child(
             view()
                 .flex_none()
-                .h(move || px(crate::dock::page_end()))
-                .mt(px(l.bar_stack_gap)),
+                .h(move || px(crate::dock::page_end(state)))
+                .mt(px(l.bar_stack_gap))
+                .child(crate::stickers::panel(state)),
         )
 }
 
@@ -205,6 +207,8 @@ fn timeline(state: State) -> impl IntoElement {
         powers: computed(move || ChatPowers::of(state.chat_server().as_ref())),
         jump: Jump::new(state.live, move || state.chat_server_key()),
     };
+    // Where the messages stand scrolled to, and how high the list is.
+    let screen = signal((0.0, 0.0));
     let scrolled = at.clone();
     let viewed = at.clone();
     let toggle = {
@@ -225,6 +229,7 @@ fn timeline(state: State) -> impl IntoElement {
             let shorter = b.size.height.0 < seen.view;
             seen.view = b.size.height.0;
             viewed.set(seen);
+            screen.set((seen.offset, seen.view));
             // The keyboard took from the list, whose offset stays: a user
             // who reads at the end still sees the end.
             if shorter && follow.with_untracked(|f| f.at_end()) {
@@ -244,6 +249,7 @@ fn timeline(state: State) -> impl IntoElement {
             let mut seen = scrolled.get();
             seen.offset = e.offset.y.0;
             scrolled.set(seen);
+            screen.set((seen.offset, seen.view));
             if Follow::near_top(seen.offset) {
                 untracked(ask);
             }
@@ -300,6 +306,16 @@ fn timeline(state: State) -> impl IntoElement {
                     ChatRow::key,
                     move |row, _| {
                         let day = move || row.with(|r| r.day().map(str::to_owned));
+                        // Only a sticker asks whether it is on the screen.
+                        let place = signal(None::<(f32, f32)>);
+                        let on_screen = computed(move || {
+                            let (top, high) = screen.get();
+                            (place.get()).is_some_and(|(y, h)| y < top + high && y + h > top)
+                        });
+                        let sticker = row.with_untracked(|r| match r {
+                            ChatRow::Message(_, m) => m.sticker.is_some(),
+                            _ => false,
+                        });
                         // A key names one kind of row, so the slot stays
                         // of the kind it was made for.
                         let content = match row.get_untracked() {
@@ -310,7 +326,8 @@ fn timeline(state: State) -> impl IntoElement {
                                         said.set((head, m));
                                     }
                                 });
-                                message(chat, said.read_only()).into_element()
+                                message(chat, said.read_only(), move || on_screen.get())
+                                    .into_element()
                             }
                             ChatRow::Presence(p) => {
                                 let person = signal(p);
@@ -332,6 +349,11 @@ fn timeline(state: State) -> impl IntoElement {
                             }
                         };
                         view()
+                            .when(sticker, |v| {
+                                v.on_layout(move |b: &Bounds<Points>| {
+                                    place.set(Some((b.origin.y.0, b.size.height.0)));
+                                })
+                            })
                             .child(dynamic(move || day().map(self::day)))
                             .child(content)
                     },
@@ -512,7 +534,7 @@ fn quiet_row(glyph: impl Fn() -> &'static str + Copy + 'static) -> View {
         )
 }
 
-/// `scene::message_menu` as the system's menus take it.
+/// `Live::message_menu` as the system's menus take it.
 fn menu_items(items: Vec<MessageItem>) -> Vec<nsh_base::MenuButtonItem> {
     let item = |MessageItem { action, enabled }: MessageItem| {
         let glyph = action.icon();
@@ -527,17 +549,21 @@ fn menu_items(items: Vec<MessageItem>) -> Vec<nsh_base::MenuButtonItem> {
     items.into_iter().map(item).collect()
 }
 
-/// A message. Held, it opens the system's menu, `scene::message_menu`,
+/// A message. Held, it opens the system's menu, `Live::message_menu`,
 /// which says whose bot a command in it goes to; a failed one opens it
 /// with a tap.
-fn message(chat: Around, row: ReadSignal<Row>) -> impl IntoElement {
+fn message(
+    chat: Around,
+    row: ReadSignal<Row>,
+    on_screen: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
     let l = &PHONE;
     let state = chat.state;
     let failed = move || row.with(|(_, m)| m.delivery == Delivery::Failed);
     let spoken = move || row.with(|(_, m)| spoken_message(m));
     let menu = move || {
         let powers = chat.powers.get();
-        row.with(|(_, m)| scene::message_menu(powers, m))
+        row.with(|(_, m)| state.live.message_menu(powers, m))
     };
     let items = move || menu_items(menu());
     let choose = move |choice: &SharedString| {
@@ -570,7 +596,7 @@ fn message(chat: Around, row: ReadSignal<Row>) -> impl IntoElement {
         }
     });
     let body = move || {
-        message_body(chat, row)
+        message_body(chat, row, on_screen)
             .rounded(px(l.message_radius))
             .transition_colors()
             .duration(|| motion::duration(howl_ui::theme::DURATION_RELEASE))
@@ -625,7 +651,11 @@ fn message(chat: Around, row: ReadSignal<Row>) -> impl IntoElement {
     )
 }
 
-fn message_body(chat: Around, row: ReadSignal<Row>) -> View {
+fn message_body(
+    chat: Around,
+    row: ReadSignal<Row>,
+    on_screen: impl Fn() -> bool + Copy + 'static,
+) -> View {
     let state = chat.state;
     let l = &PHONE;
     let m = move || row.with(|(_, m)| m.clone());
@@ -726,6 +756,10 @@ fn message_body(chat: Around, row: ReadSignal<Row>) -> View {
                     move || row.with(|(_, m)| m.image.is_some()),
                     move || picture_box(state, row),
                 ))
+                .child(when(
+                    move || row.with(|(_, m)| m.sticker.is_some()),
+                    move || crate::stickers::message(m, on_screen),
+                ))
                 .child(dynamic(move || {
                     let file = row.with(|(_, m)| m.file.is_some());
                     let server = untracked(|| state.chat_server()).map(|s| s.key);
@@ -733,7 +767,7 @@ fn message_body(chat: Around, row: ReadSignal<Row>) -> View {
                         .filter(|_| file)
                         .map(|server| crate::file::row(state, server, row))
                 }))
-                // A picture or a file alone has no text line, unless to say
+                // A picture, a sticker or a file alone has no text line, unless to say
                 // how its sending goes.
                 .child(when(
                     move || !text().is_empty() || delivery() != Delivery::Sent,
@@ -965,13 +999,13 @@ fn picture_box(state: State, row: ReadSignal<Row>) -> impl IntoElement {
         }))
 }
 
-/// The message field with its send key at its end, then the picture key
-/// and the file key where `fit` has them, in the page's flow above the
-/// keyboard; the keyboard's send key sends too. Why a chosen image or file was of no
-/// use floats above them, so nothing moves, as do the list of whom a
-/// mention may name while the user writes one, and the list of the bots'
-/// commands while the draft starts with one. A reply shows what it
-/// answers in the field's surface, over the field.
+/// The message field with the sticker key and its send key at its end,
+/// then the picture key and the file key where `fit` has them, in the
+/// page's flow above the keyboard; the keyboard's send key sends too. Why
+/// what the user sent went nowhere floats above them, so nothing moves, as
+/// do the list of whom a mention may name while the user writes one, and
+/// the list of the bots' commands while the draft starts with one. A reply
+/// shows what it answers in the field's surface, over the field.
 fn composer(state: State, fit: Fit) -> impl IntoElement {
     let l = &PHONE;
     let drafts = state.live.drafts;
@@ -1085,7 +1119,10 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
                 .value(draft)
                 .element_ref(&input.at)
                 .on_selection_change(move |s: &Selection| input.selected(s))
-                .on_focus(move || input.focus(true))
+                .on_focus(move || {
+                    input.focus(true);
+                    state.stickers.set(false);
+                })
                 .on_blur(move || input.focus(false))
                 .role(AccessibilityRole::Textbox)
                 .label(strings::WRITE)
@@ -1099,6 +1136,7 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
                 // A field focused as the link dropped still takes Return.
                 .on_submit(move |_: &str| send()),
         )
+        .child(crate::stickers::key(state, input.at))
         .child(send_key);
     let surface = surface
         .child(when(
@@ -1250,7 +1288,7 @@ fn list_room(state: State, fit: Fit) -> f32 {
     let l = &PHONE;
     // The composer's row and its gaps, the list's padding.
     let taken = (fit.above)(state)
-        + crate::dock::page_end()
+        + crate::dock::page_end(state)
         + l.touch
         + reply_height(state)
         + 3.0 * l.bar_stack_gap

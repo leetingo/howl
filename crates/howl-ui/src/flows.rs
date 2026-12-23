@@ -212,4 +212,14 @@ define_flows! {
     /// another's, takes it from everyone: a gray line stands in its place,
     /// and a reply to it says its original was recalled.
     RECALL = "recall",
+    /// The key in the field opens the server's stickers, and a press on one
+    /// sends it at once and closes them. A text and a reply under way: the
+    /// text stays, the reply goes with the sticker.
+    STICKER_SEND = "sticker_send",
+    /// 添加到我的表情 in the menu of another's sticker puts it under 我的, and
+    /// the menu offers it no more. Its 删除表情 there takes it out.
+    STICKER_KEEP = "sticker_keep",
+    /// An admin adds several images to the server's set at once on its
+    /// settings page, which says how many are left, and removes one.
+    STICKER_SET = "sticker_set",
 }

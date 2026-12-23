@@ -304,11 +304,13 @@ pub fn tabs<T: Copy + PartialEq + 'static, const N: usize>(
         .children(items.map(|(p, at)| when(move || allowed(p), move || draw(p).element_ref(&at))))
 }
 
-/// How large a segmented control is: a settings row's, or the compact
-/// one in a card of the network panel.
+/// How large a segmented control is: a settings row's, the same one whose
+/// items share the width it has, or the compact one in a card of the
+/// network panel.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Segments {
     Row,
+    Wide,
     Card,
 }
 
@@ -385,6 +387,10 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
                 .h_full()
                 .px(px(pad))
                 .justify_center()
+                .map(|item| match size {
+                    Segments::Wide => item.flex_1().items_center(),
+                    Segments::Row | Segments::Card => item,
+                })
                 .rounded(px(radius - inset))
                 .key_feedback()
                 .role(AccessibilityRole::Radio)

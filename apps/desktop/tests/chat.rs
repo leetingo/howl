@@ -36,5 +36,7 @@ mod order;
 mod picture;
 #[path = "chat/reply.rs"]
 mod reply;
+#[path = "chat/sticker.rs"]
+mod sticker;
 #[path = "chat/unread.rs"]
 mod unread;

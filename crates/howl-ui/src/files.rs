@@ -36,7 +36,7 @@ pub type Chosen = Result<(String, Source), FileProblem>;
 
 /// One paste, drop or pick sends at most this many pictures or files, as
 /// Discord takes at most ten files at once.
-const AT_ONCE: usize = 10;
+pub(crate) const AT_ONCE: usize = 10;
 
 /// The largest bytes the app has a system read for it, where the system
 /// gives bytes and not a path: a picture may come of an image file larger
@@ -57,13 +57,13 @@ pub fn photos() -> PickRequest {
     PickRequest::new(true, AT_ONCE as u32)
 }
 
-/// The files the system's picker gave.
-pub fn picked(files: Vec<PickedFile>) -> Vec<Chosen> {
+/// The files the system's picker gave, at most `most`.
+pub(crate) fn picked(files: Vec<PickedFile>, most: usize) -> Vec<Chosen> {
     let chosen = files.into_iter().map(|f| {
         let read = (f.status == PickedStatus::Read).then(|| f.data.bytes().to_vec());
         file(f.name, f.len, read)
     });
-    chosen.take(AT_ONCE).collect()
+    chosen.take(most).collect()
 }
 
 /// The files dropped on the chat.
@@ -211,8 +211,8 @@ mod tests {
             Ok(("empty.txt".to_owned(), Source::Bytes(Vec::new()))),
             Err(FileProblem::TooLarge),
         ];
-        assert_eq!(picked(files), chosen);
-        assert_eq!(picked(vec![given("a.txt", b"a"); 12]).len(), 10);
+        assert_eq!(picked(files, AT_ONCE), chosen);
+        assert_eq!(picked(vec![given("a.txt", b"a"); 12], AT_ONCE).len(), 10);
     }
 
     /// A drop names its files by their paths, which the core reads only

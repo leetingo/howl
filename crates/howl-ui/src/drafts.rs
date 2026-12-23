@@ -148,6 +148,18 @@ impl Drafts {
         self.tidy(&at);
     }
 
+    /// The core kept a picture, a file or a sticker that answers the message
+    /// `seq` for the draft at `at`: the draft answers it no more, and its
+    /// text stays, also on its way.
+    pub(crate) fn answered(&mut self, at: &Place, seq: u64) {
+        if let Some(draft) = self.all.get_mut(at)
+            && draft.reply.as_ref().is_some_and(|o| o.seq == seq)
+        {
+            draft.reply = None;
+            self.tidy(at);
+        }
+    }
+
     /// Drops what each draft on `server` answers that is one of `which`.
     /// The version stays: a draft on its way still leaves with the core's
     /// answer.
@@ -414,6 +426,30 @@ mod tests {
         drafts.answers(at.clone(), None);
         assert_eq!(drafts.get(&at), "好的", "only the reply dropped");
         assert_eq!(drafts.submit(&at).unwrap().reply, None);
+    }
+
+    /// What has no text of the draft's own takes its reply and leaves its
+    /// text; another message picked meanwhile stays.
+    #[test]
+    fn a_reply_leaves_with_a_sticker_and_the_text_stays() {
+        let mut drafts = Drafts::default();
+        let at = Place::of(&server(&["大厅"], 1)).unwrap();
+        drafts.write(at.clone(), "好的");
+        drafts.answers(at.clone(), Some(original(4)));
+        drafts.answered(&at, 3);
+        assert_eq!(drafts.reply(&at), Some(&original(4)), "another's answer");
+        drafts.answered(&at, 4);
+        assert_eq!((drafts.get(&at), drafts.reply(&at)), ("好的", None));
+        drafts.write(at.clone(), "");
+        drafts.answers(at.clone(), Some(original(5)));
+        drafts.answered(&at, 5);
+        assert_eq!(
+            drafts,
+            Drafts {
+                edits: drafts.edits,
+                ..Drafts::default()
+            }
+        );
     }
 
     /// Another message picked while the draft is on its way makes it a new

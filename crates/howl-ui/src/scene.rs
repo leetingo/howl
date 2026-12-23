@@ -544,6 +544,9 @@ pub struct ServerMenu {
     /// admin's 扩展 page of the server settings. Only a server that has
     /// them (`Room::extensions`), online.
     pub extensions: bool,
+    /// An admin's 表情 page of the server settings, on a server that has
+    /// stickers, online.
+    pub stickers: bool,
     /// Forget the server on this device, after `remove_server_confirm`:
     /// any saved server, online or not.
     pub remove: bool,
@@ -567,6 +570,7 @@ pub fn server_menu(server: Option<&Server>) -> ServerMenu {
         server_settings: admin,
         members: online && !admin,
         extensions: online && room.is_some_and(|r| r.extensions),
+        stickers: admin && room.is_some_and(|r| r.rights.manage_stickers),
         remove: true,
         disconnect: Phase::of(Some(server)).call_state().is_some(),
     }
@@ -2186,15 +2190,11 @@ pub fn older_line(older: Older) -> Word {
     }
 }
 
-/// What a message says in words: its text, then `strings::IMAGE` for a
-/// picture or a file's name, so a picture or a file alone is never an
-/// empty line.
+/// What a message says in words: its text, then what else it is, so a
+/// picture, a file or a sticker alone is never an empty line.
 pub fn message_words(m: &Message) -> String {
-    let attached = match (&m.image, &m.file) {
-        (Some(_), _) => Some(strings::IMAGE.get()),
-        (None, Some(f)) => Some(f.name.as_str()),
-        (None, None) => None,
-    };
+    let file = m.file.as_ref().map(|f| f.name.as_str());
+    let attached = message::kind_word(m.image.is_some(), file, m.sticker.is_some());
     match (attached, m.text.as_str()) {
         (None, text) => text.to_owned(),
         (Some(attached), "") => attached.to_owned(),
@@ -4077,6 +4077,7 @@ mod tests {
                 server_settings: false,
                 members: false,
                 extensions: false,
+                stickers: false,
                 remove: false,
                 disconnect: false,
             }
@@ -4100,6 +4101,7 @@ mod tests {
                 server_settings: true,
                 members: false,
                 extensions: true,
+                stickers: true,
                 remove: true,
                 disconnect: true,
             }
@@ -4116,6 +4118,7 @@ mod tests {
                 server_settings: false,
                 members: false,
                 extensions: false,
+                stickers: false,
                 remove: true,
                 disconnect: true,
             }
@@ -4126,6 +4129,8 @@ mod tests {
             !server_menu(Some(&older)).extensions,
             "a server before extensions"
         );
+        older.room.as_mut().unwrap().rights.manage_stickers = false;
+        assert!(!server_menu(Some(&older)).stickers, "one before stickers");
         let mut plain_bob = bob.clone();
         plain_bob.admin = false;
         let closed_member = server(Status::Online, Some(room(2, vec![ann, plain_bob])));
@@ -4138,6 +4143,7 @@ mod tests {
                 server_settings: false,
                 members: true,
                 extensions: true,
+                stickers: false,
                 remove: true,
                 disconnect: true,
             }
