@@ -11,9 +11,13 @@ use super::{GROUP_MS, Head, Scroll, clock, day_in, local_in};
 use crate::language::Word;
 use crate::strings;
 
-/// Presence events further apart than this start a new run, and so does
-/// one this long after the first event of a run: a run never spans more.
+/// A presence event starts a new run when it is further than this from the
+/// last event of a run or from its first: a run never spans more.
 pub const PRESENCE_GAP_MS: u64 = 10 * 60 * 1000;
+
+/// The most of a row's words that what a person did takes, so that a long
+/// channel name never hides who the row is about.
+pub const PRESENCE_DID_MOST: f32 = 0.7;
 
 /// The most people a run shows without a fold.
 const PEOPLE_SHOWN: usize = 3;

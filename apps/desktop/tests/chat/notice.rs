@@ -10,9 +10,9 @@
 use std::cell::Cell;
 use std::time::Duration;
 
-use crate::support::Peer;
-use crate::support::drive::{join_server, named, nodes, open_chat, place, until};
-use howl_client::Action;
+use crate::support::drive::{join_server, named, nodes, open_chat, place, start, until};
+use crate::support::{Peer, config, id_of, members_only_server_with};
+use howl_client::{Action, AdminChange};
 use nsh_core::prelude::AccessibilityRole;
 use nsh_testing::Headless;
 
@@ -86,6 +86,50 @@ fn a_presence_row_tells_in_the_chat_what_the_strip_told() {
     app.press_window_close("settings").unwrap();
 
     until(&mut app, "her one row", |a| hers(a) == ["阿岚 离开语音"]);
+}
+
+/// A move to or from a channel with the longest name still says who moved.
+#[test]
+fn a_long_channel_name_leaves_room_for_the_person() {
+    let dirs = tempfile::tempdir().unwrap();
+    let (addr, key, admin, mut invites) = members_only_server_with(1);
+    let mut app = start(config(dirs.path().join("me"), addr, key, invites.pop()));
+    open_chat(&mut app);
+    let peer = Peer::join_with_invite(
+        &dirs.path().join("peer"),
+        addr,
+        key,
+        "阿岚",
+        0,
+        false,
+        Some(admin),
+    );
+    peer.client.act(Action::Admin {
+        server: key,
+        change: AdminChange::RenameChannel {
+            channel: id_of(1),
+            name: "远".repeat(32),
+        },
+    });
+    let mut name_width = |words: &str| {
+        until(&mut app, words, |a| {
+            nodes(a).iter().any(|n| n.name.starts_with(words))
+        });
+        app.settle();
+        let label = (nodes(&app).into_iter())
+            .map(|n| n.name)
+            .find(|n| n.starts_with(words))
+            .unwrap();
+        place(&app, &format!("label:{label} >> text:阿岚")).2
+    };
+    let whole = name_width("阿岚 加入语音");
+    for (to, words) in [(1, "阿岚 移至 远"), (0, "阿岚 从 远")] {
+        peer.client.act(Action::Join {
+            server: key,
+            channel: id_of(to),
+        });
+        assert_eq!(name_width(words), whole, "{words}");
+    }
 }
 
 /// A name too long for the row gives way: what the person did and the time

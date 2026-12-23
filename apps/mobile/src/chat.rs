@@ -399,7 +399,8 @@ fn day(name: String) -> impl IntoElement {
 
 /// Who came or went, as one quiet line: its icon in the avatars' column,
 /// gray whatever it says, the person, what they did, then its time. A long
-/// name gives way to the words and the time.
+/// name gives way to the words and the time, and a long channel name leaves
+/// room for the person.
 fn presence(row: ReadSignal<PresenceRow>) -> impl IntoElement {
     let l = &PHONE;
     let faint = || colors().text_tertiary;
@@ -428,7 +429,7 @@ fn presence(row: ReadSignal<PresenceRow>) -> impl IntoElement {
                         .text_size(px(l.footnote))
                         .truncate()
                         .flex_none()
-                        .max_w(relative(1.0)),
+                        .max_w(relative(scene::PRESENCE_DID_MOST)),
                 ),
         )
         .child(

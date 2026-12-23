@@ -7140,6 +7140,40 @@ fn a_fold_opens_in_place_and_the_chat_stays_there() {
     until(&mut app, "the last message", |a| seen(a, "：来了"));
 }
 
+/// On the narrowest phone, a move to or from a channel with the longest
+/// name still says who moved.
+#[test]
+fn a_long_channel_name_leaves_room_for_the_person() {
+    both_os(|os, dir| {
+        let far = "远".repeat(32);
+        let (link, _) = support::server_of("杭州", &["大厅", &far]);
+        let mut app = enter(os, &dir.join("me"), &link);
+        open_chat(&mut app);
+        app.wait_id("id:message");
+        Phone::upright(320.0, 568.0, 20.0, 0.0).apply(&mut app);
+        let peer = Peer::join(&dir.join("peer"), &link, "阿岚", 0, false);
+        let mut name_width = |words: &str| {
+            until(&mut app, words, |a| {
+                nodes(a).iter().any(|n| n.name.starts_with(words))
+            });
+            app.settle();
+            let label = (nodes(&app).into_iter())
+                .map(|n| n.name)
+                .find(|n| n.starts_with(words))
+                .unwrap();
+            place(&app, &format!("label:{label} >> text:阿岚")).2
+        };
+        let whole = name_width("阿岚 加入语音");
+        for (to, words) in [(1, "阿岚 移至 远"), (0, "阿岚 从 远")] {
+            peer.client.act(Action::Join {
+                server: peer.server,
+                channel: support::id_of(to),
+            });
+            assert_eq!(name_width(words), whole, "{os:?}: {words}");
+        }
+    });
+}
+
 /// A name too long for a presence row gives way: what the person did and
 /// the time stay whole beside it, on one line.
 #[test]

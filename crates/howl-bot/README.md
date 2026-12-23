@@ -257,7 +257,7 @@ Each POST in `json` is a JSON object in UTF-8, the whole of a window however lon
 
 Channels show by the name they had at the change, so a channel deleted or renamed after it still shows as it was.
 
-The phrases are the chat's: 上线, 上线并加入语音, 下线, 加入语音, 离开语音, and 从 {channel} 移至 {channel}.
+The phrases are: 上线, 上线并加入语音, 下线, 加入语音, 离开语音, and 从 {channel} 移至 {channel}.
 Within one window each user shows once, by their net change: their state before the first change and after the last one.
 
 1. The two differ: the change from one to the other, as offline to in voice: 上线并加入语音. A change of channel and one of voice show both, joined by 并.

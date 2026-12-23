@@ -293,7 +293,7 @@ fn row(
 /// Who came or went, as one quiet line, with the day over it where a new
 /// day starts: its icon in the avatars' column, gray whatever it says,
 /// the person, what they did, then its time. A long name gives way to the
-/// words and the time.
+/// words and the time, and a long channel name leaves room for the person.
 fn presence(row: ReadSignal<PresenceRow>) -> impl IntoElement {
     let day = move || row.with(|p| p.day.clone());
     view()
@@ -326,7 +326,7 @@ fn presence(row: ReadSignal<PresenceRow>) -> impl IntoElement {
                                 .font(theme::FONT_NOTE)
                                 .truncate()
                                 .flex_none()
-                                .max_w(relative(1.0)),
+                                .max_w(relative(scene::PRESENCE_DID_MOST)),
                         ),
                 )
                 .child(
