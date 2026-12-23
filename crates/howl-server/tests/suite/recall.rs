@@ -541,3 +541,64 @@ async fn a_recalled_pictures_files_go_unless_another_message_names_them() {
     assert!(!left(Hash::of(&full)).await);
     assert!(!left(Hash::of(&thumbs[1])).await);
 }
+
+/// A deleted channel takes its messages along: a recall there finds nothing,
+/// and one from before does no harm to a login, here or after a restart.
+#[tokio::test]
+async fn a_recall_in_a_deleted_channel_harms_no_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("chat.db");
+    let (addr, key, admin, server) = start_running(&["Lobby", "Side"], &db).await;
+    let mut ann = Session::join(addr, &key, "Ann", admin).await;
+    let mut said = Vec::new();
+    for words in ["one", "two"] {
+        let ClientMsg::Say { say_id, text, .. } = text(words, None) else {
+            unreachable!()
+        };
+        let aside = ClientMsg::Say {
+            channel: Some(SIDE),
+            say_id,
+            text,
+            mentions: Vec::new(),
+            image: None,
+            file: None,
+            command: None,
+            reply: None,
+        };
+        said.push(says(&mut ann, aside).await);
+    }
+    recalls(&mut ann, SIDE, said[0].seq).await;
+    recalled(&mut ann).await;
+    ann.send(ClientMsg::DeleteChannel(SIDE)).await;
+    recalls(&mut ann, SIDE, said[1].seq).await;
+    let here = says(&mut ann, text("here", None)).await;
+    recalls(&mut ann, LOBBY, here.seq).await;
+    let (last, newest) = recalled(&mut ann).await;
+    assert_eq!((last.channel, last.seq), (LOBBY, here.seq));
+    let open_dan = open("Dan", Some(ann.invite(false).await));
+    let dan = Keypair::generate();
+    let first = Session::log_in(addr, &key, &dan, &open_dan).await.unwrap();
+    let blank = blank(&here, RecalledBy::Author);
+    assert_eq!(first.history, std::slice::from_ref(&blank));
+    drop((ann, first));
+    server.stop().await.unwrap();
+
+    let again = Server::bind(
+        "127.0.0.1:0",
+        Keypair::generate(),
+        vec!["Lobby".into()],
+        &db,
+    );
+    let (addr, key, _server) = run(again.await.unwrap());
+    let back = Session::log_in(addr, &key, &dan, &open("Dan", None)).await;
+    let back = back.unwrap();
+    assert_eq!(back.history, [blank]);
+    assert_eq!(
+        back.recalled,
+        Some(ServerMsg::Recalled {
+            recalls: vec![last],
+            newest,
+            cut: false
+        })
+    );
+}
