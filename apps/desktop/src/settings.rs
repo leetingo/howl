@@ -30,8 +30,7 @@ use nsh_core::{AccessibilityValue, Checked, LiveRegion};
 
 use crate::controls::{
     self, Button, Field, Segments, banner, boxes, button, device_button, edited, form_row, group,
-    note, noted, pane_body, pane_header, pane_title, section_header, segmented, separator,
-    setting_row, switch,
+    note, noted, pane_body, pane_header, pane_title, segmented, separator, switch,
 };
 use crate::look;
 use crate::parts::{
@@ -211,8 +210,9 @@ fn pages(state: State, page: Signal<Page>) -> impl IntoElement {
 }
 
 /// 通用: 开机时启动, as the system has it each time the page shows, and
-/// 关闭窗口后继续在后台运行. A change the system takes but does not turn on
-/// waits for the user's approval in its settings, which a button opens.
+/// 关闭窗口后继续在后台运行; 语言; 软件更新. A change to 开机时启动 the
+/// system takes but does not turn on waits for the user's approval in its
+/// settings, which a button opens.
 fn general(state: State) -> impl IntoElement {
     let login = signal(false);
     let problem = signal(None::<Word>);
@@ -236,13 +236,22 @@ fn general(state: State) -> impl IntoElement {
             });
         });
     };
-    view()
-        .child(section_header(strings::RUNNING, true))
-        .child(setting_row(
-            strings::LAUNCH_AT_LOGIN,
+    let running = group()
+        .child(form_row(
+            text(strings::LAUNCH_AT_LOGIN).font(theme::FONT_BODY),
             switch(strings::LAUNCH_AT_LOGIN, move || login.get(), change),
         ))
-        .child(dynamic(move || {
+        .child(separator())
+        .child(form_row(
+            text(strings::KEEP_RUNNING).font(theme::FONT_BODY),
+            switch(
+                strings::KEEP_RUNNING,
+                move || state.keep_running.get(),
+                move |on| state.keep_running.set(on),
+            ),
+        ));
+    boxes()
+        .child(view().child(running).child(dynamic(move || {
             let line = problem.get()?;
             let row = under_box(banner(line, line != strings::LOGIN_ITEM_APPROVAL));
             Some(if line == strings::LOGIN_ITEM_APPROVAL {
@@ -260,37 +269,31 @@ fn general(state: State) -> impl IntoElement {
             } else {
                 row
             })
-        }))
-        .child(setting_row(
-            strings::KEEP_RUNNING,
-            switch(
-                strings::KEEP_RUNNING,
-                move || state.keep_running.get(),
-                move |on| state.keep_running.set(on),
-            ),
-        ))
-        .child(section_header(strings::LANGUAGE, false))
+        })))
         .child(
-            setting_row(
-                strings::LANGUAGE,
-                segmented(
-                    Segments::Row,
-                    strings::LANGUAGE,
-                    Language::ALL,
-                    strings::language_name,
-                    language::picked,
-                    language::pick,
-                )
-                .test_id("language"),
-            )
-            .map(state.guide.anchor(GuideTarget::General)),
+            group()
+                .child(form_row(
+                    text(strings::LANGUAGE).font(theme::FONT_BODY),
+                    segmented(
+                        Segments::Row,
+                        strings::LANGUAGE,
+                        Language::ALL,
+                        strings::language_name,
+                        language::picked,
+                        language::pick,
+                    )
+                    .test_id("language"),
+                ))
+                .map(state.guide.anchor(GuideTarget::General)),
         )
-        .child(section_header(strings::UPDATE, false))
-        .child(setting_row(
-            strings::CURRENT_VERSION,
-            update_controls(state),
-        ))
-        .child(dynamic(move || update_note(state)))
+        .child(
+            view()
+                .child(group().child(form_row(
+                    text(strings::UPDATE).font(theme::FONT_BODY),
+                    update_controls(state),
+                )))
+                .child(dynamic(move || update_note(state))),
+        )
 }
 
 /// Installs the update currently offered, running the platform outcome on
@@ -824,33 +827,35 @@ fn talk_problem(problem: TalkProblem) -> impl IntoElement {
     }))
 }
 
-/// 通知: 提示音 under 声音, 消息通知 under 消息, and why the system shows
-/// no notifications while it is on.
+/// 通知: 消息通知 and 提示音, and why the system shows no notifications
+/// while 消息通知 is on.
 fn notifications(state: State) -> impl IntoElement {
     let notify = move || state.switches().1;
     let permission = signal(Permission::Default);
     notify::check(permission);
     view()
-        .child(section_header(strings::SOUND, true))
-        .child(setting_row(
-            strings::CUES,
-            switch(
-                strings::CUES,
-                move || state.switches().0,
-                move |on| {
-                    core(|c| c.set_cues(on));
-                },
-            ),
-        ))
-        .child(section_header(strings::MESSAGE, false))
         .child(
-            setting_row(
-                strings::NOTIFY,
-                switch(strings::NOTIFY, notify, move |on| {
-                    core(|c| notify::set(c, on, permission));
-                }),
-            )
-            .map(state.guide.anchor(GuideTarget::Notifications)),
+            group()
+                .child(
+                    form_row(
+                        text(strings::NOTIFY).font(theme::FONT_BODY),
+                        switch(strings::NOTIFY, notify, move |on| {
+                            core(|c| notify::set(c, on, permission));
+                        }),
+                    )
+                    .map(state.guide.anchor(GuideTarget::Notifications)),
+                )
+                .child(separator())
+                .child(form_row(
+                    text(strings::CUES).font(theme::FONT_BODY),
+                    switch(
+                        strings::CUES,
+                        move || state.switches().0,
+                        move |on| {
+                            core(|c| c.set_cues(on));
+                        },
+                    ),
+                )),
         )
         .child(dynamic(move || {
             let line = permission_line(notify(), permission.get())?;
@@ -860,16 +865,13 @@ fn notifications(state: State) -> impl IntoElement {
 
 /// 外观: a card of each look, 跟随系统 showing its two side by side.
 fn look(state: State) -> impl IntoElement {
-    view().child(section_header(strings::THEME, true)).child(
-        view()
-            .flex_row()
-            .gap(px(theme::SPACE_6))
-            .px(px(theme::SPACE_8))
-            .role(AccessibilityRole::Radiogroup)
-            .label(strings::LOOK)
-            .children(Appearance::ALL.map(theme_card))
-            .map(state.guide.anchor(GuideTarget::Look)),
-    )
+    view()
+        .flex_row()
+        .gap(px(theme::SPACE_6))
+        .role(AccessibilityRole::Radiogroup)
+        .label(strings::LOOK)
+        .children(Appearance::ALL.map(theme_card))
+        .map(state.guide.anchor(GuideTarget::Look))
 }
 
 /// A small window in a look's colors: the rail, the sidebar and the

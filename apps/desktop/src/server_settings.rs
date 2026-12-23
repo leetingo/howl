@@ -2,11 +2,11 @@
 //! and the page shown on the right. Another member gets 成员 alone, with
 //! those online and no admin action, under the window's title 成员. 概览
 //! holds the server's name, its icon, the relay's bitrate, 允许凭地址加入
-//! and 服务器版本; 频道 the channels in order, each with its name, place,
-//! voice quality and icon, and 新建频道; 成员 the full member list (online and offline) with the
-//! admin actions, and the server's extensions apart; 扩展 the extensions
-//! with 添加扩展, on a server that has them; 封禁列表 the bans, each with
-//! 解除封禁. An extension an admin presses on 成员 or 扩展 opens its page
+//! and 服务器版本; 频道 the channels in order, each with its icon, name and
+//! voice quality, its place and 删除频道 under ⋯, and 新建频道; 成员 the full
+//! member list (online and offline), the admin actions on each under ⋯,
+//! and the server's extensions apart; 扩展 the extensions with 添加扩展, on
+//! a server that has them; 封禁列表 the bans, each with 解除封禁. An extension an admin presses on 成员 or 扩展 opens its page
 //! in place, as a bot card's 管理扩展 does; anyone else's press opens the
 //! bot's card.
 
@@ -23,19 +23,19 @@ use howl_ui::theme::{self, colors};
 use howl_ui::{share, strings};
 use nsh_core::desktop::WindowKind;
 use nsh_core::element::ImageSrc;
-use nsh_core::element::desktop::{OpenChange, window};
+use nsh_core::element::desktop::{MenuItem, OpenChange, window};
 use nsh_core::prelude::*;
 
 use crate::column::{delete_channel, name_channel};
 use crate::controls::{
     self, Button, Field, banner, boxes, button, edited, empty_note, form_row, group, menu_button,
-    nav_tab, note, noted, pane_body, pane_header, pane_title, separator, switch,
+    more_key, nav_tab, note, noted, pane_body, pane_header, pane_title, separator, switch,
 };
 use crate::extensions;
 use crate::look::bare_key;
 use crate::parts::{Face, ICON_WORDS, Typeset, admin_badge, avatar, bad_image, face, image_menu};
 use crate::state::State;
-use crate::volume::ask;
+use crate::volume::{ask, in_order};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
@@ -448,10 +448,10 @@ fn field_problem(problem: Signal<Option<Word>>, id: &'static str) -> impl IntoEl
     )
 }
 
-/// 频道: the channels in order, each with its name, 上移 and 下移, its
-/// voice quality and icon, and 删除频道 while another is left; then
-/// 新建频道. A press on a value opens the menu of the choices, with the
-/// one set marked.
+/// 频道: the channels in order, each with its icon, its name, its voice
+/// quality, whose press opens the choices with the one set marked, and ⋯
+/// with 上移, 下移 and, while another channel is left, 删除频道; then
+/// 新建频道.
 fn channels(state: State, key: ServerKey) -> impl IntoElement {
     let can_create = move || {
         state
@@ -503,23 +503,45 @@ fn channels(state: State, key: ServerKey) -> impl IntoElement {
                         core(|c| c.place_channel(key, channel, before));
                     }
                 };
-                let last = move || at().is_some_and(|i| i + 1 == all().len());
+                let more = move || {
+                    let (at, count) = (untracked(at), untracked(all).len());
+                    let mut items = vec![
+                        MenuItem::new(strings::MOVE_UP.get())
+                            .disabled(at == Some(0))
+                            .on_select(move || place(-1)),
+                        MenuItem::new(strings::MOVE_DOWN.get())
+                            .disabled(at.is_some_and(|i| i + 1 == count))
+                            .on_select(move || place(1)),
+                    ];
+                    if untracked(can_delete) {
+                        items.push(MenuItem::separator());
+                        items.push(
+                            MenuItem::new(strings::DELETE_CHANNEL.get())
+                                .destructive(true)
+                                .on_select(move || {
+                                    delete_channel(key, untracked(id), &untracked(name));
+                                }),
+                        );
+                    }
+                    items
+                };
+                let icon = image_menu(
+                    move || face(c.with(|c| images::channel_face(&c.1))),
+                    move || strings::icon_of(&name()),
+                    ICON_WORDS,
+                    move || c.with(|c| c.1.icon.is_some()),
+                    move || {
+                        let to = Target::ChannelIcon(key, untracked(id));
+                        state.live.pick_image(to);
+                    },
+                    move || {
+                        core(|c| c.set_channel_icon(key, untracked(id), None));
+                    },
+                );
                 let controls = view()
                     .flex_row()
                     .items_center()
                     .gap(px(theme::SPACE_4))
-                    .child(
-                        bare_key(|| "chevron-up", || strings::MOVE_UP, || false)
-                            .disabled(move || at() == Some(0))
-                            .test_id(&format!("channel-up-{}", untracked(id).0))
-                            .on_press(move || place(-1)),
-                    )
-                    .child(
-                        bare_key(|| "chevron-down", || strings::MOVE_DOWN, || false)
-                            .disabled(last)
-                            .test_id(&format!("channel-down-{}", untracked(id).0))
-                            .on_press(move || place(1)),
-                    )
                     .child(menu_button(
                         move || strings::voice_quality_of(&name()),
                         &format!("voice-quality-{}", untracked(id).0),
@@ -528,24 +550,7 @@ fn channels(state: State, key: ServerKey) -> impl IntoElement {
                         },
                         quality_menu,
                     ))
-                    .child(image_menu(
-                        move || face(c.with(|c| images::channel_face(&c.1))),
-                        move || strings::icon_of(&name()),
-                        ICON_WORDS,
-                        move || c.with(|c| c.1.icon.is_some()),
-                        move || {
-                            let to = Target::ChannelIcon(key, untracked(id));
-                            state.live.pick_image(to);
-                        },
-                        move || {
-                            core(|c| c.set_channel_icon(key, untracked(id), None));
-                        },
-                    ))
-                    .child(when(can_delete, move || {
-                        button(Button::Destructive, strings::DELETE_CHANNEL).on_press(move || {
-                            delete_channel(key, untracked(id), &untracked(name));
-                        })
-                    }));
+                    .child(more_key(name, more));
                 let channel = untracked(id);
                 let edit = Edit::new(name, move |next| {
                     state.live.rename_channel(key, channel, next)
@@ -560,22 +565,27 @@ fn channels(state: State, key: ServerKey) -> impl IntoElement {
                         || separator().test_id("channel-rule"),
                     ))
                     .child(form_row(
-                        edited(
-                            name_input(
-                                strings::CHANNEL_NAME,
-                                &format!("channel-name-{}", channel.0),
-                                problem,
-                            ),
-                            edit,
-                            // The server may still refuse it, as a name
-                            // another channel has: the field shows the
-                            // server's.
-                            |e| {
-                                if e.commit() {
-                                    e.clear();
-                                }
-                            },
-                        ),
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(theme::SPACE_6))
+                            .child(icon)
+                            .child(edited(
+                                name_input(
+                                    strings::CHANNEL_NAME,
+                                    &format!("channel-name-{}", channel.0),
+                                    problem,
+                                ),
+                                edit,
+                                // The server may still refuse it, as a name
+                                // another channel has: the field shows the
+                                // server's.
+                                |e| {
+                                    if e.commit() {
+                                        e.clear();
+                                    }
+                                },
+                            )),
                         controls,
                     ))
                     .child(field_problem(problem, "channel-name-error"))
@@ -659,17 +669,33 @@ fn members(state: State, open: Signal<Option<UserId>>) -> impl IntoElement {
 }
 
 /// A member: their avatar, dimmed while offline, their name over whether
-/// online or when last seen, and the admin actions this user may take on
-/// them, destructive last.
+/// online or when last seen, and a key to the admin actions this user may
+/// take on them, absent where there are none.
 fn member_row(state: State, row: ReadSignal<MemberRow>) -> impl IntoElement {
     let actions = move || -> Vec<(ServerKey, PersonAction)> {
         let Some(server) = state.live.server() else {
             return Vec::new();
         };
         let r = row.get();
-        let mut all = scene::person_menu(&server, r.id, r.admin, r.silenced);
-        all.sort_by_key(|a| a.is_danger());
-        all.into_iter().map(|a| (server.key, a)).collect()
+        let all = scene::person_menu(&server, r.id, r.admin, r.silenced);
+        in_order(all).into_iter().map(|a| (server.key, a)).collect()
+    };
+    let more = move || {
+        let mut items = Vec::new();
+        let mut safe = false;
+        for (key, action) in untracked(actions) {
+            if action.is_danger() && std::mem::take(&mut safe) {
+                items.push(MenuItem::separator());
+            }
+            safe |= !action.is_danger();
+            let item = MenuItem::new(action.label().get()).destructive(action.is_danger());
+            items.push(item.on_select(move || {
+                let r = row.get_untracked();
+                let who = (r.name.as_str(), r.suffix.as_deref());
+                state.live.person_action(key, r.id, who, action, || {}, ask);
+            }));
+        }
+        items
     };
     let face = move || {
         let r = row.get();
@@ -727,30 +753,10 @@ fn member_row(state: State, row: ReadSignal<MemberRow>) -> impl IntoElement {
                 )
                 .child(when(move || row.get().admin, admin_badge)),
         )
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(theme::SPACE_4))
-                .child(each(
-                    actions,
-                    |(_, a)| *a,
-                    move |entry, _| {
-                        let (_, action) = entry.get_untracked();
-                        let kind = if action.is_danger() {
-                            Button::Destructive
-                        } else {
-                            Button::Secondary
-                        };
-                        button(kind, action.label()).on_press(move || {
-                            let (key, action) = entry.get_untracked();
-                            let r = row.get_untracked();
-                            let who = (r.name.as_str(), r.suffix.as_deref());
-                            state.live.person_action(key, r.id, who, action, || {}, ask);
-                        })
-                    },
-                )),
-        )
+        .child(when(
+            move || !actions().is_empty(),
+            move || more_key(move || row.with(MemberRow::full_name), more),
+        ))
 }
 
 /// 封禁列表: the server's bans, newest first, each with 解除封禁; asked

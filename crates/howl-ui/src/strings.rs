@@ -603,9 +603,9 @@ words! {
     OPEN_APP: "打开 Howl", "Open Howl";
     SETTINGS_MENU: "设置…", "Settings…";
     QUIT_APP: "退出 Howl", "Quit Howl";
-    /// The settings page of how Howl starts and stays running.
+    /// The settings page of how Howl starts and stays running, its language
+    /// and its updates.
     GENERAL: "通用", "General";
-    RUNNING: "运行", "Running";
     LAUNCH_AT_LOGIN: "开机时启动", "Open at login";
     /// Off: closing the main window quits Howl.
     KEEP_RUNNING: "关闭窗口后继续在后台运行", "Keep running after the window closes";
@@ -614,9 +614,6 @@ words! {
         "Allow Howl to open at login in System Settings";
     /// The system refused the change, or this build has no login item.
     LOGIN_ITEM_FAILED: "无法更改开机时启动", "Cannot change Open at login";
-    // The settings window's section headers.
-    SOUND: "声音", "Sound";
-    THEME: "主题", "Theme";
     NAME_ON_SERVERS: "在各服务器显示为", "Name on each server";
     SAME_AS_GLOBAL: "与全局相同", "Same as global";
 

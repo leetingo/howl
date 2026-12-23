@@ -5,6 +5,7 @@ use howl_ui::language::Word;
 use howl_ui::live::core;
 use howl_ui::motion::{self, Feedback};
 use howl_ui::scene::DeviceControl;
+use howl_ui::strings;
 use howl_ui::theme::{self, box_shadow, colors, shadows};
 use howl_ui::widgets::{a11y_checked, a11y_selected};
 use nsh_base::{SliderElement, SliderValue, slider as base_slider};
@@ -89,22 +90,6 @@ pub fn button(kind: Button, label: Word) -> View {
                 .whitespace_nowrap()
                 .accessibility_elements_hidden(true),
         )
-}
-
-pub fn setting_row(label: impl IntoReactive<SharedString>, control: impl IntoElement) -> View {
-    view()
-        .flex_row()
-        .items_center()
-        .gap(px(theme::SPACE_6))
-        .min_h(px(theme::ROW_SETTING))
-        .px(px(theme::SPACE_8))
-        .child(
-            text(label)
-                .font(theme::FONT_BODY)
-                .flex_1()
-                .text_color(move || colors().text_primary),
-        )
-        .child(control)
 }
 
 /// The header of a page of 设置 or 服务器设置: over its boxes, with no
@@ -635,8 +620,8 @@ pub fn choice_popup<T: Copy + PartialEq + 'static, S: Into<String>>(
 }
 
 /// Opens `items` under the button `at`, as a pop-up button does. The menu
-/// closes with the view that opens it, so a button whose choices change
-/// must stay through the change.
+/// closes with the view that opens it, so a button whose items change must
+/// stay through the change.
 fn menu_under(at: ElementRef, items: Vec<MenuItem>) {
     let measured = at.measure();
     howl_ui::task::owned(async move {
@@ -648,6 +633,22 @@ fn menu_under(at: ElementRef, items: Vec<MenuItem>) {
             None => popup_menu(items),
         });
     });
+}
+
+/// A row's ⋯: what else can be done about `of`, in a menu under the key.
+pub fn more_key(
+    of: impl Fn() -> String + 'static,
+    items: impl Fn() -> Vec<MenuItem> + 'static,
+) -> View {
+    let at = element_ref();
+    look::bare_key(|| "ellipsis", || strings::MORE, || false)
+        .label(move || strings::spoken(&[&of(), strings::MORE.get()]))
+        .accessibility_state(|| AccessibilityState {
+            has_popup: true,
+            ..AccessibilityState::default()
+        })
+        .element_ref(&at)
+        .on_press(move || menu_under(at, items()))
 }
 
 /// A pop-up button: the value set, whose press opens the menu of the

@@ -1,10 +1,11 @@
 //! An admin edits the channels: from a channel's menu in the column,
 //! whose 重命名 and 新建频道 edit the name in place, and on 频道 in the
-//! server settings, with each name, 上移 and 下移, 删除频道 and 新建频道.
+//! server settings, with each name, 新建频道, and under a row's ⋯ 上移, 下移
+//! and 删除频道.
 //! A name the core refuses shows under its field; one the server refuses
 //! shows its notice.
 
-use crate::support::drive::{WAIT, named, nodes, start, until};
+use crate::support::drive::{WAIT, named, start, until};
 use crate::support::members_only_server;
 use nsh_testing::{DialogAnswer, Headless};
 
@@ -19,6 +20,11 @@ fn column(app: &Headless) -> Vec<String> {
     }
     rows.sort_by(|a, b| a.0.total_cmp(&b.0));
     rows.into_iter().map(|(_, n)| n).collect()
+}
+
+/// The ⋯ of a channel's row on 频道.
+fn more(channel: &str) -> String {
+    format!("role:button[{channel}，更多]")
 }
 
 fn shows(app: &Headless, line: &str) -> bool {
@@ -92,14 +98,21 @@ fn an_admin_creates_renames_reorders_and_deletes_channels() {
     app.press("role:tab[频道]").unwrap();
     app.wait_id("id:channel-name-5");
     // The first goes no higher, the last no lower.
-    let off = |name: &str| {
-        let all: Vec<_> = (nodes(&app).into_iter())
-            .filter(|n| n.name == name)
+    for (row, off) in [
+        ("大厅", vec!["上移"]),
+        ("开黑", vec![]),
+        ("电影", vec!["下移"]),
+    ] {
+        app.press(&more(row)).unwrap();
+        let items = app.menu().expect("the row's menu");
+        let labels: Vec<_> = items.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(labels, ["上移", "下移", "删除频道"]);
+        let disabled: Vec<_> = (items.iter().filter(|e| e.disabled))
+            .map(|e| e.label.as_str())
             .collect();
-        (all.len(), all.iter().filter(|n| n.disabled).count())
-    };
-    assert_eq!((off("上移"), off("下移")), ((5, 1), (5, 1)));
-    app.press("id:channel-up-5").unwrap();
+        assert_eq!(disabled, off, "{row}");
+    }
+    app.press_menu(&more("电影"), "上移");
     until(&mut app, "电影 up", |a| {
         column(a) == ["大厅", "开黑", "自习室", "电影", "闲聊"]
     });
@@ -125,7 +138,7 @@ fn an_admin_creates_renames_reorders_and_deletes_channels() {
 
     // 删除频道 asks first: 取消 keeps the channel; from the column's
     // menu too, where 删除频道 deletes it.
-    app.press("role:button[删除频道] >> nth=5").unwrap();
+    app.press_menu(&more("临时"), "删除频道");
     until(&mut app, "the question", |a| a.pending_dialog().is_some());
     let title = app.pending_dialog().unwrap().title.clone();
     assert_eq!(title.as_deref(), Some("删除频道“临时”？"));
@@ -215,5 +228,9 @@ fn desktop_server_settings_hides_create_at_limit_and_delete_for_one_channel() {
     one.wait_for_within("id:server-name", WAIT).unwrap();
     one.press("role:tab[频道]").unwrap();
     one.wait_for_within("id:channel-new", WAIT).unwrap();
-    assert!(named(&one, "删除频道").is_none());
+    one.press(&more("大厅")).unwrap();
+    let items = one.menu().expect("the only channel's menu");
+    let labels: Vec<_> = items.iter().map(|e| e.label.as_str()).collect();
+    assert_eq!(labels, ["上移", "下移"], "the last channel stays");
+    assert!(items.iter().all(|e| e.disabled));
 }
