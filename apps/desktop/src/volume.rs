@@ -18,13 +18,11 @@ use howl_ui::scene::{self, Answer, Confirm, PersonAction};
 use howl_ui::strings;
 use howl_ui::theme::{self, colors};
 use nsh_base::alert_dialog;
-use nsh_core::element::desktop::{MenuItem, popup_menu};
-use nsh_core::overlay::{Align, OverlayAnchor, Placement};
 use nsh_core::prelude::*;
 
 use crate::controls::{self, Button, Rail, action_row, button, switch};
-use crate::look;
 use crate::parts::{Typeset, admin_badge, blank, face_of, name_line, sized_avatar};
+use crate::popup::{self, At, MenuItem, Popover, Trigger};
 use crate::state::State;
 
 /// The track's length: 5.8 points a dB, inset from the card's rows by
@@ -42,7 +40,7 @@ pub fn context_menu(state: State, m: &Member, at: Point<Points>) {
     let volume = scene::has_volume(&server, m.id);
     if admin_items.is_empty() {
         if volume {
-            state.open_volume(m, OverlayAnchor::Point(at));
+            state.open_volume(m, At::Pointer(at));
         }
         return;
     }
@@ -50,7 +48,7 @@ pub fn context_menu(state: State, m: &Member, at: Point<Points>) {
     if volume {
         let member = m.clone();
         items.push(MenuItem::new(strings::VOLUME.get()).on_select(move || {
-            state.open_volume(&member, OverlayAnchor::Point(at));
+            state.open_volume(&member, At::Pointer(at));
         }));
         let (user, now) = (m.id, m.volume);
         items.push(
@@ -92,7 +90,7 @@ pub fn context_menu(state: State, m: &Member, at: Point<Points>) {
             items.push(MenuItem::submenu(strings::MOVE_TO.get(), channels));
         }
     }
-    drop(popup_menu(items));
+    popup::context_menu(items, At::Pointer(at));
 }
 
 /// The actions in the order a menu lists them: destructive ones last.
@@ -146,13 +144,12 @@ pub fn popover(state: State) -> impl IntoElement {
                     scene::full_name(&m.name, m.suffix.as_deref(), false)
                 })
             };
-            look::popup(
-                dismissible(close),
+            popup::popover(
+                Popover::Person,
                 visible,
-                Placement::Bottom,
-                Align::Center,
-                look::Trigger::Anchor(|(_, anchor)| anchor),
-                controls::popover(theme::POPOVER_WIDTH)
+                Trigger::At(|(_, anchor)| anchor),
+                close,
+                view()
                     .child(
                         view()
                             .flex_row()
@@ -187,12 +184,6 @@ pub fn popover(state: State) -> impl IntoElement {
             )
         },
     )
-}
-
-fn dismissible(close: impl Fn() + Copy + 'static) -> Overlay {
-    overlay()
-        .on_press_outside(move |_: &Point<Points>| close())
-        .on_cancel(close)
 }
 
 /// A part of the card under a separator.

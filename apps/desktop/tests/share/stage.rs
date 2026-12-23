@@ -131,12 +131,17 @@ fn people_fill_the_available_stage_on_join_resize_and_leave() {
         assert!((a - b).abs() <= 1.);
 
         let target = "id:people >> role:button[Bob]";
-        let (left, top, _, _) = place(&app, target);
         app.press_at(target, point(px(40.), px(56.))).unwrap();
         app.wait_id("id:popover");
-        let (menu, below, width, _) = place(&app, "id:popover");
-        assert!((menu..=menu + width).contains(&(left + 40.)));
-        assert!((below - top - 56.).abs() < 20., "{os:?}: {below} vs {top}");
+        app.settle();
+        // Wherever on the card the press was, its avatar has the popover.
+        let (left, top, wide, high) = place(&app, &format!("{target} >> id:stage-avatar"));
+        let (menu, below, width, height) = place(&app, "id:popover");
+        assert!((menu..=menu + width).contains(&(left + wide / 2.)));
+        assert!(
+            (below - top - high).abs() < 1. || (below + height - top).abs() < 1.,
+            "{os:?}: {below}, {height} high, at {top}, {high} high"
+        );
         app.press_key("escape").unwrap();
         app.wait_for_gone("id:popover", WAIT).unwrap();
 

@@ -19,13 +19,13 @@ use howl_ui::scene::{
 use howl_ui::share::{self, ShareButton};
 use howl_ui::strings;
 use howl_ui::theme::{self, colors};
-use nsh_core::overlay::{OverlayAnchor, Placement};
 use nsh_core::prelude::*;
 use nsh_core::{AccessibilityValue, Checked, LiveRegion};
 
 use crate::controls::{device_button, switch};
 use crate::look::{self, floating};
 use crate::parts::{Typeset, fluent, icon, live_tag, spinner, tip};
+use crate::popup::{self, At, MenuItem, Popover, Trigger, ValueMenu, value_menu};
 use crate::state::{Page, State};
 
 /// The bar and the strip over it, for the call; with no call, gone.
@@ -243,13 +243,13 @@ fn waiting(state: State, s: ReadSignal<Server>, retrying: bool) -> View {
         );
     if !retrying {
         return strip_line()
-            .w(px(theme::AUDIO_WIDTH))
+            .w(px(theme::CALL_STATE_WIDTH))
             .test_id("call-state")
             .child(row.accessible(true).role(AccessibilityRole::Text));
     }
     // As wide however the count runs, so 立即重试 never moves.
     strip_line()
-        .w(px(theme::AUDIO_WIDTH))
+        .w(px(theme::CALL_STATE_WIDTH))
         .gap(px(theme::SPACE_6))
         .test_id("call-state")
         .role(AccessibilityRole::Alert)
@@ -597,7 +597,7 @@ pub fn sound_key(state: State, look: KeyLook) -> impl IntoElement {
     })
 }
 
-type LiveMenu = (Option<ServerKey>, OverlayAnchor);
+type LiveMenu = (Option<ServerKey>, At);
 
 /// 共享屏幕: opens its popover, which starts a share while the call is
 /// online; during one, its icon is in the live color and its name 我的直播.
@@ -652,11 +652,9 @@ fn live_key(state: State, s: ReadSignal<Server>) -> impl IntoElement {
             .element_ref(&at)
             .test_id("share")
             .on_press(move || {
-                if untracked(button).enabled()
-                    && let Some(node) = at.node()
-                {
+                if untracked(button).enabled() {
                     state.my_live.update(|menu| {
-                        *menu = menu.is_none().then_some(OverlayAnchor::Node(node));
+                        *menu = menu.is_none().then_some(At::View(at));
                     });
                 }
             }),
@@ -698,6 +696,7 @@ fn live_popover(
             .flex_row()
             .items_center()
             .justify_between()
+            .gap(px(theme::SPACE_4))
             .child(text(label).font(theme::FONT_BODY))
             .child(control)
     };
@@ -719,158 +718,129 @@ fn live_popover(
                     .accessibility_elements_hidden(true),
             )
     };
-    let card = floating(
-        view()
-            .w(px(theme::POPOVER_LIVE_WIDTH))
-            .p(px(theme::SPACE_8))
-            .gap(px(theme::SPACE_6))
-            .rounded(px(look::radius_float())),
-    )
-    .text_color(move || colors().text_primary)
-    .test_id("my-live")
-    .child(
-        view()
-            .flex_row()
-            .items_center()
-            .gap(px(theme::SPACE_4))
-            .child(sharing.map(|_| live_tag()))
-            .child(
-                text(if sharing.is_some() {
-                    strings::MY_LIVE
-                } else {
-                    strings::SHARE_SCREEN
-                })
-                .font(theme::FONT_PANE_TITLE)
-                .role(AccessibilityRole::Header),
-            ),
-    )
-    .child(sharing.map(|_| {
-        text(watchers)
-            .font(theme::FONT_BODY)
-            .text_color(move || colors().text_secondary)
-            .label(watchers)
-            .test_id("watchers")
-    }))
-    .child(sharing.map(|_| {
-        row(
-            strings::QUALITY,
-            menu_key(
+    let card = view()
+        .p(px(theme::SPACE_8))
+        .gap(px(theme::SPACE_6))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(theme::SPACE_4))
+                .child(sharing.map(|_| live_tag()))
+                .child(
+                    text(if sharing.is_some() {
+                        strings::MY_LIVE
+                    } else {
+                        strings::SHARE_SCREEN
+                    })
+                    .font(theme::FONT_PANE_TITLE)
+                    .role(AccessibilityRole::Header),
+                ),
+        )
+        .child(sharing.map(|_| {
+            text(watchers)
+                .font(theme::FONT_BODY)
+                .text_color(move || colors().text_secondary)
+                .label(watchers)
+                .test_id("watchers")
+        }))
+        .child(sharing.map(|_| {
+            row(
                 strings::QUALITY,
+                option_menu(
+                    ValueMenu::ShareQuality,
+                    strings::QUALITY,
+                    move || {
+                        let size = state.live.picked_size.get();
+                        let q = share::quality_shown(state.live.share_quality(), size);
+                        share::quality_label(q).get().to_owned()
+                    },
+                    move || state.quality_menu(),
+                )
+                .into_element(),
+            )
+        }))
+        .child(row(
+            strings::FRAME_RATE,
+            option_menu(
+                ValueMenu::FrameRate,
+                strings::FRAME_RATE,
                 move || {
-                    let size = state.live.picked_size.get();
-                    let q = share::quality_shown(state.live.share_quality(), size);
-                    share::quality_label(q).get().to_owned()
+                    let most = state.live.most_fps.get();
+                    share::fps_label(share::fps_shown(state.live.share_fps(), most))
                 },
-                "quality",
-                move || state.quality_menu(),
+                move || state.fps_menu(),
             )
             .into_element(),
-        )
-    }))
-    .child(row(
-        strings::FRAME_RATE,
-        menu_key(
-            strings::FRAME_RATE,
-            move || {
-                let most = state.live.most_fps.get();
-                share::fps_label(share::fps_shown(state.live.share_fps(), most))
-            },
-            "fps",
-            move || state.fps_menu(),
-        )
-        .into_element(),
-    ))
-    .child(row(
-        strings::BITRATE,
-        menu_key(
+        ))
+        .child(row(
             strings::BITRATE,
-            move || share::bitrate_label(state.live.share_bitrate()),
-            "bitrate",
-            move || state.bitrate_menu(),
-        )
-        .into_element(),
-    ))
-    .child(when(offers_sound, move || {
-        row(
-            strings::SHARE_SOUND,
-            view()
-                .test_id("share-sound")
-                .child(switch(strings::SHARE_SOUND, sound, move |on| {
-                    core(|c| c.set_share_sound(on));
-                }))
-                .into_element(),
-        )
-    }))
-    .child(sharing.map(|_| {
-        text(strings::PREVIEW_NOTE)
-            .font(theme::FONT_NOTE)
-            .text_color(move || colors().text_secondary)
-    }))
-    .child(match sharing {
-        Some(key) => action(
-            strings::STOP_SHARE,
-            || (colors().danger_soft, colors().danger),
-            "stop-share",
-        )
-        .on_press(move || {
-            close();
-            core(|c| c.stop_share(key));
-        }),
-        None => action(
-            strings::SHARE,
-            || (colors().action, colors().action_on),
-            "start-share",
-        )
-        .on_press(move || {
-            close();
-            state.pick_source(&call.get_untracked());
-        }),
-    });
-    let layer = overlay()
-        .offset(px(theme::SPACE_6))
-        .on_press_outside(move |_: &Point<Points>| close())
-        .on_cancel(close);
-    look::popup(
-        layer,
+            option_menu(
+                ValueMenu::Bitrate,
+                strings::BITRATE,
+                move || share::bitrate_label(state.live.share_bitrate()),
+                move || state.bitrate_menu(),
+            )
+            .into_element(),
+        ))
+        .child(when(offers_sound, move || {
+            row(
+                strings::SHARE_SOUND,
+                view()
+                    .test_id("share-sound")
+                    .child(switch(strings::SHARE_SOUND, sound, move |on| {
+                        core(|c| c.set_share_sound(on));
+                    }))
+                    .into_element(),
+            )
+        }))
+        .child(sharing.map(|_| {
+            text(strings::PREVIEW_NOTE)
+                .font(theme::FONT_NOTE)
+                .text_color(move || colors().text_secondary)
+        }))
+        .child(match sharing {
+            Some(key) => action(
+                strings::STOP_SHARE,
+                || (colors().danger_soft, colors().danger),
+                "stop-share",
+            )
+            .on_press(move || {
+                close();
+                core(|c| c.stop_share(key));
+            }),
+            None => action(
+                strings::SHARE,
+                || (colors().action, colors().action_on),
+                "start-share",
+            )
+            .on_press(move || {
+                close();
+                state.pick_source(&call.get_untracked());
+            }),
+        });
+    popup::popover(
+        Popover::Live,
         visible,
-        Placement::Top,
-        Align::Center,
-        look::Trigger::Anchor(|(_, anchor)| anchor),
+        Trigger::At(|(_, anchor)| anchor),
+        close,
         card,
     )
 }
 
-/// A share option as chosen, which opens the menu of its choices.
-fn menu_key(
+/// A share option as chosen, with the menu of its choices.
+fn option_menu(
+    which: ValueMenu,
     title: Word,
-    label: impl Fn() -> String + Copy + 'static,
-    id: &'static str,
-    press: impl Fn() + 'static,
+    value: impl Fn() -> String + Copy + 'static,
+    items: impl Fn() -> Vec<MenuItem> + 'static,
 ) -> impl IntoElement {
-    view()
-        .h(px(theme::HIT_MIN))
-        .px(px(theme::SPACE_4))
-        .flex_row()
-        .items_center()
-        .gap(px(theme::SPACE_2))
-        .rounded(px(look::radius_row()))
-        .bg(move || colors().fill_key)
-        .key_feedback()
-        .role(AccessibilityRole::Button)
-        .label(move || strings::option_of(title.get(), &label()))
-        .focusable(true)
-        .tooltip(tip(title))
-        .test_id(id)
-        .on_press(press)
-        .child(
-            text(label)
-                .font(theme::FONT_BODY)
-                .text_color(move || colors().text_primary)
-                .accessibility_elements_hidden(true),
-        )
-        .child(icon("chevron-down", theme::ICON_XS, move || {
-            colors().text_secondary
-        }))
+    value_menu(
+        which,
+        move || strings::option_of(title.get(), &value()),
+        value,
+        items,
+    )
 }
 
 /// ⌃: opens the audio settings over the bar.
@@ -892,17 +862,11 @@ fn audio_key(state: State, audio_open: Signal<bool>) -> impl IntoElement {
         .child(when(
             move || visible.mounted(),
             move || {
-                let layer = overlay()
-                    .anchor_content(&at)
-                    .offset(px(theme::SPACE_8 + theme::SPACE_4))
-                    .on_press_outside(move |_: &Point<Points>| close())
-                    .on_cancel(close);
-                look::popup(
-                    layer,
+                popup::popover(
+                    Popover::Audio,
                     visible,
-                    Placement::Top,
-                    Align::End,
-                    look::Trigger::Button(at),
+                    Trigger::Within(at, at),
+                    close,
                     audio(state, audio_open),
                 )
             },
@@ -910,58 +874,52 @@ fn audio_key(state: State, audio_open: Signal<bool>) -> impl IntoElement {
 }
 
 /// The audio settings: 降噪, 回声消除, the input and the output devices, each a
-/// pop-up menu, then 语音设置…, which opens the 语音 page.
+/// value button, then 语音设置…, which opens the 语音 page.
 fn audio(state: State, audio_open: Signal<bool>) -> View {
     let voice = move || state.live.voice_settings();
-    floating(
-        view()
-            .w(px(theme::AUDIO_WIDTH))
-            .px(px(theme::SPACE_7))
-            .py(px(theme::SPACE_3))
-            .rounded(px(look::radius_float())),
-    )
-    .text_color(move || colors().text_primary)
-    .role(AccessibilityRole::Dialog)
-    .label(strings::AUDIO_SETTINGS)
-    .test_id("audio-settings")
-    .child(
-        audio_row(strings::NOISE_SUPPRESSION).child(view().test_id("denoise").child(switch(
-            strings::NOISE_SUPPRESSION,
-            move || voice().denoise,
-            move |on| {
-                core(|c| c.set_denoise(on));
-            },
-        ))),
-    )
-    .child(
-        audio_row(strings::ECHO_CANCELLATION).child(view().test_id("echo").child(switch(
-            strings::ECHO_CANCELLATION,
-            move || voice().echo_cancel,
-            move |on| {
-                core(|c| c.set_echo_cancel(on));
-            },
-        ))),
-    )
-    .child(rule())
-    .child(device_row(state, true))
-    .child(device_row(state, false))
-    // One rule, not two, where the platform lists no devices.
-    .child(dynamic(move || {
-        let v = voice();
-        let listed = |c| matches!(c, DeviceControl::Picker { .. });
-        (listed(v.input) || listed(v.output)).then(rule)
-    }))
-    .child(
-        audio_row(strings::VOICE_SETTINGS)
-            .row_feedback()
-            .role(AccessibilityRole::Button)
-            .label(strings::VOICE_SETTINGS)
-            .test_id("voice-settings")
-            .on_press(move || {
-                audio_open.set(false);
-                state.open_settings_at(Page::Voice);
-            }),
-    )
+    view()
+        .px(px(theme::SPACE_7))
+        .py(px(theme::SPACE_3))
+        .role(AccessibilityRole::Dialog)
+        .label(strings::AUDIO_SETTINGS)
+        .child(
+            audio_row(strings::NOISE_SUPPRESSION).child(view().test_id("denoise").child(switch(
+                strings::NOISE_SUPPRESSION,
+                move || voice().denoise,
+                move |on| {
+                    core(|c| c.set_denoise(on));
+                },
+            ))),
+        )
+        .child(
+            audio_row(strings::ECHO_CANCELLATION).child(view().test_id("echo").child(switch(
+                strings::ECHO_CANCELLATION,
+                move || voice().echo_cancel,
+                move |on| {
+                    core(|c| c.set_echo_cancel(on));
+                },
+            ))),
+        )
+        .child(rule())
+        .child(device_row(state, true))
+        .child(device_row(state, false))
+        // One rule, not two, where the platform lists no devices.
+        .child(dynamic(move || {
+            let v = voice();
+            let listed = |c| matches!(c, DeviceControl::Picker { .. });
+            (listed(v.input) || listed(v.output)).then(rule)
+        }))
+        .child(
+            audio_row(strings::VOICE_SETTINGS)
+                .row_feedback()
+                .role(AccessibilityRole::Button)
+                .label(strings::VOICE_SETTINGS)
+                .test_id("voice-settings")
+                .on_press(move || {
+                    audio_open.set(false);
+                    state.open_settings_at(Page::Voice);
+                }),
+        )
 }
 
 fn rule() -> impl IntoElement {
@@ -992,20 +950,26 @@ fn audio_row(label: Word) -> View {
 }
 
 /// A side's device, or that the one chosen is gone and which runs, as a
-/// pop-up button; no row where the platform lists none.
+/// value button; no row where the platform lists none.
 fn device_row(state: State, input: bool) -> impl IntoElement {
     let control = move || {
         let v = state.live.voice_settings();
         if input { v.input } else { v.output }
     };
-    let id = if input { "audio-input" } else { "audio-output" };
+    let which = if input {
+        ValueMenu::AudioInput
+    } else {
+        ValueMenu::AudioOutput
+    };
     when(
         move || control() != DeviceControl::Hidden,
         move || {
-            audio_row(untracked(control).name()).child(
-                device_button(input, id, control, move || control().line())
-                    .max_w(px(theme::half(theme::AUDIO_WIDTH))),
-            )
+            audio_row(untracked(control).name()).child(device_button(
+                which,
+                input,
+                control,
+                move || control().line(),
+            ))
         },
     )
 }

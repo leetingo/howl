@@ -53,6 +53,11 @@ pub fn invite(addr: SocketAddr) -> Token {
         .expect("server has a pre-minted member invite")
 }
 
+/// Keeps `tokens` for [`invite`] to give out.
+pub fn keep_invites(addr: SocketAddr, tokens: Vec<Token>) {
+    pool().lock().unwrap().insert(addr, tokens.into());
+}
+
 /// The app as 林舟, joining the server at `addr` with `token`, its files
 /// in `dir`.
 pub fn config(

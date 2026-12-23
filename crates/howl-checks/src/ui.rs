@@ -468,3 +468,185 @@ fn the_phone_makes_menu_keys_with_parts_menu_key() {
         found,
     );
 }
+
+/// The desktop's popup module, which alone places a popup or sizes one.
+const POPUPS: &str = "apps/desktop/src/popup.rs";
+/// What places a popup by hand: only an overlay has these.
+const PLACES: &[&str] = &[
+    "anchor_to",
+    "anchor_point",
+    "anchor_bounds",
+    "anchor_beside",
+    "anchor_content",
+    "on_press_outside",
+];
+/// The same in a chain that starts with `overlay()`: other views have
+/// methods of these names.
+const OVERLAY_PLACES: &[&str] = &["anchor", "placement", "on_position"];
+/// The core's own menus of the system.
+const SYSTEM_MENUS: &[&str] = &["popup_menu", "popup_menu_at"];
+/// `nsh_base`'s popups, as components and as builders.
+const BASE_POPUPS: &[&str] = &[
+    "Menu",
+    "MenuButton",
+    "Select",
+    "Popover",
+    "menu",
+    "menu_button",
+    "select",
+    "popover",
+];
+/// The views whose width the module's tables give.
+const MENU_KEYS: &[&str] = &["value_menu", "action_menu", "device_button", "more_key"];
+const WIDTHS: &[&str] = &[
+    "w",
+    "min_w",
+    "max_w",
+    "w_full",
+    "size",
+    "flex_1",
+    "flex_grow",
+];
+
+/// Finds what opens, places or sizes a popup outside [`POPUPS`].
+#[derive(Default)]
+struct Popups(Vec<(usize, String)>);
+
+impl Popups {
+    fn of(items: &[Item]) -> Vec<(usize, String)> {
+        let mut v = Self::default();
+        items.iter().for_each(|i| v.visit_item(i));
+        v.0
+    }
+
+    /// `path`, as a `use` or an expression names it.
+    fn named(&mut self, at: usize, path: &[String]) {
+        for name in path {
+            if SYSTEM_MENUS.contains(&name.as_str()) {
+                self.0.push((at, format!("`{name}` (R3, R4)")));
+            } else if name == "OverlayAnchor" {
+                self.0.push((at, format!("`{name}` (R6)")));
+            }
+        }
+        if let [base, .., name] = path
+            && base == "nsh_base"
+            && BASE_POPUPS.contains(&name.as_str())
+        {
+            self.0
+                .push((at, format!("`nsh_base::{name}` (R1, R3, R5)")));
+        }
+    }
+}
+
+/// The function at the start of a chain of methods.
+fn made_by(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::MethodCall(m) => made_by(&m.receiver),
+        Expr::Call(c) => match &*c.func {
+            Expr::Path(p) => p.path.segments.last().map(|s| unraw(&s.ident)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+impl<'ast> Visit<'ast> for Popups {
+    fn visit_item_use(&mut self, u: &'ast syn::ItemUse) {
+        for (path, _) in use_leaves(&u.tree) {
+            self.named(span_line(u.use_token.span), &path);
+        }
+    }
+
+    fn visit_path(&mut self, p: &'ast Path) {
+        if let Some(first) = p.segments.first() {
+            let path: Vec<_> = p.segments.iter().map(|s| unraw(&s.ident)).collect();
+            self.named(span_line(first.ident.span()), &path);
+        }
+        visit::visit_path(self, p);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
+        let (at, name) = (span_line(call.method.span()), unraw(&call.method));
+        let of_overlay = OVERLAY_PLACES.contains(&name.as_str())
+            && made_by(&call.receiver).as_deref() == Some("overlay");
+        if of_overlay || PLACES.contains(&name.as_str()) {
+            self.0.push((at, format!("`.{name}(..)` (R5, R6)")));
+        }
+        if WIDTHS.contains(&name.as_str())
+            && let Some(key) = made_by(&call.receiver).filter(|k| MENU_KEYS.contains(&k.as_str()))
+        {
+            self.0
+                .push((at, format!("`.{name}(..)` on `{key}` (R1, R2)")));
+        }
+        visit::visit_expr_method_call(self, call);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast Macro) {
+        visit_macro_args(mac, self);
+    }
+}
+
+#[test]
+fn the_desktop_opens_every_popup_in_its_popup_module() {
+    let mut found = BTreeSet::new();
+    let modules: Vec<_> = ui_modules()
+        .into_iter()
+        .filter(|m| m.file.starts_with("apps/desktop"))
+        .collect();
+    assert!(
+        modules.iter().any(|m| m.file.ends_with(POPUPS)),
+        "{POPUPS} moved: name its new place here"
+    );
+    for m in modules.iter().filter(|m| !m.file.ends_with(POPUPS)) {
+        for (at, what) in Popups::of(&m.items) {
+            found.insert(format!("{}:{at} {what}", m.file.display()));
+        }
+    }
+    report(
+        "5e",
+        "Desktop popups: R1 a value menu is its button's width, R2 the buttons share a column, R3 an action menu opens inward, R4 a context menu is the system's, R5 a popup stays in its window, R6 it hangs on its key",
+        "Fix: open it with popup::{value_menu, action_menu, context_menu, popover}; add a new one to the tables there, which give its width and place.",
+        found,
+    );
+}
+
+#[test]
+fn popups_opened_by_hand_are_found() {
+    let bad = |body: &str| {
+        let file = syn::parse_file(&format!("fn f() {{ {body} }}")).unwrap();
+        Popups::of(&file.items).len()
+    };
+    for body in [
+        "popup_menu(items);",
+        "nsh_core::element::desktop::popup_menu_at(items, at);",
+        "overlay().anchor(&key);",
+        "overlay().anchor_to(move || at.get());",
+        "overlay().margin(m).placement(Placement::Top);",
+        "overlay().on_position(place);",
+        "layer.anchor_point(at);",
+        "layer.anchor_bounds(at);",
+        "layer.anchor_beside(at);",
+        "nsh_base::select().child(x);",
+        "use nsh_base::{MenuButton, slider};",
+        "use nsh_core::element::desktop::popup_menu;",
+        "let at = OverlayAnchor::Point(p);",
+        "value_menu(a, b, c, d).w(px(theme::X));",
+        "device_button(a, b, c, d).test_id(\"x\").max_w(relative(1.0));",
+        "vec![popup_menu(items)];",
+    ] {
+        assert!(bad(body) > 0, "{body}");
+    }
+    for body in [
+        "guide.anchor(GuideTarget::Voice);",
+        "overlay().left(Points::ZERO).child(chip);",
+        "calendar.placement(day);",
+        "other.on_position(callback);",
+        "use crate::words::popup_menu_label;",
+        "nsh_base::tooltip().placement(Placement::Right);",
+        "use nsh_base::{SliderValue, alert_dialog};",
+        "value_menu(a, b, c, d).test_id(\"x\");",
+        "view().w(px(theme::X)).child(value_menu(a, b, c, d));",
+    ] {
+        assert_eq!(bad(body), 0, "{body}");
+    }
+}

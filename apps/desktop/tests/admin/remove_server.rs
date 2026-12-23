@@ -4,7 +4,7 @@
 
 use std::net::SocketAddr;
 
-use crate::support::drive::{named, start, until};
+use crate::support::drive::{Driver, named, start, until};
 use crate::support::{named_server, server};
 use howl_desktop::Invite;
 use howl_ui::strings;
@@ -14,7 +14,7 @@ fn titled(app: &Headless, label: &str) -> bool {
     named(app, &format!("{label}，服务器菜单")).is_some()
 }
 
-fn ask_to_remove(app: &mut Headless, addr: SocketAddr) {
+fn ask_to_remove(app: &mut Driver, addr: SocketAddr) {
     app.press("id:server").unwrap();
     // Every member sees the server's address, then its version, last,
     // where no one chooses them.

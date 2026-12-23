@@ -21,7 +21,7 @@ use howl_ui::transfer::Transfer;
 use howl_ui::update::{InstallOutcome, UpdateStatus, can_self_install};
 use howl_ui::widgets::a11y_expanded;
 use nsh_base::SliderValue;
-use nsh_core::desktop::WindowKind;
+use nsh_core::desktop::{WindowAttributes, WindowKind};
 use nsh_core::element::desktop::{
     OpenChange, launch_at_login, quit, restart, set_launch_at_login, window,
 };
@@ -29,14 +29,14 @@ use nsh_core::prelude::*;
 use nsh_core::{AccessibilityValue, Checked, LiveRegion};
 
 use crate::controls::{
-    self, Button, Field, Segments, banner, boxes, button, device_button, edited, form_row, group,
-    note, noted, pane_body, pane_header, pane_title, segmented, separator, switch,
+    self, AVATAR_WORDS, Button, Field, Segments, banner, boxes, button, device_button, edited,
+    form_row, group, image_menu, note, noted, pane_body, pane_header, pane_title, segmented,
+    separator, switch,
 };
 use crate::look;
-use crate::parts::{
-    self, AVATAR_WORDS, Typeset, bad_image, icon, image_menu, seen, sized_avatar, tip,
-};
+use crate::parts::{self, Typeset, bad_image, icon, seen, sized_avatar, tip, width_of};
 use crate::playing::reads_games;
+use crate::popup::{ActionMenu, ValueMenu};
 use crate::state::{Page, State};
 
 impl Page {
@@ -81,6 +81,7 @@ impl State {
     }
 
     pub fn open_settings_at(&self, page: Page) {
+        self.dock_popover.set(None);
         show(*self, self.settings_page, page);
         core(|c| c.open_settings());
         match self.settings_window.get() {
@@ -97,6 +98,16 @@ fn show(state: State, shown: Signal<Page>, page: Page) {
     shown.set(page);
 }
 
+/// Either settings window: no smaller than its widest page in either language.
+pub fn least_size() -> WindowAttributes {
+    let mut attributes = WindowAttributes::default();
+    attributes.min_size = Some(Some(size(
+        px(theme::SETTINGS_MIN_WIDTH),
+        px(theme::SETTINGS_MIN_HEIGHT),
+    )));
+    attributes
+}
+
 pub fn settings(state: State) -> impl IntoElement {
     let page = state.settings_page;
     window()
@@ -105,6 +116,7 @@ pub fn settings(state: State) -> impl IntoElement {
         .parent("main")
         .title(strings::SETTINGS)
         .default_size(size(px(theme::SETTINGS_WIDTH), px(theme::SETTINGS_HEIGHT)))
+        .attributes(least_size())
         .open(state.settings_open)
         .on_open_change(move |e: &OpenChange| {
             state.settings_open.set(e.open);
@@ -556,10 +568,10 @@ fn device_row(state: State, input: bool) -> impl IntoElement {
         DeviceControl::Picker { note, .. } => note,
         DeviceControl::Hidden => None,
     };
-    let id = if input {
-        "input-device"
+    let which = if input {
+        ValueMenu::InputDevice
     } else {
-        "output-device"
+        ValueMenu::OutputDevice
     };
     form_row(
         noted(
@@ -575,11 +587,8 @@ fn device_row(state: State, input: bool) -> impl IntoElement {
                         .child(note(line)),
                 )
             }),
-        )
-        // As wide as its words: a long device name gives way to them.
-        .flex_auto()
-        .flex_none(),
-        device_button(input, id, control, running),
+        ),
+        device_button(which, input, control, running),
     )
 }
 
@@ -743,24 +752,37 @@ fn key_id(hotkey: Hotkey) -> &'static str {
     }
 }
 
-/// 清除 while a key is bound, then the key's button.
+/// The key's button, and over its end 清除 while a key is bound.
 fn key_control(state: State, hotkey: Hotkey) -> View {
     let can_clear = move || {
         let shown = state.talk_settings();
         shown.row(hotkey).is_some_and(|k| k.can_clear)
     };
     view()
-        .flex_row()
-        .items_center()
-        .gap(px(theme::SPACE_5))
-        .child(when(can_clear, move || {
-            button(Button::Secondary, strings::CLEAR_KEY)
-                .test_id(&format!("clear-{}-key", key_id(hotkey)))
-                .on_press(move || {
-                    core(|c| c.clear_key(hotkey));
-                })
+        .w(px(theme::VALUE_WIDTH))
+        .child(key_button(state, hotkey).pr(move || {
+            let clear = width_of(theme::FONT_NOTE, strings::CLEAR_KEY.get());
+            px(if can_clear() {
+                theme::SPACE_5 + clear + 2.0 * theme::SPACE_2 + theme::SPACE_4
+            } else {
+                theme::SPACE_5
+            })
         }))
-        .child(key_button(state, hotkey))
+        .child(when(can_clear, move || {
+            view()
+                .absolute()
+                .top(px(0.0))
+                .bottom(px(0.0))
+                .right(px(theme::SPACE_4))
+                .justify_center()
+                .child(
+                    button(Button::Text, strings::CLEAR_KEY)
+                        .test_id(&format!("clear-{}-key", key_id(hotkey)))
+                        .on_press(move || {
+                            core(|c| c.clear_key(hotkey));
+                        }),
+                )
+        }))
 }
 
 /// Shows the hotkey's key; a press waits for the next key or mouse
@@ -775,10 +797,9 @@ fn key_button(state: State, hotkey: Hotkey) -> View {
     view()
         .flex_row()
         .items_center()
-        .flex_none()
-        .w(px(theme::SETTINGS_CONTROL))
+        .w_full()
         .h(px(theme::HIT_MIN))
-        .px(px(theme::SPACE_5))
+        .pl(px(theme::SPACE_5))
         .rounded(px(theme::RADIUS_CONTROL))
         .bg(move || colors().fill_key)
         .border(px(theme::SPACE_HAIRLINE))
@@ -1233,7 +1254,7 @@ fn passphrase_row(
                 }
             })
             .label(label)
-            .w(px(theme::FIELD_WIDTH))
+            .w(px(theme::VALUE_WIDTH))
             .field(),
     )
 }
@@ -1265,6 +1286,7 @@ fn override_row(state: State, s: ReadSignal<Server>) -> impl IntoElement {
             .items_center()
             .gap(px(theme::SPACE_4))
             .child(image_menu(
+                ActionMenu::Avatar,
                 move || {
                     let s = s.get();
                     let name = s.name.clone().unwrap_or_else(global);
@@ -1324,7 +1346,7 @@ fn name_field(
     let input = theme::field()
         .placeholder(placeholder)
         .label(label)
-        .w(px(theme::FIELD_WIDTH))
+        .w(px(theme::VALUE_WIDTH))
         .field();
     edited(input, Edit::new(value, apply), |e| {
         e.commit();

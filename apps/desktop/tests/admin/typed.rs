@@ -24,7 +24,7 @@ fn admin(dir: &Path) -> Driver {
     app
 }
 
-fn server_settings(app: &mut Headless, page: &str) {
+fn server_settings(app: &mut Driver, page: &str) {
     app.press("id:server").unwrap();
     app.choose_menu_item("服务器设置…").unwrap();
     app.wait_for_within("id:server-name", WAIT).unwrap();

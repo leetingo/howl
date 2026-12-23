@@ -19,6 +19,7 @@ use nsh_core::prelude::*;
 use nsh_core::{Checked, LiveRegion, MountItem};
 use nsh_engine::EngineConfig;
 use nsh_testing::Headless;
+use nsh_testing::menu::Entry;
 
 pub const WAIT: Duration = Duration::from_secs(10);
 
@@ -72,9 +73,73 @@ impl Driver {
     }
 
     pub fn press_menu(&mut self, trigger: &str, item: &str) {
-        self.0.press(trigger).unwrap();
-        self.0.choose_menu_item(item).unwrap();
+        self.press(trigger).unwrap();
+        self.choose_menu_item(item).unwrap();
     }
+
+    /// The open menu's items: the system's menu, else the app's own.
+    pub fn menu(&self) -> Option<Vec<Entry>> {
+        self.0.menu().or_else(|| {
+            let rows: Vec<_> = (drawn(self).into_iter())
+                .map(|n| Entry {
+                    label: n.name,
+                    disabled: n.disabled,
+                    checked: n.checked.map(|c| c == Checked::True),
+                })
+                .collect();
+            (!rows.is_empty()).then_some(rows)
+        })
+    }
+
+    pub fn close_menu(&mut self) -> Result<(), String> {
+        if self.0.menu().is_some() {
+            return self.0.close_menu();
+        }
+        self.press_key("escape")
+    }
+
+    /// Chooses `label` in the open menu; in the app's own an item with a
+    /// line under it goes by its first.
+    pub fn choose_menu_item(&mut self, label: &str) -> Result<(), String> {
+        if self.0.menu().is_some() {
+            return self.0.choose_menu_item(label);
+        }
+        let row = drawn(self)
+            .into_iter()
+            .find(|n| {
+                let rest = n.name.strip_prefix(label);
+                rest.is_some_and(|r| r.is_empty() || r.starts_with(['，', ',']))
+            })
+            .ok_or_else(|| format!("no item {label}"))?;
+        if row.disabled {
+            return Err(format!("{label} is disabled"));
+        }
+        let role = match row.role {
+            Some(AccessibilityRole::MenuItemRadio) => "menuitemradio",
+            Some(AccessibilityRole::MenuItemCheckbox) => "menuitemcheckbox",
+            _ => "menuitem",
+        };
+        self.press(&format!("role:{role}[{}]", row.name))
+    }
+}
+
+/// The rows of the app's own open menu, from the top.
+fn drawn(app: &Headless) -> Vec<Node> {
+    let mut rows: Vec<_> = (nodes(app).into_iter())
+        .filter(|n| {
+            matches!(
+                n.role,
+                Some(
+                    AccessibilityRole::Menuitem
+                        | AccessibilityRole::MenuItemRadio
+                        | AccessibilityRole::MenuItemCheckbox
+                )
+            )
+        })
+        .collect();
+    // `nodes` lists each parent's children from the last.
+    rows.reverse();
+    rows
 }
 
 /// Starts the app as `林舟` on `addr`/`key` using a pre-minted invite.
