@@ -95,13 +95,15 @@ mod macos {
     use nsh_core::prelude::*;
     use nsh_platform_macos::objc2::rc::Retained;
     use nsh_platform_macos::objc2::runtime::AnyObject;
-    use nsh_platform_macos::objc2::{MainThreadMarker, Message};
+    use nsh_platform_macos::objc2::{MainThreadMarker, Message, sel};
     use nsh_platform_macos::objc2_app_kit::NSObjectNSAccessibility;
     use nsh_platform_macos::objc2_app_kit::{
         NSAccessibility, NSAccessibilityElement, NSApplication, NSButton, NSCell, NSEvent,
         NSEventModifierFlags, NSEventType, NSScreen, NSView, NSWindow, NSWindowStyleMask,
     };
-    use nsh_platform_macos::objc2_foundation::{NSNumber, NSPoint, NSRect, NSString};
+    use nsh_platform_macos::objc2_foundation::{
+        NSNumber, NSObjectProtocol, NSPoint, NSRect, NSString,
+    };
     use nsh_platform_macos::{AppOptions, AppSource, Root, run_app};
 
     use howl_client::Scopes;
@@ -339,14 +341,19 @@ mod macos {
 
     /// Clicks the middle of `view`, in window `w`, as [`click`] does.
     fn click_on(w: &NSWindow, view: &NSView) {
-        let f = view.convertRect_toView(view.bounds(), None);
-        let at = NSPoint::new(
-            f.origin.x + f.size.width / 2.0,
-            f.origin.y + f.size.height / 2.0,
-        );
+        let at = middle_of(view);
         for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
             w.sendEvent(&mouse_event(kind, at, w.windowNumber()));
         }
+    }
+
+    /// The middle of `view`, in its window.
+    fn middle_of(view: &NSView) -> NSPoint {
+        let f = view.convertRect_toView(view.bounds(), None);
+        NSPoint::new(
+            f.origin.x + f.size.width / 2.0,
+            f.origin.y + f.size.height / 2.0,
+        )
     }
 
     fn mouse_event(kind: NSEventType, at: NSPoint, window: isize) -> Retained<NSEvent> {
@@ -1734,6 +1741,9 @@ mod macos {
             ));
         })
         .await;
+        // The new size reaches the app in a later turn, and would close a
+        // menu opened before it.
+        timer(Duration::from_millis(300)).await;
     }
 
     async fn popups_check() {
@@ -1741,6 +1751,7 @@ mod macos {
         if on_main(|| press("跳过引导")).await {
             until("the guide gone", |t| !has(t, "AXButton", "跳过引导")).await;
         }
+        a_menu_leaves_the_draft_as_it_was().await;
         core(|c| c.set_output_device(Some("long".into()))).expect("the core");
         for size in ["large", "small"] {
             if size == "small" {
@@ -1816,6 +1827,86 @@ mod macos {
         }
         println!("ok");
         std::process::exit(0);
+    }
+
+    /// What a menu opened by the mouse hears stays out of the message being
+    /// written, whose caret is where it was once the menu closes. Digits, as
+    /// an input method would keep letters to itself.
+    async fn a_menu_leaves_the_draft_as_it_was() {
+        assert!(on_main(|| press("chat-toggle")).await);
+        until("the chat", |t| has(t, "AXCheckBox", "隐藏聊天")).await;
+        until_shown("message").await;
+        assert!(on_main(edit_message).await);
+        for (typed, code) in [("1", 18), ("2", 19), ("\u{f702}", 123)] {
+            on_main(move || type_key(typed, code)).await;
+        }
+        until("the draft", |t| {
+            value_of(t, "发消息").as_deref() == Some("12")
+        })
+        .await;
+        on_main(|| {
+            let w = window(MainThreadMarker::new().unwrap()).unwrap();
+            let key = find(&w.contentView().unwrap(), "server").unwrap();
+            let at = middle_of(&key);
+            for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
+                post(&mouse_event(kind, at, w.windowNumber()));
+            }
+        })
+        .await;
+        until_menu(true).await;
+        for (typed, code) in [("4", 21), ("\u{1b}", 53)] {
+            on_main(move || type_key(typed, code)).await;
+        }
+        until_menu(false).await;
+        on_main(|| type_key("3", 20)).await;
+        until("the draft's caret", |t| {
+            value_of(t, "发消息").as_deref() == Some("132")
+        })
+        .await;
+        assert!(on_main(|| press("chat-toggle")).await);
+        until("the chat closed", |t| has(t, "AXCheckBox", "显示聊天")).await;
+    }
+
+    /// Gives the message's field the focus. A click would wait for its own
+    /// release, which AppKit's text takes from the queue.
+    fn edit_message() -> bool {
+        fn field(view: &NSView) -> Option<Retained<NSView>> {
+            if view.respondsToSelector(sel!(stringValue)) {
+                return Some(view.retain());
+            }
+            view.subviews().iter().find_map(|v| field(&v))
+        }
+        let w = window(MainThreadMarker::new().expect("main thread")).expect("the window");
+        let message = find(&w.contentView().expect("content"), "message");
+        (message.and_then(|m| field(&m))).is_some_and(|f| w.makeFirstResponder(Some(&f)))
+    }
+
+    /// Puts `event` in the app's queue, where the system's come: a click so
+    /// ends no editing that a real one does not, and a key is a shortcut
+    /// first. Unlike [`key_press`] it also works with the screen locked.
+    fn post(event: &NSEvent) {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        NSApplication::sharedApplication(mtm).postEvent_atStart(event, false);
+    }
+
+    /// A key pressed in the main window.
+    fn type_key(typed: &str, code: u16) {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        let w = window(mtm).expect("the window");
+        let text = NSString::from_str(typed);
+        let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown,
+            NSPoint::ZERO,
+            NSEventModifierFlags::empty(),
+            0.0,
+            w.windowNumber(),
+            None,
+            &text,
+            &text,
+            false,
+            code,
+        );
+        post(&event.expect("a key event"));
     }
 
     /// One press from 输出设备 to its menu's second item and up chooses it.

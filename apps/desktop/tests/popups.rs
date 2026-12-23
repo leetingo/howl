@@ -1,6 +1,6 @@
 //! Every popup of `howl_desktop`'s tables, opened over the smallest window
-//! and a large one, in both languages, with short and with long names, and
-//! measured against the rules `src/popup.rs` states. A new entry of a table
+//! and a large one, in Chinese with a short name and in English with a long
+//! one, and measured against the rules `src/popup.rs` states. A new entry of a table
 //! needs a way to open it here before this file compiles.
 
 mod support;
@@ -11,6 +11,7 @@ use howl_desktop::{ActionMenu, Config, Popover, ValueMenu};
 use howl_server::Keypair;
 use howl_ui::core::{AudioDevice, AudioEvent, AudioPlayback, DeviceName, Media};
 use howl_ui::theme;
+use nsh_core::EllipsizeMode;
 use nsh_core::prelude::{Bounds, Points, Size, point, px, size};
 
 use support::drive::{Driver, open_chat, place, point_at_picture, start_speaking, until};
@@ -144,13 +145,31 @@ fn stays_in(popup: Sides, window: Size<Points>, what: &str) {
     );
 }
 
-/// Rules 1 and 3: the gap to the key, under it or over it.
-fn hangs_on(popup: Sides, key: Sides, what: &str) {
-    assert!(
-        near(popup.top - key.bottom, theme::SPACE_2)
-            || near(key.top - popup.bottom, theme::SPACE_2),
-        "{what}: {popup:?} on {key:?}"
-    );
+/// Rules 1 and 3: the gap to the key, on the side it is `over` or not, and
+/// on the other only where that has no room for it.
+fn hangs_on(popup: Sides, key: Sides, over: bool, window: Size<Points>, what: &str) {
+    let takes = popup.bottom - popup.top + theme::SPACE_2 + theme::POPUP_MARGIN;
+    let has_room = if over {
+        key.top >= takes
+    } else {
+        window.height.0 - key.bottom >= takes
+    };
+    let gap = if over == has_room {
+        key.top - popup.bottom
+    } else {
+        popup.top - key.bottom
+    };
+    assert!(near(gap, theme::SPACE_2), "{what}: {popup:?} on {key:?}");
+}
+
+/// How the text `words` is cut where it does not fit.
+fn cut(app: &Driver, words: &str) -> EllipsizeMode {
+    let nodes = app.screen().layout_nodes();
+    let text = nodes.iter().find_map(|n| {
+        let text = &n.text.as_ref()?.text;
+        (text.text == words).then_some(text.ellipsize)
+    });
+    text.expect(words)
 }
 
 /// Gives the popups of the window `selector` is in the whole screen, as the
@@ -201,7 +220,7 @@ fn check_value_menu(app: &mut Driver, which: ValueMenu, key: &str, window: Size<
             "{what}: {menu:?} on {key:?}"
         );
         assert!(near(key.width(), column), "{what}: {key:?}, not {column}");
-        hangs_on(menu, key, &what);
+        hangs_on(menu, key, false, window, &what);
         stays_in(menu, window, &what);
         // Nothing in a row, a long name cut, ends past the menu.
         for n in 0..app.count("id:menu-item") {
@@ -212,6 +231,7 @@ fn check_value_menu(app: &mut Driver, which: ValueMenu, key: &str, window: Size<
         if app.count(&long) > 0 {
             let text = Sides::of(app, &long);
             assert!(text.right < menu.right, "{what}: {text:?} in {menu:?}");
+            assert_eq!(cut(app, LONG_DEVICE), EllipsizeMode::Middle);
         }
     });
 }
@@ -239,7 +259,8 @@ fn check_action_menu(app: &mut Driver, which: ActionMenu, key: &str, window: Siz
                 "{what}: {menu:?} on {key:?}"
             );
         }
-        hangs_on(menu, key, &what);
+        let over = matches!(which, ActionMenu::Status | ActionMenu::Player);
+        hangs_on(menu, key, over, window, &what);
         stays_in(menu, window, &what);
     });
 }
@@ -422,7 +443,17 @@ fn the_main_windows_popups_keep_the_rules() {
             ] {
                 check_action_menu(app, which, key, window);
             }
+            // Beside the rail, whose keys are too near the edge for a hint
+            // over them.
+            app.hover("id:add").unwrap();
+            let hint = format!("text:{}", case.say("添加服务器", "Add server"));
+            until(app, "the hint", |a| a.screen().count(&hint).unwrap() == 1);
+            let (hint, add) = (Sides::of(app, &hint), Sides::of(app, "id:add"));
+            stays_in(hint, window, "the rail's hint");
+            assert!(hint.left > add.right, "{hint:?} beside {add:?}");
+            app.hover("id:server").unwrap();
         }
+        a_press_beside_the_docks_popover_closes_it(app);
         // With this user's own share big beside the one watched.
         open_live(app);
         app.press("id:start-share").unwrap();
@@ -461,6 +492,31 @@ fn the_main_windows_popups_keep_the_rules() {
             point_at_picture(app);
             check_action_menu(app, ActionMenu::Player, "id:more", window);
         }
+        // On or off alone, not one of a choice.
+        point_at_picture(app);
+        with_menu(app, "id:more", "the statistics", |app, _, _| {
+            assert_eq!(app.count("role:menuitemcheckbox"), 1);
+        });
+    }
+}
+
+/// The rest of the dock is not the key of a popover over it.
+fn a_press_beside_the_docks_popover_closes_it(app: &mut Driver) {
+    for (key, opens) in [
+        ("id:dock-avatar", "id:menu"),
+        ("id:own-name", "id:input-device"),
+    ] {
+        app.press("id:bell").unwrap();
+        app.wait_id("id:inbox");
+        app.press(key).unwrap();
+        app.wait_id(opens);
+        app.wait_for_gone("id:inbox", support::drive::WAIT).unwrap();
+        if opens == "id:menu" {
+            app.press_key("escape").unwrap();
+        } else {
+            app.press_window_close("settings").unwrap();
+        }
+        app.wait_for_gone(opens, support::drive::WAIT).unwrap();
     }
 }
 
@@ -517,9 +573,14 @@ fn the_settings_menus_keep_the_rules() {
                 Sides::of(app, "id:profile-name"),
                 Sides::of(app, "id:status-text"),
             );
+            let form = Sides::of(app, "id:server-names");
             assert!(
                 near(status.width(), theme::VALUE_WIDTH) && status.right < window.width.0,
-                "{status:?} in {window:?}, {name:?}"
+                "{status:?} in {window:?}"
+            );
+            assert!(
+                near(name.middle(), f32::midpoint(form.left, form.right)),
+                "{name:?} over {form:?}"
             );
             let avatar = "role:button[/(的头像$|^Avatar on )/]";
             if app.count(avatar) == 0 {
