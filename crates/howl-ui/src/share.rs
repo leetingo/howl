@@ -604,6 +604,12 @@ impl Watch {
         matches!(self.playback, Playback::Behind { paused: true, .. })
     }
 
+    /// Whether its picture moves: not held still by the user, nor waiting
+    /// for the sharer or a link.
+    pub fn plays(&self) -> bool {
+        self.state == WatchState::Live && !self.paused()
+    }
+
     /// How far behind live it plays, as the mark over the picture says
     /// it: `-0:20`; `None` live.
     pub fn behind(&self) -> Option<String> {
