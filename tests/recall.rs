@@ -72,13 +72,13 @@ pub fn check(app: &mut Headless, peer: &Peer, list: &str, position: Position, li
     let bounds = app.screen().layout(list).unwrap().unwrap().bounds;
     let top = bounds.origin.y.0;
     let bottom = top + bounds.size.height.0;
-    let (at, to, reading) = match position {
-        Position::Above | Position::Reduced => ("text:第37条", top - 54.0, "text:第43条"),
-        Position::Below => ("text:第36条", bottom + 8.0, "text:第19条"),
+    let (at, to) = match position {
+        Position::Above | Position::Reduced => ("text:第37条", top - 54.0),
+        Position::Below => ("text:第36条", bottom + 8.0),
         Position::Inside | Position::Interrupt | Position::ReducedVisible => {
-            ("text:第36条", top + 175.0, "text:第32条")
+            ("text:第36条", top + 175.0)
         }
-        Position::End => ("", 0.0, "text:第41条"),
+        Position::End => ("", 0.0),
     };
     if !end {
         app.scroll(list, Points(y(app, at) - to)).unwrap();
@@ -94,7 +94,21 @@ pub fn check(app: &mut Headless, peer: &Peer, list: &str, position: Position, li
         app.set_environment("reduced motion", |e| e.reduce_motion = true)
             .unwrap();
     }
-    let before = y(app, reading);
+    let reading = if end {
+        format!("text:第{last}条")
+    } else {
+        let screen = app.screen();
+        (1..=last)
+            .map(|i| format!("text:第{i}条"))
+            .find(|s| {
+                screen.layout(s).unwrap().is_some_and(|l| {
+                    let y = l.bounds.origin.y.0;
+                    y >= top && y + l.bounds.size.height.0 <= bottom
+                })
+            })
+            .expect("a complete line in the viewport")
+    };
+    let before = y(app, &reading);
     assert!((top..bottom).contains(&before), "{position:?}: {before}");
     assert!(target(app), "{position:?} outside the render window");
     let old = super::nodes(app)
@@ -144,7 +158,7 @@ pub fn check(app: &mut Headless, peer: &Peer, list: &str, position: Position, li
         wait(app, "text:后来");
     }
     for frame in 0..=16 {
-        let actual = y(app, reading);
+        let actual = y(app, &reading);
         assert_eq!(actual, expected, "{position:?} {lines} frame {frame}");
         app.wait(Duration::from_millis(16)).unwrap();
     }
