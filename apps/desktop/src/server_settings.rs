@@ -17,11 +17,10 @@ use howl_ui::edit::Edit;
 use howl_ui::images::{self, Target};
 use howl_ui::language::Word;
 use howl_ui::live::core;
-use howl_ui::motion::{self, Feedback};
+use howl_ui::motion;
 use howl_ui::scene::{self, BanRow, ChannelAction, MemberRow, PersonAction};
 use howl_ui::theme::{self, colors};
 use howl_ui::{share, strings};
-use nsh_core::AccessibilityValue;
 use nsh_core::desktop::WindowKind;
 use nsh_core::element::ImageSrc;
 use nsh_core::element::desktop::{OpenChange, window};
@@ -29,14 +28,12 @@ use nsh_core::prelude::*;
 
 use crate::column::{delete_channel, name_channel};
 use crate::controls::{
-    Button, Field, banner, button, choice_popup, edited, empty_note, form_row, group, nav_tab,
-    separator, switch,
+    self, Button, Field, banner, boxes, button, edited, empty_note, form_row, group, menu_button,
+    nav_tab, note, noted, pane_body, pane_header, pane_title, separator, switch,
 };
 use crate::extensions;
 use crate::look::bare_key;
-use crate::parts::{
-    Face, ICON_WORDS, Typeset, admin_badge, avatar, bad_image, face, icon, image_menu,
-};
+use crate::parts::{Face, ICON_WORDS, Typeset, admin_badge, avatar, bad_image, face, image_menu};
 use crate::state::State;
 use crate::volume::ask;
 
@@ -185,7 +182,7 @@ fn nav(
                         .accessibility_elements_hidden(true),
                 ),
         )
-        .child(crate::controls::tabs(
+        .child(controls::tabs(
             Page::ALL,
             page,
             move |p| p.allowed(state),
@@ -271,15 +268,8 @@ fn pane(
         .flex_1()
         .min_w(px(0.0))
         .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(theme::SPACE_5))
-                .h(px(theme::SERVER_HEADER))
+            pane_header()
                 .map(move |v| motion::change(v, page))
-                .flex_none()
-                .pl(px(theme::SPACE_12))
-                .pr(px(theme::SPACE_8))
                 .child(when(
                     move || opened.get().is_some(),
                     move || {
@@ -288,15 +278,10 @@ fn pane(
                             .on_press(move || open.set(None))
                     },
                 ))
-                .child(
-                    text(move || match extension() {
-                        Some((_, name)) => name,
-                        None => page().label().get().to_owned(),
-                    })
-                    .role(AccessibilityRole::Header)
-                    .font(theme::FONT_PANE_TITLE)
-                    .one_line(),
-                )
+                .child(pane_title(move || match extension() {
+                    Some((_, name)) => name,
+                    None => page().label().get().to_owned(),
+                }))
                 .child(when(
                     move || page() == Page::Members && opened.get().is_none(),
                     move || {
@@ -320,25 +305,17 @@ fn pane(
                     ))
             },
         ))
-        .child(
-            scroll().flex_1().child(
-                view()
-                    .px(px(theme::SPACE_12))
-                    .pb(px(theme::SPACE_12))
-                    .gap(px(theme::SPACE_6))
-                    .child(dynamic(move || match opened.get() {
-                        Some(id) => extensions::sheet(state, id).into_element(),
-                        None => crate::controls::page(page, &Page::ALL, move |p| match p {
-                            Page::Overview => overview(state, key).into_element(),
-                            Page::Channels => channels(state, key).into_element(),
-                            Page::Members => members(state, open).into_element(),
-                            Page::Extensions => extensions::page(state, open).into_element(),
-                            Page::Bans => bans(state).into_element(),
-                        })
-                        .into_element(),
-                    })),
-            ),
-        )
+        .child(pane_body(dynamic(move || match opened.get() {
+            Some(id) => extensions::sheet(state, id).into_element(),
+            None => controls::page(page, &Page::ALL, move |p| match p {
+                Page::Overview => overview(state, key).into_element(),
+                Page::Channels => channels(state, key).into_element(),
+                Page::Members => members(state, open).into_element(),
+                Page::Extensions => extensions::page(state, open).into_element(),
+                Page::Bans => bans(state).into_element(),
+            })
+            .into_element(),
+        })))
 }
 
 /// 概览: the server's name, its icon and the relay's bitrate, then
@@ -372,17 +349,16 @@ fn overview(state: State, key: ServerKey) -> impl IntoElement {
         share::relay_choices(room.map_or(0, |r| r.relay_ceiling))
     };
     let relay_menu = move || {
-        choice_popup(
+        controls::choices(
             untracked(choices),
             untracked(relay),
             share::relay_choice,
             move |bitrate| {
                 core(|c| c.set_relay_bitrate(key, bitrate));
             },
-        );
+        )
     };
-    view()
-        .gap(px(theme::SPACE_6))
+    boxes()
         .child(
             group()
                 .child(form_row(
@@ -419,8 +395,8 @@ fn overview(state: State, key: ServerKey) -> impl IntoElement {
                                 || strings::RELAY_LIMIT.get().to_owned(),
                                 "relay-limit",
                                 move || share::relay_label(relay()),
-                            )
-                            .on_press(relay_menu),
+                                relay_menu,
+                            ),
                         ))
                     },
                 )),
@@ -439,23 +415,17 @@ fn overview(state: State, key: ServerKey) -> impl IntoElement {
 /// 允许凭地址加入, and what it does under it.
 fn open_server(state: State) -> impl IntoElement {
     let open = move || state.live.room().is_some_and(|r| r.open);
-    group()
-        .child(form_row(
-            text(strings::OPEN_SERVER).font(theme::FONT_BODY),
-            switch(strings::OPEN_SERVER, open, move |on| {
-                if let Some(key) = state.server_untracked().map(|s| s.key) {
-                    core(|c| c.set_open(key, on));
-                }
-            }),
-        ))
-        .child(
-            text(strings::OPEN_SERVER_DESC)
-                .font(theme::FONT_NOTE)
-                .text_color(move || colors().text_secondary)
-                .px(px(theme::SPACE_8))
-                .pb(px(theme::SPACE_5))
-                .test_id("open-server-desc"),
-        )
+    group().child(form_row(
+        noted(
+            strings::OPEN_SERVER,
+            note(strings::OPEN_SERVER_DESC).test_id("open-server-desc"),
+        ),
+        switch(strings::OPEN_SERVER, open, move |on| {
+            if let Some(key) = state.server_untracked().map(|s| s.key) {
+                core(|c| c.set_open(key, on));
+            }
+        }),
+    ))
 }
 
 /// A line under a field at a row's right: why the name was refused.
@@ -501,8 +471,7 @@ fn channels(state: State, key: ServerKey) -> impl IntoElement {
         (all.into_iter().map(|c| (c.id, c))).collect::<Vec<(ChannelId, Channel)>>()
     };
     motion::arrange_on(move || all().into_iter().map(|c| c.0).collect::<Vec<_>>());
-    view()
-        .gap(px(theme::SPACE_6))
+    boxes()
         .child(group().child(each(
             all,
             |c| c.0,
@@ -512,14 +481,14 @@ fn channels(state: State, key: ServerKey) -> impl IntoElement {
                 let quality = move || c.with(|c| c.1.quality);
                 let quality_menu = move || {
                     let (channel, now) = (untracked(id), untracked(quality));
-                    choice_popup(
+                    controls::choices(
                         VoiceQuality::ALL,
                         now,
                         |q| scene::voice_quality_label(q).get(),
                         move |q| {
                             core(|c| c.set_channel_quality(key, channel, q));
                         },
-                    );
+                    )
                 };
                 let at = move || all().iter().position(|c| c.0 == id());
                 let place = move |by: isize| {
@@ -551,18 +520,14 @@ fn channels(state: State, key: ServerKey) -> impl IntoElement {
                             .test_id(&format!("channel-down-{}", untracked(id).0))
                             .on_press(move || place(1)),
                     )
-                    .child(
-                        menu_button(
-                            move || strings::voice_quality_of(&name()),
-                            &format!("voice-quality-{}", untracked(id).0),
-                            move || {
-                                strings::voice_quality_is(
-                                    scene::voice_quality_label(quality()).get(),
-                                )
-                            },
-                        )
-                        .on_press(quality_menu),
-                    )
+                    .child(menu_button(
+                        move || strings::voice_quality_of(&name()),
+                        &format!("voice-quality-{}", untracked(id).0),
+                        move || {
+                            strings::voice_quality_is(scene::voice_quality_label(quality()).get())
+                        },
+                        quality_menu,
+                    ))
                     .child(image_menu(
                         move || face(c.with(|c| images::channel_face(&c.1))),
                         move || strings::icon_of(&name()),
@@ -676,37 +641,6 @@ fn new_channel(state: State, key: ServerKey) -> impl IntoElement {
                 ),
         ))
         .child(field_problem(problem, "channel-new-error"))
-}
-
-/// A box that shows the value set and opens the menu of the choices.
-fn menu_button(
-    spoken: impl Fn() -> String + 'static,
-    id: &str,
-    value: impl Fn() -> String + Clone + 'static,
-) -> View {
-    let current = value.clone();
-    view()
-        .flex_row()
-        .items_center()
-        .gap(px(theme::SPACE_3))
-        .h(px(theme::HIT_MIN))
-        .px(px(theme::SPACE_4))
-        .rounded(px(theme::RADIUS_CONTROL))
-        .bg(move || colors().fill_selected)
-        .key_feedback()
-        .role(AccessibilityRole::Button)
-        .label(spoken)
-        .test_id(id)
-        .accessibility_value(move || {
-            Some(AccessibilityValue {
-                text: Some(current().into()),
-                ..AccessibilityValue::default()
-            })
-        })
-        .child(text(value).font(theme::FONT_CONTROL))
-        .child(icon("chevrons-up-down", theme::ICON_XS, move || {
-            colors().text_tertiary
-        }))
 }
 
 /// 成员: the members this user may see, online first, with what they may do

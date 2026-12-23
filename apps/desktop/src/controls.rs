@@ -6,7 +6,7 @@ use howl_ui::motion::{self, Feedback};
 use howl_ui::theme::{self, box_shadow, colors, shadows};
 use howl_ui::widgets::{a11y_checked, a11y_selected};
 use nsh_base::{SliderElement, SliderValue, slider as base_slider};
-use nsh_core::element::desktop::{MenuItem, popup_menu};
+use nsh_core::element::desktop::{MenuItem, popup_menu, popup_menu_at};
 use nsh_core::prelude::*;
 use nsh_core::{AccessibilityValue, LiveRegion};
 
@@ -105,6 +105,40 @@ pub fn setting_row(label: impl IntoReactive<SharedString>, control: impl IntoEle
         .child(control)
 }
 
+/// The header of a page of 设置 or 服务器设置: over its boxes, with no
+/// line, so nothing moves between the two windows or their pages.
+pub fn pane_header() -> View {
+    view()
+        .flex_row()
+        .flex_none()
+        .items_center()
+        .gap(px(theme::SPACE_5))
+        .h(px(theme::PANE_HEADER))
+        .px(px(theme::SPACE_12))
+}
+
+pub fn pane_title(title: impl IntoReactive<SharedString>) -> Text {
+    text(title)
+        .role(AccessibilityRole::Header)
+        .font(theme::FONT_PANE_TITLE)
+        .one_line()
+}
+
+/// What scrolls under `pane_header`: the page shown.
+pub fn pane_body(page: impl IntoElement) -> Scroll {
+    scroll().flex_1().child(
+        view()
+            .px(px(theme::SPACE_12))
+            .pb(px(theme::SPACE_12))
+            .child(page),
+    )
+}
+
+/// A page's boxes, one under the other.
+pub fn boxes() -> View {
+    view().gap(px(theme::SPACE_8))
+}
+
 /// A box of rows, as the system's grouped form draws it.
 pub fn group() -> View {
     view()
@@ -114,16 +148,36 @@ pub fn group() -> View {
 }
 
 /// A row of a group: what it sets on the left, the control at the right.
+/// `noted` gives it a line under its label.
 pub fn form_row(label: impl IntoElement, control: impl IntoElement) -> View {
     view()
         .flex_row()
         .items_center()
         .justify_between()
         .gap(px(theme::SPACE_6))
-        .min_h(px(theme::ROW_FORM))
+        .min_h(px(theme::ROW_SETTING))
         .px(px(theme::SPACE_8))
         .child(label)
         .child(control)
+}
+
+/// A `form_row`'s label with `note` under it, where it has one.
+pub fn noted(label: impl IntoReactive<SharedString>, note: impl IntoElement) -> View {
+    view()
+        .flex_1()
+        .min_w(px(0.0))
+        .gap(px(theme::SPACE_1))
+        .py(px(theme::SPACE_4))
+        .child(text(label).font(theme::FONT_BODY))
+        .child(note)
+}
+
+/// A quiet line in a box: what a setting does, or why it cannot act.
+pub fn note(line: impl IntoReactive<SharedString>) -> Text {
+    text(line)
+        .role(AccessibilityRole::Text)
+        .font(theme::FONT_NOTE)
+        .text_color(move || colors().text_secondary)
 }
 
 pub fn separator() -> View {
@@ -552,21 +606,100 @@ pub fn action_row(icon_name: &'static str, label: Word, destructive: bool) -> Vi
         )
 }
 
-pub fn choice_popup<T: Copy + PartialEq + 'static, S: Into<String>>(
+/// The menu of a choice, the one set checked.
+pub fn choices<T: Copy + PartialEq + 'static, S: Into<String>>(
     items: impl IntoIterator<Item = T>,
     current: T,
     label: impl Fn(T) -> S,
     select: impl Fn(T) + Copy + 'static,
-) {
-    let items = items
+) -> Vec<MenuItem> {
+    items
         .into_iter()
         .map(|item| {
             MenuItem::new(label(item))
                 .checked(item == current)
                 .on_select(move || select(item))
         })
-        .collect();
-    drop(popup_menu(items));
+        .collect()
+}
+
+pub fn choice_popup<T: Copy + PartialEq + 'static, S: Into<String>>(
+    items: impl IntoIterator<Item = T>,
+    current: T,
+    label: impl Fn(T) -> S,
+    select: impl Fn(T) + Copy + 'static,
+) {
+    drop(popup_menu(choices(items, current, label, select)));
+}
+
+/// Opens `items` under the button `at`, as a pop-up button does. The menu
+/// closes with the view that opens it, so a button whose choices change
+/// must stay through the change.
+fn menu_under(at: ElementRef, items: Vec<MenuItem>) {
+    let measured = at.measure();
+    howl_ui::task::owned(async move {
+        drop(match measured.await {
+            Some(m) => {
+                let below = m.frame.size.height + px(theme::SPACE_2);
+                popup_menu_at(items, point(m.page.x, m.page.y + below))
+            }
+            None => popup_menu(items),
+        });
+    });
+}
+
+/// A pop-up button: the value set, whose press opens the menu of the
+/// choices under it.
+pub fn menu_button(
+    spoken: impl Fn() -> String + 'static,
+    id: &str,
+    value: impl Fn() -> String + Clone + 'static,
+    items: impl Fn() -> Vec<MenuItem> + 'static,
+) -> View {
+    let current = value.clone();
+    let at = element_ref();
+    // A combo box's one chevron on Windows, a pop-up button's two on macOS.
+    let (radius, chevron) = if fluent() {
+        (theme::RADIUS_FLUENT_ROW, "chevron-down")
+    } else {
+        (theme::RADIUS_CONTROL, "chevrons-up-down")
+    };
+    view()
+        .flex_row()
+        .flex_shrink(1.0)
+        .items_center()
+        .gap(px(theme::SPACE_3))
+        .h(px(theme::HIT_MIN))
+        .max_w(px(theme::MENU_BUTTON_MAX))
+        .pl(px(theme::SPACE_5))
+        .pr(px(theme::SPACE_4))
+        .rounded(px(radius))
+        .bg(move || colors().fill_key)
+        .key_feedback()
+        .role(AccessibilityRole::Button)
+        .label(spoken)
+        .accessibility_value(move || {
+            Some(AccessibilityValue {
+                text: Some(current().into()),
+                ..AccessibilityValue::default()
+            })
+        })
+        .accessibility_state(|| AccessibilityState {
+            has_popup: true,
+            ..AccessibilityState::default()
+        })
+        .test_id(id)
+        .element_ref(&at)
+        .on_press(move || menu_under(at, items()))
+        .child(
+            text(value)
+                .font(theme::FONT_BODY)
+                .one_line()
+                .accessibility_elements_hidden(true),
+        )
+        .child(icon(chevron, theme::ICON_XS, move || {
+            colors().text_tertiary
+        }))
 }
 
 pub fn nav_tab(

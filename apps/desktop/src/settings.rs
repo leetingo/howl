@@ -28,8 +28,8 @@ use nsh_core::prelude::*;
 use nsh_core::{AccessibilityValue, Checked, LiveRegion};
 
 use crate::controls::{
-    Button, Field, Segments, banner, button, edited, section_header, segmented, separator,
-    setting_row, switch,
+    self, Button, Field, Segments, banner, button, edited, pane_body, pane_header, pane_title,
+    section_header, segmented, separator, setting_row, switch,
 };
 use crate::parts::{AVATAR_WORDS, Typeset, bad_image, icon, image_menu, seen};
 use crate::playing::reads_games;
@@ -140,44 +140,24 @@ fn content(state: State, page: Signal<Page>) -> impl IntoElement {
             view()
                 .flex_1()
                 .min_w(px(0.0))
-                .border_l(px(theme::SPACE_HAIRLINE))
-                .border_color(move || colors().line)
                 .child(
-                    view()
-                        .h(px(theme::TOOLBAR_HEIGHT))
+                    pane_header()
                         .map(move |v| motion::change(v, move || page.get()))
-                        .flex_none()
-                        .justify_center()
-                        .px(px(theme::SPACE_14))
-                        .border_b(px(theme::SPACE_HAIRLINE))
-                        .border_color(move || colors().line)
-                        .child(
-                            text(move || page.get().label().get())
-                                .role(AccessibilityRole::Header)
-                                .font(theme::FONT_PANE_TITLE),
-                        ),
+                        .child(pane_title(move || page.get().label().get())),
                 )
                 .child(
-                    scroll()
-                        .flex_1()
-                        .map(move |scroll| state.guide.follow(scroll))
-                        .child(
-                            view()
-                                .px(px(theme::SPACE_6))
-                                .pt(px(theme::SPACE_6))
-                                .pb(px(theme::SPACE_10))
-                                .child(crate::controls::page(
-                                    move || page.get(),
-                                    &Page::ALL,
-                                    move |p| match p {
-                                        Page::General => general(state).into_element(),
-                                        Page::Voice => voice(state).into_element(),
-                                        Page::Notifications => notifications(state).into_element(),
-                                        Page::Look => look(state).into_element(),
-                                        Page::Identity => identity(state).into_element(),
-                                    },
-                                )),
-                        ),
+                    pane_body(controls::page(
+                        move || page.get(),
+                        &Page::ALL,
+                        move |p| match p {
+                            Page::General => general(state).into_element(),
+                            Page::Voice => voice(state).into_element(),
+                            Page::Notifications => notifications(state).into_element(),
+                            Page::Look => look(state).into_element(),
+                            Page::Identity => identity(state).into_element(),
+                        },
+                    ))
+                    .map(move |scroll| state.guide.follow(scroll)),
                 )
                 .child(when(
                     move || state.guide.settings(),
@@ -209,12 +189,12 @@ fn pages(state: State, page: Signal<Page>) -> impl IntoElement {
         .gap(px(theme::SPACE_1))
         .p(px(theme::SPACE_5))
         .bg(move || colors().surface_sidebar)
-        .child(crate::controls::tabs(
+        .child(controls::tabs(
             Page::ALL,
             move || page.get(),
             |_| true,
             move |p| {
-                crate::controls::nav_tab(
+                controls::nav_tab(
                     theme::ROW_MENU,
                     p.icon(),
                     p.label(),
