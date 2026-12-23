@@ -6942,8 +6942,8 @@ fn a_chat_of_presence_events_pages_back_by_a_tap_under_an_open_fold() {
         });
         peer
     };
-    // 甲 and 阿岚 come first, then 阿岚 joins and leaves voice through two
-    // pages of events and more, then 乙 and 丙 come, all before this user.
+    // Keep 甲 on the oldest page. Each intermediate page adds only
+    // voice changes for 阿岚, so it cannot change the fold's label.
     let _first = join("甲");
     let lan = join("阿岚");
     let toggle = |app: &mut Headless| {
@@ -6959,8 +6959,9 @@ fn a_chat_of_presence_events_pages_back_by_a_tap_under_an_open_fold() {
             lan.sees_in_voice("阿岚") == Some(!on)
         });
     };
-    // A page holds 96 presence events, `howl_proto::PRESENCE_LINES`.
-    let toggles = 2 * 96 + 8;
+    // Opening the chat and opening the fold can each fetch a page.
+    // Leave a page for the tap after both automatic requests.
+    let toggles = 3 * 96 + 8;
     let _others = {
         drop(join);
         for _ in 0..toggles {
@@ -7009,23 +7010,32 @@ fn a_chat_of_presence_events_pages_back_by_a_tap_under_an_open_fold() {
     let role = |a: &Headless| {
         (a.screen().accessibility(Some("id:older")).ok().flatten()).map(|n| (n.name, n.role))
     };
-    for step in 0.. {
-        assert!(step < 50, "the chat never reached its start");
+    let deadline = std::time::Instant::now() + WAIT;
+    let mut tapped = false;
+    loop {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the chat never reached its start"
+        );
         match role(&app) {
             Some((name, _)) if name == "没有更早的消息" => break,
             Some((name, r)) if name == "加载更早的消息" => {
                 assert_eq!(r, Some(AccessibilityRole::Button));
-                // The list, taller once the fold opened, may ask first:
-                // the line then takes no tap.
-                drop(app.press("id:older"));
+                if let Err(error) = app.press("id:older") {
+                    // A page can land between reading the button and pressing it.
+                    assert_ne!(role(&app), Some((name, r)), "{error}");
+                } else {
+                    tapped = true;
+                }
             }
             Some((name, r)) => assert_ne!(r, Some(AccessibilityRole::Button), "{name}"),
             None => {}
         }
-        until(&mut app, "the line over the chat settled", |a| {
-            role(a).is_some_and(|(name, _)| name != "正在加载")
-        });
+        // A request can start and finish with the same button showing.
+        app.wait(Duration::from_millis(16)).unwrap();
     }
+    assert!(tapped, "at least one page requested by tapping the line");
+    assert_eq!(fold(&app), Some((button, "收起".into(), Some(true))));
     assert_eq!(people(&app)[1..], ["甲", "阿岚", "乙", "丙", "林舟"]);
     assert_eq!(app.screen().id("id:fold").unwrap(), id, "the same key");
     app.tap("id:fold");
