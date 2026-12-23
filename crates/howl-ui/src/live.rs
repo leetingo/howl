@@ -55,6 +55,8 @@ thread_local! {
     // Clippy misreads a const initializer on Android, whose TLS is emulated.
     #[allow(clippy::missing_const_for_thread_local)]
     static CORE: RefCell<Option<Core>> = const { RefCell::new(None) };
+    // The same misread as on `CORE`.
+    #[allow(clippy::missing_const_for_thread_local)]
     #[cfg(feature = "testing")]
     static LIVE: std::cell::Cell<Option<Live>> = const { std::cell::Cell::new(None) };
 }

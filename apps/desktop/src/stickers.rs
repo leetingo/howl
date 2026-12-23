@@ -56,12 +56,10 @@ pub fn message(get: impl Fn() -> Message + Copy + 'static) -> impl IntoElement {
 }
 
 /// The key at the end of the field that opens the picker over it, while
-/// the server in view takes stickers.
+/// the server in view takes stickers. It stays, disabled, when the link
+/// drops, so that the field keeps its width.
 pub fn key(state: State) -> impl IntoElement {
-    let server = computed(move || {
-        let writes = state.live.online() && state.live.sends_stickers();
-        Shell::chat_shown(state).filter(|_| writes)
-    });
+    let server = computed(move || Shell::chat_shown(state).filter(|_| state.live.sends_stickers()));
     // Made again for another server, so that the picker closes with the one
     // it opened for.
     dynamic(move || server.get().map(|server| server_key(state, server)))
@@ -71,6 +69,11 @@ fn server_key(state: State, server: ServerKey) -> impl IntoElement {
     let open = signal(false);
     let at = element_ref();
     let visible = Presence::while_open(move || open.get());
+    effect(move || {
+        if !state.live.online() {
+            open.set(false);
+        }
+    });
     view()
         .w(px(theme::HIT_MIN))
         .h(px(theme::HIT_MIN))
@@ -97,6 +100,7 @@ fn server_key(state: State, server: ServerKey) -> impl IntoElement {
         .tooltip(tip(strings::STICKERS))
         .accessibility_state(move || a11y_expanded(open.get()))
         .test_id("stickers")
+        .disabled(move || !state.live.online())
         .element_ref(&at)
         .on_press(move || open.update(|o| *o = !*o))
         .child(icon("smile", theme::ICON_MD, move || colors().text_primary))

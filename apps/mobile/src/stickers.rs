@@ -70,7 +70,8 @@ fn server(state: State) -> Option<ServerKey> {
 }
 
 /// The key in the field that puts the picker in place of the keyboard, and
-/// the keyboard back. Not shown on a server that takes no stickers.
+/// the keyboard back. Not shown on a server that takes no stickers. It
+/// stays, disabled, when the link drops, so that the field keeps its width.
 pub fn key(state: State, field: ElementRef) -> impl IntoElement {
     let l = &PHONE;
     let open = state.stickers;
@@ -82,7 +83,7 @@ pub fn key(state: State, field: ElementRef) -> impl IntoElement {
         }
     });
     when(
-        move || server(state).is_some(),
+        move || state.live.sends_stickers(),
         move || {
             view()
                 .w(px(l.hit))
@@ -103,6 +104,8 @@ pub fn key(state: State, field: ElementRef) -> impl IntoElement {
                     .get()
                 })
                 .test_id("stickers")
+                .disabled(move || !state.live.online())
+                .opacity(move || if state.live.online() { 1.0 } else { l.disabled })
                 .text_color(move || {
                     if open.get() {
                         colors().text_primary
@@ -226,7 +229,13 @@ fn tabs(state: State) -> impl IntoElement {
             .child(
                 label(t.label(), l.emphasis)
                     .font_weight(weight(l.medium))
-                    .text_color(move || colors().text_primary)
+                    .text_color(move || {
+                        if on.get() == t {
+                            colors().text_primary
+                        } else {
+                            colors().text_secondary
+                        }
+                    })
                     .accessibility_elements_hidden(true),
             )
     };

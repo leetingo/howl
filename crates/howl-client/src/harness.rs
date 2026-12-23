@@ -45,8 +45,9 @@ impl Media for Talking {
 /// A round face of `side` pixels, clear around it, its color and look by
 /// `seed`; `tilt` moves its eyes.
 fn drawn_face(seed: u8, side: u32, tilt: f32) -> image::RgbaImage {
-    let hue = |n: u8| 120 + (seed.wrapping_mul(47).wrapping_add(n) % 120);
-    let skin = image::Rgba([hue(110), hue(60), hue(10), 255]);
+    // Three prime ranges, so that no two seeds have one color.
+    let part = |by: u32, range: u32| 120 + (u32::from(seed) * by % range) as u8;
+    let skin = image::Rgba([part(47, 127), part(29, 113), part(83, 109), 255]);
     let ink = image::Rgba([40, 36, 48, 255]);
     image::RgbaImage::from_fn(side, side, |x, y| {
         let at = |n: u32| (n as f32 + 0.5) / side as f32 * 2.0 - 1.0;
