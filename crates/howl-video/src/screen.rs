@@ -10,9 +10,12 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AllocAnyThread, DefinedClass, Message, define_class, msg_send};
+use objc2_core_foundation::{CFArray, CFDictionary, CFRetained, CFString, CFType};
+use objc2_core_media::CMSampleBuffer;
 use objc2_foundation::NSError;
 use objc2_screen_capture_kit::{
     SCContentFilter, SCContentSharingPicker, SCContentSharingPickerObserver, SCStream,
+    SCStreamFrameInfo,
 };
 
 use crate::{Error, Pick, Source};
@@ -130,6 +133,20 @@ fn display_filter(display: &objc2_screen_capture_kit::SCDisplay) -> Retained<SCC
     }
 }
 
+/// What the system says of the picture in `sample` under `key`.
+pub(crate) fn frame_info(
+    sample: &CMSampleBuffer,
+    key: &SCStreamFrameInfo,
+) -> Option<CFRetained<CFType>> {
+    // SAFETY: the sample is alive, and its attachments are dictionaries
+    // with CFString keys, which an NSString key is too.
+    unsafe {
+        let all = sample.sample_attachments_array(false)?;
+        let all: &CFArray<CFDictionary<CFString, CFType>> = all.cast_unchecked();
+        all.get(0)?.get(&*(&raw const *key).cast::<CFString>())
+    }
+}
+
 /// What a failed ScreenCaptureKit call means, by SCStreamErrorCode.
 pub(crate) fn refused(error: Option<&NSError>) -> Error {
     match error.map(|e| e.code()) {
@@ -172,9 +189,8 @@ mod mac {
     use objc2::DefinedClass;
     use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFString, CFType, CGRect};
     use objc2_core_graphics::CGRectMakeWithDictionaryRepresentation;
-    use objc2_core_media::CMSampleBuffer;
     use objc2_screen_capture_kit::{
-        SCStreamConfiguration, SCStreamDelegate, SCStreamFrameInfo, SCStreamFrameInfoContentRect,
+        SCStreamConfiguration, SCStreamDelegate, SCStreamFrameInfoContentRect,
         SCStreamFrameInfoContentScale, SCStreamFrameInfoScaleFactor, SCStreamOutput,
         SCStreamOutputType,
     };
@@ -233,15 +249,16 @@ mod mac {
     /// larger source is scaled down from; `None` where the system does not
     /// say.
     pub(crate) fn shown(sample: &CMSampleBuffer) -> Option<(u32, u32)> {
-        // SAFETY: the sample is alive, and its attachments are dictionaries
-        // with CFString keys, as the frame info's names are.
+        // SAFETY: plain reads of the frameworks' constants, and of a
+        // dictionary that describes a rectangle.
         unsafe {
-            let all = sample.sample_attachments_array(false)?;
-            let all: &CFArray<CFDictionary<CFString, CFType>> = all.cast_unchecked();
-            let info = all.get(0)?;
-            let of = |key: &SCStreamFrameInfo| info.get(&*(&raw const *key).cast::<CFString>());
-            let number = |key| of(key)?.downcast::<CFNumber>().ok()?.as_f64();
-            let rect = of(SCStreamFrameInfoContentRect)?;
+            let number = |key| {
+                frame_info(sample, key)?
+                    .downcast::<CFNumber>()
+                    .ok()?
+                    .as_f64()
+            };
+            let rect = frame_info(sample, SCStreamFrameInfoContentRect)?;
             let rect = rect.downcast::<CFDictionary>().ok()?;
             let mut shown = CGRect::default();
             if !CGRectMakeWithDictionaryRepresentation(Some(&rect), &mut shown) {

@@ -357,7 +357,7 @@ fn new_session(
             height as i32,
             kind,
             Some(spec.as_opaque()),
-            Some(pixel_attributes(width, height).as_opaque()),
+            Some(pixel_attributes(width, height, NV12).as_opaque()),
             None,
             Some(on_encoded),
             (output as *const Output).cast_mut().cast(),
@@ -541,16 +541,17 @@ fn parameter_sets(codec: Codec, format: &CMFormatDescription) -> Option<Vec<Vec<
     Some(sets)
 }
 
-/// NV12 in IOSurfaces of the given size.
+/// Pictures of `format` in IOSurfaces of the given size.
 pub(crate) fn pixel_attributes(
     width: u32,
     height: u32,
+    format: u32,
 ) -> CFRetained<CFDictionary<CFString, CFType>> {
     let empty = CFDictionary::<CFString, CFType>::empty();
     dict(&[
         (
             key!(kCVPixelBufferPixelFormatTypeKey),
-            num(NV12 as i32).as_ref(),
+            num(format as i32).as_ref(),
         ),
         (key!(kCVPixelBufferIOSurfacePropertiesKey), empty.as_ref()),
         (key!(kCVPixelBufferWidthKey), num(width as i32).as_ref()),

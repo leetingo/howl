@@ -110,6 +110,8 @@ impl Bridge {
                 &[
                     ("started", "(Z)V", on_started as *mut c_void),
                     ("stopped", "()V", on_stopped as *mut c_void),
+                    ("fit", "(III)[I", on_fit as *mut c_void),
+                    ("resized", "(II)V", on_resized as *mut c_void),
                 ],
             )?;
             let relay = load(
@@ -429,14 +431,19 @@ fn screen(bridge: &Bridge) -> Result<[u32; 3], Error> {
     })
 }
 
+/// The width, height and density that a screen of `width` by `height`
+/// pixels is recorded at: H.264 takes the least of every codec, so any
+/// share scales down from this.
+fn recorded([width, height, dpi]: [u32; 3]) -> [u32; 3] {
+    let (w, h) = fit(f64::from(width), f64::from(height), None, Codec::H264);
+    let dpi = u64::from(dpi) * u64::from(w) / u64::from(width);
+    [w, h, dpi.max(1) as u32]
+}
+
 /// Starts recording the screen with `grant`, at the size a share has.
 fn record(bridge: &Bridge, grant: &Grant) -> Result<(u32, u32), Error> {
-    let [width, height, dpi] = screen(bridge)?;
+    let [w, h, dpi] = recorded(screen(bridge)?);
     bridge.with_env(|env| {
-        // H.264 takes the least of every codec, so any share scales down
-        // from this.
-        let (w, h) = fit(f64::from(width), f64::from(height), None, Codec::H264);
-        let dpi = (u64::from(dpi) * u64::from(w) / u64::from(width)).max(1) as i32;
         let (channel, title) = {
             let notice = lock(&NOTICE);
             (env.new_string(&notice.0)?, env.new_string(&notice.1)?)
@@ -451,7 +458,7 @@ fn record(bridge: &Bridge, grant: &Grant) -> Result<(u32, u32), Error> {
                 JValue::Object(grant.data.as_obj()),
                 JValue::Int(w as i32),
                 JValue::Int(h as i32),
-                JValue::Int(dpi),
+                JValue::Int(dpi as i32),
                 JValue::Object(&channel),
                 JValue::Object(&title),
             ],
@@ -475,6 +482,38 @@ extern "system" fn on_started(_: JNIEnv<'_>, _: JClass<'_>, ok: jboolean) {
     drop(screen);
     if let Some(stopped) = stopped {
         let _ = catch_unwind(AssertUnwindSafe(|| stopped(Error::System(-1))));
+    }
+}
+
+/// `recorded`, for a screen or an app that turned.
+extern "system" fn on_fit<'a>(
+    env: JNIEnv<'a>,
+    _: JClass<'a>,
+    width: jint,
+    height: jint,
+    dpi: jint,
+) -> JIntArray<'a> {
+    let fits = recorded([width, height, dpi].map(|n| n.max(1) as u32)).map(|n| n as jint);
+    let made = env.new_int_array(3).and_then(|array| {
+        env.set_int_array_region(&array, 0, &fits)?;
+        Ok(array)
+    });
+    // A failed call left its exception, which Java then throws.
+    made.unwrap_or_else(|_| JObject::null().into())
+}
+
+/// The recording took a new size, as the phone turned: the encoder that
+/// runs ends, and the next one starts at that size.
+extern "system" fn on_resized(_: JNIEnv<'_>, _: JClass<'_>, width: jint, height: jint) {
+    let mut screen = lock(&SCREEN);
+    let Some(shot) = screen.as_mut() else {
+        return;
+    };
+    shot.size = (width.max(1) as u32, height.max(1) as u32);
+    let sink = shot.sink.upgrade();
+    drop(screen);
+    if let Some(sink) = sink {
+        sink.fail(Error::Turned);
     }
 }
 
@@ -653,12 +692,17 @@ impl Encoder {
         let (relay, input) = started.ok_or(Error::Unsupported)?;
         let attach = input.clone();
         encoder.feed = Feed::Screen { relay, input };
-        {
+        let turned = {
             let mut screen = lock(&SCREEN);
             let shot = (screen.as_mut())
                 .filter(|s| s.pick == pick && s.phase == Phase::Running)
                 .ok_or(Error::Stopped)?;
             shot.sink = Arc::downgrade(&encoder.sink);
+            shot.size != recorded
+        };
+        if turned {
+            // The phone turned while it was made.
+            encoder.sink.fail(Error::Turned);
         }
         bridge.project("attach", &attach);
         Ok(encoder)

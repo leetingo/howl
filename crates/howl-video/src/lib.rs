@@ -90,6 +90,12 @@ mod shape;
 ))]
 #[allow(unsafe_code)]
 mod held;
+#[cfg(any(
+    all(target_os = "ios", not(target_abi = "sim")),
+    all(target_os = "macos", test)
+))]
+#[allow(unsafe_code)]
+mod upright;
 #[cfg(all(target_os = "ios", not(target_abi = "sim")))]
 pub use held::{Hearing, hear, hold};
 #[cfg(all(target_vendor = "apple", not(target_abi = "sim")))]
