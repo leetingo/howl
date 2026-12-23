@@ -164,22 +164,17 @@ words! {
     /// After the admin's name, in the channel the admin moved this user to.
     MOVED_YOU: "将你移至此频道", "moved you to this channel";
 
-    // A presence line of the chat: what a person did, after their name.
+    // A person's presence row in the chat: what they did, after their name.
     // `{}` stands for a channel's name, which shows apart from the words.
     WENT_ONLINE: "上线", "came online";
-    WENT_ONLINE_IN_VOICE: "上线并加入语音", "came online and joined voice";
     JOINED_VOICE: "加入语音", "joined voice";
     LEFT_VOICE: "离开语音", "left voice";
     WENT_OFFLINE: "下线", "went offline";
     MOVED_IN_FROM: "从 {} 移入", "moved in from {}";
     MOVED_OUT_TO: "移至 {}", "moved to {}";
-    /// One thing a person did, then another: 上线后下线, 下线后上线.
-    FIRST_THEN: "{}后{}", "{}, then {}";
-    /// Between the different things the people of one line did.
-    THEN_ALSO: "，", "; ";
-    /// The title of the list of a presence line's events.
-    PRESENCE_EVENTS: "上下线记录", "Who came and went";
-    /// A channel a presence line names that this device does not know,
+    /// Folds the rows an open fold shows; closed, it says `presence_more`.
+    SHOW_LESS: "收起", "Show less";
+    /// A channel a presence row names that this device does not know,
     /// such as one deleted since.
     OTHER_CHANNEL: "其他频道", "another channel";
 
@@ -921,31 +916,9 @@ fn listed(names: &[&str]) -> String {
     }
 }
 
-/// The people of one part of a presence line, then what comes between
-/// them and what they did: `names`, three at most, of `total` people.
-/// `阿青、老陈、小林` and a space, or `阿青、老陈、小林` and `等 5 人`, which
-/// takes the words without a space.
-pub fn presence_people(names: &[&str], total: usize) -> (String, String) {
-    let more = total.saturating_sub(names.len());
-    if more == 0 {
-        return (listed(names), " ".to_owned());
-    }
-    by(
-        || (names.join("、"), format!("等 {total} 人")),
-        || {
-            let others = if more == 1 { "other" } else { "others" };
-            (names.join(", "), format!(" and {more} {others} "))
-        },
-    )
-}
-
-/// The end of a presence line that shows only some of what its people
-/// did: how many more people it leaves out.
+/// A closed fold of presence rows: how many more people came or went.
 pub fn presence_more(people: usize) -> String {
-    by(
-        || format!("另有 {people} 人"),
-        || format!("and {people} more"),
-    )
+    by(|| format!("另有 {people} 人"), || format!("{people} more"))
 }
 
 /// Where the call is: the channel, then the server; only the server
@@ -958,7 +931,7 @@ pub fn call_place(channel: &str, server: &str) -> String {
     }
 }
 
-/// A room's notice: who, then what they did.
+/// Who, then what they did.
 pub fn did(name: &str, what: &str) -> String {
     format!("{name} {what}")
 }
@@ -1406,10 +1379,6 @@ mod tests {
             ("spoken", spoken(&["a", "b"])),
             ("call_place", call_place("Lobby", "Hangzhou")),
             ("did", did("Ann", ENTERED.get())),
-            ("presence_people", {
-                let (who, then) = presence_people(&["阿岚", "Bob", "Cy"], 5);
-                who + &then
-            }),
             ("presence_more", presence_more(3)),
             ("address_example", address_example()),
             ("bar_place", bar_place("Lobby", "Hangzhou")),
@@ -1493,7 +1462,7 @@ mod tests {
         assert_eq!(zh["speaking"], "Ann 正在说话");
         assert_eq!(zh["who_watches"], "阿岚、Bob 等 3 人");
         assert_eq!(zh["watched_by"], "Bob、Cy 正在观看");
-        assert_eq!(zh["presence_people"], "阿岚、Bob、Cy等 5 人");
+        assert_eq!(zh["presence_more"], "另有 3 人");
         assert_eq!(zh["tenths"], "5.0");
         assert_eq!(zh["percent"], "6.2%");
         assert_eq!(zh["connected_for"], "已连接 1 小时 2 分钟");

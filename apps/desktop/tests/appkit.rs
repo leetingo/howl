@@ -11,8 +11,8 @@
 //! mouse, voice and status, then the server's extensions
 //! (`HOWL_APPKIT_FLOW` runs one).
 //! The states saved: first, first-muted, inbox-empty (no note yet), room (the chat
-//! closed), chat (presence lines over the peers' messages),
-//! chat-presence-tip (the pointer resting on one), watch, watch-full and
+//! closed), chat (presence rows, folded, over the peers' messages),
+//! chat-fold (the fold open), watch, watch-full and
 //! watch-full-chat (全屏, without and with the chat), watch-chat, on-top (the
 //! share's own window, 总在最前 pressed), live (我的直播 open), notice, audio, inbox, away
 //! (another server joined in view, the call still 杭州's), back (the voice
@@ -596,28 +596,19 @@ mod macos {
             "AXPress on 显示聊天"
         );
         until("the chat", |t| has(t, "AXCheckBox", "隐藏聊天")).await;
-        // The peers came online before this user: a presence line over
-        // their messages, merged, gray.
-        until("a presence line", |t| {
-            t.iter()
-                .any(|e| e.id == "presence" && e.value.contains("上线并加入语音，"))
+        // Seven people came or went before the peers' messages: the newest
+        // two show under a fold.
+        let folds = |t: &[Element], label: &str| {
+            (t.iter()).any(|e| e.id == "fold" && e.role == "AXButton" && e.label == label)
+        };
+        until("the fold", |t| {
+            folds(t, "另有 5 人") && t.iter().any(|e| e.value.contains(" 加入语音，"))
         })
         .await;
         shot("chat").await;
-        // The pointer resting on the line lists each event with its time.
-        if std::env::var("HOWL_SHOTS").is_ok() {
-            let at = on_main(|| screen_frame("presence"))
-                .await
-                .expect("a presence line");
-            on_main(|| {
-                let mtm = MainThreadMarker::new().expect("main thread");
-                NSApplication::sharedApplication(mtm).activate();
-            })
-            .await;
-            hover(at).await;
-            timer(Duration::from_millis(1200)).await;
-            shot("chat-presence-tip").await;
-        }
+        assert!(on_main(|| press("fold")).await, "AXPress on 另有 5 人");
+        until("the fold open", |t| folds(t, "收起")).await;
+        shot("chat-fold").await;
         assert!(
             on_main(|| press("chat-toggle")).await,
             "AXPress on 隐藏聊天"
