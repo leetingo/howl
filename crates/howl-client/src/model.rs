@@ -1414,6 +1414,9 @@ impl Model {
         if !e.is_some_and(|e| e.room.as_ref().is_some_and(RoomState::stickers)) {
             return Err(NotSent::NotHere);
         }
+        if !sticker.valid() {
+            return Err(NotSent::Unreadable);
+        }
         self.say_now(key, channel, String::new(), Said::Sticker(sticker), reply)
     }
 
@@ -1421,6 +1424,9 @@ impl Model {
     /// has the last word on its set: a refusal shows in its room's notice.
     pub fn add_sticker(&mut self, to: Option<ServerKey>, new: NewSticker) -> Answer<Added> {
         let added = match new {
+            NewSticker::Shown(sticker) if !sticker.valid() => {
+                Err(NotAdded::Image(ImageError::Unreadable))
+            }
             NewSticker::Shown(sticker) if !self.images.cache().has(sticker.hash) => {
                 Err(NotAdded::NoFile)
             }

@@ -1668,7 +1668,8 @@ pub enum NotSent {
     TooLarge { max: u64 },
     /// A file name of dots and spaces alone, which no device saves under.
     BadName,
-    /// The file at the path the system gave could not be read.
+    /// The file at the path the system gave could not be read, or the
+    /// sticker has sides none may have.
     Unreadable,
     /// This device could not keep a copy of the file to send.
     NotSaved,
@@ -1677,7 +1678,8 @@ pub enum NotSent {
 /// Why `Client::add_sticker` added nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotAdded {
-    /// The core could not make a sticker of the image.
+    /// The core could not make a sticker of the image, or the one shown has
+    /// sides none may have.
     Image(ImageError),
     /// The set holds `MAX_STICKERS`.
     Full,

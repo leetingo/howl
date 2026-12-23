@@ -317,6 +317,26 @@ fn a_sticker_the_set_refused_is_done() {
     }
 }
 
+/// A sticker of sides none may have is refused, not sent or kept.
+#[test]
+fn a_sticker_out_of_bounds_is_refused() {
+    let mut t = T::new();
+    t.online(A, vec![user(2, 1)]);
+    assert_eq!(t.add(None, 1).0, Ok(()));
+    for (width, height) in [(0, 240), (320, 321)] {
+        let bad = Sticker {
+            width,
+            height,
+            ..sticker(1)
+        };
+        let said = t.m.say_sticker(A, LOBBY, bad, None);
+        assert_eq!((said, t.step()), (Err(NotSent::Unreadable), vec![]));
+        let (added, out) = t.add_now(None, NewSticker::Shown(bad));
+        let unreadable = NotAdded::Image(ImageError::Unreadable);
+        assert_eq!((added, out), (Err(unreadable), vec![]));
+    }
+}
+
 /// The files of a server's set come once the user opens it, and stay
 /// through an eviction and a recall while the set holds them, also over a
 /// restart. One taken out goes, unless something else names it.
