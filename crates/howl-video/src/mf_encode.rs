@@ -703,3 +703,74 @@ fn sequence_header(kind: &IMFMediaType) -> Option<Vec<u8>> {
         Some(blob)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::channel;
+    use std::time::Instant;
+
+    use windows::Win32::Graphics::Direct3D11::D3D11_BIND_SHADER_RESOURCE;
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+
+    use super::*;
+
+    const SIZE: (u32, u32) = (1280, 720);
+
+    fn texture(gpu: &Gpu) -> ID3D11Texture2D {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: SIZE.0,
+            Height: SIZE.1,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+            ..Default::default()
+        };
+        let mut texture = None;
+        // SAFETY: the out pointer lives for the call.
+        unsafe { gpu.device.CreateTexture2D(&desc, None, Some(&mut texture)) }.unwrap();
+        texture.unwrap()
+    }
+
+    /// An encoder that ends too early takes the whole program down, so a
+    /// failure here is a crash. The moment that does it is a fraction of
+    /// a millisecond while a picture is encoded, so the end sweeps over
+    /// the time one takes.
+    #[test]
+    fn an_encoder_ends_at_any_moment_after_a_picture() {
+        let Some(gpu) = gpu() else {
+            eprintln!("skipped: no GPU here");
+            return;
+        };
+        let texture = texture(&gpu);
+        for n in 0..200 {
+            let (tx, frames) = channel();
+            let c = Compressor::new(Codec::H264, SIZE, 60, 8_000_000, move |f| {
+                let _ = tx.send(f.is_ok());
+            })
+            .expect("this PC encodes it");
+            let encode = |n: u64| c.encode(&texture, SIZE.0, SIZE.1, Duration::from_millis(16 * n));
+            let mut took = Duration::ZERO;
+            for n in 0..3 {
+                let given = Instant::now();
+                encode(n);
+                assert_eq!(frames.recv_timeout(Duration::from_secs(5)), Ok(true));
+                took = given.elapsed();
+            }
+            encode(3);
+            let end = Instant::now() + took * (n % 50) / 50;
+            while Instant::now() < end {
+                std::hint::spin_loop();
+            }
+            let ending = Instant::now();
+            drop(c);
+            let took = ending.elapsed();
+            assert!(took < Duration::from_millis(250), "at once: {took:?}");
+        }
+    }
+}
