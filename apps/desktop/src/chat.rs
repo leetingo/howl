@@ -13,23 +13,21 @@ use howl_ui::live::{Shell, core};
 use howl_ui::mention::{Picker, Row};
 use howl_ui::motion::{self, Feedback};
 use howl_ui::picker::{self, Field};
-use howl_ui::scene::{ChatRow, Follow, Head, NoticeLine, PresenceLine};
+use howl_ui::scene::{ChatRow, FoldRow, Folds, Follow, Head, NoticeLine, PresenceRow};
 use howl_ui::theme::{self, box_shadow, colors, shadows};
-use howl_ui::widgets::{a11y_selected, presence_spans};
+use howl_ui::widgets::{a11y_expanded, a11y_selected, presence_did};
 use howl_ui::{scene, slash, strings};
 use nsh_core::element::desktop::{MenuItem, popup_menu, popup_menu_at};
 use nsh_core::element::{FileDropEvent, set_clipboard_text};
 use nsh_core::keymap::When;
-use nsh_core::overlay::{Align, OverlayAnchor, Placement};
+use nsh_core::overlay::OverlayAnchor;
 use nsh_core::prelude::*;
 use nsh_core::{Checked, LiveRegion, PasteEvent};
 
 use crate::parts::{
     Typeset, avatar, bot_badge, card_avatar, card_fill, card_tertiary, face, icon, name_line, tip,
-    tip_of,
 };
 use crate::state::State;
-use crate::{controls, look};
 
 /// The panel while it is open and there is a room; the stage takes its
 /// width while it is closed. In a window narrower than the one the app
@@ -122,9 +120,12 @@ fn body(state: State) -> impl IntoElement {
     // room's other changes (a mute, speech) leave the channels as they
     // were, so they work out no rows.
     let channels = computed(move || state.live.room().map(|r| r.channels).unwrap_or_default());
+    let folds = signal(Folds::default());
     let rows = computed(move || {
         let key = state.live.server().map(|s| s.key);
-        let rows = |chat: &howl_ui::core::Chat| channels.with(|c| scene::chat_rows(chat, c));
+        let rows = |chat: &howl_ui::core::Chat| {
+            channels.with(|c| folds.with(|f| scene::chat_rows(chat, c, f)))
+        };
         (state.live.chats)
             .with(|all| key.and_then(|k| all.get(&k)).map(rows))
             .unwrap_or_default()
@@ -146,11 +147,25 @@ fn body(state: State) -> impl IntoElement {
             return;
         };
         let mut f = follow.get_untracked();
-        if rows.with(|all| f.changed(chat, all, me)).is_some() {
+        let mut kept = folds.get_untracked();
+        let go = rows.with(|all| {
+            let go = f.changed(chat, all, me);
+            kept.keep(all, go);
+            go
+        });
+        follow.set(f);
+        folds.set(kept);
+        if go.is_some() {
             chat_list.scroll_to_end(true);
         }
-        follow.set(f);
     });
+    // The list at its end would follow the rows a fold opens and take the
+    // key from under the pointer, so it goes back to where it was.
+    let offset = signal(0.0_f32);
+    let toggle = move |fold: &FoldRow| {
+        folds.update(|f| f.toggle(fold));
+        chat_list.scroll_to(point(px(0.0), px(offset.get_untracked())), false);
+    };
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -167,7 +182,11 @@ fn body(state: State) -> impl IntoElement {
                         // A row is reused for other messages, so it reads
                         // its index each time, never once.
                         move |at: Position| {
-                            row(state, move || rows.with(|r| r.get(at.index()).cloned()))
+                            row(
+                                state,
+                                move || rows.with(|r| r.get(at.index()).cloned()),
+                                toggle,
+                            )
                         },
                     )
                     .keys(ids)
@@ -179,6 +198,7 @@ fn body(state: State) -> impl IntoElement {
                         let mut f = follow.get_untracked();
                         f.scrolled(e.offset.y.0, e.content_size.height.0, e.size.height.0);
                         follow.set(f);
+                        offset.set(e.offset.y.0);
                         if Follow::near_top(e.offset.y.0) {
                             ask_older(state);
                         }
@@ -238,18 +258,26 @@ fn older_line(state: State) -> impl IntoElement {
     )
 }
 
-/// One message or presence line: nothing while the list reads past the
-/// end, as it does a step after the messages shrink, when the user
+/// One message, person's row or fold: nothing while the list reads past
+/// the end, as it does a step after the messages shrink, when the user
 /// changes channel.
-fn row(state: State, at: impl Fn() -> Option<ChatRow> + Copy + 'static) -> impl IntoElement {
+fn row(
+    state: State,
+    at: impl Fn() -> Option<ChatRow> + Copy + 'static,
+    toggle: impl Fn(&FoldRow) + Copy + 'static,
+) -> impl IntoElement {
     // One slot of each kind, not keyed by row: the row is reused for
-    // others, and a row of the other kind empties this one's slot first.
+    // others, and a row of another kind empties this one's slot first.
     let message = move || match at() {
         Some(ChatRow::Message(head, m)) => vec![(head, m)],
         _ => Vec::new(),
     };
-    let line = move || match at() {
+    let person = move || match at() {
         Some(ChatRow::Presence(p)) => vec![p],
+        _ => Vec::new(),
+    };
+    let fold = move || match at() {
+        Some(ChatRow::Fold(f)) => vec![f],
         _ => Vec::new(),
     };
     view()
@@ -258,66 +286,87 @@ fn row(state: State, at: impl Fn() -> Option<ChatRow> + Copy + 'static) -> impl 
             |_| (),
             move |row, _| said(state, move || row.get()),
         ))
-        .child(each(line, |_| (), move |line, _| presence(line)))
+        .child(each(person, |_| (), move |row, _| presence(row)))
+        .child(each(fold, |_| (), move |row, _| self::fold(row, toggle)))
 }
 
-/// Who came and went, as one quiet line, with the day over it where a
-/// new day starts: its icon in the avatars' column, gray whatever it
-/// says, then the people and what they did in two lines at most, then
-/// its time. The pointer resting on it lists each event with its time;
-/// a list too long for that opens on a press, scrolled within the
-/// window.
-fn presence(line: ReadSignal<PresenceLine>) -> impl IntoElement {
-    let day = move || line.with(|p| p.day.clone());
-    let fits = move || line.with(|p| fits_tip(p.events.len()));
-    let shown = signal(None::<OverlayAnchor>);
-    // A row reused for a short line closes the long one's list.
-    effect(move || {
-        if fits() {
-            shown.set(None);
-        }
-    });
+/// Who came or went, as one quiet line, with the day over it where a new
+/// day starts: its icon in the avatars' column, gray whatever it says,
+/// the person, what they did, then its time. A long name gives way to the
+/// words and the time.
+fn presence(row: ReadSignal<PresenceRow>) -> impl IntoElement {
+    let day = move || row.with(|p| p.day.clone());
     view()
         .child(when(move || day().is_some(), move || day_line(day)))
         .child(
-            when(fits, move || {
-                presence_row(line).tooltip(tip_of(presence_events(line)))
-            })
-            .otherwise(move || {
-                let at = element_ref();
-                let hovered = signal(false);
-                presence_row(line)
-                    .element_ref(&at)
-                    .bg(move || {
-                        if hovered.get() {
-                            colors().fill_pressed
-                        } else {
-                            colors().clear
-                        }
-                    })
-                    .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
-                    .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
-                    .cursor_pointer()
-                    .role(AccessibilityRole::Button)
-                    .focusable(true)
-                    .focus_ring()
-                    .on_press(move || shown.set(at.node().map(OverlayAnchor::Node)))
-            }),
+            quiet_row(move || row.with(|p| p.mark.icon()))
+                .accessible(true)
+                .role(AccessibilityRole::Text)
+                .label(move || row.with(PresenceRow::label))
+                .test_id("presence")
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex_row()
+                        .items_baseline()
+                        .gap(px(theme::SPACE_2))
+                        .accessibility_elements_hidden(true)
+                        .child(
+                            text(move || row.with(|p| p.name.clone()))
+                                .font(theme::FONT_NOTE)
+                                .font_weight(theme::weight(theme::WEIGHT_STRONG))
+                                .text_color(|| colors().text_secondary)
+                                .truncate()
+                                .flex_shrink(1.0)
+                                .min_w(px(0.0)),
+                        )
+                        .child(
+                            presence_did(move || row.with(|p| p.did.clone()), card_tertiary)
+                                .font(theme::FONT_NOTE)
+                                .truncate()
+                                .flex_none()
+                                .max_w(relative(1.0)),
+                        ),
+                )
+                .child(
+                    text(move || scene::clock(row.with(|p| p.at_ms)))
+                        .font(theme::FONT_META)
+                        .tabular_nums()
+                        .text_color(card_tertiary)
+                        .flex_none()
+                        .accessibility_elements_hidden(true),
+                ),
         )
-        .child(presence_popover(line, shown))
 }
 
-/// Whether a tip holds a line's `events`: above or below any row of the
-/// chat, its list stays inside even the smallest window.
-fn fits_tip(events: usize) -> bool {
-    let row = theme::FONT_NOTE.line + theme::SPACE_1;
-    let list = events as f32 * row - theme::SPACE_1 + 2.0 * theme::SPACE_2;
-    list <= theme::half(theme::WINDOW_MIN_HEIGHT - theme::ROW_DATE)
+/// The key over a run's newest people, with the day over it where a new
+/// day starts: how many more came or went, or 收起 while their rows show.
+fn fold(row: ReadSignal<FoldRow>, toggle: impl Fn(&FoldRow) + Copy + 'static) -> impl IntoElement {
+    let day = move || row.with(|f| f.day.clone());
+    view()
+        .child(when(move || day().is_some(), move || day_line(day)))
+        .child(
+            quiet_row(move || row.with(FoldRow::icon))
+                .role(AccessibilityRole::Button)
+                .label(move || row.with(FoldRow::words))
+                .accessibility_state(move || a11y_expanded(row.with(|f| f.open)))
+                .focusable(true)
+                .row_feedback()
+                .test_id("fold")
+                .on_press(move || row.with_untracked(toggle))
+                .child(
+                    text(move || row.with(FoldRow::words))
+                        .font(theme::FONT_NOTE)
+                        .text_color(card_tertiary)
+                        .accessibility_elements_hidden(true),
+                ),
+        )
 }
 
-/// The line: its icon, its words and its time.
-fn presence_row(line: ReadSignal<PresenceLine>) -> View {
-    let runs = move || line.with(|p| p.runs.clone());
+/// A row quieter than a message, on its grid: `glyph` in the avatars'
+/// column.
+fn quiet_row(glyph: impl Fn() -> &'static str + Copy + 'static) -> View {
     view()
         .min_h(px(theme::ROW_DATE))
         .flex_row()
@@ -325,116 +374,15 @@ fn presence_row(line: ReadSignal<PresenceLine>) -> View {
         .gap(px(theme::MESSAGE_GUTTER))
         .px(px(theme::SPACE_8))
         .py(px(theme::SPACE_1))
-        .accessible(true)
-        .role(AccessibilityRole::Text)
-        .label(move || line.with(PresenceLine::label))
-        .test_id("presence")
         .child(
             view()
                 .w(px(theme::AVATAR_CHAT))
                 .flex_none()
                 .items_center()
                 .child(dynamic(move || {
-                    icon(line.with(|p| p.mark.icon()), theme::ICON_SM, card_tertiary)
+                    icon(glyph(), theme::ICON_SM, card_tertiary)
                 })),
         )
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex_row()
-                .items_baseline()
-                .gap(px(theme::SPACE_4))
-                .accessibility_elements_hidden(true)
-                .child(
-                    presence_spans(runs, theme::weight(theme::WEIGHT_STRONG), card_tertiary)
-                        .font(theme::FONT_NOTE)
-                        .number_of_lines(scene::PRESENCE_LINES)
-                        .flex_1()
-                        .min_w(px(0.0)),
-                )
-                .child(
-                    text(move || scene::clock(line.with(|p| p.at_ms)))
-                        .font(theme::FONT_META)
-                        .tabular_nums()
-                        .text_color(card_tertiary)
-                        .flex_none(),
-                ),
-        )
-}
-
-/// A long line's events against the line while `shown`, scrolling within
-/// the smallest window; a press outside or Escape closes it.
-fn presence_popover(
-    line: ReadSignal<PresenceLine>,
-    shown: Signal<Option<OverlayAnchor>>,
-) -> impl IntoElement {
-    let visible = motion::Presence::new(move || shown.get());
-    when(
-        move || visible.mounted(),
-        move || {
-            let close = move || shown.set(None);
-            look::popup(
-                overlay()
-                    .on_press_outside(move |_: &Point<Points>| close())
-                    .on_cancel(close),
-                visible,
-                Placement::Top,
-                Align::Center,
-                look::Trigger::Anchor(|anchor| anchor),
-                controls::popover(theme::POPOVER_WIDTH)
-                    .role(AccessibilityRole::Dialog)
-                    .label(move || line.with(PresenceLine::label))
-                    .test_id("presence-events")
-                    .child(
-                        scroll()
-                            .max_h(px(theme::WINDOW_MIN_HEIGHT - theme::SPACE_16))
-                            .child(
-                                view()
-                                    .px(px(theme::SPACE_6))
-                                    .py(px(theme::SPACE_4))
-                                    .child(presence_events(line)),
-                            ),
-                    ),
-            )
-        },
-    )
-}
-
-/// Each event of a presence line on its own row: its time, then who did
-/// what.
-fn presence_events(line: ReadSignal<PresenceLine>) -> View {
-    let events = move || line.with(|p| p.events.clone());
-    view().gap(px(theme::SPACE_1)).child(each(
-        events,
-        |e| e.seq,
-        move |event, _| {
-            view()
-                .flex_row()
-                .items_baseline()
-                .gap(px(theme::SPACE_4))
-                .accessible(true)
-                .role(AccessibilityRole::Text)
-                .label(move || event.with(|e| e.line()))
-                .test_id("presence-event")
-                .child(
-                    text(move || scene::clock(event.with(|e| e.at_ms)))
-                        .font(theme::FONT_NOTE)
-                        .tabular_nums()
-                        .text_color(card_tertiary)
-                        .accessibility_elements_hidden(true),
-                )
-                .child(
-                    presence_spans(
-                        move || event.with(|e| e.runs.clone()),
-                        theme::weight(theme::WEIGHT_STRONG),
-                        card_tertiary,
-                    )
-                    .font(theme::FONT_NOTE)
-                    .accessibility_elements_hidden(true),
-                )
-        },
-    ))
 }
 
 /// A message with the day over it where a new day starts. The first of

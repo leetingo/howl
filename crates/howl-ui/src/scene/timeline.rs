@@ -1,32 +1,26 @@
 //! A channel's chat as the rows it shows: its messages and, between them,
-//! the gray lines of who came online, went offline, joined or left voice,
-//! or changed channel. Presence lines close together merge into one, so a
-//! busy evening never floods the chat.
+//! a gray row for each person who came online, went offline, joined or
+//! left voice, or changed channel. Rows of one run past the newest few
+//! fold, so a busy evening never floods the chat.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
-use howl_client::{Channel, ChannelId, Chat, Message, Presence, Spot, UserId};
+use howl_client::{Channel, ChannelId, Chat, Message, Presence, Spot};
 
-use super::{GROUP_MS, Head, clock, day_in, local_in};
+use super::{GROUP_MS, Head, Scroll, clock, day_in, local_in};
 use crate::language::Word;
 use crate::strings;
 
-/// Presence events further apart than this start a new line, and so does
-/// one this long after the first event of a line: a line never spans more.
+/// Presence events further apart than this start a new run, and so does
+/// one this long after the first event of a run: a run never spans more.
 pub const PRESENCE_GAP_MS: u64 = 10 * 60 * 1000;
 
-/// The most names a presence line shows for one thing done; past them it
-/// says how many did it.
-const NAMES_SHOWN: usize = 3;
+/// The most people a run shows without a fold.
+const PEOPLE_SHOWN: usize = 3;
 
-/// The most things done a presence line names; past them it says how many
-/// more people it leaves out, so a line stays short. Its events list them
-/// all.
-const PARTS_SHOWN: usize = 2;
-
-/// The most lines a presence line's words take; past them they end in an
-/// ellipsis.
-pub const PRESENCE_LINES: u32 = 2;
+/// How many of a longer run's people, the newest, show under its closed
+/// fold: with the fold, a run is never taller than one without.
+const PEOPLE_UNDER_FOLD: usize = 2;
 
 /// One row of a channel's chat, oldest first.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,15 +30,18 @@ pub const PRESENCE_LINES: u32 = 2;
 )]
 pub enum ChatRow {
     Message(Head, Message),
-    Presence(PresenceLine),
+    Presence(PresenceRow),
+    Fold(FoldRow),
 }
 
 /// What tells rows apart while a list shows them: a message keeps its id
-/// from sending to sent, and a presence line the seq of its first event.
+/// from sending to sent, a person's row is its event's seq, and a fold is
+/// its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RowKey {
     Message(i64),
     Presence(u64),
+    Fold(u64),
 }
 
 impl ChatRow {
@@ -52,6 +49,7 @@ impl ChatRow {
         match self {
             ChatRow::Message(_, m) => RowKey::Message(m.id),
             ChatRow::Presence(p) => RowKey::Presence(p.seq),
+            ChatRow::Fold(f) => RowKey::Fold(f.name),
         }
     }
 
@@ -60,58 +58,99 @@ impl ChatRow {
         match self {
             ChatRow::Message(head, _) => head.day.as_deref(),
             ChatRow::Presence(p) => p.day.as_deref(),
+            ChatRow::Fold(f) => f.day.as_deref(),
         }
     }
 }
 
-/// Who came and went in one run of presence events: of one channel, on
-/// one day, with no message between them, at most `PRESENCE_GAP_MS`
-/// between neighbours and from the first. Each person shows only the
-/// change from the run's start to its end, or, back where they started,
-/// what they did first and last. It is never unread and never a
+/// One person of a run of presence events: the last thing they did in
+/// this channel over the run, at its own time. A run is of one channel, on
+/// one day, with no message between its events, at most `PRESENCE_GAP_MS`
+/// between neighbours and from the first. It is never unread and never a
 /// notification.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PresenceLine {
+pub struct PresenceRow {
     /// The day over it, where a new day starts.
     pub day: Option<String>,
-    /// The seq of its first event.
+    /// The seq of the event it shows.
     pub seq: u64,
     pub mark: PresenceMark,
-    /// What it says: the people in one ink, the words in another, a
-    /// channel's name in a third.
-    pub runs: Vec<PresenceRun>,
-    /// The time of its last event by seq.
+    pub name: String,
+    /// What they did, a channel's name a run of its own.
+    pub did: Vec<PresenceRun>,
     pub at_ms: u64,
-    /// Each event, oldest first, with its own time: what a hover or a long
-    /// press lists.
-    pub events: Vec<PresenceEvent>,
 }
 
-impl PresenceLine {
-    /// What it says, then its time, as a screen reader hears it.
+impl PresenceRow {
+    /// Who did what, then its time, as a screen reader hears it.
     pub fn label(&self) -> String {
-        strings::spoken(&[&words(&self.runs), &clock(self.at_ms)])
-    }
-
-    /// The seq of its last event: a line that takes a new event keeps its
-    /// key and changes this.
-    pub fn last_seq(&self) -> u64 {
-        self.events.last().map_or(self.seq, |e| e.seq)
+        let did: String = self.did.iter().map(|r| r.text.as_str()).collect();
+        strings::spoken(&[&strings::did(&self.name, &did), &clock(self.at_ms)])
     }
 }
 
-/// One event of a presence line: who did what, and when.
+/// The row over the newest people of a run of many: closed, it says how
+/// many more there are; open, their rows show under it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PresenceEvent {
-    pub seq: u64,
-    pub at_ms: u64,
-    pub runs: Vec<PresenceRun>,
+pub struct FoldRow {
+    /// The day over it, where a new day starts.
+    pub day: Option<String>,
+    /// The seq of an event of its run: what `Folds` knows it by.
+    pub name: u64,
+    /// How many people it folds.
+    pub people: usize,
+    pub open: bool,
 }
 
-impl PresenceEvent {
-    /// Its time, then what happened, as one line of a list.
-    pub fn line(&self) -> String {
-        format!("{} {}", clock(self.at_ms), words(&self.runs))
+impl FoldRow {
+    pub fn words(&self) -> String {
+        if self.open {
+            strings::SHOW_LESS.get().to_owned()
+        } else {
+            strings::presence_more(self.people)
+        }
+    }
+
+    pub fn icon(&self) -> &'static str {
+        if self.open {
+            "chevron-up"
+        } else {
+            "chevron-down"
+        }
+    }
+}
+
+/// The folds of the chat in view, by name, and whether each is open.
+///
+/// A fold new to the chat goes by its run's first event, which a page of
+/// older events would change. Once it shows, `keep` has its name for good:
+/// whatever run holds that event has the fold, so it keeps its key, and
+/// stays open, as the run grows at either end.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Folds(BTreeMap<u64, bool>);
+
+impl Folds {
+    /// The chat shows `rows`, by `Follow`'s word `go`. Another chat's folds
+    /// start closed.
+    pub fn keep(&mut self, rows: &[ChatRow], go: Option<Scroll>) {
+        if go == Some(Scroll::Open) {
+            self.0.clear();
+        }
+        for row in rows {
+            if let ChatRow::Fold(f) = row {
+                self.0.entry(f.name).or_default();
+            }
+        }
+    }
+
+    pub fn toggle(&mut self, fold: &FoldRow) {
+        self.0.insert(fold.name, !fold.open);
+    }
+
+    /// The name of the fold of the run from `first` to `last`, and whether
+    /// it is open. Every seq between them that a fold has is of the run.
+    fn of(&self, first: u64, last: u64) -> (u64, bool) {
+        (self.0.range(first..=last).next()).map_or((first, false), |(&name, &open)| (name, open))
     }
 }
 
@@ -123,21 +162,18 @@ pub struct PresenceRun {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PresenceInk {
-    /// The people: bold, a step stronger than the words.
-    Name,
-    /// What they did: the faintest ink.
+    /// What a person did: the faintest ink.
     Word,
-    /// A channel's name: the people's ink, regular weight.
+    /// A channel's name: the person's ink, regular weight.
     Place,
 }
 
-/// The icon of a presence line: everyone came, everyone went, or some of
-/// each. Gray, never red: no one is told to act on it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// The icon of a person's row. Gray, never red: no one is told to act on
+/// it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PresenceMark {
     Came,
     Went,
-    Both,
 }
 
 impl PresenceMark {
@@ -145,17 +181,16 @@ impl PresenceMark {
         match self {
             PresenceMark::Came => "log-in",
             PresenceMark::Went => "log-out",
-            PresenceMark::Both => "arrow-left-right",
         }
     }
 }
 
-/// The chat's rows: `chat`'s messages and presence lines in the server's
-/// order, a presence line for each run of events, and over each row the
-/// day where it differs from the row above's. `channels` name the
-/// channels events name.
-pub fn chat_rows(chat: &Chat, channels: &[Channel]) -> Vec<ChatRow> {
-    chat_rows_in(chat, channels, &jiff::tz::TimeZone::system())
+/// The chat's rows: `chat`'s messages and, in the server's order among
+/// them, a row for each person of each run of events, folded as `folds`
+/// say, and over each row the day where it differs from the row above's.
+/// `channels` name the channels events name.
+pub fn chat_rows(chat: &Chat, channels: &[Channel], folds: &Folds) -> Vec<ChatRow> {
+    chat_rows_in(chat, channels, folds, &jiff::tz::TimeZone::system())
 }
 
 /// A row of the chat in the order it shows.
@@ -208,21 +243,42 @@ impl<'a> Rows<'a> {
         (self.rows).push(ChatRow::Message(Head { day, author }, m.clone()));
     }
 
-    /// The line of `run`, if it says anything; it then ends a run of names.
-    fn came(&mut self, here: ChannelId, run: &[&Presence], channels: &[Channel]) {
-        let Some(first) = run.first() else {
+    /// The rows of `run`, oldest first; they end a run of names.
+    fn came(&mut self, here: ChannelId, run: &[&Presence], channels: &[Channel], folds: &Folds) {
+        let (Some(first), Some(last)) = (run.first(), run.last()) else {
             return;
         };
-        let Some(mut line) = line(here, run, channels) else {
+        let mut people = people(here, run, channels);
+        if people.is_empty() {
             return;
-        };
-        line.day = self.day_over(first.at);
+        }
+        // One run is of one day.
+        let mut day = self.day_over(first.at);
         self.above = None;
-        self.rows.push(ChatRow::Presence(line));
+        if people.len() > PEOPLE_SHOWN {
+            let folded = people.len() - PEOPLE_UNDER_FOLD;
+            let (name, open) = folds.of(first.seq, last.seq);
+            self.rows.push(ChatRow::Fold(FoldRow {
+                day: day.take(),
+                name,
+                people: folded,
+                open,
+            }));
+            if !open {
+                people.drain(..folded);
+            }
+        }
+        people[0].day = day;
+        self.rows.extend(people.into_iter().map(ChatRow::Presence));
     }
 }
 
-fn chat_rows_in(chat: &Chat, channels: &[Channel], zone: &jiff::tz::TimeZone) -> Vec<ChatRow> {
+fn chat_rows_in(
+    chat: &Chat,
+    channels: &[Channel],
+    folds: &Folds,
+    zone: &jiff::tz::TimeZone,
+) -> Vec<ChatRow> {
     let mut out = Rows {
         zone,
         rows: Vec::new(),
@@ -239,19 +295,19 @@ fn chat_rows_in(chat: &Chat, channels: &[Channel], zone: &jiff::tz::TimeZone) ->
                         && e.at.abs_diff(first.at) <= PRESENCE_GAP_MS
                 });
                 if !joins {
-                    out.came(chat.channel, &run, channels);
+                    out.came(chat.channel, &run, channels, folds);
                     run.clear();
                 }
                 run.push(e);
             }
             Item::Said(m) => {
-                out.came(chat.channel, &run, channels);
+                out.came(chat.channel, &run, channels, folds);
                 run.clear();
                 out.said(m);
             }
         }
     }
-    out.came(chat.channel, &run, channels);
+    out.came(chat.channel, &run, channels, folds);
     out.rows
 }
 
@@ -298,7 +354,7 @@ fn place(spot: Option<Spot>, here: ChannelId) -> Place {
 /// One thing a person did, from where they were to where they went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
-    Online { voice: bool },
+    Online,
     JoinedVoice,
     LeftVoice,
     Offline,
@@ -306,11 +362,14 @@ enum Step {
     MovedOut(ChannelId),
 }
 
-/// The step from `from` to `to`, when one touches this channel.
+/// The step from `from` to `to`, when one touches this channel. Coming
+/// online straight into voice reads as joining it.
 fn step(from: Place, to: Place) -> Option<Step> {
     Some(match (from, to) {
-        (Place::Off, Place::Here { voice }) => Step::Online { voice },
-        (Place::Here { voice: false }, Place::Here { voice: true }) => Step::JoinedVoice,
+        (Place::Off, Place::Here { voice: false }) => Step::Online,
+        (Place::Off | Place::Here { voice: false }, Place::Here { voice: true }) => {
+            Step::JoinedVoice
+        }
         (Place::Here { voice: true }, Place::Here { voice: false }) => Step::LeftVoice,
         (Place::Here { .. }, Place::Off) => Step::Offline,
         (Place::Away(c), Place::Here { .. }) => Step::MovedIn(c),
@@ -322,234 +381,70 @@ fn step(from: Place, to: Place) -> Option<Step> {
 impl Step {
     fn mark(self) -> PresenceMark {
         match self {
-            Step::Online { .. } | Step::JoinedVoice | Step::MovedIn(_) => PresenceMark::Came,
+            Step::Online | Step::JoinedVoice | Step::MovedIn(_) => PresenceMark::Came,
             Step::LeftVoice | Step::Offline | Step::MovedOut(_) => PresenceMark::Went,
         }
     }
 
-    /// Its words, a channel's name a run of its own.
-    fn runs(self, channels: &[Channel]) -> Vec<PresenceRun> {
+    fn did(self, channels: &[Channel]) -> Vec<PresenceRun> {
         let name = |c: ChannelId| {
-            (channels.iter().find(|ch| ch.id == c)).map_or_else(
-                || strings::OTHER_CHANNEL.get().to_owned(),
-                |ch| ch.name.clone(),
-            )
+            (channels.iter().find(|ch| ch.id == c))
+                .map_or(strings::OTHER_CHANNEL.get(), |ch| ch.name.as_str())
         };
         match self {
-            Step::Online { voice: false } => said(strings::WENT_ONLINE, &[]),
-            Step::Online { voice: true } => said(strings::WENT_ONLINE_IN_VOICE, &[]),
-            Step::JoinedVoice => said(strings::JOINED_VOICE, &[]),
-            Step::LeftVoice => said(strings::LEFT_VOICE, &[]),
-            Step::Offline => said(strings::WENT_OFFLINE, &[]),
-            Step::MovedIn(c) => said(strings::MOVED_IN_FROM, &[name(c)]),
-            Step::MovedOut(c) => said(strings::MOVED_OUT_TO, &[name(c)]),
+            Step::Online => said(strings::WENT_ONLINE, ""),
+            Step::JoinedVoice => said(strings::JOINED_VOICE, ""),
+            Step::LeftVoice => said(strings::LEFT_VOICE, ""),
+            Step::Offline => said(strings::WENT_OFFLINE, ""),
+            Step::MovedIn(c) => said(strings::MOVED_IN_FROM, name(c)),
+            Step::MovedOut(c) => said(strings::MOVED_OUT_TO, name(c)),
         }
     }
 }
 
-/// What a person did over a run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Change {
-    /// From where they started straight to where they ended.
-    One(Step),
-    /// One who came and went, or went and came back to where they started:
-    /// the first thing they did here, then the last.
-    Then(Step, Step),
-}
-
-impl Change {
-    /// What `p` did over the run, as `here`'s chat sees it.
-    fn of(p: &Person, here: ChannelId) -> Option<Change> {
-        let (from, to) = (place(p.from, here), place(p.to, here));
-        if let Some(one) = step(from, to) {
-            return Some(Change::One(one));
-        }
-        // Coming back reads as coming, whatever the voice: it is where
-        // they were.
-        let plain = |s: Step| match s {
-            Step::Online { .. } => Step::Online { voice: false },
-            s => s,
-        };
-        if let (Place::Here { .. }, Place::Here { .. }) = (from, to) {
-            let first = step(from, place(p.first_to, here))?;
-            let last = step(place(p.last_from, here), to)?;
-            return Some(Change::Then(first, plain(last)));
-        }
-        // Every event of this chat touches this channel, so a person who
-        // starts and ends elsewhere was here between.
-        let came = match from {
-            Place::Away(c) => Step::MovedIn(c),
-            _ => Step::Online { voice: false },
-        };
-        let went = match to {
-            Place::Away(c) => Step::MovedOut(c),
-            _ => Step::Offline,
-        };
-        Some(Change::Then(came, went))
-    }
-
-    fn mark(self) -> PresenceMark {
-        match self {
-            Change::One(s) => s.mark(),
-            Change::Then(..) => PresenceMark::Both,
-        }
-    }
-
-    fn runs(self, channels: &[Channel]) -> Vec<PresenceRun> {
-        match self {
-            Change::One(s) => s.runs(channels),
-            Change::Then(a, b) => filled(strings::FIRST_THEN, [a.runs(channels), b.runs(channels)]),
-        }
-    }
-}
-
-/// `word` with each `{}` filled by a channel's name, in order.
-fn said(word: Word, places: &[String]) -> Vec<PresenceRun> {
-    let parts = places.iter().map(|p| vec![piece(p, PresenceInk::Place)]);
-    filled(word, parts)
-}
-
-/// `word` with each `{}` filled by the runs of `parts`, in order.
-fn filled(word: Word, parts: impl IntoIterator<Item = Vec<PresenceRun>>) -> Vec<PresenceRun> {
-    let mut out = Vec::new();
-    let mut parts = parts.into_iter();
-    for (i, piece) in word.get().split("{}").enumerate() {
-        if i > 0 {
-            push_runs(&mut out, parts.next().unwrap_or_default());
-        }
-        push_word(&mut out, piece);
-    }
-    out
-}
-
-fn piece(text: &str, ink: PresenceInk) -> PresenceRun {
-    PresenceRun {
+/// `word` with its `{}`, if it has one, filled by the channel `place`.
+fn said(word: Word, place: &str) -> Vec<PresenceRun> {
+    let piece = |text: &str, ink| PresenceRun {
         text: text.to_owned(),
         ink,
-    }
-}
-
-/// Adds words, joined to the words right before them.
-fn push_word(out: &mut Vec<PresenceRun>, text: &str) {
-    if text.is_empty() {
-        return;
-    }
-    match out.last_mut() {
-        Some(last) if last.ink == PresenceInk::Word => last.text.push_str(text),
-        _ => out.push(piece(text, PresenceInk::Word)),
-    }
-}
-
-/// Adds runs, their words joined to the words right before them.
-fn push_runs(out: &mut Vec<PresenceRun>, runs: Vec<PresenceRun>) {
-    for r in runs {
-        match r.ink {
-            PresenceInk::Word => push_word(out, &r.text),
-            _ => out.push(r),
-        }
-    }
-}
-
-fn words(runs: &[PresenceRun]) -> String {
-    runs.iter().map(|r| r.text.as_str()).collect()
-}
-
-/// One person of a run: where they started, where their first event took
-/// them, where their last one took them from, where they ended, and their
-/// name as of their newest event.
-struct Person<'a> {
-    user: UserId,
-    name: &'a str,
-    from: Option<Spot>,
-    first_to: Option<Spot>,
-    last_from: Option<Spot>,
-    to: Option<Spot>,
-}
-
-/// The line of `run`, oldest first, with no day over it. Every event
-/// touches `here`, so each person did something here and the line says
-/// something; none only for events that do not.
-fn line(here: ChannelId, run: &[&Presence], channels: &[Channel]) -> Option<PresenceLine> {
-    let (first, last) = (run.first()?, run.last()?);
-    let mut people: Vec<Person> = Vec::new();
-    for e in run {
-        match people.iter_mut().find(|p| p.user == e.user) {
-            Some(p) => {
-                p.last_from = e.from;
-                p.to = e.to;
-                p.name = &e.name;
-            }
-            None => people.push(Person {
-                user: e.user,
-                name: &e.name,
-                from: e.from,
-                first_to: e.to,
-                last_from: e.from,
-                to: e.to,
-            }),
-        }
-    }
-    // Each change once, with its people, in the order its first person
-    // came into the run.
-    let mut parts: Vec<(Change, Vec<&str>)> = Vec::new();
-    for p in &people {
-        let Some(c) = Change::of(p, here) else {
-            continue;
-        };
-        match parts.iter_mut().find(|(done, _)| *done == c) {
-            Some((_, names)) => names.push(p.name),
-            None => parts.push((c, vec![p.name])),
-        }
-    }
-    let marks: HashSet<PresenceMark> = parts.iter().map(|(c, _)| c.mark()).collect();
-    let mark = match (marks.len(), marks.iter().next()) {
-        (1, Some(&only)) => only,
-        (0, _) => return None,
-        _ => PresenceMark::Both,
     };
-    let mut runs = Vec::new();
-    for (i, (c, names)) in parts.iter().take(PARTS_SHOWN).enumerate() {
-        if i > 0 {
-            push_word(&mut runs, strings::THEN_ALSO.get());
-        }
-        let shown = &names[..names.len().min(NAMES_SHOWN)];
-        let (who, then) = strings::presence_people(shown, names.len());
-        runs.push(piece(&who, PresenceInk::Name));
-        push_word(&mut runs, &then);
-        push_runs(&mut runs, c.runs(channels));
-    }
-    // Each person is in one part.
-    let more: usize = parts.iter().skip(PARTS_SHOWN).map(|(_, n)| n.len()).sum();
-    if more > 0 {
-        push_word(&mut runs, strings::THEN_ALSO.get());
-        push_word(&mut runs, &strings::presence_more(more));
-    }
-    let events = (run.iter())
+    let Some((before, after)) = word.get().split_once("{}") else {
+        return vec![piece(word.get(), PresenceInk::Word)];
+    };
+    [
+        piece(before, PresenceInk::Word),
+        piece(place, PresenceInk::Place),
+        piece(after, PresenceInk::Word),
+    ]
+    .into_iter()
+    .filter(|r| !r.text.is_empty())
+    .collect()
+}
+
+/// A row for each person of `run`, itself oldest first, in the order of the
+/// events they show, with no day over them.
+fn people(here: ChannelId, run: &[&Presence], channels: &[Channel]) -> Vec<PresenceRow> {
+    let mut seen = HashSet::new();
+    let mut rows: Vec<PresenceRow> = (run.iter().rev())
         .filter_map(|e| {
-            let s = step(place(e.from, here), place(e.to, here))?;
-            let mut runs = vec![piece(&e.name, PresenceInk::Name)];
-            push_word(&mut runs, " ");
-            push_runs(&mut runs, s.runs(channels));
-            Some(PresenceEvent {
+            let step = step(place(e.from, here), place(e.to, here))?;
+            seen.insert(e.user).then(|| PresenceRow {
+                day: None,
                 seq: e.seq,
+                mark: step.mark(),
+                name: e.name.clone(),
+                did: step.did(channels),
                 at_ms: e.at,
-                runs,
             })
         })
         .collect();
-    Some(PresenceLine {
-        day: None,
-        seq: first.seq,
-        mark,
-        runs,
-        at_ms: last.at,
-        events,
-    })
+    rows.reverse();
+    rows
 }
 
 #[cfg(test)]
 mod tests {
-    use howl_client::{Older, VoiceQuality};
+    use howl_client::{Older, UserId, VoiceQuality};
 
     use super::*;
     use crate::fixture;
@@ -602,21 +497,30 @@ mod tests {
     }
 
     fn rows(messages: Vec<Message>, events: Vec<Presence>) -> Vec<ChatRow> {
+        folded(messages, events, &Folds::default())
+    }
+
+    fn folded(messages: Vec<Message>, events: Vec<Presence>, folds: &Folds) -> Vec<ChatRow> {
         let chat = Chat {
             channel: LOBBY,
             messages,
             events,
             older: Older::Start,
         };
-        chat_rows_in(&chat, &channels(), &zone())
+        chat_rows_in(&chat, &channels(), folds, &zone())
     }
 
-    /// Each row as text: a presence line's words, `said` for a message.
+    /// Each row as text: who did what, a fold's words, `said` for a
+    /// message.
     fn texts(rows: &[ChatRow]) -> Vec<String> {
         rows.iter()
             .map(|r| match r {
                 ChatRow::Message(..) => "said".into(),
-                ChatRow::Presence(p) => words(&p.runs),
+                ChatRow::Presence(p) => {
+                    let did: String = p.did.iter().map(|r| r.text.as_str()).collect();
+                    strings::did(&p.name, &did)
+                }
+                ChatRow::Fold(f) => f.words(),
             })
             .collect()
     }
@@ -625,236 +529,279 @@ mod tests {
         texts(&rows(Vec::new(), events))
     }
 
-    fn only(events: Vec<Presence>) -> PresenceLine {
-        match rows(Vec::new(), events).as_slice() {
-            [ChatRow::Presence(p)] => p.clone(),
+    fn days(rows: &[ChatRow]) -> Vec<Option<String>> {
+        rows.iter().map(|r| r.day().map(str::to_owned)).collect()
+    }
+
+    fn keys(rows: &[ChatRow]) -> Vec<RowKey> {
+        rows.iter().map(ChatRow::key).collect()
+    }
+
+    fn fold(rows: &[ChatRow]) -> FoldRow {
+        let folds: Vec<_> = (rows.iter())
+            .filter_map(|r| match r {
+                ChatRow::Fold(f) => Some(f.clone()),
+                _ => None,
+            })
+            .collect();
+        match folds.as_slice() {
+            [one] => one.clone(),
             other => panic!("{other:?}"),
         }
     }
 
-    #[test]
-    fn people_who_do_the_same_share_one_phrase() {
-        let p = only(vec![
-            went(1, 1, EVENING + 2 * MIN, None, spot(LOBBY, false)),
-            went(2, 2, EVENING + 3 * MIN, None, spot(LOBBY, false)),
-            went(3, 3, EVENING + 5 * MIN, None, spot(LOBBY, false)),
-        ]);
-        assert_eq!(words(&p.runs), "阿青、老陈、小林 上线");
-        assert_eq!(p.runs[0], piece("阿青、老陈、小林", PresenceInk::Name));
-        assert_eq!(
-            (p.mark, p.at_ms, p.seq),
-            (PresenceMark::Came, EVENING + 5 * MIN, 1)
-        );
-        assert_eq!(p.events.len(), 3);
-        assert_eq!(words(&p.events[1].runs), "老陈 上线");
+    /// `who` came online `minute` minutes into the evening.
+    fn came(seq: u64, who: u8, minute: u64) -> Presence {
+        went(seq, who, EVENING + minute * MIN, None, spot(LOBBY, false))
     }
 
+    /// Whatever a person did over a run, they have one row: the last of
+    /// it, at its own time and place among the others.
     #[test]
-    fn past_three_people_a_line_says_how_many() {
-        let events = (1..=5)
-            .map(|n| {
-                went(
-                    u64::from(n),
-                    n,
-                    EVENING + u64::from(n) * MIN,
-                    None,
-                    spot(LOBBY, false),
-                )
+    fn a_person_has_one_row_of_the_last_thing_they_did() {
+        let (off, idle, voice) = (None, spot(LOBBY, false), spot(LOBBY, true));
+        let rows = rows(
+            Vec::new(),
+            vec![
+                went(1, 1, EVENING, off, idle),
+                went(2, 4, EVENING + MIN, off, voice),
+                went(3, 1, EVENING + 2 * MIN, idle, voice),
+                went(4, 2, EVENING + 3 * MIN, voice, off),
+                went(5, 4, EVENING + 4 * MIN, voice, off),
+                went(6, 4, EVENING + 5 * MIN, off, idle),
+            ],
+        );
+        assert_eq!(texts(&rows), ["阿青 加入语音", "老陈 下线", "阿岚 上线"]);
+        assert_eq!(keys(&rows), [3, 4, 6].map(RowKey::Presence));
+        let told: Vec<_> = (rows.iter())
+            .map(|r| match r {
+                ChatRow::Presence(p) => (p.mark, p.at_ms),
+                other => panic!("{other:?}"),
             })
             .collect();
-        assert_eq!(lines(events), ["阿青、老陈、小林等 5 人上线"]);
-    }
-
-    #[test]
-    fn a_person_who_came_and_went_shows_both() {
-        let p = only(vec![
-            went(1, 4, EVENING + 10 * MIN, None, spot(LOBBY, false)),
-            went(2, 4, EVENING + 11 * MIN, spot(LOBBY, false), None),
-        ]);
         assert_eq!(
-            (words(&p.runs).as_str(), p.mark),
-            ("阿岚 上线后下线", PresenceMark::Both)
-        );
-        let moved = lines(vec![
-            went(1, 4, EVENING, spot(GAME, true), spot(LOBBY, true)),
-            went(
-                2,
-                4,
-                EVENING + MIN,
-                spot(LOBBY, true),
-                spot(ChannelId(9), true),
-            ),
-        ]);
-        assert_eq!(moved, ["阿岚 从 游戏 移入后移至 其他频道"]);
-    }
-
-    #[test]
-    fn online_then_voice_reads_as_one_phrase() {
-        let p = only(vec![
-            went(1, 1, EVENING - 2 * MIN, None, spot(LOBBY, false)),
-            went(2, 1, EVENING - MIN, spot(LOBBY, false), spot(LOBBY, true)),
-        ]);
-        assert_eq!(words(&p.runs), "阿青 上线并加入语音");
-        assert_eq!(
-            p.events.iter().map(|e| words(&e.runs)).collect::<Vec<_>>(),
-            ["阿青 上线", "阿青 加入语音"]
+            told,
+            [
+                (PresenceMark::Came, EVENING + 2 * MIN),
+                (PresenceMark::Went, EVENING + 3 * MIN),
+                (PresenceMark::Came, EVENING + 5 * MIN),
+            ]
         );
     }
 
-    /// A change of channel is a line in each channel's chat, each from
-    /// its own side.
+    #[test]
+    fn coming_online_straight_into_voice_reads_as_joining_it() {
+        let straight = went(1, 1, EVENING, None, spot(LOBBY, true));
+        assert_eq!(lines(vec![straight]), ["阿青 加入语音"]);
+    }
+
+    /// A change of channel is a row in each channel's chat, each from its
+    /// own side.
     #[test]
     fn a_change_of_channel_reads_from_each_side() {
-        let out = only(vec![went(
-            1,
-            2,
-            EVENING,
-            spot(LOBBY, true),
-            spot(GAME, true),
-        )]);
-        assert_eq!(words(&out.runs), "老陈 移至 游戏");
-        assert_eq!(out.runs[2], piece("游戏", PresenceInk::Place));
-        assert_eq!(out.mark, PresenceMark::Went);
+        let moved = went(1, 2, EVENING, spot(LOBBY, true), spot(GAME, true));
+        let out = rows(Vec::new(), vec![moved.clone()]);
+        assert_eq!(texts(&out), ["老陈 移至 游戏"]);
+        let ChatRow::Presence(p) = &out[0] else {
+            panic!("{out:?}");
+        };
+        assert_eq!(p.mark, PresenceMark::Went);
+        assert_eq!(
+            p.did.last(),
+            Some(&PresenceRun {
+                text: "游戏".into(),
+                ink: PresenceInk::Place
+            })
+        );
         let chat = Chat {
             channel: GAME,
             messages: Vec::new(),
-            events: vec![went(2, 2, EVENING, spot(LOBBY, true), spot(GAME, true))],
+            events: vec![moved],
             older: Older::Start,
         };
-        let came = chat_rows_in(&chat, &channels(), &zone());
+        let came = chat_rows_in(&chat, &channels(), &Folds::default(), &zone());
         assert_eq!(texts(&came), ["老陈 从 大厅 移入"]);
+        let gone = went(1, 4, EVENING, spot(LOBBY, true), spot(ChannelId(9), true));
+        assert_eq!(lines(vec![gone]), ["阿岚 移至 其他频道"]);
     }
 
+    /// Three people show; of four, the newest two show under a fold that
+    /// counts the others. Pressed, it shows them all, and pressed again
+    /// it folds them.
     #[test]
-    fn different_phrases_join_in_the_order_people_came() {
-        let p = only(vec![
-            went(1, 1, EVENING, spot(LOBBY, true), spot(LOBBY, false)),
-            went(2, 4, EVENING + 2 * MIN, spot(LOBBY, true), spot(GAME, true)),
-        ]);
-        assert_eq!(words(&p.runs), "阿青 离开语音，阿岚 移至 游戏");
-        assert_eq!(p.mark, PresenceMark::Went);
-        let mixed = only(vec![
-            went(1, 3, EVENING, None, spot(LOBBY, true)),
-            went(2, 4, EVENING + MIN, spot(GAME, false), spot(LOBBY, false)),
-            went(3, 1, EVENING + 2 * MIN, spot(LOBBY, false), None),
-        ]);
+    fn past_three_people_all_but_the_newest_two_fold() {
+        let four: Vec<_> = (1..=4).map(|n| came(n, n as u8, n)).collect();
         assert_eq!(
-            words(&mixed.runs),
-            "小林 上线并加入语音，阿岚 从 游戏 移入，另有 1 人"
+            lines(four[..3].to_vec()),
+            ["阿青 上线", "老陈 上线", "小林 上线"]
         );
-        assert_eq!(mixed.mark, PresenceMark::Both);
+        let mut folds = Folds::default();
+        let closed = folded(Vec::new(), four.clone(), &folds);
+        assert_eq!(texts(&closed), ["另有 2 人", "小林 上线", "阿岚 上线"]);
+        assert!(!fold(&closed).open);
+        folds.toggle(&fold(&closed));
+        let open = folded(Vec::new(), four.clone(), &folds);
+        assert_eq!(
+            texts(&open),
+            ["收起", "阿青 上线", "老陈 上线", "小林 上线", "阿岚 上线"]
+        );
+        assert!(fold(&open).open);
+        assert_eq!(open[0].key(), closed[0].key(), "one row, pressed");
+        assert_eq!(keys(&open)[3..], keys(&closed)[1..]);
+        folds.toggle(&fold(&open));
+        assert_eq!(folded(Vec::new(), four, &folds), closed);
+    }
+
+    /// Only the pressed run opens.
+    #[test]
+    fn each_run_folds_on_its_own() {
+        let evening =
+            |first: u64, minute| (0..4).map(move |n| came(first + n, n as u8 + 1, minute));
+        let events: Vec<_> = evening(1, 0).chain(evening(5, 30)).collect();
+        let mut folds = Folds::default();
+        let ChatRow::Fold(second) = &rows(Vec::new(), events.clone())[3] else {
+            panic!("the second run's fold");
+        };
+        folds.toggle(second);
+        let texts = texts(&folded(Vec::new(), events, &folds));
+        assert_eq!(
+            (texts[0].as_str(), texts[3].as_str()),
+            ("另有 2 人", "收起")
+        );
+        assert_eq!(texts.len(), 3 + 5);
+    }
+
+    /// A fold that has shown keeps its key, and stays open, as its run
+    /// takes a new event at its end, then a page of older ones at its
+    /// front; the rows under it keep theirs.
+    #[test]
+    fn a_fold_stays_the_same_row_as_its_run_grows_at_either_end() {
+        let mut events: Vec<_> = (1..=4).map(|n| came(10 + n, n as u8, n)).collect();
+        let mut folds = Folds::default();
+        let shown = folded(Vec::new(), events.clone(), &folds);
+        let before = fold(&shown);
+        folds.keep(&shown, None);
+        let mut older = events.clone();
+        older.insert(0, came(3, 5, 0));
+        let closed = fold(&folded(Vec::new(), older, &folds));
+        assert_eq!((closed.name, closed.people), (before.name, 3));
+        folds.toggle(&closed);
+
+        // 阿青, folded so far, does something new: her row moves to the end.
+        let voice = spot(LOBBY, true);
+        events.push(went(15, 1, EVENING + 5 * MIN, spot(LOBBY, false), voice));
+        let grown = folded(Vec::new(), events.clone(), &folds);
+        assert_eq!(
+            texts(&grown),
+            [
+                "收起",
+                "老陈 上线",
+                "小林 上线",
+                "阿岚 上线",
+                "阿青 加入语音"
+            ]
+        );
+
+        events.insert(0, came(3, 5, 0));
+        let paged = folded(Vec::new(), events.clone(), &folds);
+        assert_eq!(texts(&paged)[..3], ["收起", "阿木 上线", "老陈 上线"]);
+        assert_eq!(keys(&paged)[2..], keys(&grown)[1..]);
+        for rows in [&grown, &paged] {
+            assert_eq!(rows[0].key(), RowKey::Fold(before.name));
+        }
+
+        folds.keep(&paged, None);
+        assert_eq!(folded(Vec::new(), events.clone(), &folds), paged);
+        folds.keep(&paged, Some(Scroll::Open));
+        assert!(
+            !fold(&folded(Vec::new(), events, &folds)).open,
+            "another chat"
+        );
     }
 
     #[test]
-    fn a_new_day_a_message_or_a_long_gap_starts_a_new_line() {
+    fn a_new_day_a_message_or_a_long_gap_starts_a_new_run() {
         let midnight = EVENING + 4 * 60 * MIN;
         let rows = rows(
             vec![said(5, midnight + 30 * MIN)],
             vec![
                 went(1, 1, midnight - 2 * MIN, spot(LOBBY, false), None),
                 went(2, 4, midnight - MIN, spot(LOBBY, false), None),
-                went(3, 2, midnight + 3 * MIN, spot(LOBBY, false), None),
-                // 11 minutes on: a line of its own.
-                went(4, 1, midnight + 14 * MIN, None, spot(LOBBY, true)),
+                went(3, 1, midnight + 3 * MIN, None, spot(LOBBY, false)),
+                // 11 minutes on.
+                went(4, 1, midnight + 14 * MIN, spot(LOBBY, false), None),
                 // After the message.
-                went(6, 3, midnight + 31 * MIN, None, spot(LOBBY, true)),
-                went(7, 2, midnight + 32 * MIN, None, spot(LOBBY, true)),
+                went(6, 1, midnight + 31 * MIN, None, spot(LOBBY, true)),
             ],
         );
         assert_eq!(
             texts(&rows),
             [
-                "阿青、阿岚 下线",
-                "老陈 下线",
-                "阿青 上线并加入语音",
+                "阿青 下线",
+                "阿岚 下线",
+                "阿青 上线",
+                "阿青 下线",
                 "said",
-                "小林、老陈 上线并加入语音",
+                "阿青 加入语音",
             ]
         );
-        let days: Vec<_> = rows.iter().map(|r| r.day().map(str::to_owned)).collect();
-        assert_eq!(
-            days,
-            [
-                Some(day_in(midnight - MIN, zone())),
-                Some(day_in(midnight + MIN, zone())),
-                None,
-                None,
-                None,
-            ]
+        let (eve, day) = (
+            day_in(midnight - MIN, zone()),
+            day_in(midnight + MIN, zone()),
         );
-        let keys: Vec<_> = rows.iter().map(ChatRow::key).collect();
-        assert_eq!(keys[..2], [RowKey::Presence(1), RowKey::Presence(3)]);
-        assert_eq!(keys[3], RowKey::Message(5));
+        assert_eq!(days(&rows), [Some(eve), None, Some(day), None, None, None]);
     }
 
-    /// One back where they started shows what they did first and last:
-    /// every run of events shows a line.
+    /// A run ends ten minutes after its first event, though each event is
+    /// close to the one before.
     #[test]
-    fn a_person_back_where_they_were_shows_both_ends() {
-        let back = |events| match rows(Vec::new(), events).as_slice() {
-            [ChatRow::Presence(p)] => (words(&p.runs), p.mark),
-            other => panic!("{other:?}"),
+    fn a_run_spans_at_most_the_gap_from_its_first_event() {
+        let voice = |seq, at, on: bool| {
+            went(
+                seq,
+                1,
+                EVENING + at * MIN,
+                spot(LOBBY, !on),
+                spot(LOBBY, on),
+            )
         };
         assert_eq!(
-            back(vec![
-                went(1, 1, EVENING, spot(LOBBY, true), None),
-                went(2, 1, EVENING + 2 * MIN, None, spot(LOBBY, true)),
-            ]),
-            ("阿青 下线后上线".into(), PresenceMark::Both)
-        );
-        assert_eq!(
-            back(vec![
-                went(1, 1, EVENING, spot(LOBBY, false), spot(LOBBY, true)),
-                went(2, 1, EVENING + MIN, spot(LOBBY, true), spot(LOBBY, false)),
-            ])
-            .0,
-            "阿青 加入语音后离开语音"
-        );
-        assert_eq!(
-            back(vec![
-                went(1, 4, EVENING, spot(LOBBY, true), spot(GAME, true)),
-                went(2, 4, EVENING + MIN, spot(GAME, true), spot(LOBBY, true)),
-            ])
-            .0,
-            "阿岚 移至 游戏后从 游戏 移入"
-        );
-        assert_eq!(
             lines(vec![
-                went(1, 1, EVENING, spot(LOBBY, true), None),
-                went(2, 2, EVENING + MIN, None, spot(LOBBY, false)),
-                went(3, 1, EVENING + 2 * MIN, None, spot(LOBBY, true)),
+                voice(1, 0, true),
+                voice(2, 6, false),
+                voice(3, 11, true),
+                voice(4, 16, false),
             ]),
-            ["阿青 下线后上线，老陈 上线"]
+            ["阿青 离开语音", "阿青 离开语音"]
         );
     }
 
-    /// A day's first line is a person back where they started: it still
-    /// carries the day, so the messages under it read as that day's.
+    /// The day goes over the first row of its run, which is the fold when
+    /// there is one, closed or open.
     #[test]
-    fn the_first_line_of_a_day_carries_it() {
+    fn the_first_row_of_a_day_carries_it() {
         let today = EVENING + 6 * 60 * MIN;
-        let rows = rows(
-            vec![said(1, EVENING), said(4, today + 2 * MIN)],
-            vec![
-                went(2, 1, today, spot(LOBBY, false), spot(LOBBY, true)),
-                went(3, 1, today + 10_000, spot(LOBBY, true), spot(LOBBY, false)),
-            ],
-        );
-        assert_eq!(texts(&rows), ["said", "阿青 加入语音后离开语音", "said"]);
-        let days: Vec<_> = rows.iter().map(|r| r.day().map(str::to_owned)).collect();
-        assert_eq!(
-            days,
-            [
-                Some(day_in(EVENING, zone())),
-                Some(day_in(today, zone())),
-                None
-            ]
-        );
+        let (eve, day) = (day_in(EVENING, zone()), day_in(today, zone()));
+        let messages = vec![said(1, EVENING), said(9, today + 9 * MIN)];
+        let one = rows(messages.clone(), vec![came(2, 1, 6 * 60)]);
+        assert_eq!(days(&one), [Some(eve.clone()), Some(day.clone()), None]);
+
+        let four: Vec<_> = (1..=4).map(|n| came(1 + n, n as u8, 6 * 60)).collect();
+        let mut folds = Folds::default();
+        let closed = folded(messages.clone(), four.clone(), &folds);
+        folds.toggle(&fold(&closed));
+        let open = folded(messages, four, &folds);
+        for rows in [&closed, &open] {
+            assert!(matches!(rows[1], ChatRow::Fold(_)), "{rows:?}");
+            let mut want = vec![None; rows.len()];
+            (want[0], want[1]) = (Some(eve.clone()), Some(day.clone()));
+            assert_eq!(days(rows), want);
+        }
     }
 
-    /// A line of the day before, written after a line of the new day,
-    /// takes its own day again: each row's day is the row above's or a
-    /// new day line.
+    /// An event of the day before, written after one of the new day, takes
+    /// its own day again: each row's day is the row above's or a new day
+    /// line.
     #[test]
     fn a_row_of_an_earlier_day_names_its_day_again() {
         let midnight = EVENING + 4 * 60 * MIN;
@@ -862,20 +809,16 @@ mod tests {
             vec![said(1, midnight - 10 * MIN)],
             vec![
                 went(2, 2, midnight + MIN, None, spot(LOBBY, false)),
-                // Its grace passed after the line above was written.
+                // Its grace passed after the row above was written.
                 went(3, 1, midnight - MIN, spot(LOBBY, false), None),
             ],
         );
         assert_eq!(texts(&rows), ["said", "老陈 上线", "阿青 下线"]);
-        let days: Vec<_> = rows.iter().map(|r| r.day().map(str::to_owned)).collect();
-        assert_eq!(
-            days,
-            [
-                Some(day_in(midnight - MIN, zone())),
-                Some(day_in(midnight + MIN, zone())),
-                Some(day_in(midnight - MIN, zone())),
-            ]
+        let (eve, day) = (
+            day_in(midnight - MIN, zone()),
+            day_in(midnight + MIN, zone()),
         );
+        assert_eq!(days(&rows), [Some(eve.clone()), Some(day), Some(eve)]);
     }
 
     /// The server's numbers order every row, whatever the times say: a
@@ -891,9 +834,8 @@ mod tests {
                 went(3, 2, EVENING + MIN + s, None, spot(LOBBY, false)),
             ],
         );
-        let keys: Vec<_> = rows.iter().map(ChatRow::key).collect();
         assert_eq!(
-            keys,
+            keys(&rows),
             [
                 RowKey::Presence(1),
                 RowKey::Message(2),
@@ -901,41 +843,6 @@ mod tests {
                 RowKey::Message(4),
             ]
         );
-    }
-
-    /// A run ends ten minutes after its first event, though each event is
-    /// close to the one before: a voice channel's evening is many lines.
-    #[test]
-    fn a_line_spans_at_most_the_gap_from_its_first_event() {
-        let rows = lines(vec![
-            went(1, 1, EVENING, None, spot(LOBBY, true)),
-            went(2, 2, EVENING + 6 * MIN, None, spot(LOBBY, true)),
-            went(3, 3, EVENING + 11 * MIN, None, spot(LOBBY, true)),
-            went(4, 4, EVENING + 16 * MIN, None, spot(LOBBY, true)),
-        ]);
-        assert_eq!(
-            rows,
-            ["阿青、老陈 上线并加入语音", "小林、阿岚 上线并加入语音"]
-        );
-    }
-
-    /// Past two things done, a line says how many more people it leaves
-    /// out; its events still list them all.
-    #[test]
-    fn a_line_names_two_things_done_and_counts_the_rest() {
-        let p = only(vec![
-            went(1, 1, EVENING, None, spot(LOBBY, false)),
-            went(2, 2, EVENING, None, spot(LOBBY, true)),
-            went(3, 3, EVENING, None, spot(LOBBY, true)),
-            went(4, 4, EVENING, spot(LOBBY, true), spot(GAME, true)),
-            went(5, 5, EVENING, spot(LOBBY, false), None),
-        ]);
-        assert_eq!(
-            words(&p.runs),
-            "阿青 上线，老陈、小林 上线并加入语音，另有 2 人"
-        );
-        assert_eq!(p.mark, PresenceMark::Both);
-        assert_eq!(p.events.len(), 5);
     }
 
     #[test]
@@ -954,10 +861,10 @@ mod tests {
         assert_eq!(texts(&rows), ["said", "阿青 上线", "said", "老陈 上线"]);
     }
 
-    /// A presence line between two messages of one person puts their name
+    /// A person's row between two messages of one author puts their name
     /// over the second again.
     #[test]
-    fn a_presence_line_ends_a_name_run() {
+    fn a_presence_row_ends_a_name_run() {
         let rows = rows(
             vec![said(1, EVENING), said(3, EVENING + MIN)],
             vec![went(2, 1, EVENING, None, spot(LOBBY, false))],
@@ -965,43 +872,37 @@ mod tests {
         let authors: Vec<_> = (rows.iter())
             .filter_map(|r| match r {
                 ChatRow::Message(h, _) => Some(h.author),
-                ChatRow::Presence(_) => None,
+                _ => None,
             })
             .collect();
         assert_eq!(authors, [true, true]);
     }
 
     #[test]
-    fn a_line_reads_in_english_too() {
+    fn the_rows_read_in_english_too() {
         use crate::language::{Lang, speak_alone};
+        let events = vec![
+            came(1, 1, 0),
+            came(2, 2, 0),
+            went(3, 3, EVENING, spot(GAME, true), spot(LOBBY, true)),
+            went(4, 4, EVENING, spot(LOBBY, true), None),
+        ];
+        let mut folds = Folds::default();
+        folds.toggle(&fold(&rows(Vec::new(), events.clone())));
         speak_alone(Lang::En);
-        let five = lines(
-            (1..=5)
-                .map(|n| went(u64::from(n), n, EVENING, None, spot(LOBBY, false)))
-                .collect(),
-        );
-        let two = lines(vec![
-            went(1, 1, EVENING, spot(LOBBY, true), spot(LOBBY, false)),
-            went(2, 2, EVENING, None, spot(LOBBY, false)),
-            went(3, 2, EVENING, spot(LOBBY, false), None),
-        ]);
-        let three = lines(vec![
-            went(1, 1, EVENING, spot(LOBBY, true), spot(LOBBY, false)),
-            went(2, 4, EVENING, spot(LOBBY, true), spot(GAME, true)),
-            went(3, 2, EVENING, None, spot(LOBBY, false)),
-        ]);
+        let closed = lines(events.clone());
+        let open = texts(&folded(Vec::new(), events, &folds));
         speak_alone(Lang::Zh);
-        assert_eq!(five, ["阿青, 老陈, 小林 and 2 others came online"]);
         assert_eq!(
-            two,
-            ["阿青 left voice; 老陈 came online, then went offline"]
+            closed,
+            ["2 more", "小林 moved in from 游戏", "阿岚 went offline"]
         );
-        assert_eq!(three, ["阿青 left voice; 阿岚 moved to 游戏; and 1 more"]);
+        assert_eq!(open[..2], ["Show less", "阿青 came online"]);
     }
 
-    /// A chat of presence lines alone still asks for older messages.
+    /// A chat of presence rows alone still asks for older messages.
     #[test]
-    fn presence_lines_alone_have_older_messages_above() {
+    fn presence_rows_alone_have_older_messages_above() {
         let chat = Chat {
             channel: LOBBY,
             messages: Vec::new(),

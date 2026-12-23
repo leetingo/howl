@@ -85,23 +85,18 @@ pub fn text_spans(
     }))
 }
 
-/// A presence line's words: the people in `weight` in the secondary ink,
-/// a channel's name in that ink at the regular weight, and what they did
-/// in `faint`.
-pub fn presence_spans(
-    runs: impl Fn() -> Vec<scene::PresenceRun> + Copy + 'static,
-    weight: FontWeight,
+/// What a person of a presence row did: a channel's name in the secondary
+/// ink, the words in `faint`.
+pub fn presence_did(
+    did: impl Fn() -> Vec<scene::PresenceRun> + Copy + 'static,
     faint: fn() -> Rgba,
 ) -> Text {
     text("").text_color(faint).child(dynamic(move || {
-        runs()
+        did()
             .into_iter()
             .map(|run| {
                 let span = text(run.text);
                 match run.ink {
-                    scene::PresenceInk::Name => span
-                        .font_weight(weight)
-                        .text_color(move || colors().text_secondary),
                     scene::PresenceInk::Place => span.text_color(move || colors().text_secondary),
                     scene::PresenceInk::Word => span.text_color(faint),
                 }
