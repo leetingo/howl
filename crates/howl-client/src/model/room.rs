@@ -409,7 +409,7 @@ impl RoomState {
             Setting::Avatar => self.me().user.avatar == image,
             Setting::ServerIcon => self.icon == image,
             Setting::ChannelIcon(channel) => self.channel(channel).map(|c| c.icon) == Some(image),
-            Setting::Sticker(hash) => self.set.iter().any(|s| s.hash == hash) == image.is_some(),
+            Setting::Sticker(hash) => self.set.iter().any(|s| s.hash == hash),
         }
     }
 

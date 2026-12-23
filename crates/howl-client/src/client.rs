@@ -421,9 +421,9 @@ impl Client {
     /// as an admin. One the set has already changes nothing. The answer
     /// comes once the core made the sticker, which takes several seconds for
     /// a long moving image. `Ok` for a server's set means it is on its way:
-    /// the server's refusal shows in `Room::notice`, and one lost with the
-    /// link comes as `Update::BadImage`. So does one of 我的表情 that the
-    /// disk did not take. Never blocks.
+    /// the server's refusal shows in `Room::notice`, and one the set did
+    /// not show as the link dropped comes as `Update::BadImage`. So does one
+    /// of 我的表情 that the disk did not take. Never blocks.
     pub fn add_sticker(
         &self,
         to: Option<ServerKey>,

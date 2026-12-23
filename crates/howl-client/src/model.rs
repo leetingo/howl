@@ -221,7 +221,7 @@ enum Setting {
     Avatar,
     ServerIcon,
     ChannelIcon(ChannelId),
-    /// The image is this sticker, or `None` to take it out.
+    /// The image is this sticker, never `None`.
     Sticker(Hash),
 }
 
@@ -234,10 +234,7 @@ impl Setting {
                 channel,
                 icon: image,
             },
-            Self::Sticker(sticker) => match image {
-                Some(_) => ClientMsg::AddSticker(sticker),
-                None => ClientMsg::RemoveSticker(sticker),
-            },
+            Self::Sticker(sticker) => ClientMsg::AddSticker(sticker),
         }
     }
 }
@@ -1153,6 +1150,9 @@ impl Model {
         if let ServerMsg::Denied(Denied::NoImage) = msg {
             s.outbox.retry_images(&mut self.fx);
             return self.reconcile();
+        }
+        if let ServerMsg::Denied(Denied::TooManyStickers | Denied::NotAdmin) = msg {
+            s.outbox.sticker_refused();
         }
         // A message that names a blob again asks for it again.
         let named: Vec<Hash> = match &msg {

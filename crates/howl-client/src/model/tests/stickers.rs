@@ -273,17 +273,48 @@ fn an_admin_adds_to_the_servers_set() {
     assert_eq!(refused(&mut t), Err(NotAdded::Unavailable));
 }
 
-/// The link that drops takes an addition on its way with it, and the user
-/// hears so.
+/// The link that drops takes the additions on their way with it, asked for
+/// or not yet, and the user hears so of each. One the set shows is there.
 #[test]
 fn a_sticker_lost_on_its_way_to_the_set_is_told() {
     let mut t = T::new();
     let link = t.online(A, vec![]);
     t.admin(link);
-    assert_eq!(t.add(Some(A), 1).0, Ok(()));
+    for n in 1..=3 {
+        assert_eq!(t.add(Some(A), n).0, Ok(()));
+    }
+    for n in 1..=2 {
+        let out = t.blob(A, link, BlobEvent::Stored(hash(n)));
+        assert_eq!(out, [Out::Send(A, ClientMsg::AddSticker(hash(n)))]);
+    }
+    t.msg(A, link, set([1]));
     t.m.updates();
     t.event(A, link, LinkEvent::Lost(Failure::Dropped));
-    assert_eq!(t.bad_images(), [ImageError::NotSaved]);
+    assert_eq!(t.bad_images(), [ImageError::NotSaved; 2]);
+}
+
+/// A sticker the server refused for its set stays refused: neither another
+/// one's lost blob nor the end of the link brings it up again. One it has not
+/// answered yet goes on.
+#[test]
+fn a_sticker_the_set_refused_is_done() {
+    for why in [Denied::TooManyStickers, Denied::NotAdmin] {
+        let mut t = T::new();
+        let link = t.online(A, vec![]);
+        t.admin(link);
+        for n in 1..=2 {
+            assert_eq!(t.add(Some(A), n).0, Ok(()));
+            t.blob(A, link, BlobEvent::Stored(hash(n)));
+        }
+        assert_eq!(t.msg(A, link, ServerMsg::Denied(why)), []);
+        let gone = ServerMsg::Denied(Denied::NoImage);
+        assert_eq!(t.msg(A, link, gone), [Out::Put(A, hash(2))]);
+        t.blob(A, link, BlobEvent::Stored(hash(2)));
+        t.msg(A, link, ServerMsg::Denied(why));
+        t.m.updates();
+        t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+        assert_eq!(t.bad_images(), []);
+    }
 }
 
 /// The files of a server's set come once the user opens it, and stay
