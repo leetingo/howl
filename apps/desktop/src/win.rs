@@ -21,13 +21,16 @@ mod registry;
 #[path = "win/steam.rs"]
 mod steam;
 
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
 use howl_ui::media::{DeviceVideo, Mount, Place, Screen, Shows, screen_view};
-use howl_ui::update::{InstallOutcome, PlatformUpdater, UpdateTarget, set_platform_updater};
+use howl_ui::update::{
+    InstallOutcome, PlatformUpdater, UpdateTarget, dir_writable, set_platform_updater, setup_args,
+};
 use nsh_core::JsonValue;
 use nsh_platform_windows::windows::Win32::Graphics::DirectComposition::{
     IDCompositionDesktopDevice, IDCompositionVisual2,
@@ -88,12 +91,21 @@ pub fn run() -> std::process::ExitCode {
     )
 }
 
-fn install_exe(exe_path: PathBuf) -> Result<InstallOutcome, String> {
-    Command::new(&exe_path)
-        .args(["/S", "/RELAUNCH"])
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    Ok(InstallOutcome::Quit)
+/// Updates the copy that runs, in place. In a folder this user cannot
+/// write to, such as one an administrator filled, the setup opens instead
+/// and asks for another.
+fn install_exe(setup: PathBuf) -> Result<InstallOutcome, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dir = exe.parent().filter(|dir| dir_writable(dir));
+    let mut command = Command::new(&setup);
+    if let Some(dir) = dir {
+        command.raw_arg(setup_args(dir));
+    }
+    command.spawn().map_err(|e| e.to_string())?;
+    Ok(match dir {
+        Some(_) => InstallOutcome::Quit,
+        None => InstallOutcome::HandedOff,
+    })
 }
 
 /// The device's codecs, with the decoded pictures on the screens.

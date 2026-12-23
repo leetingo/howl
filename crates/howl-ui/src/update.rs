@@ -1,6 +1,7 @@
 //! Signed release update checks, verified downloads, and platform install
 //! orchestration shared by desktop and mobile apps.
 
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,7 +27,8 @@ const UPDATES_DIR: &str = "updates";
 pub enum InstallOutcome {
     /// macOS swapped the bundle and asks NSH to relaunch the new app.
     Restart,
-    /// Windows launched `/S /RELAUNCH` and asks this process to exit cleanly.
+    /// Windows started the setup with `setup_args` and asks this process to
+    /// exit cleanly.
     Quit,
     /// Android asks NSH's `open_path` (FilesProvider) to open the APK installer.
     OpenPath(PathBuf),
@@ -41,6 +43,29 @@ pub struct PlatformUpdater {
     pub can_install: bool,
     pub proxy: fn() -> Option<String>,
     pub install: Arc<dyn Fn(PathBuf) -> Result<InstallOutcome, String> + Send + Sync>,
+}
+
+/// The rest of the command line that makes the Windows setup replace the
+/// Howl in `dir`, installed or portable, and open it again. NSIS takes all
+/// that follows `/D=` as the folder, so it comes last and unquoted, its
+/// spaces included.
+pub fn setup_args(dir: &Path) -> OsString {
+    let mut args = OsString::from("/S /RELAUNCH /D=");
+    args.push(dir);
+    args
+}
+
+/// Whether this user may put a file in `dir`: only a write tells.
+pub fn dir_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".howl-write-probe-{}", std::process::id()));
+    let made = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe);
+    if made.is_ok() {
+        let _ = fs::remove_file(&probe);
+    }
+    made.is_ok()
 }
 
 /// Local HTTP override for end-to-end tests.
@@ -428,5 +453,28 @@ fn cleanup_updates_dir(dir: &Path) {
     };
     for entry in entries.flatten() {
         let _ = fs::remove_file(entry.path());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// NSIS reads quotes around the folder as part of it, and anything
+    /// after it too.
+    #[test]
+    fn the_setup_takes_the_folder_last_and_unquoted() {
+        let args = setup_args(Path::new(r"D:\林舟 的工具\My Howl"));
+        assert_eq!(args, r"/S /RELAUNCH /D=D:\林舟 的工具\My Howl");
+    }
+
+    #[test]
+    fn a_folder_is_writable_only_where_a_file_can_go() {
+        let dir = std::env::temp_dir().join(format!("howl-writable-{}", std::process::id()));
+        assert!(!dir_writable(&dir), "no such folder");
+        fs::create_dir(&dir).unwrap();
+        assert!(dir_writable(&dir));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "leaves nothing");
+        fs::remove_dir(&dir).unwrap();
     }
 }

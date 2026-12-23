@@ -18,7 +18,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use howl_ui::media::{DeviceVideo, Screen, Shows, screen_view};
-use howl_ui::update::{InstallOutcome, PlatformUpdater, UpdateTarget, set_platform_updater};
+use howl_ui::update::{
+    InstallOutcome, PlatformUpdater, UpdateTarget, dir_writable, set_platform_updater,
+};
 use nsh_core::JsonValue;
 use nsh_platform_macos::objc2::MainThreadMarker;
 use nsh_platform_macos::objc2::rc::Retained;
@@ -241,21 +243,6 @@ fn app_bundle(exe: &Path) -> Option<&Path> {
         && contents.file_name()? == "Contents"
         && bundle.extension()? == "app")
         .then_some(bundle)
-}
-
-fn dir_writable(dir: &Path) -> bool {
-    let probe = dir.join(format!(".howl-write-probe-{}", std::process::id()));
-    match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&probe)
-    {
-        Ok(_) => {
-            let _ = fs::remove_file(&probe);
-            true
-        }
-        Err(_) => false,
-    }
 }
 
 struct MountGuard {
