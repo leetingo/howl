@@ -661,7 +661,7 @@ async fn a_database_of_another_schema_is_refused_by_name() {
     // version is from before the first release, a newer one from a later
     // server.
     file.execute_batch("CREATE TABLE note (text TEXT)").unwrap();
-    for other in [0, -1, 5, 14] {
+    for other in [0, -1, 6, 14] {
         file.pragma_update(None, "user_version", other).unwrap();
         let e = bind().await.err().unwrap();
         assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);

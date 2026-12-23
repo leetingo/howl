@@ -296,6 +296,8 @@ pub struct Session {
     /// Every user online, this one included.
     pub users: Vec<User>,
     pub server: ServerInfo,
+    /// The `Recalled` before the first history, if one came.
+    pub recalled: Option<ServerMsg>,
     /// The first channel's history, as the session entered it.
     pub history: Vec<Chat>,
     /// What this user read in each channel, and the mentions they did
@@ -349,7 +351,14 @@ impl Session {
             other => panic!("{other:?}"),
         };
         assert_eq!(users.iter().filter(|u| u.id == id(me)).count(), 1);
-        let ServerMsg::History { channel, chats, .. } = link.recv().await.unwrap() else {
+        let mut first = link.recv().await.unwrap();
+        let recalled = match first {
+            ServerMsg::Recalled { .. } => {
+                Some(std::mem::replace(&mut first, link.recv().await.unwrap()))
+            }
+            _ => None,
+        };
+        let ServerMsg::History { channel, chats, .. } = first else {
             panic!("no History")
         };
         assert_eq!(channel, info.channels[0].id, "the first channel's");
@@ -383,6 +392,7 @@ impl Session {
             link,
             users,
             server: info,
+            recalled,
             history: chats,
             reads,
             mentions,

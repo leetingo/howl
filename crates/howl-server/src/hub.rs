@@ -7,8 +7,8 @@ use howl_proto::{
     ClientMsg, CloseReason, Color, Denied, EXTENSION_LOGIN_WINDOW, EXTENSION_LOGINS, ExtAct,
     ExtEvent, GET_BURST, GET_BYTES, GET_WINDOW, Game, HISTORY, Hash, Invoke, KEPT_MENTIONS,
     KEPT_SAYS, LaneId, MANAGE_BURST, MAX_CHANNELS, MAX_FILE, MAX_INVITES, MAX_ONLINE, MAX_PICTURE,
-    PRESENCE_LINES, PRESENCE_REV, PUT_BURST, PUT_REFILL, Picture, Posted, Presence, Purpose,
-    RELAY_BITRATES, STILL_REV, SayId, Scopes, ServerInfo, ServerMsg, ShareEnd, ShareId,
+    PRESENCE_LINES, PRESENCE_REV, PUT_BURST, PUT_REFILL, Picture, Posted, Presence, Purpose, Quote,
+    RECALL_REV, RELAY_BITRATES, STILL_REV, SayId, Scopes, ServerInfo, ServerMsg, ShareEnd, ShareId,
     ShareRefusal, Spot, Token, UNREAD_PARTS, User, UserId, VoiceId, VoiceSetup, VoiceState,
     WELCOME_PARTS, WIRE_REV, Wants, invoked, now_ms,
 };
@@ -22,9 +22,12 @@ use crate::index::{Entry, Index};
 use crate::members::{Book, Decision, Extension};
 use crate::pace::{Bucket, Window};
 use crate::reads::Reads;
+use crate::recalls::{Recalls, recall};
 use crate::share::{self, Shares, To};
 use crate::stills::{Jpeg, Stills};
-use crate::store::{self, MentionRead, Put, PutEnd, Saved, Writes};
+use crate::store::{
+    self, MentionRead, Put, PutEnd, RecallEnd, RecallWrite, Recalled, Saved, Writes,
+};
 use crate::voice::{Place, ToVoice};
 
 pub const INBOX: usize = 1024;
@@ -36,12 +39,12 @@ const UNNAMED: usize = 2;
 /// so that it cannot slow down the others.
 pub const OUTBOX: usize = 256;
 
-/// Chat messages and presence lines the hub holds until the disk keeps
-/// them. When that many wait, the hub refuses new messages with `SayBusy`
-/// and drops new presence lines, so a stalled disk neither holds the hub
-/// nor grows its memory. The disk may keep them all at once,
-/// and the hub then sends them all at once: half of `OUTBOX`, so a link
-/// that kept up still has room.
+/// Chat messages, presence lines and recalls the hub holds until the disk
+/// keeps them. When that many wait, the hub refuses new messages with
+/// `SayBusy` and new recalls with `Busy`, and drops new presence lines, so a
+/// stalled disk neither holds the hub nor grows its memory. The disk may
+/// keep them all at once, and the hub then sends them all at once: half of
+/// `OUTBOX`, so a link that kept up still has room.
 pub(crate) const WRITES: usize = OUTBOX / 2;
 
 /// The answers one session may have waiting for the disk. One that asks
@@ -155,6 +158,10 @@ pub enum Ask {
 
 /// A request from a link, which has checked it against the protocol's
 /// bounds.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "nearly all of them are messages, and the hub's queue holds `INBOX`"
+)]
 pub enum Act {
     Msg(ClientMsg),
     /// From an extension's link, which never sends a `ClientMsg`.
@@ -175,6 +182,8 @@ pub struct Login {
     pub off: bool,
     /// The channel the session starts in, as `Open::Session` names it.
     pub channel: Option<ChannelId>,
+    /// The newest recall the client knows, as `Open::Session` names it.
+    pub recalled: u64,
     /// The link's address, the only one voice may come from.
     pub ip: IpAddr,
     pub conn: u64,
@@ -318,6 +327,7 @@ pub struct Kept {
     pub index: Index,
     pub next_seq: u64,
     pub reads: Reads,
+    pub recalls: Recalls,
 }
 
 /// The most one relayed lane may take of the `relay_mbps` the server
@@ -331,6 +341,7 @@ struct Hub {
     recent: HashMap<ChannelId, VecDeque<Chat>>,
     events: HashMap<ChannelId, VecDeque<Presence>>,
     reads: Reads,
+    recalls: Recalls,
     online: HashMap<UserId, Session>,
     /// By user, while online or while what they spent still counts.
     budgets: HashMap<UserId, Budget>,
@@ -341,11 +352,13 @@ struct Hub {
     /// on the disk, oldest first, so one sent again is stored once.
     ext_said: HashMap<UserId, VecDeque<(SayId, u64)>>,
     /// The chat messages queued for the disk, in seq order: each reaches
-    /// no one before the disk keeps it. With `unsaved_events`, at most
-    /// `WRITES`.
+    /// no one before the disk keeps it. With `unsaved_events` and
+    /// `unsaved_recalls`, at most `WRITES`.
     unsaved: VecDeque<Unsaved>,
     /// As `unsaved`, the presence lines.
     unsaved_events: VecDeque<(ChannelId, Presence)>,
+    /// As `unsaved`, the recalls, by number.
+    unsaved_recalls: VecDeque<UnsavedRecall>,
     voice: mpsc::UnboundedSender<ToVoice>,
     writes: Writes,
     book: Book,
@@ -357,6 +370,9 @@ struct Hub {
     storing: Option<Storing>,
     /// A blob may have lost what kept it through an eviction.
     pins_dropped: bool,
+    /// The blobs a recall left without a message that names them, until
+    /// `settle` drops them.
+    unnamed: HashSet<Hash>,
     address: Option<String>,
     last_id: u32,
     next_seq: u64,
@@ -401,6 +417,14 @@ struct Unsaved {
     /// For an extension's: the link and `re` of the newest `Say` of it,
     /// which hears its answer.
     re: Option<(u64, u32)>,
+}
+
+/// A recall that waits for the disk.
+struct UnsavedRecall {
+    number: u64,
+    by: UserId,
+    /// What the disk made of it, once it did.
+    end: RecallEnd,
 }
 
 struct Parked {
@@ -473,6 +497,7 @@ impl Hub {
             index,
             next_seq,
             reads,
+            recalls,
         } = kept;
         book.set_relay_ceiling(relay_ceiling(relay_mbps));
         let max_file = index.large_quota().min(MAX_FILE as u64);
@@ -483,12 +508,14 @@ impl Hub {
             recent,
             events,
             reads,
+            recalls,
             online: HashMap::new(),
             budgets: HashMap::new(),
             ext_logins: HashMap::new(),
             ext_said: HashMap::new(),
             unsaved: VecDeque::new(),
             unsaved_events: VecDeque::new(),
+            unsaved_recalls: VecDeque::new(),
             voice,
             writes,
             book,
@@ -496,6 +523,7 @@ impl Hub {
             stores: VecDeque::new(),
             storing: None,
             pins_dropped: false,
+            unnamed: HashSet::new(),
             address,
             last_id: 0,
             next_seq,
@@ -552,7 +580,12 @@ impl Hub {
         let unread =
             |p: &Posted| self.book.info.channel(p.channel).is_some() && !self.reads.has_read(id, p);
         let full = found.len() == KEPT_MENTIONS;
-        let mut mentions: Vec<_> = found.into_iter().filter(unread).collect();
+        // The disk may have read one before a recall that the hub posted
+        // since.
+        let mut mentions: Vec<_> = (found.into_iter())
+            .filter_map(|p| self.recalls.settle(p))
+            .filter(|p| p.chat.names(id) && unread(p))
+            .collect();
         // Older mentions than those found may still be unread, once some of
         // those found are read or their channel is gone.
         if full && mentions.len() < KEPT_MENTIONS {
@@ -575,6 +608,7 @@ impl Hub {
             invite,
             off,
             channel,
+            recalled,
             ip,
             conn,
             rev,
@@ -585,10 +619,10 @@ impl Hub {
         // A link that ended before the hub took its login has dropped its
         // queue. Such a login changes nothing, so no one hears of a user who
         // was never reachable.
-        // The Welcome's parts, the History, the Unread's parts, the Shares
-        // and the Admins. A link's queue holds `OUTBOX`; a test may make one
-        // too small for a split Welcome.
-        let first = (WELCOME_PARTS + UNREAD_PARTS + 3).min(out.tx.max_capacity());
+        // The Welcome's parts, the Recalled, the History, the Unread's
+        // parts, the Shares and the Admins. A link's queue holds `OUTBOX`; a
+        // test may make one too small for a split Welcome.
+        let first = (WELCOME_PARTS + UNREAD_PARTS + 4).min(out.tx.max_capacity());
         let Ok(first) = out.tx.try_reserve_many(first) else {
             return;
         };
@@ -648,13 +682,15 @@ impl Hub {
         users.push(me.clone());
         let info = self.book.info.clone();
         let welcome = ServerMsg::welcome(users, info, voice.clone(), rev);
+        // Before any line, as a client that is told to drops those it held.
+        let recalls = self.recalls.after(recalled);
         let history = self.history(place.channel, rev);
         let unread = self.reads.unread(id, &self.lasts(rev), mentions, rev);
         let shares = ServerMsg::Shares(self.shares.all());
         let admins = self.book.admins();
-        debug_assert!(welcome.len() + unread.len() + 3 <= first.len());
+        debug_assert!(welcome.len() + recalls.iter().len() + unread.len() + 3 <= first.len());
         let rest = [shares, ServerMsg::Admins(admins)];
-        let all = (welcome.into_iter().chain([history]))
+        let all = (welcome.into_iter().chain(recalls).chain([history]))
             .chain(unread)
             .chain(rest);
         for (permit, msg) in first.zip(all) {
@@ -801,7 +837,7 @@ impl Hub {
                 file,
                 channel,
                 command,
-                reply: _,
+                reply,
             } => {
                 // Any member may post in any channel, as each is open to
                 // all: a message sent again lands where it was written,
@@ -819,9 +855,16 @@ impl Hub {
                 // its echo once the disk keeps the copy that waits for it.
                 let recent = self.recent.get(&channel).into_iter().flatten();
                 let taken = recent.rev().find(|c| c.from == id && c.say_id == say_id);
+                // A recalled one stays recalled, also past those: said
+                // again, it would come back.
+                let taken = taken.or_else(|| self.recalls.said(id, say_id).map(|p| &p.chat));
                 if let Some(chat) = taken.cloned() {
                     self.named(id, &named);
-                    return self.send(To::User(id), ServerMsg::Chat { channel, chat });
+                    let answer = match chat.recalled.is_some() && rev < RECALL_REV {
+                        true => ServerMsg::NotSaid(say_id),
+                        false => ServerMsg::Chat { channel, chat },
+                    };
+                    return self.send(To::User(id), answer);
                 }
                 if self.unsaved_of(id, say_id).is_some() {
                     return self.named(id, &named);
@@ -847,16 +890,36 @@ impl Hub {
                     file,
                     bot: false,
                     command,
+                    reply: reply.map(|seq| Quote { seq, said: None }),
                     recalled: None,
-                    reply: None,
                 };
                 if !self.say(channel, chat, None) {
                     return self.send(To::User(id), ServerMsg::SayBusy(say_id));
                 }
                 for hash in &named {
                     self.touch(*hash);
+                    self.unnamed.remove(hash);
                 }
                 self.named(id, &named);
+            }
+            ClientMsg::Recall { channel, seq } => {
+                if self.waiting() >= WRITES {
+                    return self.send(To::User(id), ServerMsg::Denied(Denied::Busy));
+                }
+                let number = self.next_seq;
+                self.next_seq += 1;
+                self.writes.send_recall(RecallWrite {
+                    number,
+                    channel,
+                    seq,
+                    by: id,
+                    admin: self.book.is_admin(id),
+                });
+                self.unsaved_recalls.push_back(UnsavedRecall {
+                    number,
+                    by: id,
+                    end: RecallEnd::Nothing,
+                });
             }
             ClientMsg::SetAvatar(avatar) => {
                 if avatar.is_some_and(|h| !self.index.fits(h, Purpose::Avatar)) {
@@ -1571,15 +1634,31 @@ impl Hub {
         self.store_next();
     }
 
-    /// Posts the chat messages now on the disk, answers the authors of
-    /// those it dropped, gives each session what it holds for a book now on
-    /// the disk, and goes on with the puts.
+    /// Posts the chat messages and the recalls now on the disk, answers the
+    /// authors of those it dropped, gives each session what it holds for a
+    /// book now on the disk, and goes on with the puts.
     fn release(&mut self) {
         let saved = *self.saved.borrow_and_update();
         self.end_put();
-        for seq in self.writes.take_dropped() {
+        let ends = self.writes.take_ends();
+        for (seq, quote) in ends.quotes {
+            if let Some(unsaved) = self.unsaved.iter_mut().find(|u| u.chat.seq == seq) {
+                unsaved.chat.reply = quote;
+            }
+        }
+        for (number, end) in ends.recalls {
+            let mut waiting = self.unsaved_recalls.iter_mut();
+            if let Some(unsaved) = waiting.find(|u| u.number == number) {
+                unsaved.end = end;
+            }
+        }
+        for seq in ends.dropped {
             // A presence line the disk refused tells no one.
             self.unsaved_events.retain(|(_, e)| e.seq != seq);
+            let recall = self.unsaved_recalls.iter().position(|u| u.number == seq);
+            if let Some(recall) = recall.and_then(|at| self.unsaved_recalls.remove(at)) {
+                self.send(To::User(recall.by), ServerMsg::Denied(Denied::Busy));
+            }
             let at = self.unsaved.iter().position(|u| u.chat.seq == seq);
             if let Some(Unsaved { chat, re, .. }) = at.and_then(|at| self.unsaved.remove(at)) {
                 // As for a `Say` refused while the disk is behind: the
@@ -1596,16 +1675,20 @@ impl Hub {
         loop {
             let chat = self.unsaved.front().map(|u| u.chat.seq);
             let event = self.unsaved_events.front().map(|(_, e)| e.seq);
-            match (chat, event) {
-                (Some(c), e) if c <= saved.chat && e.is_none_or(|e| c < e) => {
-                    let unsaved = self.unsaved.pop_front().unwrap();
-                    self.publish(unsaved);
-                }
-                (_, Some(e)) if e <= saved.chat => {
-                    let (channel, presence) = self.unsaved_events.pop_front().unwrap();
-                    self.publish_presence(channel, presence);
-                }
-                _ => break,
+            let recall = self.unsaved_recalls.front().map(|u| u.number);
+            let next = [chat, event, recall].into_iter().flatten().min();
+            let Some(next) = next.filter(|next| *next <= saved.chat) else {
+                break;
+            };
+            if chat == Some(next) {
+                let unsaved = self.unsaved.pop_front().unwrap();
+                self.publish(unsaved);
+            } else if event == Some(next) {
+                let (channel, presence) = self.unsaved_events.pop_front().unwrap();
+                self.publish_presence(channel, presence);
+            } else {
+                let unsaved = self.unsaved_recalls.pop_front().unwrap();
+                self.publish_recall(unsaved);
             }
         }
         let ids: Vec<UserId> = self.online.keys().copied().collect();
@@ -1635,10 +1718,20 @@ impl Hub {
     }
 
     /// After each message: queues the book for the disk, and drops what
-    /// outgrew the quota once a blob lost its pin. A put the disk may still
-    /// refuse counts in the index, so these drops wait for its end.
+    /// outgrew the quota once a blob lost its pin, and what a recall left
+    /// unnamed. A put the disk may still refuse counts in the index, so these
+    /// drops wait for its end.
     fn settle(&mut self) {
         self.keep_book();
+        if self.storing.is_none() && !self.unnamed.is_empty() {
+            let pinned = self.pinned();
+            // An extension's stays while it is offline.
+            let avatars = self.book.extensions.values().filter_map(|e| e.avatar);
+            let kept: HashSet<Hash> = avatars.chain(pinned).collect();
+            let mut gone = std::mem::take(&mut self.unnamed);
+            gone.retain(|h| !kept.contains(h) && self.index.remove(*h).is_some());
+            self.writes.unblob(gone);
+        }
         if self.storing.is_none() && std::mem::take(&mut self.pins_dropped) {
             self.evict();
         }
@@ -1647,7 +1740,7 @@ impl Hub {
     /// Queues `chat`, which takes the next seq, for the disk, unless
     /// `WRITES` wait already. It reaches everyone once the disk keeps it.
     fn say(&mut self, channel: ChannelId, chat: Chat, re: Option<(u64, u32)>) -> bool {
-        if self.unsaved.len() + self.unsaved_events.len() >= WRITES {
+        if self.waiting() >= WRITES {
             eprintln!("a chat message was not saved: the database is behind");
             return false;
         }
@@ -1656,6 +1749,11 @@ impl Hub {
         self.writes.send_chat(channel, chat.clone());
         self.unsaved.push_back(Unsaved { channel, chat, re });
         true
+    }
+
+    /// How many writes wait for the disk, of those `WRITES` bounds.
+    fn waiting(&self) -> usize {
+        self.unsaved.len() + self.unsaved_events.len() + self.unsaved_recalls.len()
     }
 
     /// The message `say_id` of `from` that waits for the disk.
@@ -1704,7 +1802,7 @@ impl Hub {
         let posted = Posted { channel, chat };
         for parked in &mut self.parked {
             let user = parked.login.id;
-            if posted.chat.from != user && posted.chat.mentions.iter().any(|m| m.user == user) {
+            if posted.chat.names(user) {
                 if parked.said.len() == KEPT_MENTIONS {
                     parked.said.pop_front();
                 }
@@ -1728,19 +1826,68 @@ impl Hub {
         self.answer(from, conn, ExtEvent::Done { re, seq: Some(seq) });
     }
 
+    /// Tells everyone of a recall the disk keeps, or `by` why it does not.
+    /// The hub's own copies lose what the disk's lost.
+    fn publish_recall(&mut self, UnsavedRecall { number, by, end }: UnsavedRecall) {
+        let Recalled { posted, unnamed } = match end {
+            RecallEnd::Done(recalled) => *recalled,
+            RecallEnd::NotYours => {
+                return self.send(To::User(by), ServerMsg::Denied(Denied::NotAdmin));
+            }
+            RecallEnd::Nothing => return,
+        };
+        // A message queued since the disk looked may name one again.
+        let waits = |hash: &Hash| {
+            (self.unsaved.iter()).any(|u| {
+                let pictured = u.chat.image.iter().flat_map(|p| [p.full, p.thumb]);
+                let mut named = pictured.chain(u.chat.file.iter().map(|f| f.hash));
+                named.any(|h| h == *hash)
+            })
+        };
+        let unnamed: Vec<_> = unnamed.into_iter().filter(|h| !waits(h)).collect();
+        self.unnamed.extend(unnamed);
+        for chat in self.recent.get_mut(&posted.channel).into_iter().flatten() {
+            if chat.seq == posted.chat.seq {
+                chat.clone_from(&posted.chat);
+            } else if let Some(quote) = &mut chat.reply
+                && quote.seq == posted.chat.seq
+            {
+                quote.said = None;
+            }
+        }
+        let news = recall(&posted);
+        self.recalls.add(number, posted);
+        for parked in &mut self.parked {
+            let user = parked.login.id;
+            parked.said = (parked.said.drain(..))
+                .filter_map(|p| self.recalls.settle(p))
+                .filter(|p| p.chat.names(user))
+                .collect();
+        }
+        let news = ServerMsg::Recalled {
+            recalls: news.into_iter().collect(),
+            newest: number,
+            cut: false,
+        };
+        self.send(To::All, news);
+    }
+
     /// Each channel, in order, with the seq of its newest message that a
-    /// peer of `rev` reads, 0 for none, and of its newest line of either
-    /// kind. An older client takes a newest message past those it holds as
+    /// peer of `rev` reads and may still have to read, 0 for none, and of
+    /// its newest line of either kind. A recalled message is a line, and
+    /// nothing to read. An older client takes a newest message past those it holds as
     /// a gap, and drops the lines it holds, so it never hears of one it
     /// does not get.
     fn lasts(&self, rev: u16) -> Vec<(ChannelId, u64, u64)> {
         let channels = self.book.info.channels.iter();
         let last = |c| {
             let recent = self.recent.get(&c).into_iter().flatten();
-            let readable = recent.rev().find(|m| m.readable_at(rev));
-            let last = readable.map_or(0, |m| m.seq);
+            let mut readable = recent.rev().filter(|m| m.readable_at(rev)).peekable();
+            let line = readable.peek().map_or(0, |m| m.seq);
+            let last = readable.find(|m| m.recalled.is_none());
             let event = self.events.get(&c).and_then(|e| e.back());
-            (c, last, last.max(event.map_or(0, |e| e.seq)))
+            let tail = line.max(event.map_or(0, |e| e.seq));
+            (c, last.map_or(0, |m| m.seq), tail)
         };
         channels.map(|c| last(c.id)).collect()
     }
@@ -1789,7 +1936,7 @@ impl Hub {
             // return from, a channel deleted since.
             channels.retain(|c| self.book.info.channel(*c).is_some());
             for channel in channels {
-                if self.unsaved.len() + self.unsaved_events.len() >= WRITES {
+                if self.waiting() >= WRITES {
                     eprintln!("a presence line was not saved: the database is behind");
                     break;
                 }
@@ -2298,8 +2445,8 @@ impl Hub {
                         file: None,
                         bot: true,
                         command: None,
-                        recalled: None,
                         reply: None,
+                        recalled: None,
                     };
                     if self.say(channel, chat, Some((conn, re))) {
                         return;
@@ -2474,6 +2621,7 @@ mod tests {
             index: Index::new(HashMap::new(), 1 << 30),
             next_seq: 1,
             reads: Reads::default(),
+            recalls: Recalls::default(),
         };
         let ip_bans = watch::Sender::new(HashSet::new());
         (Hub::new(tx, writes, kept, (None, relay_mbps), ip_bans), rx)
@@ -2493,6 +2641,7 @@ mod tests {
             invite,
             off: false,
             channel: None,
+            recalled: 0,
             ip: [127, 0, 0, 1].into(),
             conn,
             rev: howl_proto::WIRE_REV,
@@ -2597,6 +2746,89 @@ mod tests {
                 .iter()
                 .any(|m| matches!(m, ServerMsg::Invite { .. }))
         );
+    }
+
+    /// No one hears of a recall before the disk keeps it, and one that
+    /// finds the disk behind is refused.
+    #[test]
+    fn a_recall_waits_for_the_disk_and_is_refused_while_that_is_behind() {
+        let (mut hub, _voice) = hub();
+        let mut ann = join(&mut hub, [1; 32], 1, 1024);
+        ann.received();
+        let recall = || {
+            Act::Msg(ClientMsg::Recall {
+                channel: ChannelId(1),
+                seq: 1,
+            })
+        };
+        while hub.waiting() < WRITES {
+            hub.act(ann.id, 1, recall());
+        }
+        assert_eq!(ann.received(), []);
+        hub.act(ann.id, 1, recall());
+        assert_eq!(ann.received(), [ServerMsg::Denied(Denied::Busy)]);
+    }
+
+    /// A login that waits for the disk hears of no mention recalled since:
+    /// neither one the disk read before the recall, nor one said meanwhile.
+    #[test]
+    fn a_parked_login_hears_of_no_mention_recalled_since() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut hub, thread) = hub_on_disk(dir.path(), 100);
+        let lands = |hub: &mut Hub| {
+            while hub.waiting() > 0 {
+                std::thread::sleep(Duration::from_millis(1));
+                hub.release();
+            }
+        };
+        let mut ann = join(&mut hub, [1; 32], 1, 1024);
+        drop(join(&mut hub, [2; 32], 2, 64));
+        hub.leave(2, Ending::HungUp);
+        let mut say = |hub: &mut Hub, say_id| {
+            let said = Act::Msg(ClientMsg::Say {
+                channel: Some(ChannelId(1)),
+                say_id: SayId([say_id; 6]),
+                text: "@u2 hi".into(),
+                mentions: vec![Mention {
+                    user: UserId([2; 32]),
+                    start: 0,
+                    end: 3,
+                }],
+                image: None,
+                file: None,
+                command: None,
+                reply: None,
+            });
+            hub.act(ann.id, 1, said);
+            lands(hub);
+            let mut got = ann.received().into_iter().rev();
+            got.find_map(|m| match m {
+                ServerMsg::Chat { channel, chat } => Some(Posted { channel, chat }),
+                _ => None,
+            })
+            .unwrap()
+        };
+        let before = say(&mut hub, 1);
+        let (back, mut bob) = login([2; 32], 3, 64, None);
+        hub.park(back);
+        let meanwhile = say(&mut hub, 2);
+        let kept = say(&mut hub, 3);
+        for gone in [&before, &meanwhile] {
+            let recall = ClientMsg::Recall {
+                channel: gone.channel,
+                seq: gone.chat.seq,
+            };
+            hub.act(UserId([1; 32]), 1, Act::Msg(recall));
+        }
+        lands(&mut hub);
+        hub.unpark(vec![before]);
+        let unread = bob.received().into_iter().find_map(|m| match m {
+            ServerMsg::Unread { mentions, .. } => Some(mentions),
+            _ => None,
+        });
+        assert_eq!(unread, Some(vec![kept]));
+        drop(hub);
+        thread.join().unwrap();
     }
 
     #[test]
@@ -3893,6 +4125,7 @@ mod tests {
             index: Index::new(HashMap::new(), quota),
             next_seq: 1,
             reads: Reads::default(),
+            recalls: Recalls::default(),
         };
         let (voice, _) = mpsc::unbounded_channel();
         let thread = std::thread::spawn(move || thread.join().unwrap().unwrap());
@@ -5442,6 +5675,7 @@ mod tests {
             index: Index::new(HashMap::new(), 1 << 30),
             next_seq: 1,
             reads: Reads::default(),
+            recalls: Recalls::default(),
         };
         let (voice, _voice_rx) = mpsc::unbounded_channel();
         let (tx, rx) = mpsc::channel(INBOX);
