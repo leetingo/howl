@@ -377,7 +377,7 @@ fn server_title(state: State, s: ReadSignal<Server>) -> impl IntoElement {
                 .child(icon("chevron-down", theme::ICON_XS, move || {
                     colors().text_secondary
                 })),
-            move || rail::server_menu(state, &s.get_untracked()),
+            move || rail::server_menu(state, &s.get()),
         ))
         .child(view().flex_1())
         .child(when(joins, move || {

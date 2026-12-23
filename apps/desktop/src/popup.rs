@@ -1,7 +1,8 @@
-//! Every popup of the desktop app opens here, one function per kind. A
-//! caller says which popup it is and what is in it; the tables below say
-//! where it goes and how wide it is. `howl-checks` refuses the raw calls
-//! elsewhere, and `tests/popups.rs` measures every entry of the tables.
+//! Every menu, card and popover of the desktop app opens here, one function
+//! per kind; a hint is `parts::tip`. A caller says which popup it is and
+//! what is in it; the tables below say where it goes and how wide it is.
+//! `howl-checks` refuses the raw calls elsewhere, and `tests/popups.rs`
+//! measures every entry of the tables.
 //!
 //! 1. A value menu is exactly as wide as its button and shares both its
 //!    edges, under it, or over it without room below. A label too long for
@@ -19,6 +20,8 @@
 //! 6. A press on a key opens its popup at the key, never at the pointer.
 //! 7. A popup opened from inside a popover may cover it, and keeps the rules
 //!    above.
+//! 8. A menu closes as its key moves, and a card follows. Neither outlives
+//!    its key.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -27,14 +30,14 @@ use howl_ui::motion::{Feedback, Presence};
 use howl_ui::theme::{self, colors};
 use howl_ui::{icons, strings};
 use nsh_core::color::Rgba;
-use nsh_core::element::ImageSrc;
 use nsh_core::element::desktop::{self, current_window};
-use nsh_core::keymap::When;
+use nsh_core::element::{ImageSrc, key_label, watch_measure};
+use nsh_core::keymap::{OverFocused, When, shifted};
 use nsh_core::overlay::{Align, OverlayAnchor, OverlayConfig, Placement, place_fitted};
 use nsh_core::prelude::*;
 use nsh_core::{
-    AccessibilityValue, Checked, EllipsizeMode, Measurement, ScrollAlignment, TouchEvent,
-    TouchPhase, TransformOrigin,
+    AccessibilityValue, Checked, EllipsizeMode, ScrollAlignment, TouchEvent, TouchPhase,
+    TransformOrigin,
 };
 
 use crate::look;
@@ -224,6 +227,8 @@ struct Spot {
     /// middle of the window.
     align: Option<Align>,
     gap: f32,
+    /// It follows its key as that moves; a menu closes instead.
+    follows: bool,
 }
 
 impl Spot {
@@ -232,17 +237,26 @@ impl Spot {
             place,
             align: Some(align),
             gap,
+            follows: true,
+        }
+    }
+
+    fn menu(place: Placement, align: Option<Align>) -> Self {
+        Self {
+            place,
+            align,
+            gap: theme::SPACE_2,
+            follows: false,
         }
     }
 
     fn align(self, anchor: Bounds<Points>, window: Size<Points>) -> Align {
-        let middle = anchor.origin.x.0 + theme::half(anchor.size.width.0);
-        self.align
-            .unwrap_or(if middle < theme::half(window.width.0) {
-                Align::Start
-            } else {
-                Align::End
-            })
+        let inward = if anchor.center().x.0 < theme::half(window.width.0) {
+            Align::Start
+        } else {
+            Align::End
+        };
+        self.align.unwrap_or(inward)
     }
 }
 
@@ -258,20 +272,10 @@ pub enum Trigger<T> {
 
 /// What was pressed, or where a context menu's event says: the pointer, or
 /// the row's corner when the keyboard or a screen reader asked.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum At {
     View(ElementRef),
     Pointer(Point<Points>),
-}
-
-impl PartialEq for At {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::View(a), Self::View(b)) => a.node() == b.node(),
-            (Self::Pointer(a), Self::Pointer(b)) => a == b,
-            _ => false,
-        }
-    }
 }
 
 /// A card over the window while `presence` lasts; a press outside it and
@@ -319,16 +323,24 @@ fn panel<T: Copy + PartialEq + 'static>(
     surface: View,
 ) -> impl IntoElement {
     let around = current_window();
-    // `window()` is the main window's size, wherever the popup is.
+    // `window()` is the size of the app's first window, wherever this is.
     let window = computed(move || {
         around
             .state()
             .map_or_else(window, |state| state.content_bounds.size)
     });
+    let pressed = move || match trigger {
+        Trigger::Key(key) | Trigger::Within(_, key) => Some(At::View(key)),
+        // A second click can move the same popup while it is closing.
+        Trigger::At(read) => presence.get().map(read),
+    };
+    // What it grows out of, and what it clears.
+    let key = placed(pressed);
+    let anchor = match trigger {
+        Trigger::Within(part, _) => placed(move || Some(At::View(part))),
+        _ => key,
+    };
     let position = signal(None::<OverlayPosition>);
-    // Where it hangs, and what it grows out of.
-    let anchor = signal(None::<Bounds<Points>>);
-    let from = signal(None);
     // Its height with nothing in the way.
     let height = signal(0.0_f32);
     let wide = move || width().min(window.get().width.0 - 2.0 * theme::POPUP_MARGIN);
@@ -338,44 +350,38 @@ fn panel<T: Copy + PartialEq + 'static>(
             .get()
             .map(|at| fitted(at, extent, window.get(), spot))
     });
-    // A second click can move the same popup while it is closing.
-    let hook = move || match trigger {
-        Trigger::Key(key) | Trigger::Within(key, _) => Some(At::View(key)),
-        Trigger::At(read) => presence.get().map(read),
-    };
-    let grows = match trigger {
-        Trigger::Within(_, key) => Some(key),
-        _ => None,
-    };
-    let moves = move || {
-        let _ = (position.get(), window.get());
-    };
+    // Neither outlives the sight of its key. A menu does not outlive a move
+    // of it either, as when the page under it scrolls: its scroll area may
+    // cut the key long before the window does.
+    let opened = stored(None);
     effect(move || {
-        moves();
-        let place = move |b: Bounds<Points>| {
-            anchor.set(Some(b));
-            if grows.is_none() {
-                from.set(Some(center(b.origin, b.size)));
-            }
+        let (Some(key), window) = (key.get(), window.get()) else {
+            return;
         };
-        match hook() {
-            Some(At::View(view)) => measured(view, place),
-            Some(At::Pointer(at)) => place(Bounds::new(at, size(px(0.0), px(0.0)))),
-            None => {}
+        if !presence.is_open() {
+            opened.replace(None);
+            return;
         }
-        if let Some(key) = grows {
-            measured(key, move |b| from.set(Some(center(b.origin, b.size))));
-        }
-    });
-    let on_view = move || matches!(hook(), Some(At::View(_)));
-    // A popup never outlives the sight of its key, as when the page under
-    // it scrolls.
-    effect(move || {
-        if let Some(b) = anchor.get().filter(|_| on_view())
-            && (b.bottom().0 <= 0.0 || b.origin.y >= window.get().height)
-        {
+        let seen = key.bottom().0 >= 0.0 && key.origin.y <= window.height;
+        let still = opened.with(|at| *at.get_or_insert((key, window)) == (key, window));
+        if !seen || !(still || spot.follows) {
             close();
         }
+    });
+    effect(move || {
+        let Some(At::View(view)) = pressed() else {
+            return;
+        };
+        // The one thing of a view the core tells when no element is it any
+        // more: `None`, as before the first.
+        let there = view.layout_rtl();
+        let was = stored(false);
+        effect(move || {
+            let is = there.get().is_some();
+            if was.replace(is) && !is {
+                close();
+            }
+        });
     });
     let place = move || fit.get().map_or(spot.place, |f| f.place);
     let align = move || fit.get().map_or(Align::Start, |f| f.align);
@@ -390,25 +396,15 @@ fn panel<T: Copy + PartialEq + 'static>(
         .offset(px(spot.gap))
         .placement(place)
         .align(align)
-        // The key is followed as it moves, until the window's edge is in
-        // the way.
-        .anchor_to(move || {
-            let moved = fit.get().and_then(|f| f.moved);
-            let view = match hook() {
-                Some(At::View(view)) if moved.is_none() => view.node(),
-                _ => None,
-            };
-            match (view, moved.or(anchor.get())) {
-                (Some(view), _) => OverlayAnchor::Node(view),
-                (None, Some(at)) => OverlayAnchor::Bounds(at),
-                (None, None) => OverlayAnchor::None,
-            }
+        .anchor_to(move || match fit.get() {
+            Some(fit) => OverlayAnchor::Bounds(fit.anchor),
+            None => OverlayAnchor::None,
         })
+        .closing(move || !presence.is_open())
         .on_press_outside(move |at: &Point<Points>| {
-            // The press on its key is the key's to answer.
-            let on_key =
-                untracked(on_view) && anchor.get_untracked().is_some_and(|b| b.contains(at));
-            if !on_key {
+            // The press on its key is the key's to answer. One on the rest
+            // of the part it clears is outside.
+            if !key.get_untracked().is_some_and(|key| key.contains(at)) {
                 close();
             }
         })
@@ -427,28 +423,37 @@ fn panel<T: Copy + PartialEq + 'static>(
         })
         .style_with(move |s| {
             let pos = position.get();
-            let fallback = match align() {
-                Align::Start => 0.0,
-                Align::End => 1.0,
-                _ => 0.5,
-            };
-            let origin = pos
-                .zip(from.get())
-                .map_or(fallback, |(pos, at)| pivot(pos, at));
-            let (x, y) = match pos.map_or(spot.place, |pos| pos.placement) {
-                Placement::Top => (origin, 1.0),
-                Placement::Bottom => (origin, 0.0),
-                Placement::Left => (1.0, origin),
-                Placement::Right => (0.0, origin),
-            };
+            let x = pos.zip(key.get()).map_or(0.5, |(pos, key)| {
+                let across = key.center().x - pos.bounds.origin.x;
+                (across.0 / pos.bounds.size.width.0.max(1.0)).clamp(0.0, 1.0)
+            });
+            let over = pos.map_or(spot.place, |pos| pos.placement) == Placement::Top;
             s.transform_origin(TransformOrigin {
                 x: relative(x),
-                y: relative(y),
+                y: relative(if over { 1.0 } else { 0.0 }),
                 ..TransformOrigin::CENTER
             })
         })
         .bind_scale(&grown.interpolate(&[0.0, 0.84, 1.0], &[0.72, 1.009, 1.0]));
     layer.child(surface)
+}
+
+/// Where `at` is in its window, wherever it moves.
+fn placed(at: impl Fn() -> Option<At> + Copy + 'static) -> Signal<Option<Bounds<Points>>> {
+    let place = signal(None);
+    effect(move || {
+        if let Some(At::Pointer(at)) = at() {
+            place.set(Some(Bounds::new(at, Size::default())));
+        }
+    });
+    let view = move || match at()? {
+        At::View(view) => view.node(),
+        At::Pointer(_) => None,
+    };
+    watch_measure(view, move |m, _| {
+        place.set(Some(Bounds::new(m.page, m.frame.size)));
+    });
+    place
 }
 
 /// How a popup fits its window.
@@ -458,20 +463,14 @@ struct Fit {
     align: Align,
     /// The height it may take there.
     room: f32,
-    /// The anchor moved along its side by as much as the window's edge
-    /// moves the popup, if it does.
-    moved: Option<Bounds<Points>>,
+    /// What it hangs on, moved by as much as the window's edge moves it.
+    anchor: Bounds<Points>,
 }
 
 /// A popup of `extent` against `anchor` in a window of `window`: on the
-/// other side if only that has room for it, then along the side until it is
-/// in.
+/// other side if only that has room for it, then moved until it is in.
 fn fitted(anchor: Bounds<Points>, extent: Size<Points>, window: Size<Points>, spot: Spot) -> Fit {
-    let margin = px(theme::POPUP_MARGIN);
-    let area = Bounds::new(
-        point(margin, margin),
-        size(window.width - margin * 2.0, window.height - margin * 2.0),
-    );
+    let area = Bounds::new(Point::default(), window).inset(px(theme::POPUP_MARGIN));
     let align = spot.align(anchor, window);
     let mut config = OverlayConfig::default();
     config.placement = spot.place;
@@ -479,64 +478,58 @@ fn fitted(anchor: Bounds<Points>, extent: Size<Points>, window: Size<Points>, sp
     config.offset = px(spot.gap);
     let placed = place_fitted(anchor, extent, area, &config, false);
     let free = anchor.size.width - extent.width;
-    let asked = match align {
-        Align::Start => anchor.origin.x,
-        Align::Center => anchor.origin.x + px(theme::half(free.0)),
-        Align::End => anchor.origin.x + free,
+    let x = match align {
+        Align::Start => 0.0,
+        Align::Center => theme::half(free.0),
+        Align::End => free.0,
     };
-    let by = placed.origin.x - asked;
+    let room = placed.available.height;
+    let y = if placed.placement == Placement::Top {
+        -px(spot.gap) - extent.height.min(room)
+    } else {
+        anchor.size.height + px(spot.gap)
+    };
     Fit {
         place: placed.placement,
         align,
-        room: placed.available.height.0,
-        moved: (by.0.abs() > 0.01).then(|| {
-            let origin = point(anchor.origin.x + by, anchor.origin.y);
-            Bounds::new(origin, anchor.size)
-        }),
+        room: room.0,
+        anchor: Bounds::new(placed.origin - point(px(x), y), anchor.size),
     }
 }
 
-/// Tells where `view` is, once it is known.
-fn measured(view: ElementRef, tell: impl FnOnce(Bounds<Points>) + 'static) {
-    let bounds = view.measure();
-    howl_ui::task::owned(async move {
-        if let Some(m) = bounds.await {
-            tell(Bounds::new(m.page, m.frame.size));
-        }
-    });
-}
-
-fn pivot(pos: OverlayPosition, from: Point<Points>) -> f32 {
-    let b = pos.bounds;
-    let (offset, extent) = match pos.placement {
-        Placement::Top | Placement::Bottom => (from.x - b.origin.x, b.size.width),
-        Placement::Left | Placement::Right => (from.y - b.origin.y, b.size.height),
-    };
-    (offset.0 / extent.0.max(1.0)).clamp(0.0, 1.0)
-}
-
-fn center(origin: Point<Points>, size: Size<Points>) -> Point<Points> {
-    point(
-        origin.x + px(theme::half(size.width.0)),
-        origin.y + px(theme::half(size.height.0)),
-    )
-}
-
 /// A row of a menu, drawn or the system's.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct MenuItem {
     label: String,
+    /// How many rows over it in a drawn menu have its label.
+    nth: usize,
     detail: Option<String>,
     icon: Option<&'static str>,
     shortcut: Option<&'static str>,
     checked: Option<bool>,
+    /// Checked or not on its own, not as one of a choice.
+    alone: bool,
     destructive: bool,
     disabled: bool,
     kind: Kind,
-    select: Rc<dyn Fn()>,
+    select: Select,
 }
 
 #[derive(Clone)]
+struct Select(Rc<dyn Fn()>);
+
+/// Two rows that show the same are the same: [`Menu::choose`] asks for the
+/// row anew before it runs one.
+impl PartialEq for Select {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// The row that shows a label, wherever the menu lists it.
+type RowId = (String, usize);
+
+#[derive(Clone, PartialEq)]
 enum Kind {
     Item,
     Separator,
@@ -547,14 +540,16 @@ impl MenuItem {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
             label: label.into(),
+            nth: 0,
             detail: None,
             icon: None,
             shortcut: None,
             checked: None,
+            alone: false,
             destructive: false,
             disabled: false,
             kind: Kind::Item,
-            select: Rc::new(|| {}),
+            select: Select(Rc::new(|| {})),
         }
     }
 
@@ -594,6 +589,12 @@ impl MenuItem {
         self
     }
 
+    /// A switch of its own, not one of a choice.
+    pub fn toggled(mut self, on: bool) -> Self {
+        self.alone = true;
+        self.checked(on)
+    }
+
     pub fn destructive(mut self, destructive: bool) -> Self {
         self.destructive = destructive;
         self
@@ -605,8 +606,12 @@ impl MenuItem {
     }
 
     pub fn on_select(mut self, select: impl Fn() + 'static) -> Self {
-        self.select = Rc::new(select);
+        self.select = Select(Rc::new(select));
         self
+    }
+
+    fn id(&self) -> RowId {
+        (self.label.clone(), self.nth)
     }
 
     fn can_choose(&self) -> bool {
@@ -634,7 +639,7 @@ impl MenuItem {
         if let Some(svg) = self.icon.and_then(shown_icon).and_then(icons::svg) {
             item = item.icon(ImageSrc::svg_markup(svg));
         }
-        let select = self.select;
+        let Select(select) = self.select;
         item.disabled(self.disabled)
             .destructive(self.destructive)
             .on_select(move || select())
@@ -673,31 +678,18 @@ pub fn action_menu(
     key: View,
     items: impl Fn() -> Vec<MenuItem> + 'static,
 ) -> View {
-    let menu = Menu::new(open);
-    with_menu(
-        key,
-        menu,
-        items,
-        |_| None,
-        move |presence, key| {
-            let width = menu.rows.with(|rows| natural(rows));
-            let marks = menu.marks();
-            panel(
-                Spot {
-                    place: which.place(),
-                    align: None,
-                    gap: theme::SPACE_2,
-                },
-                presence,
-                Trigger::Key(key),
-                move || menu.close(),
-                move || width,
-                rows(menu, EllipsizeMode::Tail, move || width - around(marks)),
-            )
-            .into_element()
-        },
-    )
+    let menu = Menu::new(open, items);
+    let width = move || menu.rows.with(|rows| natural(rows));
+    let cut = EllipsizeMode::Tail;
+    let spot = Spot::menu(which.place(), None);
+    // The press is on this and not on the key itself, so the focus stays in
+    // the field that has it.
+    let cover = view().absolute().inset_0().focusable(false);
+    with_menu(key.child(cover), menu, spot, cut, width)
 }
+
+/// What a value's button takes beside the value: its sides and the chevron.
+const BESIDE_VALUE: f32 = theme::SPACE_5 + theme::SPACE_3 + theme::ICON_XS + theme::SPACE_4;
 
 /// A button that shows `value`, what `name` is set to, and whose press lists
 /// `items`, the one set checked.
@@ -707,7 +699,7 @@ pub fn value_menu(
     value: impl Fn() -> String + Clone + 'static,
     items: impl Fn() -> Vec<MenuItem> + 'static,
 ) -> View {
-    let menu = Menu::new(signal(false));
+    let menu = Menu::new(signal(false), items);
     let width = signal(which.column().width());
     // A combo box's one chevron on Windows, a pop-up button's two on macOS.
     let (radius, chevron) = if fluent() {
@@ -716,16 +708,18 @@ pub fn value_menu(
         (theme::RADIUS_CONTROL, "chevrons-up-down")
     };
     let current = value.clone();
+    // On Windows a click gives a combo box the focus, and Down opens it
+    // again. On macOS the focus stays where it is.
+    let inside = if fluent() {
+        view()
+    } else {
+        view().focusable(false)
+    };
     let key = view()
         .w(px(which.column().width()))
         .flex_shrink(1.0)
         .min_w(px(0.0))
         .h(px(theme::HIT_MIN))
-        .pl(px(theme::SPACE_5))
-        .pr(px(theme::SPACE_4))
-        .flex_row()
-        .items_center()
-        .gap(px(theme::SPACE_3))
         .rounded(px(radius))
         .bg(move || colors().fill_key)
         // No scale on hover: its edges are its menu's.
@@ -743,45 +737,48 @@ pub fn value_menu(
         })
         .test_id(which.id())
         .on_layout(move |b: &Bounds<Points>| width.set(b.size.width.0))
-        .child(view().flex_1().min_w(px(0.0)).child(line(
-            value,
-            which.cut(),
-            move || {
-                let rest = theme::SPACE_5 + theme::SPACE_3 + theme::ICON_XS + theme::SPACE_4;
-                width.get() - rest
-            },
-            move || colors().text_primary,
-        )))
-        .child(icon(chevron, theme::ICON_XS, move || {
-            colors().text_tertiary
-        }));
-    let set = |items: &[MenuItem]| items.iter().position(|i| i.checked == Some(true));
-    with_menu(key, menu, items, set, move |presence, key| {
-        panel(
-            Spot::new(Placement::Bottom, Align::Start, theme::SPACE_2),
-            presence,
-            Trigger::Key(key),
-            move || menu.close(),
-            move || width.get(),
-            rows(menu, which.cut(), move || width.get() - around(true)),
-        )
-        .into_element()
-    })
+        .child(
+            inside
+                .size_full()
+                .pl(px(theme::SPACE_5))
+                .pr(px(theme::SPACE_4))
+                .flex_row()
+                .items_center()
+                .gap(px(theme::SPACE_3))
+                .child(view().flex_1().min_w(px(0.0)).child(line(
+                    value,
+                    which.cut(),
+                    move || width.get() - BESIDE_VALUE,
+                    move || colors().text_primary,
+                )))
+                .child(icon(chevron, theme::ICON_XS, move || {
+                    colors().text_tertiary
+                })),
+        );
+    let spot = Spot::menu(Placement::Bottom, Some(Align::Start));
+    with_menu(key, menu, spot, which.cut(), move || width.get())
 }
 
 /// How long letters typed one after another count as one word.
 const TYPING: Duration = Duration::from_secs(1);
+
+/// The keys that type, as the US layout has them.
+const TYPED: &str = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./`";
 
 /// A drawn menu: whether it is open, and the row the keys or the pointer are
 /// on.
 #[derive(Clone, Copy)]
 struct Menu {
     open: Signal<bool>,
-    rows: Stored<Vec<MenuItem>>,
-    /// The list and the rows that show, for a press that goes on to them.
+    items: Stored<Rc<dyn Fn() -> Vec<MenuItem>>>,
+    /// What `items` lists now, while it is open; what it listed last as it
+    /// goes.
+    rows: Signal<Vec<MenuItem>>,
+    key: ElementRef,
     list: ElementRef,
-    views: Stored<Vec<(usize, ElementRef)>>,
-    lit: Signal<Option<usize>>,
+    lit: Signal<Option<RowId>>,
+    /// The view of the row lit, which the key tells the screen reader.
+    shown: Signal<Option<ElementRef>>,
     /// The button went down on the key and is not up yet: a release on a
     /// row chooses it.
     held: Signal<bool>,
@@ -791,29 +788,44 @@ struct Menu {
 }
 
 impl Menu {
-    fn new(open: Signal<bool>) -> Self {
+    fn new(open: Signal<bool>, items: impl Fn() -> Vec<MenuItem> + 'static) -> Self {
         Self {
             open,
-            rows: stored(Vec::new()),
+            items: stored(Rc::new(items)),
+            rows: signal(Vec::new()),
+            key: element_ref(),
             list: element_ref(),
-            views: stored(Vec::new()),
             lit: signal(None),
+            shown: signal(None),
             held: signal(false),
             typed: signal(String::new()),
             strokes: signal(0),
         }
     }
 
-    fn show(self, items: Vec<MenuItem>, lit: Option<usize>) -> bool {
-        if items.is_empty() {
+    fn listed(self) -> Vec<MenuItem> {
+        flat((self.items.get())())
+    }
+
+    /// Opens it, on the item set if it has one; without an item it stays
+    /// closed.
+    fn show(self) -> bool {
+        let rows = untracked(|| self.listed());
+        if rows.is_empty() {
             return false;
         }
-        self.rows.replace(items);
-        self.views.replace(Vec::new());
-        self.lit.set(lit);
+        let set = |r: &&MenuItem| r.checked == Some(true) && !r.alone;
+        self.lit.set(rows.iter().find(set).map(MenuItem::id));
+        self.rows.set(rows);
         self.typed.set(String::new());
         self.open.set(true);
         true
+    }
+
+    fn show_by_key(self, back: bool) {
+        if self.show() && self.lit.with_untracked(Option::is_none) {
+            self.step(None, back);
+        }
     }
 
     fn close(self) {
@@ -826,74 +838,71 @@ impl Menu {
             .with(|rows| rows.iter().any(|r| r.checked.is_some()))
     }
 
-    fn choose(self, at: usize) {
+    /// Runs the row, if the menu still lists it: what it was about may have
+    /// gone since it was drawn.
+    fn choose(self, id: &RowId) {
         if !self.open.get_untracked() {
             return;
         }
-        let item = self.rows.with(|rows| rows.get(at).cloned());
-        if let Some(item) = item.filter(MenuItem::can_choose) {
+        let rows = untracked(|| self.listed());
+        let row = rows.into_iter().find(|r| r.id() == *id && r.can_choose());
+        if let Some(row) = row {
             self.close();
-            (item.select)();
+            (row.select.0)();
         }
     }
 
     /// The press that opened it goes on: over a row it lights it, and lets go
-    /// there it chooses it. The core tells the press's own view alone.
+    /// there it chooses it. The platform keeps telling the key of the press,
+    /// not the row under it.
     fn dragged(self, e: &TouchEvent) {
-        let ends = matches!(e.phase, TouchPhase::End | TouchPhase::Cancel);
-        if !self.held.get_untracked() {
-            return;
-        }
-        if ends {
-            // The key's press hears of the same release, and needs to know.
-            howl_ui::task::owned(async move {
-                next_frame().await;
-                self.held.set(false);
-            });
-        }
         let Some(at) = e.points.first().map(|p| p.page) else {
             return;
         };
-        if matches!(e.phase, TouchPhase::Start | TouchPhase::Cancel) {
+        match e.phase {
+            TouchPhase::Move if self.held.get_untracked() => {
+                let mut mouse = MouseEvent::default();
+                mouse.page_position = at;
+                drop(self.list.hover_at(Some(mouse)));
+            }
+            TouchPhase::End => drop(howl_ui::task::owned(self.released(at))),
+            TouchPhase::Cancel => self.held.set(false),
+            _ => {}
+        }
+    }
+
+    async fn released(self, at: Point<Points>) {
+        // A release on the key is a press of it, which it hears first.
+        next_frame().await;
+        if !self.held.get_untracked() {
             return;
         }
-        let list = self.list.measure();
-        let views: Vec<_> = self
-            .views
-            .with(|v| v.iter().map(|(n, view)| (*n, view.measure())).collect());
-        howl_ui::task::owned(async move {
-            let over = |m: Option<Measurement>| {
-                m.is_some_and(|m| Bounds::new(m.page, m.frame.size).contains(&at))
-            };
-            let mut found = None;
-            if over(list.await) {
-                for (n, view) in views {
-                    if over(view.await) {
-                        found = Some(n);
-                    }
-                }
-            }
-            if ends {
-                if let Some(n) = found {
-                    self.choose(n);
-                }
-            } else {
-                let can = |n: &usize| self.rows.with(|r| r[*n].can_choose());
-                self.lit.set(found.filter(can));
-            }
-        });
+        self.held.set(false);
+        let press = PressEvent {
+            page_position: at,
+            ..PressEvent::default()
+        };
+        if !self.list.press_at(press).await {
+            self.close();
+        }
+    }
+
+    fn place_of_lit(self, rows: &[MenuItem]) -> Option<usize> {
+        self.lit
+            .with_untracked(|lit| rows.iter().position(|r| Some(r.id()) == *lit))
     }
 
     /// Lights the next row that can be chosen after `from`, or before it.
     fn step(self, from: Option<usize>, back: bool) {
-        let next = self.rows.with(|rows| {
+        let next = self.rows.with_untracked(|rows| {
             let mut can = (0..rows.len()).filter(|at| rows[*at].can_choose());
-            match (from, back) {
+            let next = match (from, back) {
                 (None, false) => can.next(),
                 (None, true) => can.next_back(),
                 (Some(from), false) => can.find(|at| *at > from),
                 (Some(from), true) => can.rfind(|at| *at < from),
-            }
+            };
+            next.map(|at| rows[at].id())
         });
         if next.is_some() {
             self.lit.set(next);
@@ -904,17 +913,15 @@ impl Menu {
     /// typed.
     fn type_ahead(self, text: &str) {
         let typed = self.typed.get_untracked() + &text.to_lowercase();
-        let found = self.rows.with(|rows| {
+        let found = self.rows.with_untracked(|rows| {
             // A first letter goes on to the next row it starts.
-            let from = match self.lit.get_untracked() {
+            let from = match self.place_of_lit(rows) {
                 Some(lit) => lit + usize::from(typed.chars().count() == 1),
                 None => 0,
             };
-            (0..rows.len())
-                .map(|by| (from + by) % rows.len())
-                .find(|at| {
-                    rows[*at].can_choose() && rows[*at].label.to_lowercase().starts_with(&typed)
-                })
+            (rows.iter().cycle().skip(from).take(rows.len()))
+                .find(|r| r.can_choose() && r.label.to_lowercase().starts_with(&typed))
+                .map(MenuItem::id)
         });
         if found.is_some() {
             self.lit.set(found);
@@ -930,29 +937,31 @@ impl Menu {
         });
     }
 
-    /// The keys while it is open. The focus stays on its key, or in the
-    /// field a click left it in, so they are taken from what has it.
+    /// The keys while it is open, taken from what has the focus, as the menu
+    /// never does: a field gets no letter and keeps its caret, and the app's
+    /// own plain keys wait. Keys held with Command or Control go on.
     fn keys(self) {
         let keys = || KeyOptions {
             when: When::Always,
             for_focus: true,
+            over_focused: OverFocused::Pointer,
             ..KeyOptions::default()
         };
         let held = || KeyOptions {
             repeat: true,
             ..keys()
         };
-        on_key_with("down", held(), move |_| {
-            self.step(self.lit.get_untracked(), false)
-        });
-        on_key_with("up", held(), move |_| {
-            self.step(self.lit.get_untracked(), true)
-        });
+        let step = move |back| {
+            let lit = self.rows.with_untracked(|rows| self.place_of_lit(rows));
+            self.step(lit, back);
+        };
+        on_key_with("down", held(), move |_| step(false));
+        on_key_with("up", held(), move |_| step(true));
         on_key_with("home", keys(), move |_| self.step(None, false));
         on_key_with("end", keys(), move |_| self.step(None, true));
         let choose = move || {
-            if let Some(at) = self.lit.get_untracked() {
-                self.choose(at);
+            if let Some(lit) = self.lit.get_untracked() {
+                self.choose(&lit);
             }
         };
         on_key_with("enter", keys(), move |_| choose());
@@ -963,73 +972,79 @@ impl Menu {
                 self.type_ahead(" ");
             }
         });
+        on_key_with("escape", keys(), move |_| self.close());
         let on = KeyOptions {
             pass_through: true,
             ..keys()
         };
         on_key_with("tab", on, move |_| self.close());
+        for key in TYPED.chars() {
+            on_key_with(&key.to_string(), keys(), move |_| {
+                self.type_ahead(key.encode_utf8(&mut [0; 4]));
+            });
+            on_key_with(&format!("shift+{key}"), keys(), move |_| {
+                self.type_ahead(shifted(key).encode_utf8(&mut [0; 4]));
+            });
+        }
+        for key in ["backspace", "delete", "left", "right"] {
+            on_key_with(key, held(), |_| {});
+        }
+        // What the keys of the US layout do not type.
         on_key_char(KeyOptions::default(), move |text| self.type_ahead(text));
     }
 }
 
-/// `key` with its menu. The button going down on it opens the menu, and the
-/// same press may go on to a row and choose it there; Return, Space, Down
-/// and Up open it from the keyboard. `set` finds the row to start on.
+/// `key` with its menu, `width` wide, whose labels are cut as `cut` says.
+/// The button going down on it opens the menu, and the same press may go on
+/// to a row and choose it there; Return, Space, Down and Up open it from the
+/// keyboard.
 fn with_menu(
     key: View,
     menu: Menu,
-    items: impl Fn() -> Vec<MenuItem> + 'static,
-    set: fn(&[MenuItem]) -> Option<usize>,
-    popup: impl Fn(Presence<()>, ElementRef) -> AnyElement + 'static,
+    spot: Spot,
+    cut: EllipsizeMode,
+    width: impl Fn() -> f32 + Copy + 'static,
 ) -> View {
-    let at = element_ref();
     let focused = signal(false);
     let presence = Presence::while_open(move || menu.open.get());
-    let show: Rc<dyn Fn() -> bool> = Rc::new(move || {
-        let items = flat(items());
-        let lit = set(&items);
-        menu.show(items, lit)
+    effect(move || {
+        if !menu.open.get() {
+            return;
+        }
+        let rows = menu.listed();
+        if rows.is_empty() {
+            menu.close();
+        } else if menu.rows.with_untracked(|r| *r != rows) {
+            menu.rows.set(rows);
+        }
     });
-    let by_key: Rc<dyn Fn(bool)> = {
-        let show = show.clone();
-        Rc::new(move |back| {
-            if show() && menu.lit.with_untracked(Option::is_none) {
-                menu.step(None, back);
-            }
-        })
-    };
-    effect({
-        let by_key = by_key.clone();
-        move || {
-            if menu.open.get() {
-                menu.keys();
-            } else if focused.get() {
-                for (stroke, back) in [("down", false), ("up", true)] {
-                    let by_key = by_key.clone();
-                    let own = KeyOptions {
-                        for_focus: true,
-                        ..KeyOptions::default()
-                    };
-                    on_key_with(stroke, own, move |_| by_key(back));
-                }
+    effect(move || {
+        if menu.open.get() {
+            menu.keys();
+        } else if focused.get() {
+            for (stroke, back) in [("down", false), ("up", true)] {
+                let own = KeyOptions {
+                    for_focus: true,
+                    ..KeyOptions::default()
+                };
+                on_key_with(stroke, own, move |_| menu.show_by_key(back));
             }
         }
     });
-    let lit = signal(None::<ElementRef>);
-    provide_context(Lit(lit));
-    key.element_ref(&at)
+    key.element_ref(&menu.key)
         .accessibility_state(move || AccessibilityState {
             expanded: Some(menu.open.get()),
             has_popup: true,
             ..AccessibilityState::default()
         })
-        .accessibility_active_descendant(move || lit.get().filter(|_| menu.open.get()))
+        .accessibility_active_descendant(move || {
+            let lit = menu.open.get() && menu.lit.with(Option::is_some);
+            menu.shown.get().filter(|_| lit)
+        })
         .on_focus(move || focused.set(true))
         .on_blur(move || focused.set(false))
         .on_press_down(move |_: &PressEvent| {
-            if !menu.open.get_untracked() {
-                menu.held.set(show());
-            }
+            menu.held.set(!menu.open.get_untracked() && menu.show());
         })
         .on_touch(move |e: &TouchEvent| menu.dragged(e))
         .on_press(move || {
@@ -1038,20 +1053,26 @@ fn with_menu(
             } else if menu.open.get_untracked() {
                 menu.close();
             } else {
-                by_key(false);
+                menu.show_by_key(false);
             }
         })
         .child(when(
             move || presence.mounted(),
-            move || popup(presence, at),
+            move || {
+                panel(
+                    spot,
+                    presence,
+                    Trigger::Key(menu.key),
+                    move || menu.close(),
+                    width,
+                    rows(menu, cut, move || width() - around(menu.marks())),
+                )
+            },
         ))
 }
 
-/// The row the keys are on, which the menu's key tells the screen reader.
-#[derive(Clone, Copy)]
-struct Lit(Signal<Option<ElementRef>>);
-
-/// `items` in one list: a submenu's after its title.
+/// `items` in one list: a submenu's after its title. No two have one
+/// [`RowId`].
 fn flat(items: Vec<MenuItem>) -> Vec<MenuItem> {
     let mut all = Vec::new();
     for mut item in items {
@@ -1071,6 +1092,10 @@ fn flat(items: Vec<MenuItem>) -> Vec<MenuItem> {
     }
     if matches!(all.last(), Some(i) if matches!(i.kind, Kind::Separator)) {
         all.pop();
+    }
+    for at in 1..all.len() {
+        let (over, rest) = all.split_at_mut(at);
+        rest[0].nth = over.iter().filter(|i| i.label == rest[0].label).count();
     }
     all
 }
@@ -1094,7 +1119,7 @@ fn natural(items: &[MenuItem]) -> f32 {
         .map(|i| {
             let detail = i.detail.as_deref().unwrap_or_default();
             let icon = i.icon.and_then(shown_icon);
-            let keys = i.shortcut.map(keys_of).unwrap_or_default();
+            let keys = i.shortcut.map(key_label).unwrap_or_default();
             let gap = |on: bool| if on { theme::SPACE_4 } else { 0.0 };
             width_of(theme::FONT_BODY, &i.label).max(width_of(theme::FONT_NOTE, detail))
                 + icon.map_or(0.0, |_| theme::ICON_MD + theme::SPACE_4)
@@ -1102,38 +1127,34 @@ fn natural(items: &[MenuItem]) -> f32 {
                 + gap(!keys.is_empty())
         })
         .fold(0.0, f32::max);
-    // The engine rounds a line's width up.
-    (widest.ceil() + 1.0 + around(marks)).clamp(theme::MENU_MIN_WIDTH, theme::MENU_MAX_WIDTH)
+    // One more than the text: a row takes `around` off again, and rounding
+    // must not cut a label that just fits.
+    (widest + 1.0 + around(marks)).clamp(theme::MENU_MIN_WIDTH, theme::MENU_MAX_WIDTH)
 }
 
 /// The rows on the popover layer. A label wider than `room` is cut as `cut`
 /// says.
 fn rows(menu: Menu, cut: EllipsizeMode, room: impl Fn() -> f32 + Copy + 'static) -> View {
-    let marks = menu.marks();
-    let all = menu.rows.get();
+    let list = view().p(px(theme::SPACE_3)).child(each(
+        move || menu.rows.get(),
+        MenuItem::id,
+        move |item, _| dynamic(move || row(menu, item.get(), cut, room)),
+    ));
     look::popover_surface()
         .test_id("menu")
         .element_ref(&menu.list)
         .role(AccessibilityRole::Menu)
-        .child(
-            scroll().flex_shrink(1.0).min_h(px(0.0)).child(
-                view().p(px(theme::SPACE_3)).children(
-                    all.into_iter()
-                        .enumerate()
-                        .map(|(at, item)| row(menu, at, item, marks, cut, room)),
-                ),
-            ),
-        )
+        .child(scroll().flex_shrink(1.0).min_h(px(0.0)).child(list))
 }
 
 fn row(
     menu: Menu,
-    at: usize,
     item: MenuItem,
-    marks: bool,
     cut: EllipsizeMode,
     room: impl Fn() -> f32 + Copy + 'static,
 ) -> View {
+    let marks = menu.marks();
+    let id = item.id();
     let title = item.label.clone();
     match item.kind {
         Kind::Item => {}
@@ -1167,26 +1188,20 @@ fn row(
             (true, false) => c.text_primary,
         }
     };
-    let on = move || menu.lit.get() == Some(at);
+    let on = {
+        let id = id.clone();
+        computed(move || menu.lit.with(|lit| lit.as_ref() == Some(&id)))
+    };
     let me = element_ref();
-    menu.views.with(|views| views.push((at, me)));
-    let lit = use_context::<Lit>();
     effect(move || {
-        if on() {
+        if on.get() {
             me.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
             me.set_accessibility_focus();
-            if let Some(Lit(lit)) = lit {
-                lit.set(Some(me));
-            }
+            menu.shown.set(Some(me));
         }
     });
-    let light = move || {
-        if can {
-            menu.lit.set(Some(at));
-        }
-    };
     let icon_name = item.icon.and_then(shown_icon);
-    let keys = item.shortcut.map(keys_of);
+    let keys = item.shortcut.map(key_label);
     let beside = icon_name.map_or(0.0, |_| theme::ICON_MD + theme::SPACE_4)
         + keys
             .as_ref()
@@ -1205,7 +1220,7 @@ fn row(
         .gap(px(theme::SPACE_4))
         .rounded(px(look::radius_row()))
         .bg(move || {
-            if on() {
+            if on.get() {
                 colors().fill_key
             } else {
                 colors().clear
@@ -1216,6 +1231,7 @@ fn row(
         .disabled(!can)
         .accessible(true)
         .role(match checked {
+            Some(_) if item.alone => AccessibilityRole::MenuItemCheckbox,
             Some(_) => AccessibilityRole::MenuItemRadio,
             None => AccessibilityRole::Menuitem,
         })
@@ -1229,13 +1245,20 @@ fn row(
             ..AccessibilityState::default()
         })
         .test_id("menu-item")
-        .on_mouse_move(move |_: &MouseEvent| light())
+        .on_mouse_move({
+            let id = id.clone();
+            move |_: &MouseEvent| {
+                if can && !on.get_untracked() {
+                    menu.lit.set(Some(id.clone()));
+                }
+            }
+        })
         .on_mouse_leave(move |_: &MouseEvent| {
-            if menu.lit.get_untracked() == Some(at) {
+            if on.get_untracked() {
                 menu.lit.set(None);
             }
         })
-        .on_press(move || menu.choose(at))
+        .on_press(move || menu.choose(&id))
         .children(marks.then(|| {
             view()
                 .w(px(theme::ICON_XS))
@@ -1293,25 +1316,6 @@ fn line(
         let whole = whole.clone();
         long().tooltip(tip(move || SharedString::from(whole())))
     })
-}
-
-/// A keystroke of the app's as its platform writes it in a menu.
-fn keys_of(stroke: &str) -> String {
-    let key = stroke.rsplit('+').next().unwrap_or(stroke).to_uppercase();
-    let has = |modifier| stroke.split('+').any(|k| k == modifier);
-    let (shift, command) = if fluent() {
-        ("Shift+", "Ctrl+")
-    } else {
-        ("⇧", "⌘")
-    };
-    let shift = if has("shift") { shift } else { "" };
-    let command = if has("mod") { command } else { "" };
-    // Each system has its own order.
-    if fluent() {
-        format!("{command}{shift}{key}")
-    } else {
-        format!("{shift}{command}{key}")
-    }
 }
 
 #[cfg(test)]

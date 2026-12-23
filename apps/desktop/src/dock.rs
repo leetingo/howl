@@ -240,7 +240,7 @@ fn status_menu(state: State) -> Vec<MenuItem> {
     let chosen = state
         .live
         .settings
-        .with_untracked(|s| scene::status_choices(s.as_ref()));
+        .with(|s| scene::status_choices(s.as_ref()));
     let mut items: Vec<_> = (chosen.into_iter())
         .map(|choice| {
             let item = MenuItem::new(choice.label.get()).checked(choice.chosen);

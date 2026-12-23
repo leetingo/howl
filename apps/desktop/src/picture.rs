@@ -60,7 +60,7 @@ pub fn picture_button(label: impl Fn() -> Word + 'static, side: f32) -> View {
 /// one layer, and 统计信息.
 pub fn picture_menu(state: State, watch: bool) -> Vec<MenuItem> {
     let mut items = Vec::new();
-    let watched = untracked(|| state.live.servers.with(|all| share::watch_away(all, None)));
+    let watched = (state.live.servers).with(|all| share::watch_away(all, None));
     if let Some((server, w)) = watched.filter(|_| watch) {
         let layers = share::layer_menu(&w.layers);
         if !layers.is_empty() {
@@ -76,7 +76,7 @@ pub fn picture_menu(state: State, watch: bool) -> Vec<MenuItem> {
     }
     items.push(
         MenuItem::new(strings::STATS.get())
-            .checked(state.stats.get_untracked())
+            .toggled(state.stats.get())
             .shortcut(STATS_KEY)
             .on_select(move || state.stats.update(|on| *on = !*on)),
     );

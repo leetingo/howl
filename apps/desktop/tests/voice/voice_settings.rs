@@ -156,7 +156,7 @@ fn voice_settings_adapt_to_android_and_ios_and_persist_across_restart() {
 }
 
 /// Long device names, as Windows gives them, end short in the button,
-/// which stays in its row clear of the row's name. The menu has them whole.
+/// which stays in its row clear of the row's name.
 #[test]
 fn a_long_device_name_stays_in_its_row() {
     let (addr, key) = server();

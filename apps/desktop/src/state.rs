@@ -335,8 +335,8 @@ impl State {
 
     /// The menu of the largest picture this user's shares send.
     pub fn quality_menu(&self) -> Vec<MenuItem> {
-        let size = self.live.picked_size.get_untracked();
-        let shown = share::quality_shown(untracked(|| self.live.share_quality()), size);
+        let size = self.live.picked_size.get();
+        let shown = share::quality_shown(self.live.share_quality(), size);
         choices(
             share::qualities(size),
             shown,
@@ -349,8 +349,8 @@ impl State {
 
     /// The menu of the pictures a second this user's shares send.
     pub fn fps_menu(&self) -> Vec<MenuItem> {
-        let most = self.live.most_fps.get_untracked();
-        let shown = share::fps_shown(untracked(|| self.live.share_fps()), most);
+        let most = self.live.most_fps.get();
+        let shown = share::fps_shown(self.live.share_fps(), most);
         choices(share::fps_choices(most), shown, share::fps_label, |f| {
             core(|c| c.set_share_fps(f));
         })
@@ -358,7 +358,7 @@ impl State {
 
     /// The menu of the most bits a second this user's shares send.
     pub fn bitrate_menu(&self) -> Vec<MenuItem> {
-        let shown = untracked(|| self.live.share_bitrate());
+        let shown = self.live.share_bitrate();
         choices(share::bitrate_choices(), shown, share::bitrate_label, |b| {
             core(|c| c.set_share_bitrate(b));
         })

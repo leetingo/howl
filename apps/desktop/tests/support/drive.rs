@@ -116,6 +116,7 @@ impl Driver {
         }
         let role = match row.role {
             Some(AccessibilityRole::MenuItemRadio) => "menuitemradio",
+            Some(AccessibilityRole::MenuItemCheckbox) => "menuitemcheckbox",
             _ => "menuitem",
         };
         self.press(&format!("role:{role}[{}]", row.name))
@@ -126,9 +127,14 @@ impl Driver {
 fn drawn(app: &Headless) -> Vec<Node> {
     let mut rows: Vec<_> = (nodes(app).into_iter())
         .filter(|n| {
-            let role = n.role;
-            role == Some(AccessibilityRole::Menuitem)
-                || role == Some(AccessibilityRole::MenuItemRadio)
+            matches!(
+                n.role,
+                Some(
+                    AccessibilityRole::Menuitem
+                        | AccessibilityRole::MenuItemRadio
+                        | AccessibilityRole::MenuItemCheckbox
+                )
+            )
         })
         .collect();
     // `nodes` lists each parent's children from the last.

@@ -642,7 +642,7 @@ pub fn image_menu(
         .child(avatar(face, theme::AVATAR_SELF, || false));
     action_menu(which, signal(false), key, move || {
         let mut items = vec![MenuItem::new(words.choose.get()).on_select(choose)];
-        if untracked(set) {
+        if set() {
             let item = MenuItem::new(words.remove.get()).destructive(true);
             items.push(item.on_select(remove));
         }
@@ -652,7 +652,8 @@ pub fn image_menu(
 
 /// A side's device as a value menu that shows `value`: 跟随系统 first,
 /// then the devices, the one chosen checked. A pick goes to the core, which
-/// keeps it. The button stays as the devices change, so its open menu does.
+/// keeps it. The button stays as the devices change, and so does its open
+/// menu, which lists them as they are.
 pub fn device_button(
     which: ValueMenu,
     input: bool,
@@ -660,7 +661,7 @@ pub fn device_button(
     value: impl Fn() -> String + Copy + 'static,
 ) -> View {
     let items = move || {
-        let DeviceControl::Picker { options, .. } = untracked(control) else {
+        let DeviceControl::Picker { options, .. } = control() else {
             return Vec::new();
         };
         (options.into_iter())

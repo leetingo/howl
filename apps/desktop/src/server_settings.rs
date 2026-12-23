@@ -353,14 +353,9 @@ fn overview(state: State, key: ServerKey) -> impl IntoElement {
         share::relay_choices(room.map_or(0, |r| r.relay_ceiling))
     };
     let relay_menu = move || {
-        controls::choices(
-            untracked(choices),
-            untracked(relay),
-            share::relay_choice,
-            move |bitrate| {
-                core(|c| c.set_relay_bitrate(key, bitrate));
-            },
-        )
+        controls::choices(choices(), relay(), share::relay_choice, move |bitrate| {
+            core(|c| c.set_relay_bitrate(key, bitrate));
+        })
     };
     boxes()
         .child(
@@ -485,7 +480,7 @@ fn channels(state: State, key: ServerKey) -> impl IntoElement {
                 let name = move || c.with(|c| c.1.name.clone());
                 let quality = move || c.with(|c| c.1.quality);
                 let quality_menu = move || {
-                    let (channel, now) = (untracked(id), untracked(quality));
+                    let (channel, now) = (id(), quality());
                     controls::choices(
                         VoiceQuality::ALL,
                         now,
@@ -509,7 +504,7 @@ fn channels(state: State, key: ServerKey) -> impl IntoElement {
                     }
                 };
                 let more = move || {
-                    let (at, count) = (untracked(at), untracked(all).len());
+                    let (at, count) = (at(), all().len());
                     let mut items = vec![
                         MenuItem::new(strings::MOVE_UP.get())
                             .disabled(at == Some(0))
@@ -518,7 +513,7 @@ fn channels(state: State, key: ServerKey) -> impl IntoElement {
                             .disabled(at.is_some_and(|i| i + 1 == count))
                             .on_select(move || place(1)),
                     ];
-                    if untracked(can_delete) {
+                    if can_delete() {
                         items.push(MenuItem::separator());
                         items.push(
                             MenuItem::new(strings::DELETE_CHANNEL.get())
@@ -706,7 +701,7 @@ fn member_row(state: State, row: ReadSignal<MemberRow>) -> impl IntoElement {
     let more = move || {
         let mut items = Vec::new();
         let mut safe = false;
-        for (key, action) in untracked(actions) {
+        for (key, action) in actions() {
             if action.is_danger() && std::mem::take(&mut safe) {
                 items.push(MenuItem::separator());
             }
