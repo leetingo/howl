@@ -7,6 +7,7 @@
 
 use crate::support::drive::{WAIT, named, place, start, start_speaking, until};
 use crate::support::members_only_server;
+use howl_ui::theme;
 use nsh_core::prelude::{px, size};
 use nsh_testing::{DialogAnswer, Headless};
 
@@ -236,8 +237,8 @@ fn desktop_server_settings_hides_create_at_limit_and_delete_for_one_channel() {
     assert!(items.iter().all(|e| e.disabled));
 }
 
-/// In a narrow window, with the longer English words, a row's name gives
-/// way and its ⋯ stays in the window.
+/// In the smallest window, with the longer English words, a row's name
+/// gives way and its ⋯ stays whole.
 #[test]
 fn a_narrow_window_keeps_each_channel_s_menu() {
     let (addr, key, admin) = members_only_server();
@@ -250,10 +251,15 @@ fn a_narrow_window_keeps_each_channel_s_menu() {
     app.wait_id("id:server-name");
     app.press("role:tab[Channels]").unwrap();
     app.wait_id("id:channel-name-2");
-    app.set_viewport(size(px(640.0), px(460.0))).unwrap();
+    let least = size(
+        px(theme::SETTINGS_MIN_WIDTH),
+        px(theme::SETTINGS_MIN_HEIGHT),
+    );
+    app.set_viewport(least).unwrap();
     app.settle();
     let (x, _, w, _) = place(&app, "role:button[游戏开黑, More]");
-    assert!(x + w <= 640.0, "⋯ ends at {}", x + w);
+    let end = x + w;
+    assert!(end < least.width.0, "⋯ ends at {end}");
     let (_, _, w, _) = place(&app, "id:channel-name-2");
     assert!(w > 40.0, "the name's field is {w} wide");
 }

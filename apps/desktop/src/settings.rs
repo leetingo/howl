@@ -21,7 +21,7 @@ use howl_ui::transfer::Transfer;
 use howl_ui::update::{InstallOutcome, UpdateStatus, can_self_install};
 use howl_ui::widgets::a11y_expanded;
 use nsh_base::SliderValue;
-use nsh_core::desktop::WindowKind;
+use nsh_core::desktop::{WindowAttributes, WindowKind};
 use nsh_core::element::desktop::{
     OpenChange, launch_at_login, quit, restart, set_launch_at_login, window,
 };
@@ -97,6 +97,16 @@ fn show(state: State, shown: Signal<Page>, page: Page) {
     shown.set(page);
 }
 
+/// Either settings window: no smaller than its widest page in either language.
+pub fn least_size() -> WindowAttributes {
+    let mut attributes = WindowAttributes::default();
+    attributes.min_size = Some(Some(size(
+        px(theme::SETTINGS_MIN_WIDTH),
+        px(theme::SETTINGS_MIN_HEIGHT),
+    )));
+    attributes
+}
+
 pub fn settings(state: State) -> impl IntoElement {
     let page = state.settings_page;
     window()
@@ -105,6 +115,7 @@ pub fn settings(state: State) -> impl IntoElement {
         .parent("main")
         .title(strings::SETTINGS)
         .default_size(size(px(theme::SETTINGS_WIDTH), px(theme::SETTINGS_HEIGHT)))
+        .attributes(least_size())
         .open(state.settings_open)
         .on_open_change(move |e: &OpenChange| {
             state.settings_open.set(e.open);
