@@ -10,12 +10,12 @@ use howl_ui::language::Word;
 use howl_ui::motion::{Feedback, Presence};
 use howl_ui::strings;
 use howl_ui::theme::{self, colors};
-use nsh_core::overlay::{Align, Placement};
 use nsh_core::prelude::*;
 
-use crate::controls::{self, action_row};
+use crate::controls::action_row;
 use crate::look;
 use crate::parts::{Typeset, blank, bot_badge, face, icon, name_line, sized_avatar};
+use crate::popup::{self, Popover, Trigger};
 use crate::state::{BotCardAt, State};
 
 /// The card `at` holds, while the server shows the bot. `leave` closes
@@ -40,16 +40,12 @@ pub fn popover(
                 state.live.bot_card(server, id)
             };
             let server = move || target.get_untracked().0;
-            look::popup(
-                overlay()
-                    .on_press_outside(move |_: &Point<Points>| close())
-                    .on_cancel(close),
+            popup::popover(
+                Popover::Bot,
                 visible,
-                Placement::Bottom,
-                Align::Center,
-                look::Trigger::Anchor(|(_, _, anchor)| anchor),
-                controls::popover(theme::POPOVER_WIDTH)
-                    .test_id("bot-card")
+                Trigger::At(|(_, _, anchor)| anchor),
+                close,
+                view()
                     .child(head(card))
                     .child(when(
                         move || card().is_some_and(|c| !c.commands.is_empty()),

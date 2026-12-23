@@ -23,17 +23,20 @@ use howl_ui::theme::{self, colors};
 use howl_ui::{share, strings};
 use nsh_core::desktop::WindowKind;
 use nsh_core::element::ImageSrc;
-use nsh_core::element::desktop::{MenuItem, OpenChange, window};
+use nsh_core::element::desktop::{OpenChange, window};
 use nsh_core::prelude::*;
 
 use crate::column::{delete_channel, name_channel};
 use crate::controls::{
-    self, Button, Field, banner, boxes, button, edited, empty_note, form_row, group, menu_button,
-    more_key, nav_tab, note, noted, pane_body, pane_header, pane_title, separator, switch,
+    self, Button, Field, ICON_WORDS, banner, boxes, button, edited, empty_note, form_row, group,
+    image_menu, more_key, nav_tab, note, noted, pane_body, pane_header, pane_title, separator,
+    switch,
 };
 use crate::extensions;
 use crate::look::bare_key;
-use crate::parts::{Face, ICON_WORDS, Typeset, admin_badge, avatar, bad_image, face, image_menu};
+use crate::parts::{Face, Typeset, admin_badge, avatar, bad_image, face};
+use crate::popup::{ActionMenu, MenuItem, ValueMenu, value_menu};
+use crate::settings::least_size;
 use crate::state::State;
 use crate::volume::{ask, in_order};
 
@@ -102,6 +105,7 @@ pub fn dialog(state: State) -> impl IntoElement {
             title.get().to_owned()
         })
         .default_size(size(px(theme::DIALOG_WIDTH), px(theme::DIALOG_HEIGHT)))
+        .attributes(least_size())
         .open(state.server_settings_open)
         .on_open_change(move |e: &OpenChange| state.server_settings_open.set(e.open))
         .content(move || content(state))
@@ -349,14 +353,9 @@ fn overview(state: State, key: ServerKey) -> impl IntoElement {
         share::relay_choices(room.map_or(0, |r| r.relay_ceiling))
     };
     let relay_menu = move || {
-        controls::choices(
-            untracked(choices),
-            untracked(relay),
-            share::relay_choice,
-            move |bitrate| {
-                core(|c| c.set_relay_bitrate(key, bitrate));
-            },
-        )
+        controls::choices(choices(), relay(), share::relay_choice, move |bitrate| {
+            core(|c| c.set_relay_bitrate(key, bitrate));
+        })
     };
     boxes()
         .child(
@@ -376,6 +375,7 @@ fn overview(state: State, key: ServerKey) -> impl IntoElement {
                 .child(form_row(
                     text(strings::SERVER_ICON).font(theme::FONT_BODY),
                     image_menu(
+                        ActionMenu::ServerIcon,
                         server_face,
                         || strings::SERVER_ICON.get().into(),
                         ICON_WORDS,
@@ -391,9 +391,9 @@ fn overview(state: State, key: ServerKey) -> impl IntoElement {
                     move || {
                         view().child(separator()).child(form_row(
                             text(strings::RELAY_LIMIT).font(theme::FONT_BODY),
-                            menu_button(
+                            value_menu(
+                                ValueMenu::RelayLimit,
                                 || strings::RELAY_LIMIT.get().to_owned(),
-                                "relay-limit",
                                 move || share::relay_label(relay()),
                                 relay_menu,
                             ),
@@ -480,7 +480,7 @@ fn channels(state: State, key: ServerKey) -> impl IntoElement {
                 let name = move || c.with(|c| c.1.name.clone());
                 let quality = move || c.with(|c| c.1.quality);
                 let quality_menu = move || {
-                    let (channel, now) = (untracked(id), untracked(quality));
+                    let (channel, now) = (id(), quality());
                     controls::choices(
                         VoiceQuality::ALL,
                         now,
@@ -504,7 +504,7 @@ fn channels(state: State, key: ServerKey) -> impl IntoElement {
                     }
                 };
                 let more = move || {
-                    let (at, count) = (untracked(at), untracked(all).len());
+                    let (at, count) = (at(), all().len());
                     let mut items = vec![
                         MenuItem::new(strings::MOVE_UP.get())
                             .disabled(at == Some(0))
@@ -513,7 +513,7 @@ fn channels(state: State, key: ServerKey) -> impl IntoElement {
                             .disabled(at.is_some_and(|i| i + 1 == count))
                             .on_select(move || place(1)),
                     ];
-                    if untracked(can_delete) {
+                    if can_delete() {
                         items.push(MenuItem::separator());
                         items.push(
                             MenuItem::new(strings::DELETE_CHANNEL.get())
@@ -526,6 +526,7 @@ fn channels(state: State, key: ServerKey) -> impl IntoElement {
                     items
                 };
                 let icon = image_menu(
+                    ActionMenu::ChannelIcon,
                     move || face(c.with(|c| images::channel_face(&c.1))),
                     move || strings::icon_of(&name()),
                     ICON_WORDS,
@@ -544,15 +545,24 @@ fn channels(state: State, key: ServerKey) -> impl IntoElement {
                     .flex_none()
                     .items_center()
                     .gap(px(theme::SPACE_4))
-                    .child(menu_button(
-                        move || strings::voice_quality_of(&name()),
-                        &format!("voice-quality-{}", untracked(id).0),
-                        move || {
-                            strings::voice_quality_is(scene::voice_quality_label(quality()).get())
-                        },
-                        quality_menu,
-                    ))
-                    .child(more_key(name, more));
+                    .child(
+                        value_menu(
+                            ValueMenu::VoiceQuality,
+                            move || strings::voice_quality_of(&name()),
+                            move || {
+                                strings::voice_quality_is(
+                                    scene::voice_quality_label(quality()).get(),
+                                )
+                            },
+                            quality_menu,
+                        )
+                        .test_id(&format!("voice-quality-{}", untracked(id).0)),
+                    )
+                    // One channel has no place to move to.
+                    .child(when(
+                        move || can_delete() || all().len() > 1,
+                        move || more_key(ActionMenu::Channel, name, more),
+                    ));
                 let channel = untracked(id);
                 let edit = Edit::new(name, move |next| {
                     state.live.rename_channel(key, channel, next)
@@ -605,7 +615,7 @@ fn name_input(what: Word, id: &str, problem: Signal<Option<Word>>) -> Input {
         .placeholder(what)
         .label(what)
         .test_id(id)
-        .w(px(theme::FIELD_WIDTH))
+        .w(px(theme::VALUE_WIDTH))
         .flex_shrink(1.0)
         .min_w(px(0.0))
         .field()
@@ -639,6 +649,8 @@ fn new_channel(state: State, key: ServerKey) -> impl IntoElement {
             text(strings::NEW_CHANNEL).font(theme::FONT_BODY),
             view()
                 .flex_row()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
                 .items_center()
                 .gap(px(theme::SPACE_4))
                 .child(
@@ -689,7 +701,7 @@ fn member_row(state: State, row: ReadSignal<MemberRow>) -> impl IntoElement {
     let more = move || {
         let mut items = Vec::new();
         let mut safe = false;
-        for (key, action) in untracked(actions) {
+        for (key, action) in actions() {
             if action.is_danger() && std::mem::take(&mut safe) {
                 items.push(MenuItem::separator());
             }
@@ -761,7 +773,13 @@ fn member_row(state: State, row: ReadSignal<MemberRow>) -> impl IntoElement {
         )
         .child(when(
             move || !actions().is_empty(),
-            move || more_key(move || row.with(MemberRow::full_name), more),
+            move || {
+                more_key(
+                    ActionMenu::Member,
+                    move || row.with(MemberRow::full_name),
+                    more,
+                )
+            },
         ))
 }
 

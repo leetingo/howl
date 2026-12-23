@@ -23,6 +23,7 @@ use crate::look;
 use crate::parts::{Typeset, fluent, icon, live_tag, screen, tip};
 use crate::picture::{chip, picture_key, picture_menu, plate, stats_key};
 use crate::player::{Place, player};
+use crate::popup::{ActionMenu, action_menu};
 use crate::state::State;
 
 /// The live tiles at the stage's top: the watched share large, with its
@@ -270,15 +271,16 @@ fn preview_tile(state: State) -> impl IntoElement {
                 .right(px(theme::SPACE_6))
                 .flex_row()
                 .gap(px(theme::SPACE_3))
-                .child(stage_key(
-                    "ellipsis",
-                    strings::MORE,
-                    "preview-more",
-                    move || drop(picture_menu(state, false)),
+                .child(action_menu(
+                    ActionMenu::Preview,
+                    signal(false),
+                    stage_key("ellipsis", strings::MORE, "preview-more"),
+                    move || picture_menu(state, false),
                 ))
-                .child(stage_key("x", strings::CLOSE, "preview-close", move || {
-                    state.preview_big.set(false)
-                })),
+                .child(
+                    stage_key("x", strings::CLOSE, "preview-close")
+                        .on_press(move || state.preview_big.set(false)),
+                ),
         )
 }
 
@@ -328,17 +330,11 @@ fn title(state: State, font: theme::Font) -> impl IntoElement {
 }
 
 /// A key over a big picture, on a dark fill in every theme.
-fn stage_key(
-    name: &'static str,
-    label: Word,
-    id: &'static str,
-    press: impl Fn() + 'static,
-) -> View {
+fn stage_key(name: &'static str, label: Word, id: &'static str) -> View {
     picture_key(move || name, move || label, theme::HEADER_KEY)
         .bg(move || colors().fill_on_picture)
         .tooltip(tip(label))
         .test_id(id)
-        .on_press(press)
 }
 
 /// The tile while the share plays in its own window: what plays, and

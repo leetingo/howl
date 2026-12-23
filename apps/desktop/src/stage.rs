@@ -19,13 +19,13 @@ use howl_ui::scene::{self, Mark};
 use howl_ui::strings;
 use howl_ui::task::owned;
 use howl_ui::theme::{self, colors};
-use nsh_core::overlay::OverlayAnchor;
 use nsh_core::prelude::*;
 
 use crate::look::{self, header_key};
 use crate::parts::{
     Typeset, bot_badge, face_of, fluent, mark_slot, name_line, screen, sized_avatar, stage_you_tag,
 };
+use crate::popup::At;
 use crate::state::State;
 use crate::{call, chat, drag, lobby, share, volume};
 
@@ -310,20 +310,13 @@ fn card(
         .test_id("member-card")
         .element_ref(&source)
         .map(|v| drag::draggable(v, state.mover, source, move || m.with(|m| m.id)))
-        .on_press(move |event: &PressEvent| {
+        .on_press(move || {
             if untracked(preview) {
                 state.preview_big.set(true);
             } else if !untracked(mine) {
-                // The whole card can be taller than the space for a menu.
-                // Point to the click, or to the avatar for a keyboard press.
-                let anchor = if event.clicks > 0 {
-                    OverlayAnchor::Point(event.page_position)
-                } else if let Some(node) = at.node() {
-                    OverlayAnchor::Node(node)
-                } else {
-                    return;
-                };
-                state.open_volume(&m.get(), anchor);
+                // The whole card can be taller than the room for a popup:
+                // the avatar in its middle is what the popup hangs on.
+                state.open_volume(&m.get(), At::View(at));
             }
         })
         .child(when(preview, move || {

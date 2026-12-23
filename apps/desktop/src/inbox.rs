@@ -12,11 +12,11 @@ use howl_ui::scene;
 use howl_ui::theme::{self, colors};
 use howl_ui::widgets::a11y_disabled;
 use howl_ui::{images, strings};
-use nsh_core::overlay::OverlayAnchor;
 use nsh_core::prelude::*;
 
-use crate::look::{self, floating};
+use crate::look;
 use crate::parts::{Typeset, avatar, bot_badge, face, fluent, icon};
+use crate::popup::At;
 use crate::state::{BotCardAt, State};
 
 pub fn popover(state: State) -> View {
@@ -28,59 +28,52 @@ pub fn popover(state: State) -> View {
             .map(|(head, e)| (head, e.id))
             .collect::<Vec<_>>()
     };
-    floating(
-        view()
-            .w(px(theme::INBOX_WIDTH))
-            .max_h(px(theme::WINDOW_MIN_HEIGHT))
-            .pt(px(theme::SPACE_3))
-            .pb(px(theme::SPACE_4))
-            .rounded(px(look::radius_float())),
-    )
-    .text_color(move || colors().text_primary)
-    .role(AccessibilityRole::Dialog)
-    .label(strings::NOTIFICATIONS)
-    .test_id("inbox")
-    .child(
-        view()
-            .h(px(theme::ROW_SETTING))
-            .pl(px(theme::SPACE_8))
-            .pr(px(theme::SPACE_4))
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .child(
-                text(strings::NOTIFICATIONS)
-                    .font(theme::FONT_PANE_TITLE)
-                    .font_weight(look::title_weight())
-                    .role(AccessibilityRole::Header),
-            )
-            // Nothing to read with no note.
-            .child(when(
-                move || state.live.inbox.with(|i| !i.entries().is_empty()),
-                move || read_all(state),
-            )),
-    )
-    .child(scroll().flex_shrink(1.0).min_h(px(0.0)).child(each(
-        rows,
-        |(head, id)| (head.clone(), *id),
-        move |row, _| {
-            let (head, id) = row.get_untracked();
+    view()
+        .pt(px(theme::SPACE_3))
+        .pb(px(theme::SPACE_4))
+        .role(AccessibilityRole::Dialog)
+        .label(strings::NOTIFICATIONS)
+        .child(
             view()
-                .children(head.map(|h| {
-                    text(h)
-                        .font(theme::FONT_SECTION)
-                        .text_color(move || colors().text_tertiary)
-                        .px(px(theme::SPACE_8))
-                        .pt(px(theme::SPACE_3))
-                        .pb(px(theme::SPACE_1))
-                        .role(AccessibilityRole::Header)
-                }))
-                .child(entry(state, id, card))
-        },
-    )))
-    .child(crate::bot_card::popover(state, card, move || {
-        state.dock_popover.set(None)
-    }))
+                .h(px(theme::ROW_SETTING))
+                .pl(px(theme::SPACE_8))
+                .pr(px(theme::SPACE_4))
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    text(strings::NOTIFICATIONS)
+                        .font(theme::FONT_PANE_TITLE)
+                        .font_weight(look::title_weight())
+                        .role(AccessibilityRole::Header),
+                )
+                // Nothing to read with no note.
+                .child(when(
+                    move || state.live.inbox.with(|i| !i.entries().is_empty()),
+                    move || read_all(state),
+                )),
+        )
+        .child(scroll().flex_shrink(1.0).min_h(px(0.0)).child(each(
+            rows,
+            |(head, id)| (head.clone(), *id),
+            move |row, _| {
+                let (head, id) = row.get_untracked();
+                view()
+                    .children(head.map(|h| {
+                        text(h)
+                            .font(theme::FONT_SECTION)
+                            .text_color(move || colors().text_tertiary)
+                            .px(px(theme::SPACE_8))
+                            .pt(px(theme::SPACE_3))
+                            .pb(px(theme::SPACE_1))
+                            .role(AccessibilityRole::Header)
+                    }))
+                    .child(entry(state, id, card))
+            },
+        )))
+        .child(crate::bot_card::popover(state, card, move || {
+            state.dock_popover.set(None)
+        }))
 }
 
 fn small_key(label: Word) -> View {
@@ -158,12 +151,7 @@ fn who_is(
         return v;
     };
     let at = element_ref();
-    let open = move |anchor: Option<OverlayAnchor>| {
-        let anchor = anchor.or_else(|| at.node().map(OverlayAnchor::Node));
-        if let Some(anchor) = anchor {
-            state.open_bot_card(card, entry.server, entry.who, anchor);
-        }
-    };
+    let open = move |at: At| state.open_bot_card(card, entry.server, entry.who, at);
     v.element_ref(&at)
         .cursor_pointer()
         .role(AccessibilityRole::Button)
@@ -171,10 +159,8 @@ fn who_is(
         .focusable(true)
         .focus_ring()
         .test_id("note-bot")
-        .on_press(move || open(None))
-        .on_context_menu(move |ev: &ContextMenuEvent| {
-            open(Some(OverlayAnchor::Point(ev.page_position)))
-        })
+        .on_press(move || open(At::View(at)))
+        .on_context_menu(move |e: &ContextMenuEvent| open(At::Pointer(e.page_position)))
 }
 
 fn entry(state: State, id: u64, card: Signal<Option<BotCardAt>>) -> impl IntoElement {

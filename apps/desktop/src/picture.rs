@@ -8,13 +8,12 @@ use howl_ui::motion::{self, Feedback};
 use howl_ui::stats::{self, Overlay};
 use howl_ui::theme::{self, colors};
 use howl_ui::{share, strings};
-use nsh_core::element::Answer;
-use nsh_core::element::desktop::{MenuItem, popup_menu};
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 
 use crate::look;
 use crate::parts::{Typeset, icon, seen};
+use crate::popup::MenuItem;
 use crate::state::State;
 
 /// A dark capsule over the picture, which keeps what it holds legible on
@@ -58,10 +57,10 @@ pub fn picture_button(label: impl Fn() -> Word + 'static, side: f32) -> View {
 }
 
 /// The menu of a big picture: 观看画质 over a watched share of more than
-/// one layer, and 统计信息. The answer comes as it closes.
-pub fn picture_menu(state: State, watch: bool) -> Answer<()> {
+/// one layer, and 统计信息.
+pub fn picture_menu(state: State, watch: bool) -> Vec<MenuItem> {
     let mut items = Vec::new();
-    let watched = untracked(|| state.live.servers.with(|all| share::watch_away(all, None)));
+    let watched = (state.live.servers).with(|all| share::watch_away(all, None));
     if let Some((server, w)) = watched.filter(|_| watch) {
         let layers = share::layer_menu(&w.layers);
         if !layers.is_empty() {
@@ -77,11 +76,11 @@ pub fn picture_menu(state: State, watch: bool) -> Answer<()> {
     }
     items.push(
         MenuItem::new(strings::STATS.get())
-            .checked(state.stats.get_untracked())
+            .toggled(state.stats.get())
             .shortcut(STATS_KEY)
             .on_select(move || state.stats.update(|on| *on = !*on)),
     );
-    popup_menu(items)
+    items
 }
 
 /// 统计信息's shortcut, wherever a big picture shows.
