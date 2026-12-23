@@ -108,7 +108,7 @@ fn a_picture_goes_once_both_blobs_are_stored_and_text_goes_at_once() {
     let q = picture(2);
     let (_, out) = t.show(q);
     assert_eq!(out, [Out::Put(A, q.full), Out::Put(A, q.thumb)]);
-    assert_eq!(t.m.say(A, LOBBY, "", None), Err(NotSent::Empty));
+    assert_eq!(t.m.say(A, LOBBY, "", None, None), Err(NotSent::Empty));
     // The second picture's blobs are stored first, but it waits for the
     // first picture.
     t.blob(A, link, BlobEvent::Stored(q.full));

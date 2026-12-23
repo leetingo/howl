@@ -47,7 +47,7 @@ fn attach(user: &User, key: ServerKey, name: &str, bytes: Vec<u8>) -> Sent {
 }
 
 fn say(user: &User, key: ServerKey, text: &str) -> Sent {
-    answer(user.client.say(key, ChannelId(1), text.into(), None))
+    answer(user.client.say(key, ChannelId(1), text.into(), None, None))
 }
 
 /// Each message's file name, if it holds a file.

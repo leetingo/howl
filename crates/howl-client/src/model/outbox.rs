@@ -78,6 +78,8 @@ struct Transfers {
 enum Transfer {
     Putting,
     Fetching,
+    /// On its way, and named by nothing since: it goes once here.
+    Unwanted,
     /// The server had none when last asked; a new reference asks again.
     Gone,
     /// Fetched again at `retry`.
@@ -191,11 +193,27 @@ impl Outbox {
 
     /// Whether to start downloading the blob, which is then on its way.
     pub(super) fn fetch(&mut self, hash: Hash) -> bool {
-        let new = !self.blobs.blobs.contains_key(&hash);
-        if new {
-            self.blobs.blobs.insert(hash, Transfer::Fetching);
+        match self.blobs.blobs.get_mut(&hash) {
+            None => {
+                self.blobs.blobs.insert(hash, Transfer::Fetching);
+                true
+            }
+            Some(blob) => {
+                if *blob == Transfer::Unwanted {
+                    *blob = Transfer::Fetching;
+                }
+                false
+            }
         }
-        new
+    }
+
+    /// Nothing names the blob any more: a fetch of it keeps nothing.
+    pub(super) fn unwant(&mut self, hash: Hash) {
+        match self.blobs.blobs.get_mut(&hash) {
+            Some(blob @ Transfer::Fetching) => *blob = Transfer::Unwanted,
+            Some(Transfer::Putting) | None => {}
+            Some(_) => drop(self.blobs.blobs.remove(&hash)),
+        }
     }
 
     /// Whether the server had none of the blob when last asked.
@@ -275,8 +293,9 @@ impl Outbox {
                 return Landed::Unwritten(hash);
             }
             BlobEvent::Fetched(hash, content) => {
-                self.blobs.blobs.remove(&hash);
-                return Landed::Fetched(hash, content);
+                if self.blobs.blobs.remove(&hash) != Some(Transfer::Unwanted) {
+                    return Landed::Fetched(hash, content);
+                }
             }
         }
         Landed::Nothing
@@ -338,7 +357,7 @@ impl Outbox {
                         file: line.file.clone(),
                         channel: Some(channel),
                         command: line.command.clone(),
-                        reply: None,
+                        reply: line.reply.as_ref().map(|q| q.seq),
                     }
                 }
                 Queue::Image(setting, image) => {

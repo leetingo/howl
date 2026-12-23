@@ -13,9 +13,10 @@ pub use howl_audio::{
 };
 pub use howl_proto::{
     Availability, Ban, BanTarget, ChannelId, Color, Command, DEFAULT_RELAY_BITRATE, Denied,
-    ExtensionInfo, Game, Hash, Invite, InviteInfo, Invoke, MemberInfo, Mention, PING_INTERVAL,
-    Presence, RELAY_BITRATES, Reach, Scopes, ServerKey, ShareId, ShareKind, Spot, Token, UserId,
-    Version, Via, VoiceQuality, command_char, invoked, relay_bitrates,
+    Excerpt, ExtensionInfo, Game, Hash, Invite, InviteInfo, Invoke, MemberInfo, Mention,
+    PING_INTERVAL, Presence, Quote, RELAY_BITRATES, Reach, RecalledBy, Scopes, ServerKey, ShareId,
+    ShareKind, Spot, Token, UserId, Version, Via, VoiceQuality, command_char, invoked,
+    relay_bitrates,
 };
 use unicode_normalization::UnicodeNormalization;
 
@@ -111,6 +112,11 @@ pub enum Action {
     SetSoundOff(bool),
     /// Forgets a failed message.
     Discard(i64),
+    /// Recalls the message of this id for everyone, while its server is
+    /// online and `Message::may_recall` lets this user: offline nothing
+    /// goes, now or later. The message shows as recalled once the server
+    /// says so; one it refuses gives a notice.
+    Recall(i64),
     /// How loud this user plays on every server. `db` is clamped to
     /// `MIN_DB..=MAX_DB`.
     SetVolume {
@@ -1132,6 +1138,10 @@ pub struct Room {
     /// its session is of `PRESENCE_REV` at least, and `Chat::events`
     /// holds those lines. An older one's chat has none.
     pub presence_lines: bool,
+    /// The server knows of replies and recalls: its session is of
+    /// `RECALL_REV` at least. To an older one a reply is a plain message,
+    /// and nothing can be recalled there.
+    pub replies: bool,
     /// The link since it last came up from off, oldest first. Time with
     /// no mark, as while this device slept, has no data.
     pub link: Arc<[LinkMark]>,
@@ -1510,7 +1520,8 @@ pub struct Message {
     /// The members the text names with `@`, by the bytes of the text each
     /// spans, in its order. Their names there are as the author wrote them.
     pub mentions: Vec<Mention>,
-    /// Another person's message mentions this user.
+    /// Another person's message mentions this user, or replies to one of
+    /// theirs.
     pub mentions_me: bool,
     pub image: Option<MessageImage>,
     pub file: Option<MessageFile>,
@@ -1520,6 +1531,17 @@ pub struct Message {
     /// The bot command it invokes, as the server kept it: its text starts
     /// with `/` and the command's name.
     pub command: Option<Invoke>,
+    /// The message of the same channel it replies to; its `said` is `None`
+    /// once that is recalled.
+    pub reply: Option<Quote>,
+    /// Who recalled it. It then says nothing: no text, mentions, picture,
+    /// file, command or reply.
+    pub recalled: Option<RecalledBy>,
+    /// As whom this user may recall it with `Action::Recall`, online or
+    /// not: their own as its author, another's as an admin. `None` for one
+    /// not sent, one recalled, and on a server where `Room::replies` does
+    /// not hold.
+    pub may_recall: Option<RecalledBy>,
     /// News to this run in the chat shown: it came while its channel was
     /// the one viewed, as the server got it or in the history that caught
     /// up after the link dropped. Not news: what came to a channel not

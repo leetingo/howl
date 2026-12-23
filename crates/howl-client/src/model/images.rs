@@ -172,6 +172,11 @@ impl Images {
         fx.extend(self.cache.evict(pinned).map(Out::Files));
     }
 
+    /// Lets the files go, whatever the quota.
+    pub(super) fn drop(&mut self, hashes: Vec<Hash>, fx: &mut Fx) {
+        fx.extend(self.cache.drop(hashes).map(Out::Files));
+    }
+
     /// An avatar made for `scope`, which becomes the setting once each
     /// of the `waiting` servers stored it.
     pub(super) fn new_avatar(
@@ -296,6 +301,11 @@ pub(super) struct Asked {
 impl Asked {
     pub(super) fn open(&mut self, image: Hash) {
         self.opened = Some(image);
+    }
+
+    /// The picture `image` is gone, so it is open no more.
+    pub(super) fn close(&mut self, image: Hash) {
+        self.opened.take_if(|open| *open == image);
     }
 
     pub(super) fn ask(&mut self, file: Hash) {

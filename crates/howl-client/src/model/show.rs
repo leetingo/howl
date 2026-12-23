@@ -127,6 +127,7 @@ impl Model {
             version: r.version,
             extensions: r.extensions(),
             presence_lines: r.presence_lines(),
+            replies: r.recalls(),
             link: e.health.marks(),
             online_ms: e.conn.session().map(|c| c.since_ms),
             icon: r.icon.map(|h| self.img(e, h)),
@@ -224,7 +225,7 @@ impl Model {
                 at_ms: l.at,
                 text: l.text.clone(),
                 mentions: l.mentions.clone(),
-                mentions_me: l.author != self.me && l.mentions.iter().any(|m| m.user == self.me),
+                mentions_me: l.names(self.me),
                 image: l.image.map(|p| MessageImage {
                     thumb: self.img(e, p.thumb),
                     full: self.img(e, p.full),
@@ -235,6 +236,9 @@ impl Model {
                 delivery: l.delivery,
                 bot: l.bot,
                 command: l.command.clone(),
+                reply: l.reply.clone(),
+                recalled: l.recalled,
+                may_recall: room.may_recall(l),
                 live: l.live,
             })
             .collect();

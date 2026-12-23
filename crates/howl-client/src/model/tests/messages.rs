@@ -956,7 +956,7 @@ fn a_message_said_while_a_move_is_on_its_way_is_refused() {
     });
     assert_eq!(t.say("hi"), (false, vec![]), "leaving Lobby");
     assert_eq!(
-        t.m.say(A, SIDE, "hi", None),
+        t.m.say(A, SIDE, "hi", None, None),
         Err(NotSent::NotHere),
         "not yet in Side"
     );
@@ -970,10 +970,10 @@ fn a_message_said_while_a_move_is_on_its_way_is_refused() {
             by: None,
         },
     );
-    assert_eq!(t.m.say(A, SIDE, "hi", None), Ok(()));
+    assert_eq!(t.m.say(A, SIDE, "hi", None, None), Ok(()));
     assert_eq!(t.said(A), [s("hi", Delivery::Sending)]);
     assert_eq!(
-        t.m.say(B, LOBBY, "hi", None),
+        t.m.say(B, LOBBY, "hi", None, None),
         Err(NotSent::NotHere),
         "no room"
     );
@@ -1836,6 +1836,7 @@ fn a_cache_kept_before_presence_lines_comes_back_whole_from_the_server() {
         t.msg(A, link, heard(1, chat(bob, seq, "hi")));
     }
     drop(t);
+    crate::store::before_schema_7(&path);
     rusqlite::Connection::open(&path)
         .unwrap()
         .execute_batch(

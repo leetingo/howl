@@ -130,6 +130,7 @@ pub fn room(members: Vec<Member>) -> Room {
         version: howl_client::VERSION,
         extensions: true,
         presence_lines: true,
+        replies: true,
         me: ME,
         link: Default::default(),
         online_ms: None,
@@ -226,6 +227,9 @@ pub fn message(id: i64, author: u8) -> Message {
         delivery: Delivery::Sent,
         bot: false,
         command: None,
+        reply: None,
+        recalled: None,
+        may_recall: None,
         live: false,
     }
 }

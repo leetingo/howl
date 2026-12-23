@@ -523,6 +523,7 @@ impl Core {
             at.channel,
             sent.text.clone(),
             sent.command.clone(),
+            None,
         );
         let _ = self.sending.send((sent, Box::pin(kept)));
     }

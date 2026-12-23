@@ -91,6 +91,8 @@ pub struct Dial {
     /// The channel the session opens in; the server's first for `None`, or
     /// for one it lacks.
     pub channel: Option<ChannelId>,
+    /// The newest recall this device knows, as `Open::Session` tells it.
+    pub recalled: u64,
 }
 
 pub enum FromLink {
@@ -307,7 +309,7 @@ async fn login(dial: &Dial) -> Result<Welcome, LinkFailure> {
         invite,
         off,
         channel,
-        recalled: 0,
+        recalled: dial.recalled,
     })
     .await?;
     match link.recv().await? {

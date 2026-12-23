@@ -277,6 +277,7 @@ impl Entry {
             invite,
             off,
             channel,
+            recalled: self.saved.recalled,
         });
     }
 

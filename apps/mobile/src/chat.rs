@@ -1275,6 +1275,7 @@ mod tests {
                 version: howl_client::VERSION,
                 extensions: true,
                 presence_lines: true,
+                replies: true,
                 me: UserId([1; 32]),
                 link: Default::default(),
                 online_ms: None,

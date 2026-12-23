@@ -69,6 +69,8 @@ pub enum Out {
         invite: Option<Token>,
         off: bool,
         channel: Option<ChannelId>,
+        /// The newest recall the lines kept know, as `Saved::recalled`.
+        recalled: u64,
     },
     /// Ends the link at once.
     Hang(ServerKey),
@@ -144,6 +146,10 @@ pub enum Out {
 }
 
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "each comes boxed from the link and is taken at once"
+)]
 pub enum LinkEvent {
     Welcome {
         /// Everyone online, this user included.
@@ -193,8 +199,9 @@ pub enum Answer {
 /// What a message of this user's holds besides its text: a bot command
 /// goes only with text alone.
 enum Said {
-    /// The command the user picked from the list, if any.
-    Text(Option<Invoke>),
+    /// The command the user picked from the list, and the seq of the
+    /// message it replies to, if any.
+    Text(Option<Invoke>, Option<u64>),
     Picture(Picture),
     File(ChatFile),
 }
@@ -478,6 +485,19 @@ impl Model {
             Action::Discard(id) => {
                 for e in &mut self.servers {
                     e.messages.discard(e.saved.key, id, &mut self.fx);
+                }
+            }
+            Action::Recall(id) => {
+                let Some(e) = self.servers.iter().find(|e| e.messages.holds(id)) else {
+                    return;
+                };
+                let line = e.messages.chats().find(id);
+                if let (Some(room), Some(_), Some((channel, line))) =
+                    (&e.room, e.conn.session(), line)
+                    && let (Some(seq), Some(_)) = (line.seq, room.may_recall(line))
+                {
+                    let recall = ClientMsg::Recall { channel, seq };
+                    self.fx.send(e.saved.key, recall);
                 }
             }
             Action::SetVolume { user, volume } => {
@@ -1055,7 +1075,16 @@ impl Model {
             if e.on_chat(msg, &mut self.lines, &mut self.fx) {
                 self.flush(key);
             }
-            return;
+            return self.unname(key);
+        }
+        if let ServerMsg::Recalled {
+            recalls,
+            newest,
+            cut,
+        } = msg
+        {
+            e.on_recalled(&recalls, newest, cut, &mut self.fx);
+            return self.unname(key);
         }
         let Entry {
             saved,
@@ -1240,8 +1269,8 @@ impl Model {
             | ServerMsg::History { .. }
             | ServerMsg::Unread { .. }
             | ServerMsg::Page { .. }
-            | ServerMsg::Recalled { .. }
             | ServerMsg::Presence { .. }
+            | ServerMsg::Recalled { .. }
             | ServerMsg::NotSaid(_)
             | ServerMsg::SayBusy(_)
             | ServerMsg::Welcome { .. }
@@ -1274,16 +1303,18 @@ impl Model {
     /// only while this user is in `channel` and no move of theirs is on
     /// its way. With the link down it is kept as failed. The text goes as
     /// `chat_text_within` makes it. A bot command goes to `picked`, the bot
-    /// the user picked it from, as `chat::command` tells.
+    /// the user picked it from, as `chat::command` tells. It replies to the
+    /// message `reply` of that channel, if any.
     pub fn say(
         &mut self,
         key: ServerKey,
         channel: ChannelId,
         text: &str,
         picked: Option<Invoke>,
+        reply: Option<u64>,
     ) -> Sent {
         let text = chat_text_within(text, MAX_CHAT_CHARS)?;
-        self.say_now(key, channel, text, Said::Text(picked))
+        self.say_now(key, channel, text, Said::Text(picked, reply))
     }
 
     /// Keeps what the user chose as a message of its own: a picture if
@@ -1338,13 +1369,25 @@ impl Model {
         let e = entry(&mut self.servers, key).unwrap();
         let mentions = chat::mentions(&text, &e.people());
         // A command is a message of text alone.
-        let (command, attached) = match said {
-            Said::Text(picked) => (chat::command(&text, picked, e.lists.bots()), (None, None)),
-            Said::Picture(picture) => (None, (Some(picture), None)),
-            Said::File(file) => (None, (None, Some(file))),
+        let (command, reply, attached) = match said {
+            Said::Text(picked, reply) => {
+                let command = chat::command(&text, picked, e.lists.bots());
+                (command, reply, (None, None))
+            }
+            Said::Picture(picture) => (None, None, (Some(picture), None)),
+            Said::File(file) => (None, None, (None, Some(file))),
         };
+        let reply = reply.map(|seq| e.messages.quote(channel, seq));
         let me = &e.room.as_ref().unwrap().me().user;
-        let line = messages::own(&mut self.lines, me, text, mentions, attached, command);
+        let line = messages::own(
+            &mut self.lines,
+            me,
+            text,
+            mentions,
+            attached,
+            command,
+            reply,
+        );
         let outbox = e.conn.session_mut().map(|c| &mut c.outbox);
         e.messages.say(key, channel, line, outbox, &mut self.fx);
         self.flush(key);
@@ -1587,6 +1630,29 @@ impl Model {
             pins.extend(e.messages.pins(here));
         }
         pins
+    }
+
+    /// Lets go of the blobs that recalls took from lines of server `key`,
+    /// whatever the quota, but for those another line or block names: a
+    /// recalled picture or file stays on no device.
+    fn unname(&mut self, key: ServerKey) {
+        let e = entry(&mut self.servers, key).unwrap();
+        let mut blobs = e.messages.take_unnamed();
+        if blobs.is_empty() {
+            return;
+        }
+        blobs.retain(|h| !e.messages.names(*h));
+        for &blob in &blobs {
+            e.asked.close(blob);
+            (e.asked).unfetched(key, blob, Unfetched::Gone, &mut self.fx);
+        }
+        blobs.retain(|h| !self.servers.iter().any(|e| e.messages.names(*h)));
+        let pinned = self.pinned();
+        blobs.retain(|h| !pinned.contains(h));
+        if let Some(c) = entry(&mut self.servers, key).and_then(|e| e.conn.session_mut()) {
+            blobs.iter().for_each(|h| c.outbox.unwant(*h));
+        }
+        self.images.drop(blobs, &mut self.fx);
     }
 
     /// Expires notices, share problems, device holds and the waits of
