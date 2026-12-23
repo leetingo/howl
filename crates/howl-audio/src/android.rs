@@ -670,6 +670,7 @@ impl AndroidBridge {
             let title = env.new_string(notice.title)?;
             let category = env.new_string(notice.category)?;
             let channel = env.new_string(notice.channel)?;
+            let server = env.new_string(notice.server)?;
             // A null label shows no button.
             let mic_label = match notice.mic {
                 Some(mic) => env.new_string(mic.label)?.into(),
@@ -681,21 +682,24 @@ impl AndroidBridge {
             };
             let mic = notice.mic.map(|m| (m.muted, control_code(m.press())));
             let (muted, mic_press) = mic.unwrap_or((false, -1));
+            let since = notice.since.unwrap_or(0) as i64;
             env.call_static_method(
                 <&JClass<'_>>::from(cls.as_obj()),
                 "setNotice",
                 "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;\
-                 Ljava/lang/String;Ljava/lang/String;ZILjava/lang/String;I)V",
+                 Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZILjava/lang/String;IJ)V",
                 &[
                     JValue::Object(self.context.as_obj()),
                     JValue::Object(&title),
                     JValue::Object(&category),
                     JValue::Object(&channel),
+                    JValue::Object(&server),
                     JValue::Object(&mic_label),
                     JValue::Bool(muted.into()),
                     JValue::Int(mic_press),
                     JValue::Object(&leave_label),
                     JValue::Int(control_code(CallControl::Leave)),
+                    JValue::Long(since),
                 ],
             )?;
             Ok(())
