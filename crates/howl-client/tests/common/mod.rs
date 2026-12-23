@@ -18,7 +18,7 @@ use howl_client::{
     Action, Audio, AudioEvent, Ban, ChannelId, Chat, Choice, Client, Delivery, Denied,
     ExtensionInfo, Failure, Hash, ImageError, Invite, InviteInfo, KeySink, Media, Member,
     MemberInfo, MicLevel, Room, Server, ServerKey, Settings, ShareId, ShareSource, ShareStats,
-    Status, Talk, TalkKeys, Threshold, Token, Unfetched, Update, UserId, Video,
+    ShownSticker, Status, Talk, TalkKeys, Threshold, Token, Unfetched, Update, UserId, Video,
 };
 use howl_server::Keypair;
 use image::codecs::jpeg::JpegEncoder;
@@ -382,6 +382,8 @@ pub struct User {
     pub servers: Vec<Server>,
     pub settings: Option<Settings>,
     pub chats: HashMap<ServerKey, Option<Chat>>,
+    /// By server, `None` for 我的表情.
+    pub stickers: HashMap<Option<ServerKey>, Vec<ShownSticker>>,
     pub audio: Audio,
     pub talk: Talk,
     /// The last `Update::Meter`.
@@ -448,6 +450,7 @@ impl User {
             servers: Vec::new(),
             settings: None,
             chats: HashMap::new(),
+            stickers: HashMap::new(),
             audio: Audio::default(),
             talk: Talk::default(),
             meter: None,
@@ -504,6 +507,9 @@ impl User {
             Update::Settings(settings) => self.settings = Some(settings),
             Update::Chat { server, chat } => {
                 self.chats.insert(server, chat);
+            }
+            Update::Stickers { server, stickers } => {
+                self.stickers.insert(server, stickers);
             }
             Update::Audio(audio) => self.audio = audio,
             Update::Talk(talk) => self.talk = talk,

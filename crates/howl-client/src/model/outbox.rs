@@ -59,7 +59,8 @@ impl Queued {
 enum Queue {
     /// One of this user's chat lines, by id.
     Line(i64),
-    /// An avatar or icon to set, or with `None` to remove.
+    /// An avatar or icon to set or a sticker to add to the server's set, or
+    /// with `None` to remove.
     Image(Setting, Option<Hash>),
 }
 
@@ -177,7 +178,7 @@ impl Outbox {
     }
 
     /// The images that the link lost: an avatar goes with the next login,
-    /// an icon is lost.
+    /// an icon or a sticker is lost.
     pub(super) fn lost_icons(&self) -> usize {
         let icon = |q: &&Queued| match q.msg {
             Queue::Image(Setting::Avatar, _) | Queue::Line(_) => false,
@@ -355,6 +356,7 @@ impl Outbox {
                         mentions: line.mentions.clone(),
                         image: line.image,
                         file: line.file.clone(),
+                        sticker: line.sticker,
                         channel: Some(channel),
                         command: line.command.clone(),
                         reply: line.reply.as_ref().map(|q| q.seq),

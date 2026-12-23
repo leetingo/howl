@@ -325,8 +325,12 @@ fn back_to_schema_6(dir: &Path) {
          ALTER TABLE message DROP COLUMN reply_picture;
          ALTER TABLE message DROP COLUMN reply_file;
          ALTER TABLE message DROP COLUMN recalled;
-         DROP TABLE IF EXISTS blob_message;
-         DROP TABLE IF EXISTS blob_face;
+         ALTER TABLE message DROP COLUMN sticker;
+         ALTER TABLE message DROP COLUMN reply_sticker;
+         DROP TABLE blob_message;
+         DROP TABLE blob_face;
+         DROP TABLE blob_set;
+         DROP TABLE blob_mine;
          PRAGMA user_version = 6;",
     )
     .unwrap();

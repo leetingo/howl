@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use howl_audio::Choice;
 use howl_audio::trigger::{Access, Bindings, Busy, Listener, Report};
-use howl_proto::{Invoke, Keypair, UserId, load_or_create_keypair, replace_keypair};
+use howl_proto::{Invoke, Keypair, Sticker, UserId, load_or_create_keypair, replace_keypair};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::spawn_blocking;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout_at};
@@ -21,14 +21,14 @@ use crate::blobs::Blobs;
 use crate::cache::{self, Cache, FileDone, IMAGES_DIR};
 use crate::identity::{IdentityError, Imported, Opened, passphrase_bytes, passphrase_fits};
 use crate::link::{BYE_WAIT, Dial, FromLink, Handle, probe};
-use crate::model::{Answer, LinkEvent, Model, Out};
+use crate::model::{Answer, LinkEvent, Model, Out, Told};
 use crate::platform::keep_private;
 use crate::prepare::{Made, Source, make};
 use crate::store::{STORE_FILE, Store, Write};
 use crate::video::Video;
 use crate::view::{
-    Action, AudioEvent, ChannelId, Cue, Failure, ImageError, MicLevel, NotSent, Sent, ServerKey,
-    ShareProblem, ShareSource, Threshold, Update,
+    Action, Added, AudioEvent, ChannelId, Cue, Failure, ImageError, MicLevel, NewSticker, NotAdded,
+    NotSent, Sent, ServerKey, ShareProblem, ShareSource, Threshold, Update,
 };
 
 /// The media encodes one packet per 20 ms frame but cannot wake the loop,
@@ -189,6 +189,18 @@ enum Request {
         source: Source,
         kept: oneshot::Sender<Sent>,
     },
+    SaySticker {
+        server: ServerKey,
+        channel: ChannelId,
+        sticker: Sticker,
+        reply: Option<u64>,
+        kept: oneshot::Sender<Sent>,
+    },
+    AddSticker {
+        to: Option<ServerKey>,
+        new: NewSticker,
+        added: oneshot::Sender<Added>,
+    },
     Resend {
         id: i64,
         kept: oneshot::Sender<Sent>,
@@ -207,6 +219,29 @@ enum Request {
         opened: Opened,
         done: oneshot::Sender<Result<Imported, IdentityError>>,
     },
+}
+
+/// Who waits for the image or the file of each job.
+#[derive(Default)]
+struct Answers {
+    sent: HashMap<u64, oneshot::Sender<Sent>>,
+    added: HashMap<u64, oneshot::Sender<Added>>,
+}
+
+impl Answers {
+    fn tell(&mut self, job: u64, told: Option<Told>) {
+        match told {
+            Some(Told::Sent(sent)) => {
+                let kept = self.sent.remove(&job);
+                kept.map(|kept| kept.send(sent));
+            }
+            Some(Told::Added(added)) => {
+                let waits = self.added.remove(&job);
+                waits.map(|waits| waits.send(added));
+            }
+            None => {}
+        }
+    }
 }
 
 /// Plays cues on the client's media from any thread; it never blocks. A
@@ -354,6 +389,45 @@ impl Client {
             kept,
         });
         async move { answer.await.unwrap_or(Err(NotSent::NotHere)) }
+    }
+
+    /// Sends a sticker of the server's set, of 我的表情 or of a message, as a
+    /// chat message of its own to `channel` on `server`, where
+    /// `Rights::send_stickers` holds. With `reply` it replies as `say` does.
+    /// Never blocks.
+    pub fn say_sticker(
+        &self,
+        server: ServerKey,
+        channel: ChannelId,
+        sticker: Sticker,
+        reply: Option<u64>,
+    ) -> impl Future<Output = Sent> + Send + use<> {
+        let (kept, answer) = oneshot::channel();
+        let _ = self.actions.send(Request::SaySticker {
+            server,
+            channel,
+            sticker,
+            reply,
+            kept,
+        });
+        async move { answer.await.unwrap_or(Err(NotSent::NotHere)) }
+    }
+
+    /// Adds a sticker to 我的表情, for `to` `None`, else to that server's set
+    /// as an admin. One the set has already changes nothing. The answer
+    /// comes once the core made the sticker, which takes several seconds for
+    /// a long moving image. `Ok` for a server's set means it is on its way:
+    /// the server's refusal shows in `Room::notice`, and one lost with the
+    /// link comes as `Update::BadImage`. So does one of 我的表情 that the
+    /// disk did not take. Never blocks.
+    pub fn add_sticker(
+        &self,
+        to: Option<ServerKey>,
+        new: NewSticker,
+    ) -> impl Future<Output = Added> + Send + use<> {
+        let (added, answer) = oneshot::channel();
+        let _ = (self.actions).send(Request::AddSticker { to, new, added });
+        async move { answer.await.unwrap_or(Err(NotAdded::Unavailable)) }
     }
 
     /// Sends a failed message again, in its channel, if the server is
@@ -567,8 +641,7 @@ async fn run(
     // and what opened that session.
     let mut blobs: HashMap<ServerKey, Blobs> = HashMap::new();
     let mut dials: HashMap<ServerKey, (u64, Dial)> = HashMap::new();
-    // The answers to chat pictures and files, by job.
-    let mut answers: HashMap<u64, oneshot::Sender<Sent>> = HashMap::new();
+    let mut answers = Answers::default();
     let mut collect = interval(COLLECT_INTERVAL);
     // After a stall, a collect or two take every waiting packet, not one
     // collect per missed tick.
@@ -768,10 +841,7 @@ async fn run(
             },
             Some(report) = keys.recv() => model.on_key(report),
             Some((job, made)) = made_rx.recv() => {
-                let answer = model.made(job, made);
-                if let (Some(kept), Some(answer)) = (answers.remove(&job), answer) {
-                    let _ = kept.send(answer);
-                }
+                answers.tell(job, model.made(job, made));
             }
             Some(done) = files_done.recv() => model.on_file(done, Instant::now()),
             Some((request, found)) = probed_rx.recv() => model.probed(request, found),
@@ -850,7 +920,7 @@ fn take(
     media: &mut dyn Media,
     (me, key): (&mut Keypair, &Path),
     request: Request,
-    answers: &mut HashMap<u64, oneshot::Sender<Sent>>,
+    answers: &mut Answers,
 ) {
     match request {
         Request::ExportIdentity { passphrase, sealed } => {
@@ -887,6 +957,23 @@ fn take(
         } => {
             let _ = kept.send(model.say(server, channel, &text, picked, reply));
         }
+        Request::SaySticker {
+            server,
+            channel,
+            sticker,
+            reply,
+            kept,
+        } => {
+            let _ = kept.send(model.say_sticker(server, channel, sticker, reply));
+        }
+        Request::AddSticker { to, new, added } => match model.add_sticker(to, new) {
+            Answer::Now(told) => {
+                let _ = added.send(told);
+            }
+            Answer::Later(job) => {
+                answers.added.insert(job, added);
+            }
+        },
         Request::Resend { id, kept } => {
             let _ = kept.send(model.resend(id));
         }
@@ -901,7 +988,7 @@ fn take(
                 let _ = kept.send(sent);
             }
             Answer::Later(job) => {
-                answers.insert(job, kept);
+                answers.sent.insert(job, kept);
             }
         },
     }

@@ -13,6 +13,7 @@ fn a_step_reports_only_the_blocks_that_changed() {
                 Update::Settings(_) => "settings",
                 Update::Servers(_) => "servers",
                 Update::Chat { .. } => "chat",
+                Update::Stickers { .. } => "stickers",
                 Update::Audio(_) => "audio",
                 Update::Talk(_) => "talk",
                 Update::Meter(_) => "meter",

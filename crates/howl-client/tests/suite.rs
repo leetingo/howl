@@ -22,6 +22,8 @@ mod members;
 mod open;
 #[path = "suite/recall.rs"]
 mod recall;
+#[path = "suite/stickers.rs"]
+mod stickers;
 #[path = "suite/store.rs"]
 mod store;
 #[path = "suite/talk.rs"]

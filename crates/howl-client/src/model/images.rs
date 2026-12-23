@@ -25,6 +25,8 @@ pub(super) enum Job {
         channel: ChannelId,
         name: String,
     },
+    /// A sticker for the server's set, or for 我的表情.
+    Sticker(Option<ServerKey>),
 }
 
 impl Job {
@@ -32,6 +34,7 @@ impl Job {
         match self {
             Self::Set(_) => Shape::Avatar,
             Self::Attach { .. } => Shape::Attachment,
+            Self::Sticker(_) => Shape::Sticker,
         }
     }
 }
@@ -315,9 +318,19 @@ pub(super) struct Asked {
     /// The files the user asked for while in the room and not ready yet,
     /// which the cache keeps; once ready, it may let them go as any other.
     files: HashSet<Hash>,
+    /// The user opened the server's set of stickers.
+    stickers: bool,
 }
 
 impl Asked {
+    pub(super) fn open_stickers(&mut self) {
+        self.stickers = true;
+    }
+
+    pub(super) fn stickers(&self) -> bool {
+        self.stickers
+    }
+
     pub(super) fn open(&mut self, image: Hash) {
         self.opened = Some(image);
     }
@@ -368,6 +381,7 @@ impl Asked {
     /// The room ended: nothing stays open, and each file asked for fails.
     pub(super) fn end(&mut self, key: ServerKey, fx: &mut Fx) {
         self.opened = None;
+        self.stickers = false;
         for file in std::mem::take(&mut self.files) {
             let got = Err(Unfetched::Failed);
             fx.answer(Update::Fetched {

@@ -279,6 +279,7 @@ fn a_reply_keeps_its_original_through_a_resend_and_a_restart() {
             color: Color::default(),
             text: "when?".into(),
             picture: false,
+            sticker: false,
             file: None,
         }),
     });
@@ -463,7 +464,7 @@ impl T {
     }
 
     /// The next start of the app, on the same store and files.
-    fn restart(self) -> Self {
+    pub(super) fn restart(self) -> Self {
         let mut cache = Cache::empty("/images".into());
         let blobs: Vec<Hash> = self.cache().blobs().collect();
         for blob in blobs {

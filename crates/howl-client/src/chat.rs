@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use howl_proto::{
     ChannelId, ChatFile, Excerpt, ExtensionInfo, Hash, Invoke, MAX_MENTIONS, Mention, Picture,
-    Presence, Quote, RecalledBy, SayId, Scopes, invoked,
+    Presence, Quote, RecalledBy, SayId, Scopes, Sticker, invoked,
 };
 
 use crate::view::{Color, Delivery, Names, UserId, id_suffix};
@@ -36,6 +36,7 @@ pub struct Line {
     pub mentions: Vec<Mention>,
     pub image: Option<Picture>,
     pub file: Option<ChatFile>,
+    pub sticker: Option<Sticker>,
     pub delivery: Delivery,
     /// An extension's program said it, as `Chat::bot`.
     pub bot: bool,
@@ -57,6 +58,7 @@ impl Line {
         self.mentions.clear();
         self.image = None;
         self.file = None;
+        self.sticker = None;
         self.command = None;
         self.reply = None;
         self.recalled = Some(by);
@@ -67,7 +69,8 @@ impl Line {
     pub fn excerpt(&self) -> Option<Excerpt> {
         let file = self.file.as_ref().map(|f| f.name.as_str());
         let author = (self.author, self.name.clone(), self.color);
-        let excerpt = || Excerpt::new(author, &self.text, self.image.is_some(), file);
+        let (picture, sticker) = (self.image.is_some(), self.sticker.is_some());
+        let excerpt = || Excerpt::new(author, &self.text, picture, file, sticker);
         self.recalled.is_none().then(excerpt)
     }
 
@@ -77,10 +80,21 @@ impl Line {
         self.author != user && (quotes || self.mentions.iter().any(|m| m.user == user))
     }
 
-    /// The blobs it names, which the server must store before it goes.
+    /// The blobs it names, which the server must have to take it.
     pub fn blobs(&self) -> Vec<Hash> {
         let picture = self.image.iter().flat_map(|p| [p.full, p.thumb]);
-        picture.chain(self.file.as_ref().map(|f| f.hash)).collect()
+        let file = self.file.as_ref().map(|f| f.hash);
+        (picture.chain(file).chain(self.sticker.map(|s| s.hash))).collect()
+    }
+
+    /// The blobs to upload before it first goes. A sticker goes without:
+    /// the server mostly has it, from its set or from a message, and answers
+    /// `NotSaid` for one it lacks, which is then uploaded.
+    pub fn uploads(&self) -> Vec<Hash> {
+        match self.sticker {
+            Some(_) => Vec::new(),
+            None => self.blobs(),
+        }
     }
 }
 
@@ -650,6 +664,7 @@ mod tests {
             reply: None,
             recalled: None,
             live: false,
+            sticker: None,
         }
     }
 

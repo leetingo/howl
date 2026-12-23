@@ -97,6 +97,7 @@ fn a_picture_goes_once_both_blobs_are_stored_and_text_goes_at_once() {
                 file,
                 command: None,
                 reply: None,
+                sticker: None,
             },
         )
     };
@@ -161,6 +162,7 @@ fn a_picture_whose_upload_failed_fails_and_lets_the_next_message_go() {
         file: None,
         command: None,
         reply: None,
+        sticker: None,
     };
     assert_eq!(masked(out), [Out::Send(A, next)]);
     assert_eq!(t.said(A)[0], s("", Delivery::Failed));
@@ -201,6 +203,7 @@ fn a_picture_does_not_follow_the_user_to_another_channel() {
         file: None,
         command: None,
         reply: None,
+        sticker: None,
     };
     assert_eq!(masked(out), [Out::Send(A, say)]);
 }
