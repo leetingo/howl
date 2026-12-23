@@ -595,11 +595,13 @@ impl Messages {
         channel: ChannelId,
         said: Said,
         came: Came,
-        me: UserId,
+        room: &RoomState,
         s: &mut Session,
         ids: &mut LineIds,
         fx: &mut Fx,
     ) {
+        let me = room.me_id();
+        let viewed = self.viewed(s.presence.going(), Some(room)) == Some(channel);
         let history = came != Came::Live;
         let mine = said.from == me;
         let last = self.lasts.entry(channel).or_default();
@@ -678,7 +680,7 @@ impl Messages {
                 delivery: Delivery::Sent,
                 bot: said.bot,
                 command: said.command,
-                live: came != Came::Old,
+                live: viewed && came != Came::Old,
             },
         };
         self.add_line(key, channel, line, fx);
@@ -761,7 +763,7 @@ impl Entry {
             (self.saved.key, room.me_id(), &self.want, &mut self.messages);
         match msg {
             ServerMsg::Chat { channel, chat } => {
-                messages.heard(key, channel, chat, Came::Live, me, s, ids, fx);
+                messages.heard(key, channel, chat, Came::Live, room, s, ids, fx);
             }
             ServerMsg::NotSaid(say_id) => return messages.not_said(key, say_id, true, s, fx),
             ServerMsg::SayBusy(say_id) => return messages.not_said(key, say_id, false, s, fx),
@@ -794,7 +796,7 @@ impl Entry {
                         Some(tail) if chat.seq > tail => Came::Missed,
                         _ => Came::Old,
                     };
-                    messages.heard(key, channel, chat, came, me, s, ids, fx);
+                    messages.heard(key, channel, chat, came, room, s, ids, fx);
                 }
                 if matches!(want, Want::Channel(c) if *c == channel) {
                     messages.followed =
@@ -845,7 +847,7 @@ impl Entry {
                     };
                     if chat_first {
                         let chat = chats.next().unwrap();
-                        messages.heard(key, channel, chat, Came::Old, me, s, ids, fx);
+                        messages.heard(key, channel, chat, Came::Old, room, s, ids, fx);
                     } else {
                         let event = events.next().unwrap();
                         messages.add_event(key, channel, event, fx);

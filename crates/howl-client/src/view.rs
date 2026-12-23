@@ -1514,9 +1514,11 @@ pub struct Message {
     /// The bot command it invokes, as the server kept it: its text starts
     /// with `/` and the command's name.
     pub command: Option<Invoke>,
-    /// News to this run: it came as the server got it, or in a history that
-    /// caught up after the link dropped; not in the first history of a
-    /// channel, a page, or from local storage.
+    /// News to this run in the chat shown: it came while its channel was
+    /// the one viewed, as the server got it or in the history that caught
+    /// up after the link dropped. Not news: what came to a channel not
+    /// viewed then, the first history of a channel, a page, and what local
+    /// storage held.
     pub live: bool,
 }
 
