@@ -110,10 +110,9 @@ mod macos {
     use nsh_platform_macos::{AppOptions, AppSource, Root, run_app};
 
     use howl_client::Scopes;
-    use howl_client::harness::Extension;
+    use howl_client::harness::{Extension, face, moving_face};
 
     use crate::support::path::Path;
-    use crate::support::pictures::{face, moving_face};
     use crate::support::video::FakeVideo;
     use crate::support::{
         Peer, members_only_server_with, named_server, server_with_history, stoppable_server,
