@@ -97,11 +97,8 @@ fn device_row(state: State, input: bool) -> impl IntoElement {
         DeviceControl::Picker { options, .. } => options,
         DeviceControl::Hidden => Vec::new(),
     };
-    let name = move || picker_name(control());
-    let current = move || match control() {
-        DeviceControl::Picker { current, .. } => current,
-        DeviceControl::Hidden => String::new(),
-    };
+    let name = move || control().name().get();
+    let current = move || control().line();
     let spoken = move || strings::spoken(&[name(), &current()]);
     when(
         move || control() != DeviceControl::Hidden,
@@ -166,12 +163,4 @@ fn device_id(o: &DeviceOption) -> String {
     o.uid
         .as_ref()
         .map_or_else(String::new, |uid| format!("device:{uid}"))
-}
-
-/// A row's name in the language shown; a hidden row shows none.
-fn picker_name(control: DeviceControl) -> &'static str {
-    match control {
-        DeviceControl::Picker { name, .. } => name.get(),
-        DeviceControl::Hidden => "",
-    }
 }

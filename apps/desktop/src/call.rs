@@ -19,12 +19,11 @@ use howl_ui::scene::{
 use howl_ui::share::{self, ShareButton};
 use howl_ui::strings;
 use howl_ui::theme::{self, colors};
-use nsh_core::element::desktop::{MenuItem, popup_menu};
 use nsh_core::overlay::{OverlayAnchor, Placement};
 use nsh_core::prelude::*;
 use nsh_core::{AccessibilityValue, Checked, LiveRegion};
 
-use crate::controls::switch;
+use crate::controls::{device_button, switch};
 use crate::look::{self, floating};
 use crate::parts::{Typeset, fluent, icon, live_tag, spinner, tip};
 use crate::state::{Page, State};
@@ -944,8 +943,8 @@ fn audio(state: State, audio_open: Signal<bool>) -> View {
         ))),
     )
     .child(rule())
-    .child(dynamic(move || device_row(true, voice().input)))
-    .child(dynamic(move || device_row(false, voice().output)))
+    .child(device_row(state, true))
+    .child(device_row(state, false))
     // One rule, not two, where the platform lists no devices.
     .child(dynamic(move || {
         let v = voice();
@@ -992,78 +991,21 @@ fn audio_row(label: Word) -> View {
         )
 }
 
-/// A side's device in use, which opens the menu of the devices, 跟随系统
-/// first and the chosen one checked. Hidden where the platform lists none.
-fn device_row(input: bool, control: DeviceControl) -> Option<View> {
-    let DeviceControl::Picker {
-        name: label,
-        current,
-        options,
-    } = control
-    else {
-        return None;
+/// A side's device, or that the one chosen is gone and which runs, as a
+/// pop-up button; no row where the platform lists none.
+fn device_row(state: State, input: bool) -> impl IntoElement {
+    let control = move || {
+        let v = state.live.voice_settings();
+        if input { v.input } else { v.output }
     };
     let id = if input { "audio-input" } else { "audio-output" };
-    let open = move || {
-        let items = (options.iter())
-            .map(|o| {
-                let uid = o.uid.clone();
-                MenuItem::new(o.label.clone())
-                    .checked(o.selected)
-                    .on_select(move || {
-                        let uid = uid.clone();
-                        core(|c| {
-                            if input {
-                                c.set_input_device(uid);
-                            } else {
-                                c.set_output_device(uid);
-                            }
-                        });
-                    })
-            })
-            .collect();
-        drop(popup_menu(items));
-    };
-    let button = view()
-        .h(px(if fluent() {
-            theme::ROW_FLUENT
-        } else {
-            theme::SMALL_KEY + theme::SPACE_2
-        }))
-        .max_w(px(theme::half(theme::AUDIO_WIDTH)))
-        .pl(px(theme::SPACE_5))
-        .pr(px(theme::SPACE_3))
-        .flex_row()
-        .items_center()
-        .gap(px(theme::SPACE_3))
-        .rounded(px(look::radius_row()))
-        .bg(move || colors().fill_selected)
-        .key_feedback()
-        .role(AccessibilityRole::Button)
-        .label(label)
-        .accessibility_value({
-            let current = current.clone();
-            move || {
-                Some(AccessibilityValue {
-                    text: Some(current.clone().into()),
-                    ..AccessibilityValue::default()
-                })
-            }
-        })
-        .accessibility_state(|| AccessibilityState {
-            has_popup: true,
-            ..AccessibilityState::default()
-        })
-        .test_id(id)
-        .on_press(open)
-        .child(
-            text(current)
-                .font(theme::FONT_BODY)
-                .one_line()
-                .accessibility_elements_hidden(true),
-        )
-        .child(icon("chevron-down", theme::ICON_XS, move || {
-            colors().text_secondary
-        }));
-    Some(audio_row(label).child(button))
+    when(
+        move || control() != DeviceControl::Hidden,
+        move || {
+            audio_row(untracked(control).name()).child(
+                device_button(input, id, control, move || control().line())
+                    .max_w(px(theme::half(theme::AUDIO_WIDTH))),
+            )
+        },
+    )
 }

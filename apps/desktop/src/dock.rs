@@ -2,7 +2,7 @@
 //! foot: this user's avatar over the left end of a capsule that holds the
 //! name, the voice line while in a call's voice, and the bell. The name
 //! opens settings; the avatar, with the status dot, opens the status
-//! menu, or 身份 where no server knows a status; the voice line's signal
+//! menu, or 个人资料 where no server knows a status; the voice line's signal
 //! opens 网络 above it and its place shows the call's server; the bell
 //! opens the notifications above it.
 
@@ -235,7 +235,7 @@ fn face(state: State) -> impl IntoElement {
             if untracked(status) {
                 status_menu(state);
             } else {
-                state.open_profile(Page::Identity);
+                state.open_profile(Page::Profile);
             }
         })
         .child(sized_avatar(
@@ -247,7 +247,7 @@ fn face(state: State) -> impl IntoElement {
 }
 
 /// 在线, 暂离 and 请勿打扰, the user's choice checked, then the status
-/// text's field and 身份.
+/// text's field and 个人资料.
 fn status_menu(state: State) {
     let chosen = state
         .live
@@ -269,11 +269,12 @@ fn status_menu(state: State) {
     items.push(
         MenuItem::new(strings::SET_STATUS_TEXT.get()).on_select(move || {
             state.note_asked.set(true);
-            state.open_settings_at(Page::Identity);
+            state.open_settings_at(Page::Profile);
         }),
     );
     items.push(
-        MenuItem::new(strings::PROFILE.get()).on_select(move || state.open_profile(Page::Identity)),
+        MenuItem::new(strings::PROFILE_MENU.get())
+            .on_select(move || state.open_profile(Page::Profile)),
     );
     drop(popup_menu(items));
 }

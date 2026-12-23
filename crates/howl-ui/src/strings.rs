@@ -130,8 +130,8 @@ words! {
     VIEW_CHAT: "查看消息", "View messages";
     /// Ends the link to a server, which stays saved; 加入 comes back.
     DISCONNECT: "断开连接", "Disconnect";
-    /// Opens this user's name and picture.
-    PROFILE: "个人资料…", "Profile…";
+    /// Opens `PROFILE`.
+    PROFILE_MENU: "个人资料…", "Profile…";
     /// The people online on the server who are in no voice.
     NOT_IN_VOICE: "不在语音", "Not in voice";
     /// The server's bots, a group of the channel tree and of the `@` list.
@@ -533,12 +533,13 @@ words! {
     THEME_LIGHT: "清透", "Light";
     THEME_DARK: "夜间", "Dark";
     THEME_WARM: "暖纸", "Warm";
-    IDENTITY: "身份", "Identity";
-    // 身份's identity file, which carries this user to another device.
+    /// The page of this user's name and avatar.
+    PROFILE: "个人资料", "Profile";
+    // 个人资料's identity file, which carries this user to another device.
     IDENTITY_FILE: "身份文件", "Identity file";
     EXPORT_IDENTITY: "导出身份…", "Export identity…";
     IMPORT_IDENTITY: "导入身份…", "Import identity…";
-    /// Under the two buttons, and in the form of each.
+    /// In the desktop's export form, and under the phone's rows.
     ONE_DEVICE_ONLINE: "同一身份同时只能在一台设备上在线，另一台设备会被登出。",
         "An identity can be online on one device at a time. The other device is signed out.";
     /// In the export form: what the file and its passphrase are worth.
@@ -611,9 +612,9 @@ words! {
     OPEN_APP: "打开 Howl", "Open Howl";
     SETTINGS_MENU: "设置…", "Settings…";
     QUIT_APP: "退出 Howl", "Quit Howl";
-    /// The settings page of how Howl starts and stays running.
+    /// The settings page of how Howl starts and stays running, its language
+    /// and its updates.
     GENERAL: "通用", "General";
-    RUNNING: "运行", "Running";
     LAUNCH_AT_LOGIN: "开机时启动", "Open at login";
     /// Off: closing the main window quits Howl.
     KEEP_RUNNING: "关闭窗口后继续在后台运行", "Keep running after the window closes";
@@ -622,11 +623,6 @@ words! {
         "Allow Howl to open at login in System Settings";
     /// The system refused the change, or this build has no login item.
     LOGIN_ITEM_FAILED: "无法更改开机时启动", "Cannot change Open at login";
-    // The settings window's section headers.
-    SPEECH: "发言", "Speech";
-    SOUND_PROCESSING: "声音处理", "Sound processing";
-    SOUND: "声音", "Sound";
-    THEME: "主题", "Theme";
     NAME_ON_SERVERS: "在各服务器显示为", "Name on each server";
     SAME_AS_GLOBAL: "与全局相同", "Same as global";
 
@@ -1009,6 +1005,8 @@ formatters! {
     camera_of(name: &str => "Ann") => "{name}的摄像头", "Camera of {name}";
     /// A screen in the app's picker of what to share, by its place from 1.
     screen_number(n: usize => 2) => "屏幕 {n}", "Screen {n}";
+    /// Servers where this user has a name or an avatar of their own.
+    names_differ(n: usize => 2) => "{n} 个不同", "{n} different";
     name_on(server: &str => "Hangzhou") => "{server}的名字", "Name on {server}";
     avatar_on(server: &str => "Hangzhou") => "{server}的头像", "Avatar on {server}";
     /// A channel's icon, as a screen reader says it.
@@ -1017,10 +1015,9 @@ formatters! {
     voice_quality_of(channel: &str => "Lobby") => "{channel}的{VOICE_QUALITY}", "{VOICE_QUALITY} of {channel}";
     /// A channel's voice quality, as its row shows it.
     voice_quality_is(level: &str => VOICE_HIGH.get()) => "{VOICE_QUALITY}：{level}", "{VOICE_QUALITY}: {level}";
-    /// Shown in device settings when the saved device is unplugged and a fallback
-    /// device is active.
     /// 跟随系统, and the device the system picks now.
     follow_system_device(name: &str => "USB") => "{FOLLOW_SYSTEM}（{name}）", "{FOLLOW_SYSTEM} ({name})";
+    /// The saved device is gone, and the one that runs instead.
     device_fallback(active: &str => "MacBook") => "{DEVICE_MISSING}（当前：{active}）", "{DEVICE_MISSING} (now: {active})";
     /// Under this user's name in the key mode.
     hold_to_talk(key: &str => "F1") => "按住 {key} 说话", "Hold {key} to talk";

@@ -18,14 +18,19 @@
 //! (another server joined in view, the call still 杭州's), back (the voice
 //! line pressed), tooltip (the pointer resting on the voice line), off (a
 //! server never joined in view), retry, lobby, settings-<page>,
-//! settings-identity-export (身份文件's export form), drag (Bob held over
-//! 游戏开黑), dropped, status (暂离 and 请勿打扰 dots, and games), status-menu
+//! settings-device-menu (输入设备's menu, with the screen whole),
+//! settings-voice-talk (按键说话), settings-voice-lost (the chosen
+//! microphone gone), settings-voice-idle (out of voice),
+//! settings-profile-picture (an avatar set), settings-profile-servers
+//! (在各服务器显示为 open), settings-identity-export (身份文件's export
+//! form), drag (Bob held over 游戏开黑), dropped, status (暂离 and 请勿打扰 dots, and games), status-menu
 //! (the dock's menu, with the screen whole), status-tooltip (a status text
 //! and a game on hover) and voice-off (离开语音). The extensions flow saves ext-bot (Dice's 机器人 tag in
 //! the tree and the chat), then the server settings: ext-list (扩展, Echo
 //! waiting over Dice approved), ext-page (Echo's page, waiting),
 //! ext-page-active, ext-page-disabled, ext-wants-more (请求新权限) and
-//! ext-members (成员's extensions), then ext-remove (移除扩展's
+//! ext-members (成员's extensions), ext-channels (频道), ext-channel-more (a
+//! channel's ⋯, with the screen whole), then ext-remove (移除扩展's
 //! question). The reply flow saves reply (quotes, recalled messages and
 //! the keys over a message), reply-menu (a message's menu, with the screen
 //! whole) and reply-bar (a reply being written). The
@@ -83,7 +88,9 @@ mod macos {
     use std::time::Duration;
 
     use howl_desktop::{Config, Invite, app, configure};
+    use howl_ui::core::{AudioDevice, AudioEvent, DeviceName, Media};
     use howl_ui::link_chart::LinkChart;
+    use howl_ui::live::core;
     use howl_ui::trend::{LinkTrend, Span};
     use nsh_core::prelude::*;
     use nsh_platform_macos::objc2::rc::Retained;
@@ -105,6 +112,46 @@ mod macos {
     use crate::support::{
         Peer, members_only_server_with, named_server, server_with_history, stoppable_server,
     };
+
+    /// 上海's key.
+    static SHANGHAI: Mutex<Option<howl_client::ServerKey>> = Mutex::new(None);
+    /// What the settings flow's media says next of its devices.
+    static DEVICES: Mutex<Vec<AudioEvent>> = Mutex::new(Vec::new());
+
+    /// A Mac with a USB microphone, while `usb` holds; the calls are
+    /// silent.
+    struct Listed;
+
+    impl Media for Listed {
+        fn events(&mut self, report: &mut dyn FnMut(AudioEvent)) {
+            for e in std::mem::take(&mut *DEVICES.lock().unwrap()) {
+                report(e);
+            }
+        }
+    }
+
+    fn devices(usb: bool) -> Vec<AudioEvent> {
+        let device = |uid: &str, name: &str, default| AudioDevice {
+            uid: uid.into(),
+            name: DeviceName::Given(name.into()),
+            default,
+            playback: howl_ui::core::AudioPlayback::Unknown,
+        };
+        let mic = device("mic", "MacBook Pro 麦克风", true);
+        let speaker = device("spk", "MacBook Pro 扬声器", true);
+        let mut inputs = vec![mic.clone()];
+        inputs.extend(usb.then(|| device("usb", "Yeti Stereo Microphone", false)));
+        vec![
+            AudioEvent::Devices {
+                inputs,
+                outputs: vec![speaker.clone()],
+            },
+            AudioEvent::Switched {
+                input: mic,
+                output: speaker,
+            },
+        ]
+    }
 
     /// Stops the server, once the room has been checked.
     static STOP: Mutex<Option<tokio::sync::oneshot::Sender<()>>> = Mutex::new(None);
@@ -529,6 +576,13 @@ mod macos {
         t.iter().any(|e| e.role == role && e.label == label)
     }
 
+    /// The value of the first element labelled `label` that has one.
+    fn value_of(t: &[Element], label: &str) -> Option<String> {
+        (t.iter())
+            .find(|e| e.label == label && !e.value.is_empty())
+            .map(|e| e.value.clone())
+    }
+
     /// A heading says its text as its value, as AppKit's do.
     fn has_heading(t: &[Element], text: &str) -> bool {
         t.iter().any(|e| e.role == "AXHeading" && e.value == text)
@@ -927,49 +981,150 @@ mod macos {
         spawn(async {
             until("the room", |t| has(t, "AXButton", "离开语音")).await;
             assert!(on_main(|| press("settings")).await, "AXPress on 设置");
-            let shown = |label: &'static str| {
-                let mtm = MainThreadMarker::new().unwrap();
-                let w = titled(mtm, howl_ui::strings::SETTINGS.get());
-                (w.and_then(|w| w.contentView())).is_some_and(|v| find(&v, label).is_some())
+            let page = async |label: &'static str, state: &str| {
+                press_in(settings_window, label).await;
+                shot_of(settings_window, state).await;
             };
-            for (page, state) in [
-                ("语音", "settings-voice"),
-                ("通知", "settings-notify"),
-                ("外观", "settings-look"),
-                ("身份", "settings-identity"),
-            ] {
-                while !on_main(move || shown(page)).await {
-                    timer(Duration::from_millis(100)).await;
-                }
-                let pressed = on_main(move || {
-                    let mtm = MainThreadMarker::new().unwrap();
-                    let w = titled(mtm, howl_ui::strings::SETTINGS.get()).unwrap();
-                    find(&w.contentView().unwrap(), page)
-                        .is_some_and(|v| v.accessibilityPerformPress())
-                })
-                .await;
-                assert!(pressed, "AXPress on {page}");
-                shot_of(|mtm| titled(mtm, howl_ui::strings::SETTINGS.get()), state).await;
-            }
-            // 身份文件's export form, under the identity page's rows.
-            let export = howl_ui::strings::EXPORT_IDENTITY.get();
-            let pressed = on_main(move || {
-                let mtm = MainThreadMarker::new().unwrap();
-                let w = titled(mtm, howl_ui::strings::SETTINGS.get()).unwrap();
-                find(&w.contentView().unwrap(), export)
-                    .is_some_and(|v| v.accessibilityPerformPress())
+            press_in(settings_window, "语音").await;
+            until_in(settings_elements, "both devices", |t| {
+                value_of(t, "输入设备").as_deref() == Some("跟随系统（MacBook Pro 麦克风）")
+                    && value_of(t, "输出设备").is_some()
             })
             .await;
-            assert!(pressed, "AXPress on {export}");
-            while !on_main(move || shown(howl_ui::strings::PASSPHRASE_AGAIN.get())).await {
-                timer(Duration::from_millis(100)).await;
-            }
-            let titled_settings = |mtm| titled(mtm, howl_ui::strings::SETTINGS.get());
-            shot_of(titled_settings, "settings-identity-export").await;
+            shot_of(settings_window, "settings-voice").await;
+            menu_shot("settings-device-menu", async || {
+                press_in(settings_window, "input-device").await;
+            })
+            .await;
+
+            core(|c| c.set_transmit(howl_ui::core::Transmit::Key)).expect("the core");
+            until_in(settings_elements, "按键说话", |t| {
+                has(t, "AXButton", "说话按键")
+            })
+            .await;
+            shot_of(settings_window, "settings-voice-talk").await;
+            core(|c| c.set_transmit(howl_ui::core::Transmit::Voice)).expect("the core");
+
+            core(|c| c.set_input_device(Some("usb".into()))).expect("the core");
+            until_in(settings_elements, "the USB microphone", |t| {
+                value_of(t, "输入设备").as_deref() == Some("Yeti Stereo Microphone")
+            })
+            .await;
+            DEVICES.lock().unwrap().extend(devices(false));
+            until_in(settings_elements, "the microphone that runs", |t| {
+                value_of(t, "输入设备").as_deref() == Some("MacBook Pro 麦克风")
+            })
+            .await;
+            shot_of(settings_window, "settings-voice-lost").await;
+            core(|c| c.set_input_device(None)).expect("the core");
+
+            page("通知", "settings-notify").await;
+            page("外观", "settings-look").await;
+            page("通用", "settings-general").await;
+            page("个人资料", "settings-profile").await;
+            let picture = crate::support::pictures::png(256, 256);
+            core(|c| c.set_avatar(None, Some(picture))).expect("the core");
+            until_in(settings_elements, "移除头像", |t| {
+                has(t, "AXButton", howl_ui::strings::REMOVE_AVATAR.get())
+            })
+            .await;
+            shot_of(settings_window, "settings-profile-picture").await;
+            press_in(settings_window, "server-names").await;
+            until_in(settings_elements, "the servers' names", |t| {
+                has(t, "AXTextField", "杭州的名字")
+            })
+            .await;
+            shot_of(settings_window, "settings-profile-servers").await;
+            press_in(settings_window, "server-names").await;
+            press_in(settings_window, howl_ui::strings::EXPORT_IDENTITY.get()).await;
+            until_in(settings_elements, "the export form", |t| {
+                t.iter()
+                    .any(|e| e.label == howl_ui::strings::PASSPHRASE_AGAIN.get())
+            })
+            .await;
+            shot_of(settings_window, "settings-identity-export").await;
+
+            assert!(on_main(|| press("leave")).await, "AXPress on 离开语音");
+            until("out of voice", |t| has_heading(t, "不在语音")).await;
+            // Voice on any server takes the microphone from 试音.
+            let shanghai = SHANGHAI.lock().unwrap().expect("上海");
+            core(|c| c.leave_voice(shanghai)).expect("the core");
+            press_in(settings_window, "语音").await;
+            // The page opens the devices again for its meter.
+            DEVICES.lock().unwrap().extend(devices(true));
+            until_in(settings_elements, "试音", |t| has(t, "AXButton", "试音")).await;
+            shot_of(settings_window, "settings-voice-idle").await;
             println!("ok");
             std::process::exit(0);
         });
         app()
+    }
+
+    fn settings_window(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
+        titled(mtm, howl_ui::strings::SETTINGS.get())
+    }
+
+    fn settings_elements() -> Vec<Element> {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        elements(settings_window(mtm).into_iter().collect())
+    }
+
+    /// Presses, through `AXPress`, the view with this identifier or label
+    /// in the window `finds` finds, once it shows.
+    async fn press_in(finds: Finds, id: &'static str) {
+        for _ in 0..100 {
+            let pressed = on_main(move || {
+                let w = finds(MainThreadMarker::new().expect("main thread"))?;
+                let view = find(&*w.contentView()?, id)?;
+                Some(view.accessibilityPerformPress())
+            })
+            .await;
+            if let Some(done) = pressed {
+                assert!(done, "AXPress on {id}");
+                return;
+            }
+            timer(Duration::from_millis(100)).await;
+        }
+        panic!("{id} never showed");
+    }
+
+    /// Saves the screen whole while the menu `open` opens shows, then
+    /// closes it with Esc. The menu holds the main thread, so another
+    /// thread does both; the app's thread, which opens the menu, runs on.
+    async fn menu_shot(state: &str, open: impl AsyncFnOnce()) {
+        let Ok(dir) = std::env::var("HOWL_SHOTS") else {
+            return;
+        };
+        if locked() {
+            println!("no {state}: the screen is locked, so no key closes a menu");
+            return;
+        }
+        on_main(|| {
+            let mtm = MainThreadMarker::new().expect("main thread");
+            NSApplication::sharedApplication(mtm).activate();
+        })
+        .await;
+        let name = std::env::var("HOWL_APPEARANCE").unwrap_or_else(|_| "system".into());
+        let path = format!("{dir}/{name}-{state}.png");
+        let closer = std::thread::spawn(move || {
+            let shown = (0..50).any(|_| {
+                std::thread::sleep(Duration::from_millis(100));
+                menu_shown()
+            });
+            // The menu fades in.
+            std::thread::sleep(Duration::from_millis(400));
+            let saved = std::process::Command::new("screencapture")
+                .args(["-x", &path])
+                .status()
+                .is_ok_and(|s| s.success());
+            key_press(53);
+            (shown, saved)
+        });
+        open().await;
+        while !closer.is_finished() {
+            timer(Duration::from_millis(100)).await;
+        }
+        assert_eq!(closer.join().unwrap(), (true, true), "the menu, saved");
     }
 
     /// What the path does next: how late it answers and how much voice it
@@ -1265,11 +1420,6 @@ mod macos {
     }
 
     async fn voice_and_status() {
-        let value_of = |t: &[Element], label: &str| {
-            (t.iter())
-                .find(|e| e.label == label && !e.value.is_empty())
-                .map(|e| e.value.clone())
-        };
         until("the room with the peers' status", |t| {
             has(t, "AXButton", "离开语音")
                 && value_of(t, "Bob，已闭麦").as_deref() == Some("暂离")
@@ -1280,7 +1430,7 @@ mod macos {
         .await;
         // The core lives on the app's thread, where this task runs, not on
         // the platform's main thread.
-        let set = howl_ui::live::core(|c| c.set_availability(howl_ui::core::Availability::Busy));
+        let set = core(|c| c.set_availability(howl_ui::core::Availability::Busy));
         assert!(set.is_some(), "the core");
         until("this user busy", |t| {
             value_of(t, "林舟（你）").as_deref() == Some("请勿打扰")
@@ -1295,22 +1445,10 @@ mod macos {
                 NSApplication::sharedApplication(mtm).activate();
             })
             .await;
-            // The menu holds the main thread while it shows: another
-            // thread saves the screen whole, then Esc closes it.
-            let dir = std::env::var("HOWL_SHOTS").unwrap();
-            let name = std::env::var("HOWL_APPEARANCE").unwrap_or_else(|_| "system".into());
-            let path = format!("{dir}/{name}-status-menu.png");
-            let closer = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(1500));
-                let saved = std::process::Command::new("screencapture")
-                    .args(["-x", &path])
-                    .status()
-                    .is_ok_and(|s| s.success());
-                key_press(53);
-                saved
-            });
-            assert!(on_main(|| click("dock-avatar")).await, "a click on 状态");
-            assert!(closer.join().unwrap(), "the screen saved");
+            menu_shot("status-menu", async || {
+                assert!(on_main(|| click("dock-avatar")).await, "a click on 状态");
+            })
+            .await;
             let at = on_main(|| screen_frame("Kai")).await.expect("Kai's row");
             hover(at).await;
             timer(Duration::from_millis(1200)).await;
@@ -1537,6 +1675,19 @@ mod macos {
         })
         .await;
         settings_shot("ext-members").await;
+
+        // 频道: each channel's ⋯ opens its menu under the key.
+        press_setting("频道").await;
+        until_in(settings_tree, "the channels", |t| {
+            has(t, "AXButton", "大厅，更多")
+        })
+        .await;
+        settings_shot("ext-channels").await;
+        menu_shot("ext-channel-more", async || {
+            press_in(server_settings, "大厅，更多").await;
+        })
+        .await;
+        press_setting("成员").await;
 
         // 移除扩展 on Echo's page, opened from 成员, asks first; then 成员
         // lists Dice alone.
@@ -1970,7 +2121,14 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
         let mia = Peer::join(&dirs.path().join("Mia"), sh, sh_key, "Mia", 0, true);
         std::mem::forget(mia);
         save_joined_server(&dir, sh, sh_key);
+        *SHANGHAI.lock().unwrap() = Some(sh_key);
         *VIDEO.lock().unwrap() = Some(video.clone());
+        let media: Box<dyn Media> = if flow == "settings" {
+            *DEVICES.lock().unwrap() = devices(true);
+            Box::new(Listed)
+        } else {
+            Box::new(crate::support::drive::Silent::default())
+        };
         configure(Config {
             dir,
             name: Some("林舟".into()),
@@ -1980,7 +2138,7 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
                 token: Some(peers[0].invite()),
                 channel: None,
             }),
-            media: Some(Box::new(crate::support::drive::Silent::default())),
+            media: Some(media),
             video: Some(std::sync::Arc::new(video)),
             at_login: || false,
             check_updates: false,

@@ -1,4 +1,4 @@
-//! 导出身份 and 导入身份 in 身份: this user carried to another device in a
+//! 导出身份 and 导入身份 in 个人资料: this user carried to another device in a
 //! file sealed with a passphrase. A server lets one device of a user in at
 //! a time, so the words say what an import does to the other device.
 

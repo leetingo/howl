@@ -1,7 +1,7 @@
 //! 我, pushed from the dock: this user's face and name with 更换头像,
 //! then a row per page of settings, as iOS Settings lists them. 状态:
 //! 在线, 暂离 or 请勿打扰 and the status text, where a server knows them.
-//! 身份: who they are on every server and on each. 语音: noise suppression,
+//! 个人资料: who they are on every server and on each. 语音: noise suppression,
 //! echo cancellation, input mode, audio status, and 激活阈值 in 语音激活.
 //! 通知: 消息通知 and 提示音. 外观, 语言 and 软件更新. The devices are in the
 //! audio panel that the room page's call bar pulls up.
@@ -37,7 +37,7 @@ use crate::parts::{
 use crate::state::{Page, Setting, Side, State, seen};
 
 impl Setting {
-    /// In the order 我 lists them: 状态 and 身份, then the rest.
+    /// In the order 我 lists them: 状态 and 个人资料, then the rest.
     pub const ALL: [Setting; 7] = [
         Setting::Status,
         Setting::Identity,
@@ -51,7 +51,7 @@ impl Setting {
     fn title(self) -> Word {
         match self {
             Setting::Status => strings::STATUS,
-            Setting::Identity => strings::IDENTITY,
+            Setting::Identity => strings::PROFILE,
             Setting::Voice => strings::VOICE,
             Setting::Notifications => strings::NOTIFICATIONS,
             Setting::Look => strings::LOOK,

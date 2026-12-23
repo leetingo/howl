@@ -5,7 +5,17 @@
 use crate::support::drive::{WAIT, named, nodes, open_chat, place, start, until};
 use crate::support::{Peer, members_only_server, members_only_server_with};
 use howl_desktop::Invite;
-use nsh_testing::DialogAnswer;
+use nsh_testing::{DialogAnswer, Headless};
+
+/// ⋯ on Bob's row of 成员.
+const BOB: &str = "Bob，更多";
+
+/// What the menu of the key named `more` holds; it stays open.
+fn actions(app: &mut Headless, more: &str) -> Vec<String> {
+    app.press(&format!("role:button[{more}]")).unwrap();
+    let items = app.menu().expect("the row's menu");
+    items.into_iter().map(|e| e.label).collect()
+}
 
 /// Drives `flows::ADMIN_MANAGE`.
 #[test]
@@ -158,21 +168,22 @@ fn admin_copies_invite_manages_members_and_updates_server_settings() {
         (nodes(a).iter()).any(|n| n.name.starts_with("Cy，最后在线：今天 "))
     });
     until(&mut app, "member list has Bob as admin", |a| {
-        a.screen().texts().contains(&"Bob") && named(a, "移出服务器").is_some()
+        a.screen().texts().contains(&"Bob") && named(a, BOB).is_some()
     });
-    app.press("role:button[取消管理员] >> nth=0").unwrap();
+    assert_eq!(
+        actions(&mut app, BOB),
+        ["取消管理员", "禁麦", "移出通话", "移出服务器", "封禁…"]
+    );
+    app.choose_menu_item("取消管理员").unwrap();
     until(
         &mut app,
         "Bob demoted live without extra list_members",
-        |a| {
-            named(a, "Bob，管理员").is_none()
-                && named(a, "Bob").is_some()
-                && named(a, "设为管理员").is_some()
-        },
+        |a| named(a, "Bob，管理员").is_none() && named(a, "Bob").is_some(),
     );
 
     // Removing Bob asks for confirmation first; cancel keeps Bob, confirm removes Bob.
-    app.press("role:button[移出服务器] >> nth=0").unwrap();
+    assert_eq!(actions(&mut app, BOB)[0], "设为管理员");
+    app.choose_menu_item("移出服务器").unwrap();
     until(&mut app, "remove confirmation dialog shown", |a| {
         a.pending_dialog().is_some()
     });
@@ -180,7 +191,7 @@ fn admin_copies_invite_manages_members_and_updates_server_settings() {
         .unwrap();
     assert!(named(&app, "Bob").is_some());
 
-    app.press("role:button[移出服务器] >> nth=0").unwrap();
+    app.press_menu(&format!("role:button[{BOB}]"), "移出服务器");
     until(&mut app, "remove confirmation dialog shown again", |a| {
         a.pending_dialog().is_some()
     });
@@ -250,10 +261,10 @@ fn admin_copies_invite_manages_members_and_updates_server_settings() {
     app.choose_menu_item("服务器设置…").unwrap();
     app.wait_id("id:server-name");
     app.press("role:tab[成员]").unwrap();
-    // "Cy" sorts before "林舟", so self is the second revoke button.
-    app.wait_for_within("role:button[取消管理员] >> nth=1", WAIT)
-        .unwrap();
-    app.press("role:button[取消管理员] >> nth=1").unwrap();
+    let own = "林舟（你），更多";
+    app.wait_id(&format!("role:button[{own}]"));
+    assert_eq!(actions(&mut app, own), ["取消管理员"]);
+    app.choose_menu_item("取消管理员").unwrap();
     until(&mut app, "self demotion leaves only the member list", |a| {
         named(a, "林舟（你），管理员").is_none()
             && a.screen().layout("id:server-name").unwrap().is_none()
@@ -264,10 +275,6 @@ fn admin_copies_invite_manages_members_and_updates_server_settings() {
             .unwrap()
             .contains(&"server-settings".to_owned())
     );
-    assert!(
-        app.screen()
-            .layout("role:button[取消管理员]")
-            .unwrap()
-            .is_none()
-    );
+    let more = nodes(&app).iter().any(|n| n.name.ends_with("，更多"));
+    assert!(!more, "no row has an action, so none has ⋯");
 }

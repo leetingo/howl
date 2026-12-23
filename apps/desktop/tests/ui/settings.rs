@@ -1,13 +1,13 @@
 //! The settings window: it opens from this user's row, its pages switch,
-//! 语音 lists each side's devices and drives noise suppression, echo
+//! 语音 shows each side's device and drives noise suppression, echo
 //! cancellation and audio errors, 提示音 silences the cues and 消息通知 switches, the appearance
 //! pick holds and is kept for the next start, the global name reaches the
-//! core, and one server's own name can be set and cleared. 身份 follows a
+//! core, and one server's own name can be set and cleared. 个人资料 follows a
 //! server's name while it shows.
 
 use std::sync::{Arc, Mutex};
 
-use crate::support::drive::{named, picked, start, start_on, start_with, until};
+use crate::support::drive::{named, picked, place, start, start_on, start_with, until};
 use crate::support::{Peer, members_only_server, server};
 use howl_client::{Action, AdminChange, Choice};
 use howl_ui::core::{AudioDevice, AudioDirection, AudioError, AudioEvent, Cue, Media};
@@ -201,7 +201,7 @@ fn settings_open_from_the_own_row_and_each_tab_applies() {
         fake.refreshes() == before + 2
     });
 
-    // 语音 first: both device lists follow the system, and 降噪 and 回声消除
+    // 语音 first: both devices follow the system, and 降噪 and 回声消除
     // start on.
     until(&mut app, "input and output pickers", |a| {
         picked(a, "输入设备").as_deref() == Some("跟随系统（内置麦克风）")
@@ -217,14 +217,14 @@ fn settings_open_from_the_own_row_and_each_tab_applies() {
         Some(Checked::True)
     );
 
-    // Picking input and output reaches the media and checks the device.
-    app.press("id:input-device >> role:radio[USB 麦]").unwrap();
+    // Picking input and output reaches the media and shows the device.
+    app.press_menu("id:input-device", "USB 麦");
     until(&mut app, "USB mic selected", |a| {
         picked(a, "输入设备").as_deref() == Some("USB 麦")
     });
     assert_eq!(fake.last_choice(), Some((Some("mic-usb".into()), None)));
 
-    app.press("id:output-device >> role:radio[耳机]").unwrap();
+    app.press_menu("id:output-device", "耳机");
     until(&mut app, "headphones selected", |a| {
         picked(a, "输出设备").as_deref() == Some("耳机")
     });
@@ -248,17 +248,32 @@ fn settings_open_from_the_own_row_and_each_tab_applies() {
             && fake.last_cancel_echo() == Some(false)
     });
 
-    // Unplugging the chosen mic checks no device and shows 原设备已断开
-    // along with the active fallback device, while keeping the saved
-    // choice.
+    // Unplugging the chosen mic shows the device that runs instead and,
+    // under the row's name, 原设备已断开, while the saved choice stays: the
+    // menu checks none.
     fake.push(AudioEvent::Devices {
         inputs: vec![mic_builtin.clone()],
         outputs: vec![spk_builtin.clone(), spk_hp.clone()],
     });
-    until(&mut app, "missing mic notice with active fallback", |a| {
-        picked(a, "输入设备").as_deref() == Some("原设备已断开（当前：内置麦克风）")
-            && a.screen().shows("原设备已断开（当前：内置麦克风）")
-            && named(a, "内置麦克风").and_then(|n| n.checked) == Some(Checked::False)
+    until(&mut app, "the running mic and the note", |a| {
+        picked(a, "输入设备").as_deref() == Some("内置麦克风") && a.screen().shows("原设备已断开")
+    });
+    let (_, name_y, _, _) = place(&app, "text:输入设备");
+    let (_, note_y, _, _) = place(&app, "text:原设备已断开");
+    assert!(note_y > name_y, "the note under the row's name");
+    // The call bar has no place for a note: one line says both.
+    app.press("id:audio").unwrap();
+    until(&mut app, "both in one line in the call bar", |a| {
+        a.screen().shows("原设备已断开（当前：内置麦克风）")
+    });
+    app.press("id:audio").unwrap();
+    app.press("id:input-device").unwrap();
+    let items = app.menu().expect("the menu");
+    assert!(items.iter().all(|e| e.checked != Some(true)), "{items:?}");
+    app.choose_menu_item("跟随系统").unwrap();
+    until(&mut app, "the system's mic, no note", |a| {
+        picked(a, "输入设备").as_deref() == Some("跟随系统（内置麦克风）")
+            && !a.screen().shows("原设备已断开")
     });
 
     // Audio failure shows an alert, and Switched clears it.
@@ -314,10 +329,14 @@ fn settings_open_from_the_own_row_and_each_tab_applies() {
     );
     assert!(named(&app, "清透").is_some_and(|n| n.checked == Some(Checked::False)));
 
-    // 身份: the global name applies on Enter; the server's own name is
-    // empty while it is the global one.
-    app.press("role:tab[身份]").unwrap();
-    app.wait_id("text:在各服务器显示为");
+    // 个人资料: the global name applies on Enter. The servers are closed at
+    // first and say how many differ; a server's own name is empty while it
+    // is the global one.
+    app.press("role:tab[个人资料]").unwrap();
+    app.wait_id("id:server-names");
+    let differ = |a: &Headless| picked(a, "在各服务器显示为");
+    assert_eq!(differ(&app).as_deref(), Some("与全局相同"));
+    assert_eq!(app.count("label:杭州的名字"), 0, "closed");
     assert!(
         named(&app, "显示正在玩的游戏").is_none(),
         "nothing here reads the game"
@@ -325,9 +344,10 @@ fn settings_open_from_the_own_row_and_each_tab_applies() {
     app.clear("label:名字").unwrap();
     app.type_text("label:名字", "林舟舟").unwrap();
     app.submit("label:名字").unwrap();
-    until(&mut app, "the global name", |a| {
-        a.screen().input_text("label:名字").unwrap() == Some("林舟舟")
+    until(&mut app, "the global name on the card", |a| {
+        a.screen().input_text("label:名字").unwrap() == Some("林舟舟") && a.screen().shows("林舟舟")
     });
+    app.press("id:server-names").unwrap();
     assert_eq!(
         app.screen().input_text("label:杭州的名字").unwrap(),
         Some("")
@@ -336,18 +356,25 @@ fn settings_open_from_the_own_row_and_each_tab_applies() {
     app.submit("label:杭州的名字").unwrap();
     until(&mut app, "the server's name", |a| {
         a.screen().input_text("label:杭州的名字").unwrap() == Some("舟")
+            && differ(a).as_deref() == Some("1 个不同")
     });
     app.clear("label:杭州的名字").unwrap();
     app.submit("label:杭州的名字").unwrap();
     until(&mut app, "the server's name cleared", |a| {
         a.screen().input_text("label:杭州的名字").unwrap() == Some("")
+            && differ(a).as_deref() == Some("与全局相同")
     });
+    // Closed again each time the page shows.
+    app.press("role:tab[外观]").unwrap();
+    app.press("role:tab[个人资料]").unwrap();
+    app.wait_id("id:server-names");
+    assert_eq!(app.count("label:杭州的名字"), 0, "closed again");
 }
 
-/// A server that names itself while 身份 shows has its name there at
+/// A server that names itself while 个人资料 shows has its name there at
 /// once: in the row and in what a screen reader hears of the row's field.
 #[test]
-fn the_identity_page_follows_a_server_name() {
+fn the_profile_follows_a_server_name() {
     let (addr, key, admin) = members_only_server();
     let dirs = tempfile::tempdir().unwrap();
     let boss = Peer::join_with_invite(
@@ -367,7 +394,8 @@ fn the_identity_page_follows_a_server_name() {
     ));
     until(&mut app, "the room", |a| named(a, "离开语音").is_some());
     app.press("id:settings").unwrap();
-    app.press("role:tab[身份]").unwrap();
+    app.press("role:tab[个人资料]").unwrap();
+    app.press("id:server-names").unwrap();
     // Unnamed, the server goes by its host.
     let host = addr.ip().to_string();
     let field = |a: &Headless, server: &str| {

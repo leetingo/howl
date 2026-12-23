@@ -17,7 +17,7 @@ use nsh_core::element::ImageSrc;
 use nsh_core::element::desktop::{OpenChange, window};
 use nsh_core::prelude::*;
 
-use crate::controls::{Button, Segments, button, footer, segmented, setting_row, switch};
+use crate::controls::{Button, Segments, button, footer, form_row, segmented, switch};
 use crate::parts::{Typeset, icon};
 use crate::state::State;
 
@@ -95,8 +95,8 @@ fn body(state: State, asked: Asked, choices: ShareChoices) -> impl IntoElement {
                 .px(px(theme::SPACE_6))
                 .border_t(px(theme::SPACE_HAIRLINE))
                 .border_color(move || colors().line)
-                .child(setting_row(
-                    strings::QUALITY,
+                .child(form_row(
+                    text(strings::QUALITY).font(theme::FONT_BODY),
                     dynamic(move || {
                         let size = size();
                         segmented(
@@ -114,8 +114,8 @@ fn body(state: State, asked: Asked, choices: ShareChoices) -> impl IntoElement {
                 .child(when(
                     move || state.live.offers_share_sound(None),
                     move || {
-                        setting_row(
-                            strings::SHARE_SOUND,
+                        form_row(
+                            text(strings::SHARE_SOUND).font(theme::FONT_BODY),
                             switch(
                                 strings::SHARE_SOUND,
                                 move || state.live.share_sound(),

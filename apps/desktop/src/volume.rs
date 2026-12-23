@@ -96,7 +96,7 @@ pub fn context_menu(state: State, m: &Member, at: Point<Points>) {
 }
 
 /// The actions in the order a menu lists them: destructive ones last.
-fn in_order(mut actions: Vec<PersonAction>) -> Vec<PersonAction> {
+pub fn in_order(mut actions: Vec<PersonAction>) -> Vec<PersonAction> {
     actions.sort_by_key(|a| a.is_danger());
     actions
 }

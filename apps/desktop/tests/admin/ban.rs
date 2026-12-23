@@ -59,8 +59,7 @@ fn an_admin_bans_from_the_menu_and_the_list_and_lifts_the_bans() {
     app.choose_menu_item("服务器设置…").unwrap();
     app.wait_id("id:server-name");
     app.press("role:tab[成员]").unwrap();
-    app.wait_id("role:button[封禁…]");
-    app.press("role:button[封禁…]").unwrap();
+    app.press_menu("role:button[Cy，更多]", "封禁…");
     until(&mut app, "the question on Cy", |a| {
         a.pending_dialog().is_some()
     });
@@ -69,7 +68,7 @@ fn an_admin_bans_from_the_menu_and_the_list_and_lifts_the_bans() {
     app.wait_for_within("id:server-settings-denied", WAIT)
         .unwrap();
     assert!(app.screen().texts().contains(&"不能封禁自己或自己的地址"));
-    app.press("role:button[封禁…]").unwrap();
+    app.press_menu("role:button[Cy，更多]", "封禁…");
     until(&mut app, "the question again", |a| {
         a.pending_dialog().is_some()
     });

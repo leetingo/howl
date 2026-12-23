@@ -49,19 +49,20 @@ fn closing_settings_saves_the_names_and_the_status_typed() {
         invite,
     ));
     until(&mut app, "the room", |a| named(a, "离开语音").is_some());
-    let identity = |app: &mut Headless| {
+    let profile = |app: &mut Headless| {
         app.press("id:settings").unwrap();
-        app.press("role:tab[身份]").unwrap();
+        app.press("role:tab[个人资料]").unwrap();
     };
-    identity(&mut app);
+    profile(&mut app);
     retype(&mut app, "label:名字", "林舟舟");
     retype(&mut app, "label:状态文字", "午饭");
     app.press_window_close("settings").unwrap();
     until(&mut app, "the global name", |_| peer.sees_name("林舟舟"));
-    identity(&mut app);
+    profile(&mut app);
     until(&mut app, "the status text", |a| {
         a.screen().input_text("label:状态文字").unwrap() == Some("午饭")
     });
+    app.press("id:server-names").unwrap();
     retype(&mut app, "label:杭州的名字", "杭舟");
     app.press_window_close("settings").unwrap();
     until(&mut app, "the server's own name", |_| {
@@ -125,7 +126,7 @@ fn a_name_typed_by_an_admin_demoted_since_is_dropped() {
     });
     // The server answers in order: this name comes after any refusal.
     app.press("id:settings").unwrap();
-    app.press("role:tab[身份]").unwrap();
+    app.press("role:tab[个人资料]").unwrap();
     retype(&mut app, "label:名字", "林舟舟");
     app.submit("label:名字").unwrap();
     until(&mut app, "the next name", |_| boss.sees_name("林舟舟"));

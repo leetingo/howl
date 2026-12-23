@@ -1,4 +1,4 @@
-//! 身份's identity file: 导出身份… saves this user's key sealed with a
+//! 个人资料's identity file: 导出身份… saves this user's key sealed with a
 //! passphrase typed twice; 导入身份… opens another one and, once confirmed,
 //! makes this device that user.
 
@@ -44,12 +44,15 @@ fn an_identity_file_exports_and_another_replaces_this_users_key() {
     until(&mut app, "online", sends);
     let mine = on_disk(&key_file);
     app.press("id:settings").unwrap();
-    app.press("role:tab[身份]").unwrap();
-    assert!(shows(&app, strings::ONE_DEVICE_ONLINE.get()));
+    app.press("role:tab[个人资料]").unwrap();
+    // What an export means shows with its form.
+    let notes = [strings::ONE_DEVICE_ONLINE, strings::KEEP_IDENTITY_SAFE];
+    assert!(notes.iter().all(|n| !shows(&app, n.get())));
 
     // 导出: a passphrase too short, then two that differ, then one typed
     // twice, kept where the save dialog says.
     press(&mut app, strings::EXPORT_IDENTITY.get());
+    assert!(notes.iter().all(|n| shows(&app, n.get())));
     let (pass, again) = (strings::PASSPHRASE.get(), strings::PASSPHRASE_AGAIN.get());
     type_in(&mut app, pass, "short");
     type_in(&mut app, again, "short");

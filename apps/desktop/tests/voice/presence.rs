@@ -186,7 +186,7 @@ fn a_status_shows_as_a_dot_with_its_text_on_hover() {
     });
 
     // This user's own: the dock's avatar offers the three, the one chosen
-    // checked, then the text and 身份.
+    // checked, then the text and 个人资料.
     let menu = |a: &mut Headless| {
         a.press("id:dock-avatar").unwrap();
         a.menu().expect("the status menu")
