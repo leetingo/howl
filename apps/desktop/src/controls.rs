@@ -1,5 +1,6 @@
 //! Shared desktop controls for dialogs, settings and menus.
 
+use howl_ui::edit::Edit;
 use howl_ui::language::Word;
 use howl_ui::motion::{self, Feedback};
 use howl_ui::theme::{self, box_shadow, colors, shadows};
@@ -189,6 +190,17 @@ pub fn banner(line: impl IntoReactive<SharedString> + Clone, error: bool) -> Vie
                 .text_color(move || colors().text_primary)
                 .accessibility_elements_hidden(true),
         )
+}
+
+/// `input` with the text of `edit`, which `commit` commits on Return and
+/// as the field loses the focus.
+pub fn edited(input: Input, edit: Edit, commit: fn(&Edit)) -> Input {
+    let (shown, typed, submit) = (edit.clone(), edit.clone(), edit.clone());
+    input
+        .value(move || shown.text())
+        .on_change(move |v: &str| typed.write(v))
+        .on_submit(move |_: &str| commit(&submit))
+        .on_blur(move || commit(&edit))
 }
 
 pub fn page<T: Copy + PartialEq + 'static>(

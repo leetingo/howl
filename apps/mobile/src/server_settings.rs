@@ -504,7 +504,7 @@ fn name(state: State, server: ServerKey) -> impl IntoElement {
                 max: None,
             },
             named,
-            move |t| core(|c| c.rename_server(server, t)),
+            move |t| state.live.rename_server(server, t),
             None,
         ),
     )

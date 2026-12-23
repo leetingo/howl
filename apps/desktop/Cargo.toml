@@ -37,8 +37,8 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "
 name = "appkit"
 harness = false
 
-# The workspace forbids unsafe code. The app needs it only to read how the
-# system launched it, so only the files that read that allow it.
+# The workspace forbids unsafe code. The app needs it only for a few calls
+# of the system, so only the files that make them allow it.
 [lints.rust]
 unsafe_code = "deny"
 

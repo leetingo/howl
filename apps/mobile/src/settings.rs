@@ -6,15 +6,13 @@
 //! 通知: 消息通知 and 提示音. 外观, 语言 and 软件更新. The devices are in the
 //! audio panel that the room page's call bar pulls up.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use nsh_base::SliderValue;
 use nsh_core::LiveRegion;
 use nsh_core::prelude::*;
 
 use howl_ui::core::{FieldProblem, MAX_NAME_CHARS, Server, VERSION};
 use howl_ui::core::{LEVEL_FLOOR, Threshold};
+use howl_ui::edit::Edit;
 use howl_ui::feeds::Feed;
 use howl_ui::images::{self, Target};
 use howl_ui::language::{self, Language, Word};
@@ -784,68 +782,41 @@ pub(crate) struct Field {
     pub(crate) max: Option<u32>,
 }
 
-/// A name the user types: kept when they leave the field or close the
-/// sheet, as the platforms keep a field's edit; a name the core would
-/// refuse stays in the field with the reason below it. `apply` is `None`
-/// with no core. `end` follows the field.
+/// A name the user types, kept as `Edit` says; a name the core would
+/// refuse stays in the field with the reason below it. `end` follows the
+/// field.
 pub(crate) fn name_row(
     first: bool,
     title: Option<Reactive<SharedString>>,
     field: Field,
-    value: impl Fn() -> String + Copy + 'static,
-    apply: impl Fn(&str) -> Option<Result<(), FieldProblem>> + Copy + 'static,
+    value: impl Fn() -> String + 'static,
+    apply: impl Fn(&str) -> Option<Result<(), FieldProblem>> + 'static,
     end: Option<AnyElement>,
 ) -> impl IntoElement {
     let l = &PHONE;
-    // What the user typed, and the value it was typed over: it shows
-    // until the value changes, so a name sent stays as the link drops.
-    let draft = signal(None::<(String, String)>);
-    let shown = move || (draft.get()).and_then(|(t, over)| (over == value()).then_some(t));
-    let problem = signal(None::<Word>);
-    // The sheet's signals are gone by the time it closes, so the close
-    // keeps its own copy of the edit.
-    let typed = Rc::new(RefCell::new(None::<String>));
-    let closing = typed.clone();
-    let kept = typed.clone();
-    let keep = Rc::new(move || {
-        let Some(t) = untracked(shown) else {
-            draft.set(None);
-            return;
-        };
-        match apply(&t) {
-            Some(Ok(())) => {
-                kept.take();
-            }
-            Some(Err(why)) => problem.set(Some(why.line())),
-            None => {}
-        }
-    });
-    let submit = keep.clone();
-    cleanup(move || {
-        if let Some(t) = closing.take() {
-            apply(&t);
-        }
-    });
+    let edit = Edit::new(value, apply);
+    let problem = edit.problem();
+    let (shown, typed, submit) = (edit.clone(), edit.clone(), edit.clone());
     let row_title = title.clone();
     let error_id = field.error_id;
     let input = theme::field()
         .flex_1()
         .h(px(l.item))
         .text_size(px(l.row_title))
-        .value(move || shown().unwrap_or_else(value))
+        .value(move || shown.text())
         .placeholder(field.placeholder)
         .role(AccessibilityRole::Textbox)
         .label(field.label)
         .test_id(field.test_id)
         .return_key_type(ReturnKeyType::Done)
         .when_some(field.max, |input, max| input.max_length(max))
-        .on_change(move |t: &str| {
-            draft.set(Some((t.to_owned(), untracked(value))));
-            *typed.borrow_mut() = Some(t.to_owned());
-            problem.set(None);
+        .on_change(move |t: &str| typed.write(t))
+        .on_submit(move |_: &str| {
+            submit.commit();
         })
-        .on_submit(move |_: &str| submit())
-        .on_blur(move || keep());
+        .on_blur(move || {
+            edit.commit();
+        });
     let input = if title.is_some() {
         input
             .min_w(px(l.field_min))

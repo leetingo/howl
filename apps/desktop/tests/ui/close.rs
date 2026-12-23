@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 use crate::support::drive::{Driver, WAIT, named, start_on, until};
 use crate::support::{Peer, server};
 use howl_desktop::Config;
-use nsh_core::Checked;
+use nsh_core::desktop::DesktopCommand;
 use nsh_core::platform::Os;
+use nsh_core::{Checked, Command};
 use nsh_testing::Headless;
 
 fn open(os: Os, config: Config) -> Driver {
@@ -113,4 +114,30 @@ fn with_the_switch_off_closing_the_window_quits() {
         assert!(app.quit(), "{os:?}: the app ends");
         ends(app, &peer, &format!("{os:?} closed"));
     }
+}
+
+/// macOS asks the app before a log out, restart or shut down, and Howl
+/// answers with a quit, also from the menu bar with its window closed: a
+/// request no one answers cancels what the user chose.
+#[test]
+fn a_log_out_on_macos_is_answered_with_a_quit() {
+    let (addr, key) = server();
+    let dirs = tempfile::tempdir().unwrap();
+    let peer = Peer::join(&dirs.path().join("peer"), addr, key, "小周", 0, false);
+    let invite = Some(crate::support::invite(addr));
+    let config = crate::support::config(dirs.path().join("mac"), addr, key, invite);
+    let mut app = open(Os::MacOs, config);
+    in_room(&mut app, &peer);
+    let asked = (app.screen().commands().iter()).any(|(_, c)| match c {
+        Command::Desktop(d) => {
+            matches!(&**d, DesktopCommand::SetQuitRequestOptions(o) if o.system)
+        }
+        _ => false,
+    });
+    assert!(asked, "the system's requests come to the app");
+    app.press_window_close("main").unwrap();
+    assert!(!app.quit(), "the app runs on");
+    app.quit_request().unwrap();
+    assert!(app.quit(), "the app quits");
+    ends(app, &peer, "log out");
 }

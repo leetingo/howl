@@ -6,6 +6,9 @@
 ;
 ; It installs for the current user, with no administrator prompt. The
 ; uninstaller keeps the user's data (%APPDATA%\Howl, %LOCALAPPDATA%\Howl).
+; An update from inside Howl runs it silent, over the copy that runs: the
+; one installed, or a portable one (/D=, setup_args in
+; crates/howl-ui/src/update.rs).
 ; Over the Howl before this one (howl.exe beside howl_app.dll, under the
 ; same Uninstall key) it runs that one's uninstaller first.
 Unicode true
@@ -100,6 +103,17 @@ Function SetAumid
     ${IUnknown::Release} $1 ""
 FunctionEnd
 
+; An update from inside Howl passes /RELAUNCH, so Howl opens again.
+Function Relaunch
+    ${If} ${Silent}
+        ${GetParameters} $0
+        ${GetOptions} $0 "/RELAUNCH" $1
+        ${IfNot} ${Errors}
+            Exec '"$INSTDIR\Howl.exe"'
+        ${EndIf}
+    ${EndIf}
+FunctionEnd
+
 Section
     Call RemoveOld
     SetOutPath "$INSTDIR"
@@ -121,8 +135,25 @@ Section
             IntOp $0 $0 + 1
         ${Loop}
     ${EndIf}
+    ; A folder that takes no file, or a Howl that still runs: the old one
+    ; stays, so nothing may say that this version is installed.
+    ClearErrors
     File "${STAGE}/Howl.exe"
+    ${If} ${Errors}
+        Call Relaunch
+        Abort
+    ${EndIf}
     File "${STAGE}/LICENSE"
+    ; A portable copy updates itself beside an installed one: the shortcut
+    ; and the Uninstall key stay the installed one's, or nothing would name
+    ; it any more.
+    ReadRegStr $0 HKCU "${UNINSTALL}" InstallLocation
+    ${If} ${Silent}
+    ${AndIf} $0 != ""
+    ${AndIf} $0 != "$INSTDIR"
+    ${AndIf} ${FileExists} "$0\uninstall.exe"
+        Return
+    ${EndIf}
     WriteUninstaller "$INSTDIR\uninstall.exe"
     CreateShortcut "$SMPROGRAMS\Howl.lnk" "$INSTDIR\Howl.exe"
     StrCpy $0 "$SMPROGRAMS\Howl.lnk"
@@ -144,15 +175,8 @@ Section
     WriteRegDWORD HKCU "${UNINSTALL}" EstimatedSize $0
 SectionEnd
 
-; Silent auto-updates pass /RELAUNCH so Howl opens again once installed.
 Function .onInstSuccess
-    ${If} ${Silent}
-        ${GetParameters} $0
-        ${GetOptions} $0 "/RELAUNCH" $1
-        ${IfNot} ${Errors}
-            Exec '"$INSTDIR\Howl.exe"'
-        ${EndIf}
-    ${EndIf}
+    Call Relaunch
 FunctionEnd
 
 Section Uninstall

@@ -16,10 +16,12 @@ use crate::source::{
 /// Files that may hold platform code.
 const PLATFORM: &[&str] = &[
     "apps/desktop/src/mac.rs",
+    "apps/desktop/src/mac/awake.rs",
     "apps/desktop/src/mac/idle.rs",
     "apps/desktop/src/mac/login.rs",
     "apps/desktop/src/main.rs",
     "apps/desktop/src/win.rs",
+    "apps/desktop/src/win/awake.rs",
     "apps/desktop/src/win/idle.rs",
     "apps/desktop/src/win/login.rs",
     "apps/desktop/src/win/os.rs",
@@ -87,7 +89,9 @@ const PLATFORM: &[&str] = &[
 /// `#[allow(unsafe_code)] mod NAME;` in a file loads.
 const UNSAFE: &[&str] = &[
     "apps/desktop/Cargo.toml",
+    "apps/desktop/src/mac.rs mod awake",
     "apps/desktop/src/mac.rs mod login",
+    "apps/desktop/src/win.rs mod awake",
     "apps/desktop/src/win.rs mod idle",
     "apps/desktop/src/win.rs mod login",
     "apps/desktop/src/win.rs mod os",
