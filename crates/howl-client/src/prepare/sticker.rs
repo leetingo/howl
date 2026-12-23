@@ -4,18 +4,20 @@
 //! colors in a viewer that reads it, as macOS does. NSH on Windows shows
 //! the pixels as if they were sRGB, as it shows a chat picture.
 //!
-//! A moving picture is read once, a picture at a time, and never further
-//! than the `STICKER_TIME` that is kept. Shrunk, the pictures wait in a
-//! file of up to 82 MB, from which each step to fit `MAX_STICKER` encodes
-//! them again. So the memory taken does not grow with the number of
-//! pictures.
+//! A moving picture is read a picture at a time, and never further than the
+//! `STICKER_TIME` that is kept. Shrunk, the pictures wait in a file of up to
+//! 82 MB, from which each step to fit `MAX_STICKER` encodes them again. So
+//! as the pictures grow in number, only their encoded form takes more
+//! memory.
 
 use std::fs::File;
 use std::io::{Cursor, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::Path;
 use std::time::Duration;
 
-use howl_proto::{Hash, MAX_STICKER, STICKER_FRAME, STICKER_SIDE, STICKER_TIME};
+use howl_proto::{
+    Hash, MAX_STICKER, MAX_STICKER_DECODED, STICKER_FRAME, STICKER_SIDE, STICKER_TIME,
+};
 use howl_video::{MovingWebp, Pictures, WebpFormat, say_alpha, webp};
 use image::codecs::gif::GifDecoder;
 use image::codecs::png::PngDecoder;
@@ -32,9 +34,12 @@ use crate::view::ImageError;
 
 /// The most pixels of a moving picture. Its decoder holds up to four
 /// copies, which then take no more than one still of `MAX_PIXELS`.
+/// An APNG's, where a picture clears the canvas, also lists its every pixel
+/// for a moment: three copies or more, which no limit counts.
 const MAX_CANVAS: u64 = MAX_PIXELS / 4;
 /// The most pixels read of a moving picture, over all its pictures, which
-/// bounds the time it takes: 10 s of 1080p at 48 pictures a second.
+/// bounds the time it takes: 10 s of 1080p at 48 pictures a second. What
+/// comes after is cut, as after `STICKER_TIME`.
 const MAX_READ: u64 = MAX_PIXELS * 20;
 /// What a decoder may take beside its copies of the canvas.
 const DECODER_BYTES: u64 = 4 * 1024 * 1024;
@@ -47,9 +52,9 @@ struct Step {
     frames: u32,
 }
 
-const FIRST: Step = step(STICKER_SIDE, 60, 1);
-/// Tried in turn after `FIRST`, until the sticker fits `MAX_STICKER`.
-const STEPS: [Step; 5] = [
+/// Tried in turn, until the sticker fits `MAX_STICKER`.
+const STEPS: [Step; 6] = [
+    step(STICKER_SIDE, 60, 1),
     step(STICKER_SIDE, 45, 1),
     step(STICKER_SIDE, 30, 1),
     step(240, 30, 1),
@@ -69,6 +74,10 @@ const fn step(side: u16, quality: u8, frames: u32) -> Step {
 /// and gone when this returns.
 pub fn make(bytes: &mut [u8], dir: &Path) -> Result<Made, ImageError> {
     let reel = Reel::of(bytes, dir)?;
+    let mut cuts: Vec<Cut> = STEPS.iter().filter_map(|step| reel.cut(step)).collect();
+    // A step that changes nothing, as the picture is that small or slow.
+    cuts.dedup();
+    let (first, rest) = cuts.split_first().ok_or(ImageError::TooLarge)?;
     let made = |cut: &Cut, webp: Vec<u8>| {
         let sticker = Sticker {
             hash: Hash::of(&webp),
@@ -77,14 +86,13 @@ pub fn make(bytes: &mut [u8], dir: &Path) -> Result<Made, ImageError> {
         };
         Made::Sticker(sticker, webp)
     };
-    let mut last = reel.cut(&FIRST);
-    let whole = reel.encode(&last, Pictures::Whole)?;
+    let whole = reel.encode(first, Pictures::Whole)?;
     if whole.len() <= MAX_STICKER {
-        return Ok(made(&last, whole));
+        return Ok(made(first, whole));
     }
-    let changes = reel.encode(&last, Pictures::Changes)?;
+    let changes = reel.encode(first, Pictures::Changes)?;
     if changes.len() <= MAX_STICKER {
-        return Ok(made(&last, changes));
+        return Ok(made(first, changes));
     }
     // Changes alone look worse, so only where they save much.
     let pictures = if changes.len() < whole.len() / 4 * 3 {
@@ -92,17 +100,11 @@ pub fn make(bytes: &mut [u8], dir: &Path) -> Result<Made, ImageError> {
     } else {
         Pictures::Whole
     };
-    for step in &STEPS {
-        let cut = reel.cut(step);
-        // A step that changes nothing, as the picture is that small or slow.
-        if cut == last {
-            continue;
-        }
-        let webp = reel.encode(&cut, pictures)?;
+    for cut in rest {
+        let webp = reel.encode(cut, pictures)?;
         if webp.len() <= MAX_STICKER {
-            return Ok(made(&cut, webp));
+            return Ok(made(cut, webp));
         }
-        last = cut;
     }
     Err(ImageError::TooLarge)
 }
@@ -147,9 +149,17 @@ struct Reel {
     width: u16,
     height: u16,
     icc: Option<Vec<u8>>,
-    /// When each picture shows. A still has one.
-    shown: Vec<Duration>,
+    first: RgbaImage,
+    /// In order. A still has one.
+    shown: Vec<Held>,
     end: Duration,
+}
+
+/// A picture of a reel.
+struct Held {
+    at: Duration,
+    /// Not the same as the first.
+    moved: bool,
 }
 
 /// The pictures of a reel that one step takes, and how it encodes them.
@@ -164,27 +174,41 @@ struct Cut {
 }
 
 impl Reel {
+    fn empty(dir: &Path) -> Result<Self, ImageError> {
+        Ok(Self {
+            file: tempfile::tempfile_in(dir).map_err(|_| ImageError::NotSaved)?,
+            width: 0,
+            height: 0,
+            icc: None,
+            first: RgbaImage::default(),
+            shown: Vec::new(),
+            end: Duration::ZERO,
+        })
+    }
+
     fn of(bytes: &mut [u8], dir: &Path) -> Result<Self, ImageError> {
         if bytes.len() as u64 > MAX_IMAGE_BYTES {
             return Err(ImageError::TooLarge);
         }
         // Else its decoder gives clear pixels as black.
         say_alpha(bytes);
-        let mut reel = Self {
-            file: tempfile::tempfile_in(dir).map_err(|_| ImageError::NotSaved)?,
-            width: 0,
-            height: 0,
-            icc: None,
-            shown: Vec::new(),
-            end: Duration::ZERO,
-        };
+        let mut reel = Self::empty(dir)?;
         match Moving::open(bytes)? {
-            Some(moving) => reel.film(moving)?,
+            Some(moving) => {
+                if !reel.film(moving, Duration::ZERO)?
+                    && let Some(again) = Moving::open(bytes)?
+                {
+                    // So fast a loop that it would stand still, as two
+                    // pictures of 20 ms do: it plays slower.
+                    reel = Self::empty(dir)?;
+                    reel.film(again, STICKER_FRAME)?;
+                }
+            }
             None => {
                 let (image, icc) = pixels(bytes)?;
                 reel.icc = icc;
                 // `pixels` took the turn.
-                reel.add(image, Orientation::NoTransforms, Duration::ZERO)?;
+                reel.add(small(image, Orientation::NoTransforms), Duration::ZERO)?;
             }
         }
         // The profile of a gray or CMYK image does not fit the RGB pixels.
@@ -192,22 +216,25 @@ impl Reel {
         Ok(reel)
     }
 
-    /// Reads the pictures as far as `STICKER_TIME`. A file that breaks off
-    /// plays what came before, as viewers play it: many a GIF lacks its end.
-    fn film(&mut self, moving: Moving) -> Result<(), ImageError> {
+    /// Reads the pictures as far as `STICKER_TIME`, each as one that shows
+    /// for at least `least`. A file that breaks off plays what came before,
+    /// as viewers play it: many a GIF lacks its end. `false` if only
+    /// pictures left out differ from the first.
+    fn film(&mut self, moving: Moving, least: Duration) -> Result<bool, ImageError> {
         self.icc = moving.icc;
         let mut pace = Pace::new(STICKER_FRAME);
-        let (mut now, mut read) = (Duration::ZERO, 0);
-        for frame in moving.frames {
-            read += moving.canvas;
-            if read > MAX_READ {
-                return Err(ImageError::TooLarge);
-            }
+        let mut now = Duration::ZERO;
+        let (mut moves, mut lost) = (false, false);
+        let most = MAX_READ / moving.canvas.max(1);
+        for frame in moving.frames.take(most as usize) {
             let Ok(frame) = frame else { break };
             let from = now;
-            now += played(&frame);
-            if let Some(at) = pace.place(from, now) {
-                self.add(frame.into_buffer().into(), moving.turn, at)?;
+            now += played(&frame).max(least);
+            let small = || small(frame.into_buffer().into(), moving.turn);
+            match pace.place(from, now) {
+                Some(at) => moves |= self.add(small(), at)?,
+                None if !moves && !lost => lost = small() != self.first,
+                None => {}
             }
             if now >= STICKER_TIME {
                 break;
@@ -217,44 +244,63 @@ impl Reel {
             return Err(ImageError::Unreadable);
         }
         self.end = pace.end(now);
-        Ok(())
+        Ok(moves || !lost)
     }
 
-    fn add(
-        &mut self,
-        image: DynamicImage,
-        turn: Orientation,
-        at: Duration,
-    ) -> Result<(), ImageError> {
-        let mut image = shrink(image, STICKER_SIDE);
-        image.apply_orientation(turn);
-        // The same for every picture.
-        (self.width, self.height) = (image.width() as u16, image.height() as u16);
+    /// Whether this picture differs from the first.
+    fn add(&mut self, image: RgbaImage, at: Duration) -> Result<bool, ImageError> {
         self.file
-            .write_all(image.into_rgba8().as_raw())
+            .write_all(&image)
             .map_err(|_| ImageError::NotSaved)?;
-        self.shown.push(at);
-        Ok(())
+        let moved = !self.shown.is_empty() && image != self.first;
+        self.shown.push(Held { at, moved });
+        if self.shown.len() == 1 {
+            // The same sides for every picture.
+            (self.width, self.height) = (image.width() as u16, image.height() as u16);
+            self.first = image;
+        }
+        Ok(moved)
     }
 
-    fn cut(&self, step: &Step) -> Cut {
-        let mut pace = Pace::new(STICKER_FRAME * step.frames);
-        let until = self.shown.iter().skip(1).chain([&self.end]);
-        let shown = if self.shown.len() == 1 {
-            vec![(0, Duration::ZERO)]
-        } else {
-            (self.shown.iter().zip(until).enumerate())
-                .filter_map(|(i, (from, until))| Some((i, pace.place(*from, *until)?)))
-                .collect()
-        };
+    /// The pictures this step takes, no more than fit `MAX_STICKER_DECODED`:
+    /// where they are more, each shows longer. `None` if of a moving picture
+    /// only pictures that are the same would stay.
+    fn cut(&self, step: &Step) -> Option<Cut> {
         let (w, h) = within((self.width.into(), self.height.into()), step.side.into());
-        Cut {
+        let bytes = w as usize * h as usize * 4;
+        let (mut shown, mut end) = self.paced(STICKER_FRAME * step.frames);
+        if shown.len() * bytes > MAX_STICKER_DECODED {
+            let most = (MAX_STICKER_DECODED / bytes) as u128;
+            // Whole hundredths of a second, as NSH on iOS counts time.
+            let frame = self.end.as_millis().div_ceil(most * 10) * 10;
+            (shown, end) = self.paced(Duration::from_millis(frame as u64));
+        }
+        let moves = self.shown.iter().any(|picture| picture.moved);
+        if moves && !shown.iter().any(|(i, _)| self.shown[*i].moved) {
+            return None;
+        }
+        Some(Cut {
             width: w as u16,
             height: h as u16,
             quality: step.quality,
             shown,
-            end: pace.end(self.end),
+            end,
+        })
+    }
+
+    /// The pictures that stay if each shows for at least `frame`: the place
+    /// of each in the reel and when it shows, and when the last ends.
+    fn paced(&self, frame: Duration) -> (Vec<(usize, Duration)>, Duration) {
+        if self.shown.len() == 1 {
+            return (vec![(0, Duration::ZERO)], self.end);
         }
+        let mut pace = Pace::new(frame);
+        let from = self.shown.iter().map(|picture| picture.at);
+        let until = from.clone().skip(1).chain([self.end]);
+        let shown = (from.zip(until).enumerate())
+            .filter_map(|(i, (from, until))| Some((i, pace.place(from, until)?)))
+            .collect();
+        (shown, pace.end(self.end))
     }
 
     fn encode(&self, cut: &Cut, pictures: Pictures) -> Result<Vec<u8>, ImageError> {
@@ -367,6 +413,13 @@ fn played(frame: &Frame) -> Duration {
     delay
 }
 
+/// A source's picture as a reel holds it.
+fn small(image: DynamicImage, turn: Orientation) -> RgbaImage {
+    let mut image = shrink(image, STICKER_SIDE);
+    image.apply_orientation(turn);
+    image.into_rgba8()
+}
+
 /// The image at most `side` a side; a smaller one stays. Each pixel counts
 /// by its alpha, so what is transparent lends its edge no color.
 fn shrink(image: DynamicImage, side: u16) -> DynamicImage {
@@ -448,6 +501,8 @@ mod tests {
         });
         let shown: Shown = frames.collect();
         assert!(total(&shown) <= STICKER_TIME);
+        let decoded = shown.len() * sides.0 as usize * sides.1 as usize * 4;
+        assert!(decoded <= MAX_STICKER_DECODED, "{decoded}");
         shown
     }
 
@@ -491,6 +546,11 @@ mod tests {
                 Frame::from_parts(bar(width, height, n, BLUE), 0, 0, delay)
             })
             .collect()
+    }
+
+    /// `count` pictures, which are `frames` again and again.
+    fn turns(frames: &[Frame], count: usize) -> Vec<Frame> {
+        frames.iter().cycle().take(count).cloned().collect()
     }
 
     fn gif(frames: Vec<Frame>) -> Vec<u8> {
@@ -702,7 +762,7 @@ mod tests {
     }
 
     /// Over 20 a second, some pictures go, spread evenly, and the time to
-    /// play it all stays.
+    /// play it all stays, but for less than a `STICKER_FRAME`.
     #[test]
     fn a_fast_moving_picture_drops_pictures_and_keeps_its_time() {
         // 25 a second for 2 s: every fifth goes.
@@ -717,6 +777,69 @@ mod tests {
         let (count, time) = shown_of(apng(&images, (1, 60)));
         assert!((19..=20).contains(&count), "{count}");
         assert!(time.abs_diff(ms(1000)) <= ms(1), "{time:?}");
+    }
+
+    /// Two pictures that take turns so fast that the ones left would all be
+    /// the same: each stays, for the shortest time a picture shows.
+    #[test]
+    fn a_loop_too_fast_to_keep_its_time_plays_slower() {
+        let fast = |count| gif(turns(&bars(100, 50, 2, &[20]), count));
+        let images: Vec<_> = (0..20).map(|n| bar(100, 50, n % 2, CLEAR)).collect();
+        for (name, source, count) in [
+            ("one turn of 20 ms", fast(2), 2),
+            ("20 ms", fast(4), 4),
+            ("25 ms", apng(&images, (1, 40)), 20),
+        ] {
+            let shown = shown(source);
+            let order: Vec<_> = shown.iter().map(|(image, _)| tenth(image)).collect();
+            assert_eq!(order, [0, 1].repeat(count / 2), "{name}");
+            assert!(shown.iter().all(|(_, time)| *time == STICKER_FRAME));
+        }
+        // Nothing moves here, however fast.
+        assert_eq!(shown(gif(turns(&bars(100, 50, 1, &[20]), 4))).len(), 1);
+    }
+
+    /// Nor does a step that takes fewer pictures leave a still.
+    #[test]
+    fn two_detailed_pictures_in_turns_are_refused_rather_than_stopped() {
+        let two = [0, 1].map(|seed| {
+            let delay = Delay::from_numer_denom_ms(50, 1);
+            Frame::from_parts(noise(320, 320, seed), 0, 0, delay)
+        });
+        let refused = sticker(Source::Bytes(gif(turns(&two, 24))));
+        assert_eq!(refused.err(), Some(ImageError::TooLarge));
+    }
+
+    /// The largest and longest at 20 a second is over `MAX_STICKER_DECODED`,
+    /// so it shows fewer pictures at its full size.
+    #[test]
+    fn a_long_one_stays_small_enough_decoded_to_move() {
+        let ten = gif(bars(320, 320, 10, &[50]));
+        // 13 bytes and the file's color table.
+        let (header, rest) = ten.split_at(13 + (6 << (ten[10] & 7)));
+        let pictures = rest[..rest.len() - 1].repeat(20);
+        let shown = shown([header, &pictures, &[0x3B]].concat());
+        assert_eq!(shown[0].0.dimensions(), (320, 320));
+        assert_eq!(total(&shown), STICKER_TIME);
+        assert_eq!(shown.len(), 142);
+    }
+
+    /// Where fewer pictures would lose the only one that differs, a long
+    /// one keeps them all, smaller.
+    #[test]
+    fn a_long_one_with_a_single_change_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut reel = Reel::empty(dir.path()).unwrap();
+        (reel.width, reel.height, reel.end) = (320, 320, STICKER_TIME);
+        for n in 0..200 {
+            let at = STICKER_FRAME * n;
+            reel.shown.push(Held { at, moved: n == 3 });
+        }
+        let sides = |step| reel.cut(step).map(|cut| (cut.width, cut.shown.len()));
+        assert_eq!(
+            STEPS.each_ref().map(sides),
+            [None, None, None, Some((240, 200)), None, None]
+        );
     }
 
     /// An opaque bar over clear ground, each picture as what changed, in a
@@ -750,6 +873,20 @@ mod tests {
                 assert!(back == CLEAR || near(ground, BLUE), "{ground:?}");
             }
         }
+    }
+
+    /// What takes too long to read is cut there, as a long one is.
+    #[test]
+    fn a_large_moving_picture_plays_as_far_as_it_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = gif(bars(100, 50, 8, &[70]));
+        let mut moving = Moving::open(&source).unwrap().unwrap();
+        // As if it were so large, which takes minutes unoptimized.
+        moving.canvas = MAX_READ / 5;
+        let mut reel = Reel::empty(dir.path()).unwrap();
+        assert_eq!(reel.film(moving, Duration::ZERO), Ok(true));
+        assert_eq!(reel.shown.len(), 5);
+        assert_eq!(reel.end, ms(350));
     }
 
     /// As in browsers: a delay of 10 ms or less, which many files have
