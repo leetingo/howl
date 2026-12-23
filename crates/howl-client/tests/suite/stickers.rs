@@ -56,9 +56,9 @@ fn say(user: &mut User, key: ServerKey, sticker: Sticker) {
 }
 
 /// What a client of the release before stickers reads of Lobby at its
-/// login: the texts, in order. The server closes no link and sends nothing
-/// it cannot read.
-fn an_older_client_reads(server: &TestServer, invite: Token) -> Vec<String> {
+/// login: each message's text and whether it has a picture, in order. The
+/// server closes no link and sends nothing it cannot read.
+fn an_older_client_reads(server: &TestServer, invite: Token) -> Vec<(String, bool)> {
     let last = RELEASES.iter().rev().find(|r| r.rev == STICKERS_REV - 1);
     let first = RELEASES.iter().find(|r| r.rev == STICKERS_REV - 1);
     let hello = Hello {
@@ -86,7 +86,8 @@ fn an_older_client_reads(server: &TestServer, invite: Token) -> Vec<String> {
         link.send(&open).await.unwrap();
         loop {
             if let ServerMsg::History { chats, .. } = link.recv().await.unwrap() {
-                return chats.into_iter().map(|c| c.text).collect();
+                let read = chats.into_iter().map(|c| (c.text, c.image.is_some()));
+                return read.collect();
             }
         }
     })
@@ -211,6 +212,7 @@ fn stickers_reach_everyone_and_last_where_they_are_kept() {
     say(&mut bob, key, his);
 
     let read = an_older_client_reads(&server, invites.pop().unwrap());
-    let mut texts = read.into_iter().filter(|text| !text.is_empty());
-    assert_eq!((texts.next().as_deref(), texts.next()), (Some("hi"), None));
+    let mut rest = vec![("hi".to_owned(), false)];
+    rest.resize(1 + 6, (String::new(), true));
+    assert_eq!(read, rest);
 }
