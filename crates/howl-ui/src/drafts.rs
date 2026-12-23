@@ -603,8 +603,6 @@ mod tests {
         assert_eq!(drafts.picked(&at), None, "cleared");
     }
 
-    /// A pick writes `/`, the name and a space in place of the command the
-    /// text starts with, and keeps the rest.
     #[test]
     fn a_draft_invokes_while_it_starts_with_a_command() {
         let mut drafts = Drafts::default();
@@ -622,6 +620,8 @@ mod tests {
         }
     }
 
+    /// A pick writes `/`, the name and a space in place of the command the
+    /// text starts with, and keeps the rest.
     #[test]
     fn a_pick_writes_the_command_and_a_space() {
         assert_eq!(with_command("/", "roll"), ("/roll ".into(), 6));
