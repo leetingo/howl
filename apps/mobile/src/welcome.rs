@@ -9,6 +9,7 @@ use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition};
 use howl_ui::core::Card;
 use howl_ui::language::Word;
 use howl_ui::onboarding::{Guide, JoinDraft, Layout, Welcome};
+use howl_ui::picker::Field;
 use howl_ui::strings;
 use howl_ui::task::owned;
 use howl_ui::theme::{self, PHONE, SPACE_2, SPACE_10, colors, field};
@@ -268,6 +269,8 @@ fn problem_line(problem: impl Fn() -> Option<Word> + Copy + 'static) -> impl Int
 /// The address with a paste key: a link is meant to be pasted, not typed.
 fn address_row(link: Signal<String>) -> View {
     let l = &PHONE;
+    let input = Field::new();
+    input.follow(move || link.get());
     item(true)
         .child(label(strings::ADDRESS, l.row_title).w(px(l.field_label)))
         .child(
@@ -283,7 +286,11 @@ fn address_row(link: Signal<String>) -> View {
                 .role(AccessibilityRole::Textbox)
                 .label(strings::ADDRESS)
                 .test_id("invite")
-                .on_change(move |t: &str| link.set(t.to_owned())),
+                .element_ref(&input.at)
+                .on_change(move |t: &str| {
+                    input.typed(t);
+                    link.set(t.to_owned());
+                }),
         )
         .child(text_key(|| strings::PASTE).on_press(move || {
             owned(async move {

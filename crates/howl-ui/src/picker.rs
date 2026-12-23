@@ -103,9 +103,9 @@ impl<K: Clone + PartialEq> Cursor<K> {
     }
 }
 
-/// The chat's field as its lists hear it: the caret and the focus it
-/// reports. The app puts `at` on the field, so a pick leaves the caret
-/// after what it wrote.
+/// A field whose text the app writes too, not only the user. The lists of
+/// the chat's hear the caret and the focus it reports. The app puts `at`
+/// on the field, so a pick leaves the caret after what it wrote.
 #[derive(Clone, Copy)]
 pub struct Field {
     /// `None` while a range is selected, which writes no query.
