@@ -1,7 +1,8 @@
 //! Stickers in the chat: the picker its key in the field opens, one sent,
 //! one of another's kept, and one taken out of 我的表情.
 
-use howl_ui::flows;
+use howl_ui::{flows, theme};
+use nsh_core::prelude::{px, size};
 use nsh_testing::Headless;
 
 use crate::support::drive::{Driver, named, open_chat, place, start, until};
@@ -55,6 +56,20 @@ fn a_press_on_a_sticker_sends_it_and_keeps_the_text() {
     });
     let popover = place(&app, "id:popover");
     assert!(popover.1 + popover.3 <= key.1, "over its key");
+    let least = (
+        theme::SIDEBAR_WIDTH + theme::STAGE_MIN + theme::CHAT_WIDTH + theme::CARD_INSET,
+        theme::WINDOW_MIN_HEIGHT,
+    );
+    app.set_viewport(size(px(least.0), px(least.1))).unwrap();
+    let key = place(&app, "id:stickers");
+    for tab in ["服务器", "我的", "服务器"] {
+        let tab = format!("id:popover >> role:radio[{tab}]");
+        app.press(&tab).unwrap();
+        let (x, y, w, h) = place(&app, "id:popover");
+        assert_eq!(w, theme::STICKER_PICKER, "one width for both sets");
+        let inside = x > 0.0 && y > 0.0 && x + w < least.0 && y + h <= key.1;
+        assert!(inside, "in the smallest window: {x} {y} {w} {h}");
+    }
     assert_eq!(count(&app, "add-stickers"), 0, "admins fill it elsewhere");
 
     // The server's set shows in the order added: the small one is second.
