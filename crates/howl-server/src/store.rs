@@ -47,8 +47,8 @@ pub struct DbLock {
 
 /// Handle held by the hub to queue chat, the membership, every blob
 /// write and the mention reads of logins. The hub queues the blob writes in
-/// the order it changes its index and takes out of it what `take_lost`
-/// gives, so the disk ends as the index does.
+/// the order it changes its index, and undoes there a put that
+/// `take_put_end` says the disk refused, so the disk ends as the index does.
 pub struct Writes {
     shared: Arc<(Mutex<Queue>, Condvar)>,
 }
@@ -63,9 +63,21 @@ pub struct Disk {
 }
 
 pub enum BlobWrite {
-    Put(Put),
+    /// The put and the blobs evicted for it, which may name the put's own:
+    /// the disk takes all of it or nothing.
+    Put(Put, Vec<Hash>),
     /// An eviction dropped it.
     Drop(Hash),
+}
+
+/// What the disk made of a put and of the drops that came with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PutEnd {
+    Landed,
+    /// Refused, but the disk has had the blob since before.
+    Kept,
+    /// Refused, and the disk has no such blob.
+    Lost,
 }
 
 pub struct Put {
@@ -193,6 +205,8 @@ pub struct Saved {
     /// done with: each queued up to it is on the disk, or
     /// `Writes::take_dropped` gives it as one that failed on its own.
     pub chat: u64,
+    /// How many puts the disk took or refused.
+    pub puts: u64,
 }
 
 #[derive(Default)]
@@ -208,8 +222,8 @@ struct Queue {
     /// until the hub takes them. At most the hub's `WRITES`, as each is one
     /// it holds.
     dropped: Vec<u64>,
-    /// The blobs whose last put the disk refused, until the hub takes them.
-    lost: Vec<Hash>,
+    /// What became of the last put, until the hub takes it.
+    put_end: Option<PutEnd>,
     closed: bool,
     /// The writer is gone: a blob job finds no one to answer it.
     ended: bool,
@@ -231,15 +245,13 @@ impl Queue {
 
     /// Whether a put of the blob waits.
     fn puts(&self, hash: Hash) -> bool {
-        (self.blobs.iter()).any(|w| matches!(w, BlobWrite::Put(put) if put.hash == hash))
+        (self.blobs.iter()).any(|w| matches!(w, BlobWrite::Put(put, _) if put.hash == hash))
     }
 
-    /// Notes a blob the disk refused, unless a later put of it still waits
-    /// and may land.
-    fn lose(&mut self, hash: Hash) {
-        if !self.puts(hash) {
-            self.lost.push(hash);
-        }
+    fn end_put(&mut self, end: PutEnd) {
+        // Before `saved` moves, which wakes the hub.
+        self.put_end = Some(end);
+        self.saved.send_modify(|saved| saved.puts += 1);
     }
 }
 
@@ -336,10 +348,10 @@ impl Writes {
         std::mem::take(&mut self.shared.0.lock().unwrap().dropped)
     }
 
-    /// The blobs the disk refused since the last call, each without a put
-    /// queued since: the disk has none of them.
-    pub fn take_lost(&self) -> Vec<Hash> {
-        std::mem::take(&mut self.shared.0.lock().unwrap().lost)
+    /// What became of the last put, once; `None` while it waits. The put's
+    /// request ends only after this has it.
+    pub fn take_put_end(&self) -> Option<PutEnd> {
+        self.shared.0.lock().unwrap().put_end.take()
     }
 
     /// Notes when a message named the blob or a client fetched it. One
@@ -349,13 +361,13 @@ impl Writes {
         self.shared.1.notify_one();
     }
 
-    /// Keeps a blob that the index took, or gives it to `take_lost`.
-    pub fn put(&self, put: Put) {
+    /// Keeps a blob that the index took, in place of the `evicted` ones it
+    /// dropped for it. The hub queues the next put only once `take_put_end`
+    /// gave this one's end.
+    pub fn put(&self, put: Put, evicted: Vec<Hash>) {
         let mut q = self.shared.0.lock().unwrap();
         if !q.ended {
-            // This put now decides whether the disk has the blob.
-            q.lost.retain(|lost| *lost != put.hash);
-            q.blobs.push_back(BlobWrite::Put(put));
+            q.blobs.push_back(BlobWrite::Put(put, evicted));
             self.shared.1.notify_one();
         }
     }
@@ -1468,7 +1480,7 @@ pub fn write_batch(db: &mut Connection, batch: &mut Batch) -> rusqlite::Result<L
 
 /// Writes the first blob write that waits, in a transaction of its own, so
 /// a blob the disk refuses costs nothing else. A refused put is gone: its
-/// file frees its room, and the hub hears of it through `take_lost`. A
+/// file frees its room, and the hub hears of it through `take_put_end`. A
 /// refused drop goes last, to be tried again, and the next write has its
 /// turn. One that met a lock stays first. Returns whether one landed or was
 /// refused for good, and fails with what waits for the disk.
@@ -1480,7 +1492,8 @@ fn write_next_blob(db: &mut Connection, queue: &Mutex<Queue>) -> rusqlite::Resul
         let write = queue.lock().unwrap().blobs.pop_front().unwrap();
         let landed = write_blob(db, &write);
         match (write, landed) {
-            (BlobWrite::Put(put), Ok(())) => {
+            (BlobWrite::Put(put, _), Ok(())) => {
+                queue.lock().unwrap().end_put(PutEnd::Landed);
                 let _ = put.done.send(());
                 return Ok(true);
             }
@@ -1489,14 +1502,13 @@ fn write_next_blob(db: &mut Connection, queue: &Mutex<Queue>) -> rusqlite::Resul
                 queue.lock().unwrap().blobs.push_front(write);
                 return Err(e);
             }
-            (BlobWrite::Put(put), Err(e)) => {
+            (BlobWrite::Put(put, _), Err(e)) => {
                 eprintln!("a blob was not saved: {e}");
                 if has_blob(db, put.hash).unwrap_or(false) {
-                    // Kept before: only its new time of use was lost.
+                    queue.lock().unwrap().end_put(PutEnd::Kept);
                     let _ = put.done.send(());
                 } else {
-                    // Before `put` goes, which ends its request.
-                    queue.lock().unwrap().lose(put.hash);
+                    queue.lock().unwrap().end_put(PutEnd::Lost);
                 }
                 return Ok(true);
             }
@@ -1516,15 +1528,26 @@ fn write_next_blob(db: &mut Connection, queue: &Mutex<Queue>) -> rusqlite::Resul
 fn write_blob(db: &mut Connection, write: &BlobWrite) -> rusqlite::Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     match write {
-        BlobWrite::Put(put) => apply_put(&tx, put)?,
-        BlobWrite::Drop(hash) => {
-            tx.prepare_cached("DELETE FROM blob WHERE hash = ?1")?
-                .execute([hash.0])?;
-            tx.prepare_cached("DELETE FROM blob_part WHERE hash = ?1")?
-                .execute([hash.0])?;
+        BlobWrite::Put(put, evicted) => {
+            // First, so the put can take the room they had.
+            for hash in evicted {
+                drop_blob(&tx, *hash)?;
+            }
+            if !evicted.contains(&put.hash) {
+                apply_put(&tx, put)?;
+            }
         }
+        BlobWrite::Drop(hash) => drop_blob(&tx, *hash)?,
     }
     tx.commit()
+}
+
+fn drop_blob(tx: &Transaction, hash: Hash) -> rusqlite::Result<()> {
+    tx.prepare_cached("DELETE FROM blob WHERE hash = ?1")?
+        .execute([hash.0])?;
+    tx.prepare_cached("DELETE FROM blob_part WHERE hash = ?1")?
+        .execute([hash.0])?;
+    Ok(())
 }
 
 fn has_blob(db: &Connection, hash: Hash) -> rusqlite::Result<bool> {
@@ -2415,15 +2438,15 @@ mod tests {
             done,
             _held: held,
         };
-        (BlobWrite::Put(put), stored)
+        (BlobWrite::Put(put, Vec::new()), stored)
     }
 
     /// Queues the blob's put, and gives what hears of it.
     fn queue_put(writes: &Writes, hash: Hash, bytes: Vec<u8>) -> oneshot::Receiver<()> {
-        let (BlobWrite::Put(put), stored) = put(hash, bytes, meta(0)) else {
+        let (BlobWrite::Put(put, evicted), stored) = put(hash, bytes, meta(0)) else {
             unreachable!()
         };
-        writes.put(put);
+        writes.put(put, evicted);
         stored
     }
 
@@ -2475,7 +2498,6 @@ mod tests {
         assert_eq!(before.blocking_recv(), Ok(()));
         assert!(refused.blocking_recv().is_err());
         assert_eq!(after.blocking_recv(), Ok(()));
-        assert_eq!(writes.take_lost(), [large]);
         let refused = queue_put(&writes, large, vec![2; 4 << 20]);
         writes.send_chat(SIDE, chat(3, "at the stop"));
         drop(writes);
@@ -2492,10 +2514,9 @@ mod tests {
         assert_eq!(chats, 3);
     }
 
-    /// Only the last put of a blob decides whether the hub loses it, and a
-    /// blob kept before is not lost when the disk refuses it again.
+    /// A blob kept before is not lost when the disk refuses it again.
     #[test]
-    fn a_blob_is_lost_only_while_the_disk_has_none_and_no_put_waits() {
+    fn a_refused_blob_is_lost_only_when_the_disk_has_none() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("server.db");
         let (db, lock) = open(&path).unwrap();
@@ -2507,14 +2528,15 @@ mod tests {
         side.execute_batch(refuse).unwrap();
         let refused = queue_put(&writes, hash, vec![7]);
         assert!(refused.blocking_recv().is_err());
+        assert_eq!(writes.take_put_end(), Some(PutEnd::Lost));
         side.execute_batch("DROP TRIGGER refuse").unwrap();
         let stored = queue_put(&writes, hash, vec![7]);
-        assert_eq!(writes.take_lost(), [], "a later put decides");
         assert_eq!(stored.blocking_recv(), Ok(()));
+        assert_eq!(writes.take_put_end(), Some(PutEnd::Landed));
         side.execute_batch(refuse).unwrap();
         let again = queue_put(&writes, hash, vec![7]);
         assert_eq!(again.blocking_recv(), Ok(()), "kept already");
-        assert_eq!(writes.take_lost(), []);
+        assert_eq!(writes.take_put_end(), Some(PutEnd::Kept));
         drop(writes);
         thread.join().unwrap().unwrap();
         assert_eq!(blobs(&side).unwrap().len(), 1);
