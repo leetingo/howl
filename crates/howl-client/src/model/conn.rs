@@ -325,9 +325,15 @@ impl Entry {
         self.conn = Conn::Online(Box::new(session));
         self.health.online();
         let title = server.name.clone();
+        let set = self.room.take().map(|r| r.set);
         let room = self
             .room
             .insert(RoomState::new(me, version, rev, server, members));
+        match room.stickers() {
+            true => room.set = set.unwrap_or_default(),
+            false => names.set(key, &[], fx),
+        }
+        fx.stickers_changed();
         // A server that knows no voice apart from being online holds the
         // user in it.
         if !room.presence() {
@@ -383,6 +389,7 @@ impl Entry {
         let key = self.saved.key;
         self.leave(conn, fx);
         self.room = None;
+        fx.stickers_changed();
         // The next session the user starts starts in voice.
         if !self.saved.voice {
             self.saved.voice = true;

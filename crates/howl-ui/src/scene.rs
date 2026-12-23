@@ -1019,6 +1019,7 @@ pub fn denied_line(d: Denied) -> Word {
         Denied::NoChannel => strings::DENIED_NO_CHANNEL,
         Denied::LastChannel => strings::DENIED_LAST_CHANNEL,
         Denied::TooManyChannels => strings::DENIED_TOO_MANY_CHANNELS,
+        Denied::TooManyStickers => strings::DENIED_TOO_MANY_STICKERS,
         Denied::ChannelTaken => strings::DENIED_CHANNEL_TAKEN,
         Denied::NotOnline => strings::DENIED_NOT_ONLINE,
         Denied::Busy => strings::DENIED_BUSY,

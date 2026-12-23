@@ -469,7 +469,17 @@ mod tests {
         // The file the pictures waited in is gone.
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
         match made? {
-            Made::Sticker(sticker, webp) => Ok((sticker, webp)),
+            Made::Sticker(sticker, webp) => {
+                let image = howl_proto::Image::of(&webp);
+                let taken = howl_proto::Purpose::Sticker.allows(image, webp.len());
+                assert!(taken, "no server takes {sticker:?}");
+                assert_eq!(
+                    image.map(|i| (i.width, i.height)),
+                    Some((sticker.width, sticker.height))
+                );
+                assert!(sticker.valid());
+                Ok((sticker, webp))
+            }
             other => panic!("no sticker: {other:?}"),
         }
     }

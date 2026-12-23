@@ -86,6 +86,7 @@ async fn member_says(who: &mut Session, text: &str, mentions: Vec<Mention>) {
         channel: None,
         command: None,
         reply: None,
+        sticker: None,
     })
     .await;
 }
@@ -230,6 +231,7 @@ async fn a_bot_hears_a_quote_only_with_chat_read() {
                 file: None,
                 command: None,
                 reply: Some(original),
+                sticker: None,
             })
             .await;
         let mut quotes = Vec::new();
@@ -770,6 +772,7 @@ async fn a_bot_says_what_it_does_and_hears_its_commands() {
                     name: "roll".into(),
                 }),
                 reply: None,
+                sticker: None,
             })
             .await;
         let invoked = loop {

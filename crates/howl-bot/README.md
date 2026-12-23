@@ -100,7 +100,7 @@ It holds the whole state: drop what you kept before it.
 {"t":"hello","api":1,"me":{"id":"9f2c…","name":"骰子"},"scopes":["presence","chat.mentions","chat.write"],"gates":[],"server":{"name":"自习室","channels":[{"id":1,"name":"Lobby"}]},"users":[{"id":"41ab…","name":"阿青","channel":1,"bot":false}]}
 ```
 
-`chat`: a message the bot may hear. `mentions_me` is true when a mention names the bot. `start` and `end` count bytes of the UTF-8 text.
+`chat`: a message the bot may hear. Its `text` is empty for a picture, a file or a sticker alone, and nothing tells which. `mentions_me` is true when a mention names the bot. `start` and `end` count bytes of the UTF-8 text.
 
 ```json
 {"t":"chat","channel":1,"seq":1766000000123,"at":1766000000123,"from":{"id":"41ab…","name":"阿青","bot":false},"text":"@骰子 来一个","mentions":[{"user":"9f2c…","start":0,"end":7}],"mentions_me":true}

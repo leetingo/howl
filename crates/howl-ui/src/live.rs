@@ -748,6 +748,8 @@ impl Live {
                     self.drafts.update(|d| d.recalled(server, &which));
                 }
             }
+            // No view shows a set of stickers.
+            Update::Stickers { .. } => {}
             Update::Invite { server, .. } => {
                 // A list of the server's invites asked for before goes
                 // on to show the new one.

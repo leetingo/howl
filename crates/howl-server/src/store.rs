@@ -15,9 +15,10 @@ use std::time::{Duration, Instant};
 
 use howl_proto::{
     Ban, BanTarget, ChannelId, ChannelInfo, Chat, ChatFile, Color, Command, DEFAULT_RELAY_BITRATE,
-    HISTORY, Hash, Invoke, KEPT_MENTIONS, KEPT_RECALLS, Mention, PAGE, PART, PRESENCE_LINES,
-    PRESENCE_REV, Picture, Posted, Presence, Quote, RECALL_REV, RELAY_BITRATES, RecalledBy, SayId,
-    Scopes, ServerInfo, Spot, Token, UserId, VoiceQuality, WIRE_REV, now_ms,
+    Format, HISTORY, Hash, Image, Invoke, KEPT_MENTIONS, KEPT_RECALLS, Mention, PAGE, PART,
+    PRESENCE_LINES, PRESENCE_REV, Picture, Posted, Presence, Quote, RECALL_REV, RELAY_BITRATES,
+    RecalledBy, STICKERS_REV, SayId, Scopes, ServerInfo, Spot, Sticker, Token, UserId,
+    VoiceQuality, WIRE_REV, now_ms,
 };
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
@@ -40,7 +41,7 @@ const OLDEST: i32 = 1;
 /// every step, so it ends as a migrated one does.
 type Step = fn(&Transaction, &[String]) -> io::Result<()>;
 const STEPS: [Step; (VERSION - OLDEST) as usize] =
-    [extensions, commands, presence, recalls_and_replies];
+    [extensions, commands, presence, replies_recalls_and_stickers];
 /// How many copies from before a migration stay beside the database.
 const KEPT_COPIES: usize = 3;
 
@@ -127,10 +128,12 @@ pub struct Lines {
     pub start: bool,
 }
 
-/// A read of the newest `KEPT_MENTIONS` messages that mention `user`,
-/// but their own, past what they read in each channel `marks` names.
+/// A read of the newest `KEPT_MENTIONS` messages a peer of `rev` reads that
+/// mention `user`, but their own, past what they read in each channel
+/// `marks` names.
 pub struct MentionRead {
     pub user: UserId,
+    pub rev: u16,
     /// By channel: the seq of the newest message read.
     pub marks: HashMap<ChannelId, u64>,
     /// Hears them, oldest first, as the disk holds them once the writes
@@ -169,6 +172,9 @@ pub struct Recalled {
     /// The newest message its channel has left, of those before the recall;
     /// 0 for none.
     pub last: u64,
+    /// The last `HISTORY` messages before the recall that a peer of
+    /// `PLAIN_REV` reads in its channel, oldest first.
+    pub plain: VecDeque<Chat>,
     /// The blobs it named that no other message names.
     pub unnamed: Vec<Hash>,
 }
@@ -929,8 +935,9 @@ fn presence(db: &Transaction, _: &[String]) -> io::Result<()> {
     .map_err(io::Error::other)
 }
 
-/// Schema 5: the message each message replies to, and the recalls.
-fn recalls_and_replies(db: &Transaction, _: &[String]) -> io::Result<()> {
+/// Schema 5: the message each message replies to, the recalls, and the
+/// stickers.
+fn replies_recalls_and_stickers(db: &Transaction, _: &[String]) -> io::Result<()> {
     db.execute_batch(
         "-- reply is the id of the message it replies to, in the same
          -- channel. recalled is the recall's number, from the numbers of
@@ -946,7 +953,21 @@ fn recalls_and_replies(db: &Transaction, _: &[String]) -> io::Result<()> {
          -- Whether a message still names a blob.
          CREATE INDEX chat_by_image ON chat (image) WHERE image IS NOT NULL;
          CREATE INDEX chat_by_thumb ON chat (thumb) WHERE thumb IS NOT NULL;
-         CREATE INDEX chat_by_file ON chat (file) WHERE file IS NOT NULL;",
+         CREATE INDEX chat_by_file ON chat (file) WHERE file IS NOT NULL;
+         -- A message with a sticker has no picture, and width and height
+         -- are the sticker's.
+         ALTER TABLE chat ADD COLUMN sticker BLOB;
+         CREATE INDEX chat_by_sticker ON chat (sticker) WHERE sticker IS NOT NULL;
+         -- Whether width and height are those of a WebP, else of a JPEG. A
+         -- WebP kept before is a file of no sides until it is put again.
+         ALTER TABLE blob ADD COLUMN webp INTEGER NOT NULL DEFAULT 0;
+         -- The server's set, by the order added.
+         CREATE TABLE sticker (
+             hash BLOB PRIMARY KEY,
+             position INTEGER NOT NULL,
+             width INTEGER NOT NULL,
+             height INTEGER NOT NULL
+         ) STRICT;",
     )
     .map_err(io::Error::other)
 }
@@ -1106,7 +1127,19 @@ pub fn book(db: &Connection, now_ms: u64) -> io::Result<Book> {
                 Ok((Token(row.get(0)?), link))
             },
         )?;
+        let stickers = query_all(
+            db,
+            "SELECT hash, width, height FROM sticker ORDER BY position",
+            |row| {
+                Ok(Sticker {
+                    hash: Hash(row.get(0)?),
+                    width: row.get(1)?,
+                    height: row.get(2)?,
+                })
+            },
+        )?;
         let mut book = Book::new(info, members, invites.collect());
+        book.stickers = stickers;
         book.bans = bans;
         book.extensions = extensions;
         book.extension_links = (links.into_iter())
@@ -1118,14 +1151,21 @@ pub fn book(db: &Connection, now_ms: u64) -> io::Result<Book> {
     read().map_err(io::Error::other)
 }
 
+/// The last wire revision whose peers read neither recalled messages nor
+/// stickers.
+pub const PLAIN_REV: u16 = RECALL_REV - 1;
+const _: () = assert!(STICKERS_REV == RECALL_REV);
+
 /// Each channel's last `HISTORY` messages and last `PRESENCE_LINES`
-/// presence lines, oldest first.
+/// presence lines, and its last `HISTORY` messages that a peer of
+/// `PLAIN_REV` reads, oldest first.
 #[allow(clippy::type_complexity)]
 pub fn recent(
     db: &Connection,
 ) -> io::Result<(
     HashMap<ChannelId, VecDeque<Chat>>,
     HashMap<ChannelId, VecDeque<Presence>>,
+    HashMap<ChannelId, VecDeque<Chat>>,
 )> {
     let read = || -> rusqlite::Result<_> {
         let ids: Vec<_> = query_all(db, "SELECT id FROM channel", |row| {
@@ -1133,11 +1173,13 @@ pub fn recent(
         })?;
         let mut chats = HashMap::new();
         let mut events = HashMap::new();
+        let mut plain = HashMap::new();
         for id in ids {
             chats.insert(id, older(db, id, u64::MAX, HISTORY, WIRE_REV)?.0);
             events.insert(id, older_events(db, id, u64::MAX, PRESENCE_LINES)?.0);
+            plain.insert(id, older(db, id, u64::MAX, HISTORY, PLAIN_REV)?.0);
         }
-        Ok((chats, events))
+        Ok((chats, events, plain))
     };
     read().map_err(io::Error::other)
 }
@@ -1145,7 +1187,8 @@ pub fn recent(
 /// The columns `chat_row` reads, in its order.
 const CHAT_COLUMNS: &str = "chat.id, chat.sender, chat.name, chat.at, chat.text, chat.image,
     chat.thumb, chat.width, chat.height, chat.file, chat.file_name, chat.file_size, chat.color,
-    chat.say_id, chat.bot, chat.command_bot, chat.command_name, chat.reply, chat.recalled_by";
+    chat.say_id, chat.bot, chat.command_bot, chat.command_name, chat.reply, chat.recalled_by,
+    chat.sticker";
 
 /// A message from the columns `CHAT_COLUMNS` names, without what `complete`
 /// adds: its mentions, and what its quote shows.
@@ -1154,6 +1197,14 @@ fn chat_row(row: &rusqlite::Row) -> rusqlite::Result<Chat> {
         (Some(full), Some(thumb), Some(width), Some(height)) => Some(Picture {
             full: Hash(full),
             thumb: Hash(thumb),
+            width,
+            height,
+        }),
+        _ => None,
+    };
+    let sticker = match (row.get(19)?, row.get(7)?, row.get(8)?) {
+        (Some(hash), Some(width), Some(height)) => Some(Sticker {
+            hash: Hash(hash),
             width,
             height,
         }),
@@ -1194,6 +1245,7 @@ fn chat_row(row: &rusqlite::Row) -> rusqlite::Result<Chat> {
             true => RecalledBy::Admin,
             false => RecalledBy::Author,
         }),
+        sticker,
     })
 }
 
@@ -1219,8 +1271,9 @@ fn quote(db: &Connection, seq: u64) -> rusqlite::Result<Option<Quote>> {
 
 /// The channel's last `limit` messages before the seq `before` that a peer
 /// of `rev` reads, oldest first, and whether the first of them is the first
-/// such message. A peer before `RECALL_REV` reads no recalled one: a page of
-/// those alone would come to it empty, with nothing to page on from.
+/// such message. A peer before `RECALL_REV` reads no recalled one, and one
+/// before `STICKERS_REV` no sticker: a page of those alone would come to it
+/// empty, with nothing to page on from.
 pub fn older(
     db: &Connection,
     channel: ChannelId,
@@ -1231,10 +1284,12 @@ pub fn older(
     let mut query = db.prepare_cached(&format!(
         "SELECT {CHAT_COLUMNS} FROM chat
          WHERE channel = ?1 AND id < ?2 AND (?4 OR recalled IS NULL)
+             AND (?5 OR sticker IS NULL)
          ORDER BY id DESC LIMIT ?3"
     ))?;
     let before = before.min(i64::MAX as u64) as i64;
-    let limits = params![channel.0, before, limit as i64 + 1, rev >= RECALL_REV];
+    let (recalled, stickers) = (rev >= RECALL_REV, rev >= STICKERS_REV);
+    let limits = params![channel.0, before, limit as i64 + 1, recalled, stickers];
     let rows = query.query_map(limits, chat_row)?;
     let mut chats = rows.collect::<rusqlite::Result<VecDeque<_>>>()?;
     let first = chats.len() <= limit;
@@ -1346,11 +1401,14 @@ pub fn reads(db: &Connection) -> io::Result<Reads> {
 
 /// What `read` asks, from the disk.
 fn unread_mentions(db: &Connection, read: &MentionRead) -> rusqlite::Result<Vec<Posted>> {
-    let MentionRead { user, marks, .. } = read;
+    let MentionRead {
+        user, rev, marks, ..
+    } = read;
     // The scan reads no text: only the messages kept are read whole.
     let oldest = marks.values().min().copied().unwrap_or(u64::MAX);
     // A reply to a recalled message shows no author, so it calls on no one,
-    // as `Chat::names` says.
+    // as `Chat::names` says. A sticker calls on someone only as a reply, and
+    // a recalled message on no one.
     let mut scan = db.prepare_cached(
         "SELECT mention.seq, chat.channel FROM mention JOIN chat ON chat.id = mention.seq
          WHERE mention.user = ?1 AND mention.seq > ?2 AND chat.sender != ?1
@@ -1359,10 +1417,11 @@ fn unread_mentions(db: &Connection, read: &MentionRead) -> rusqlite::Result<Vec<
              JOIN chat AS original ON original.id = chat.reply
          WHERE chat.reply IS NOT NULL AND chat.id > ?2 AND chat.sender != ?1
              AND original.sender = ?1 AND original.recalled IS NULL
+             AND (?3 OR chat.sticker IS NULL)
          ORDER BY 1 DESC",
     )?;
     let oldest = oldest.min(i64::MAX as u64) as i64;
-    let mut rows = scan.query(params![user.0, oldest])?;
+    let mut rows = scan.query(params![user.0, oldest, *rev >= STICKERS_REV])?;
     let mut kept: Vec<(u64, ChannelId)> = Vec::new();
     while kept.len() < KEPT_MENTIONS
         && let Some(row) = rows.next()?
@@ -1407,10 +1466,10 @@ pub fn recalls(db: &Connection) -> io::Result<Recalls> {
         let mut newest = query
             .query_map([KEPT_RECALLS as i64 + 1], |row| {
                 let posted = Posted {
-                    channel: ChannelId(row.get(20)?),
+                    channel: ChannelId(row.get(21)?),
                     chat: chat_row(row)?,
                 };
-                Ok((row.get::<_, i64>(19)? as u64, posted))
+                Ok((row.get::<_, i64>(20)? as u64, posted))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         newest.reverse();
@@ -1431,11 +1490,20 @@ pub fn recalls(db: &Connection) -> io::Result<Recalls> {
 pub fn blobs(db: &Connection) -> io::Result<HashMap<Hash, Meta>> {
     query_all(
         db,
-        "SELECT hash, width, height, size, used FROM blob",
+        "SELECT hash, width, height, size, used, webp FROM blob",
         |row| {
+            let format = match row.get(5)? {
+                true => Format::Webp,
+                false => Format::Jpeg,
+            };
+            let (width, height) = (row.get(1)?, row.get(2)?);
+            let image = Image {
+                format,
+                width,
+                height,
+            };
             let meta = Meta {
-                width: row.get(1)?,
-                height: row.get(2)?,
+                image: ((width, height) != (0, 0)).then_some(image),
                 size: row.get(3)?,
                 used: row.get::<_, i64>(4)? as u64,
             };
@@ -1785,21 +1853,22 @@ fn read_part(db: &Connection, hash: Hash, n: u32) -> rusqlite::Result<Option<Vec
         .optional()
 }
 
-/// Keeps the blob's sides and time, and its bytes once: a blob kept
+/// Keeps the blob's image and time, and its bytes once: a blob kept
 /// already holds the same ones under its hash. The bytes go a `PART` at a
 /// time, so the writer holds one part and never the whole blob.
 fn apply_put(tx: &Transaction, put: &Put) -> rusqlite::Result<()> {
     let kept = has_blob(tx, put.hash)?;
     tx.prepare_cached(
-        "INSERT OR REPLACE INTO blob (hash, size, width, height, used)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT OR REPLACE INTO blob (hash, size, width, height, used, webp)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     )?
     .execute(params![
         put.hash.0,
         put.meta.size,
-        put.meta.width,
-        put.meta.height,
-        put.meta.used as i64
+        put.meta.image.map_or(0, |i| i.width),
+        put.meta.image.map_or(0, |i| i.height),
+        put.meta.used as i64,
+        put.meta.image.is_some_and(|i| i.format == Format::Webp)
     ])?;
     if kept {
         return Ok(());
@@ -1874,8 +1943,15 @@ fn write_book(tx: &Connection, book: &Book) -> rusqlite::Result<()> {
     )?;
     tx.execute_batch(
         "DELETE FROM member; DELETE FROM invite; DELETE FROM ban;
-         DELETE FROM extension; DELETE FROM extension_command; DELETE FROM extension_link;",
+         DELETE FROM extension; DELETE FROM extension_command; DELETE FROM extension_link;
+         DELETE FROM sticker;",
     )?;
+    let mut sticker = tx.prepare_cached(
+        "INSERT INTO sticker (hash, position, width, height) VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    for (position, s) in book.stickers.iter().enumerate() {
+        sticker.execute(params![s.hash.0, position as u32, s.width, s.height])?;
+    }
     let mut extension = tx.prepare_cached(
         "INSERT INTO extension
              (user, name, avatar, version, wants, granted, decided, enabled, approver, at,
@@ -1954,12 +2030,13 @@ fn write_book(tx: &Connection, book: &Book) -> rusqlite::Result<()> {
 /// rolls back both when either fails. It keeps a reply only to a message its
 /// channel holds.
 fn apply_chat(tx: &Connection, channel: ChannelId, chat: &Chat) -> rusqlite::Result<()> {
-    let (image, file) = (chat.image, chat.file.as_ref());
+    let (image, file, sticker) = (chat.image, chat.file.as_ref(), chat.sticker);
     tx.prepare_cached(
         "INSERT INTO chat (id, channel, sender, name, color, at, text, image, thumb, width,
-             height, file, file_name, file_size, say_id, bot, command_bot, command_name, reply)
+             height, file, file_name, file_size, say_id, bot, command_bot, command_name, sticker,
+             reply)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-             ?18, (SELECT id FROM chat WHERE id = ?19 AND channel = ?2))",
+             ?18, ?19, (SELECT id FROM chat WHERE id = ?20 AND channel = ?2))",
     )?
     .execute(params![
         chat.seq as i64,
@@ -1971,8 +2048,8 @@ fn apply_chat(tx: &Connection, channel: ChannelId, chat: &Chat) -> rusqlite::Res
         chat.text,
         image.map(|p| p.full.0),
         image.map(|p| p.thumb.0),
-        image.map(|p| p.width),
-        image.map(|p| p.height),
+        image.map(|p| p.width).or(sticker.map(|s| s.width)),
+        image.map(|p| p.height).or(sticker.map(|s| s.height)),
         file.map(|f| f.hash.0),
         file.map(|f| &f.name),
         file.map(|f| f.size),
@@ -1980,6 +2057,7 @@ fn apply_chat(tx: &Connection, channel: ChannelId, chat: &Chat) -> rusqlite::Res
         chat.bot,
         chat.command.as_ref().map(|c| c.bot.0),
         chat.command.as_ref().map(|c| &c.name),
+        sticker.map(|s| s.hash.0),
         chat.reply.as_ref().map(|q| q.seq as i64)
     ])?;
     let mut mention =
@@ -2021,13 +2099,13 @@ fn apply_recall(tx: &Connection, recall: &RecallWrite) -> rusqlite::Result<Recal
         false if recall.admin => RecalledBy::Admin,
         false => return Ok(RecallEnd::NotYours),
     };
-    let pictured = chat.image.iter().flat_map(|p| [p.full, p.thumb]);
-    let named: Vec<Hash> = pictured.chain(chat.file.iter().map(|f| f.hash)).collect();
+    let named: Vec<Hash> = chat.blobs().collect();
     chat.recall(by);
     tx.prepare_cached(
         "UPDATE chat SET text = '', image = NULL, thumb = NULL, width = NULL, height = NULL,
              file = NULL, file_name = NULL, file_size = NULL, command_bot = NULL,
-             command_name = NULL, reply = NULL, recalled = ?2, recalled_by = ?3
+             command_name = NULL, sticker = NULL, reply = NULL, recalled = ?2,
+             recalled_by = ?3
          WHERE id = ?1",
     )?
     .execute(params![seq, recall.number as i64, by == RecalledBy::Admin])?;
@@ -2036,7 +2114,8 @@ fn apply_recall(tx: &Connection, recall: &RecallWrite) -> rusqlite::Result<Recal
     let mut still_named = tx.prepare_cached(
         "SELECT 1 FROM chat WHERE image = ?1
          UNION ALL SELECT 1 FROM chat WHERE thumb = ?1
-         UNION ALL SELECT 1 FROM chat WHERE file = ?1",
+         UNION ALL SELECT 1 FROM chat WHERE file = ?1
+         UNION ALL SELECT 1 FROM chat WHERE sticker = ?1",
     )?;
     let mut unnamed = Vec::new();
     for hash in named {
@@ -2047,6 +2126,7 @@ fn apply_recall(tx: &Connection, recall: &RecallWrite) -> rusqlite::Result<Recal
     Ok(RecallEnd::Done(Box::new(Recalled {
         posted: Posted { channel, chat },
         last: last_left(tx, channel, recall.number)?,
+        plain: older(tx, channel, recall.number, HISTORY, PLAIN_REV)?.0,
         unnamed,
     })))
 }
@@ -2117,13 +2197,17 @@ mod tests {
             command: None,
             reply: None,
             recalled: None,
+            sticker: None,
         }
     }
 
     fn meta(size: u32) -> Meta {
         Meta {
-            width: 1,
-            height: 1,
+            image: Some(Image {
+                format: Format::Jpeg,
+                width: 1,
+                height: 1,
+            }),
             size,
             used: 0,
         }
@@ -2970,14 +3054,14 @@ mod tests {
                     let mut row = row.clone();
                     if table == "chat" {
                         use rusqlite::types::Value::{Integer, Null};
-                        row.extend([Integer(0), Null, Null, Null, Null, Null]);
+                        row.extend([Integer(0), Null, Null, Null, Null, Null, Null]);
                     }
                     row
                 })
                 .collect();
             assert_eq!(
                 *new, old,
-                "{table}, a plain message: no extension's, of no command, no reply"
+                "{table}, a plain message: no extension's, of no command, no reply, no sticker"
             );
         }
         let (chats, _) = older(&db, ChannelId(1), u64::MAX, 1, WIRE_REV).unwrap();
@@ -3166,7 +3250,7 @@ mod tests {
         let mut batch = Batch {
             chats: VecDeque::from([
                 (LOBBY, with_file(1, 9)),
-                (LOBBY, reply),
+                (LOBBY, reply.clone()),
                 (LOBBY, with_file(3, 8)),
             ]),
             recalls: VecDeque::from([recall_of(4, 1), recall_of(5, 3), recall_of(6, 3)]),
@@ -3174,7 +3258,8 @@ mod tests {
         };
         let ends = write_batch(&mut db, &mut batch).unwrap().ends;
         assert_eq!(ends.quotes, [(2, Some(Quote { seq: 1, said: None }))]);
-        let done = |mut chat: Chat, last, unnamed| {
+        // What the messages before each recall leave an older peer.
+        let done = |mut chat: Chat, last, plain: &[Chat], unnamed| {
             chat.recall(RecalledBy::Author);
             let posted = Posted {
                 channel: LOBBY,
@@ -3183,14 +3268,23 @@ mod tests {
             RecallEnd::Done(Box::new(Recalled {
                 posted,
                 last,
+                plain: plain.iter().cloned().collect(),
                 unnamed,
             }))
         };
         assert_eq!(
             ends.recalls,
             [
-                (4, done(with_file(1, 9), 3, vec![])),
-                (5, done(with_file(3, 8), 2, vec![Hash([8; 32])])),
+                (
+                    4,
+                    done(
+                        with_file(1, 9),
+                        3,
+                        &[reply.clone(), with_file(3, 8)],
+                        vec![]
+                    )
+                ),
+                (5, done(with_file(3, 8), 2, &[reply], vec![Hash([8; 32])])),
                 (6, RecallEnd::Nothing),
             ]
         );
@@ -3369,6 +3463,7 @@ mod tests {
             let marks = marks.iter().copied().collect();
             (batch.mentions).push(MentionRead {
                 user: bob,
+                rev: WIRE_REV,
                 marks,
                 found,
             });
@@ -3432,6 +3527,7 @@ mod tests {
             q.waiting.chats.push_back((LOBBY, said));
             q.waiting.mentions.push(MentionRead {
                 user: bob,
+                rev: WIRE_REV,
                 marks: HashMap::from([(LOBBY, 0)]),
                 found,
             });

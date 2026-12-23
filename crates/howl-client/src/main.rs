@@ -399,7 +399,7 @@ fn run(args: Args, video: DeviceVideo) -> Result<(), Box<dyn std::error::Error>>
                 Some(Command::Attach(name, path)) => {
                     if let Some(channel) = *here.lock().unwrap() {
                         let source = Source::Path(path);
-                        print_unsent(client.attach(server, channel, name, source));
+                        print_unsent(client.attach(server, channel, name, source, None));
                     }
                 }
                 Some(Command::Unread(path, why)) => eprintln!("cannot use {path}: {why:?}"),
@@ -747,6 +747,9 @@ impl Shown {
                         let hash = f.hash;
                         image += &format!(" [file {:?} {} bytes {hash}]", f.name, f.size);
                     }
+                    if let Some(s) = m.sticker {
+                        image += &format!(" [sticker {} {:?}]", s.sticker.hash, s.state);
+                    }
                     if self.messages.insert((m.id, m.delivery, image.clone())) {
                         let name = m.name + m.suffix.as_deref().unwrap_or("");
                         println!("{name} ({:?}): {}{image}", m.delivery, m.text);
@@ -785,7 +788,7 @@ impl Shown {
             Update::Chat { .. } | Update::Invite { .. } | Update::Members { .. } => return,
             Update::Added { .. } | Update::Bans { .. } | Update::Invites { .. } => return,
             Update::Extensions { .. } | Update::ExtensionLink { .. } => return,
-            Update::Talk(_) => return,
+            Update::Talk(_) | Update::Stickers { .. } => return,
             Update::Meter(level) => {
                 let open = if level.open { " open" } else { "" };
                 return println!("meter: {} dBFS{open}", level.db);
@@ -1150,6 +1153,7 @@ mod tests {
                     recalled: None,
                     may_recall: None,
                     live: true,
+                    sticker: None,
                 }],
             }),
         };

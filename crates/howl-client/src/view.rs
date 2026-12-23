@@ -15,7 +15,7 @@ pub use howl_proto::{
     Availability, Ban, BanTarget, ChannelId, Color, Command, DEFAULT_RELAY_BITRATE, Denied,
     Excerpt, ExtensionInfo, Game, Hash, Invite, InviteInfo, Invoke, MemberInfo, Mention,
     PING_INTERVAL, Presence, Quote, RELAY_BITRATES, Reach, RecalledBy, Scopes, ServerKey, ShareId,
-    ShareKind, Spot, Token, UserId, Version, Via, VoiceQuality, command_char, invoked,
+    ShareKind, Spot, Sticker, Token, UserId, Version, Via, VoiceQuality, command_char, invoked,
     relay_bitrates,
 };
 use unicode_normalization::UnicodeNormalization;
@@ -165,6 +165,13 @@ pub enum Action {
         server: ServerKey,
         file: Hash,
     },
+    /// The user opened the stickers they may send or manage on `server`:
+    /// the files of its set, which the core does not fetch by itself, come
+    /// to this device from now on, while it has a room, and those of
+    /// 我的表情 are made ready.
+    OpenStickers(ServerKey),
+    /// Takes a sticker out of 我的表情. `Client::add_sticker` adds one.
+    RemoveSticker(Hash),
     /// Asks the server for the page of the chat shown before its oldest
     /// message, while `Chat::older` is `More`.
     Older(ServerKey),
@@ -810,6 +817,10 @@ pub enum AdminChange {
         wants: Scopes,
         name: String,
     },
+    /// Takes a sticker out of the server's set; messages with it stay.
+    /// `Client::add_sticker` adds one. Sent only with
+    /// `Rights::send_stickers`.
+    RemoveSticker(Hash),
     /// Removes the extension and its grant: only a new extension link
     /// lets it register again. Sent as `SetExtension` is.
     RemoveExtension(UserId),
@@ -827,6 +838,13 @@ pub enum Update {
     Chat {
         server: ServerKey,
         chat: Option<Chat>,
+    },
+    /// The set of stickers of `server`, in its order, or for `None`
+    /// 我的表情, newest first. One not told of yet is empty, and a server's
+    /// is again once it has no room.
+    Stickers {
+        server: Option<ServerKey>,
+        stickers: Vec<ShownSticker>,
     },
     /// Messages of `server` were recalled, in any channel, now or while this
     /// device was away. It comes before the blocks that show them gone. Not
@@ -1316,6 +1334,11 @@ pub struct Rights {
     pub delete_channel: bool,
     /// An admin who is not the server's last one may stop being one.
     pub drop_admin: bool,
+    /// The server takes stickers in messages and has a set of them: its
+    /// session is of `STICKERS_REV` at least. An older one's chat shows none.
+    pub send_stickers: bool,
+    /// An admin where `send_stickers` holds. The set may be full.
+    pub manage_stickers: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1394,7 +1417,13 @@ pub struct Mentioned {
     pub color: Color,
     /// Milliseconds since the Unix epoch, by the server's clock.
     pub at_ms: u64,
+    /// Empty for a picture, a file or a sticker, which may reply to a
+    /// message of this user's.
     pub text: String,
+    pub picture: bool,
+    /// The file's name.
+    pub file: Option<String>,
+    pub sticker: bool,
     /// This user read its channel up to it, on this device or another.
     pub read: bool,
     /// News to this run: it came while this device was online, or in the
@@ -1545,7 +1574,7 @@ pub struct Message {
     /// Milliseconds since the Unix epoch: the server's stamp once sent, this
     /// device's clock before.
     pub at_ms: u64,
-    /// Empty for a picture or a file alone.
+    /// Empty for a picture, a file or a sticker alone.
     pub text: String,
     /// The members the text names with `@`, by the bytes of the text each
     /// spans, in its order. Their names there are as the author wrote them.
@@ -1555,6 +1584,8 @@ pub struct Message {
     pub mentions_me: bool,
     pub image: Option<MessageImage>,
     pub file: Option<MessageFile>,
+    /// It then says nothing else, but may reply to a message.
+    pub sticker: Option<ShownSticker>,
     pub delivery: Delivery,
     /// An extension's program said it, as the server marked it then.
     pub bot: bool,
@@ -1565,7 +1596,7 @@ pub struct Message {
     /// once that is recalled.
     pub reply: Option<Quote>,
     /// Who recalled it. It then says nothing: no text, mentions, picture,
-    /// file, command or reply.
+    /// file, sticker, command or reply.
     pub recalled: Option<RecalledBy>,
     /// As whom this user may recall it with `Action::Recall`, online or
     /// not: their own as its author, another's as an admin. `None` for one
@@ -1590,6 +1621,16 @@ pub struct MessageImage {
     /// file arrives; the thumbnail has the same shape.
     pub width: u16,
     pub height: u16,
+}
+
+/// A sticker as a block shows it. The core fetches the file of each one in
+/// the chat shown, and those of a server's set on `Action::OpenStickers`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownSticker {
+    /// What `Client::say_sticker` and `Client::add_sticker` take.
+    pub sticker: Sticker,
+    /// The file is a WebP, moving or still, though its name ends in `jpg`.
+    pub state: ImgState,
 }
 
 /// A file in a message, which the core fetches on `Action::FetchFile`.
@@ -1643,7 +1684,8 @@ pub type Sent = Result<(), NotSent>;
 pub enum NotSent {
     /// The server has no such channel. One before wire revision 3 puts a
     /// message where it holds the user: there the user is not in that
-    /// channel, or is on the way to another.
+    /// channel, or is on the way to another. Or the message is a sticker
+    /// and the server's `Rights::send_stickers` does not hold.
     NotHere,
     /// No text but white space.
     Empty,
@@ -1656,10 +1698,48 @@ pub enum NotSent {
     TooLarge { max: u64 },
     /// A file name of dots and spaces alone, which no device saves under.
     BadName,
-    /// The file at the path the system gave could not be read.
+    /// The file at the path the system gave could not be read, or the
+    /// sticker has sides none may have.
     Unreadable,
     /// This device could not keep a copy of the file to send.
     NotSaved,
+}
+
+/// Why `Client::add_sticker` added nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotAdded {
+    /// The core could not make a sticker of the image, or the one shown has
+    /// sides none may have.
+    Image(ImageError),
+    /// The set holds `MAX_STICKERS`.
+    Full,
+    /// Only an admin changes a server's set.
+    NotAdmin,
+    /// The server is not online, or takes no stickers.
+    Unavailable,
+    /// The sticker's file is not on this device.
+    NoFile,
+}
+
+/// The answer to `Client::add_sticker`.
+pub type Added = Result<(), NotAdded>;
+
+/// What the user chose to send: its bytes, as some systems give them, or
+/// the path of a file, which the core reads only as far as it must.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Source {
+    Bytes(Vec<u8>),
+    Path(PathBuf),
+}
+
+/// What the user adds to a set of stickers.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NewSticker {
+    /// An image of any format the core reads, still or moving, which it
+    /// turns into a small WebP.
+    Image(Source),
+    /// One a block shows, in a message or a set.
+    Shown(Sticker),
 }
 
 /// Why a file the user asked for with `Action::FetchFile` is not on this
@@ -1681,7 +1761,8 @@ pub enum ImageError {
     /// server's bound.
     TooLarge,
     /// This device could not save what the core made of it, or the server
-    /// would not keep it. An avatar or icon stays as it was.
+    /// would not keep it. An avatar, an icon or a set of stickers stays as
+    /// it was.
     NotSaved,
 }
 

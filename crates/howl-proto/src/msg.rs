@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 
-use crate::blob::{ChatFile, Hash, MAX_FILE, Picture};
+use crate::blob::{ChatFile, Hash, MAX_FILE, Picture, Sticker};
 use crate::key::{PublicKey, hex};
 use crate::lane::{
     Candidate, Codecs, DEFAULT_RELAY_BITRATE, LaneId, LaneSetup, RELAY_BITRATES, Role,
@@ -175,6 +175,13 @@ pub const PLAYING_REV: u16 = 6;
 /// `Chat::recalled`, the reply of a `Say`, `ClientMsg::Recall`,
 /// `ServerMsg::Recalled` and the recall a login names.
 pub const RECALL_REV: u16 = 8;
+/// The first revision with stickers: `Chat::sticker`, the sticker of a
+/// `Say`, `ServerMsg::Stickers`, `ClientMsg::AddSticker` and
+/// `ClientMsg::RemoveSticker`.
+pub const STICKERS_REV: u16 = 8;
+/// The most stickers a server's set holds, and one user's own. The whole
+/// set fits one `Stickers`; a test checks it does.
+pub const MAX_STICKERS: usize = 200;
 /// The most characters of a message's text, and of its file's name, that
 /// an `Excerpt` shows.
 pub const EXCERPT_CHARS: usize = 64;
@@ -722,6 +729,10 @@ pub struct Chat {
     /// its time, and holds nothing else: `Chat::recall` makes it.
     #[wire(since = 8)]
     pub recalled: Option<RecalledBy>,
+    /// A message of its own: with one there is no text, picture, file or
+    /// command.
+    #[wire(since = 8)]
+    pub sticker: Option<Sticker>,
 }
 
 /// Who recalled a message.
@@ -750,9 +761,10 @@ pub struct Excerpt {
     pub name: String,
     pub color: Color,
     /// The first line of its text that is not blank, cut to
-    /// `EXCERPT_CHARS`; empty for a picture or a file alone.
+    /// `EXCERPT_CHARS`; empty for a picture, a file or a sticker alone.
     pub text: String,
     pub picture: bool,
+    pub sticker: bool,
     /// The name of its file, cut to `EXCERPT_CHARS`.
     pub file: Option<String>,
 }
@@ -799,9 +811,9 @@ pub struct ChannelRead {
     /// The seq of the newest message the user has read there, as a `Read`
     /// or a message of theirs there told; 0 for none.
     pub read: u64,
-    /// The seq of the channel's newest line, a message or a `Presence`; 0
-    /// while it has none. Presence lines never count as unread, so `last`
-    /// names the newest message alone.
+    /// The seq of the channel's newest line that the session's wire revision
+    /// reads, a message or a `Presence`; 0 while it has none. Presence lines
+    /// never count as unread, so `last` names the newest message alone.
     #[wire(since = 5)]
     pub tail: u64,
 }
@@ -1214,7 +1226,8 @@ pub enum ClientMsg {
     /// wrote it.
     /// The picture's blobs must be on the server and fit their purposes,
     /// and its sides must be the full one's; the file's blob must be on
-    /// the server, of the file's size. Else the server answers `NotSaid`
+    /// the server, of the file's size; and the sticker's, of its sides.
+    /// Else the server answers `NotSaid`
     /// and says nothing: a blob may go between its `Stored` and the `Say`.
     /// When the server's write queue is full, it answers `SayBusy` without
     /// unpinning or forgetting blobs.
@@ -1247,6 +1260,10 @@ pub enum ClientMsg {
         /// recalled quote: the server refuses neither.
         #[wire(since = 8)]
         reply: Option<u64>,
+        /// Any sticker the user has, whether or not the server's set holds
+        /// it. `valid_say` says what else the message may hold.
+        #[wire(since = 8)]
+        sticker: Option<Sticker>,
     },
     /// Changes this user's name; `valid_name` must hold, or the server
     /// closes the link with `BadName`.
@@ -1466,6 +1483,17 @@ pub enum ClientMsg {
         channel: ChannelId,
         seq: u64,
     },
+    /// Adds a sticker to the server's set, after the others. Its blob must
+    /// be on the server and fit `Purpose::Sticker`, or the answer is
+    /// `Denied(NoImage)`. One the set holds already changes nothing and
+    /// gets no answer. Admins only; the news is `Stickers`.
+    #[wire(since = 8)]
+    AddSticker(Hash),
+    /// Takes a sticker out of the server's set. The messages that hold it
+    /// keep it. One the set lacks changes nothing and gets no answer.
+    /// Admins only; the news is `Stickers`.
+    #[wire(since = 8)]
+    RemoveSticker(Hash),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Wire)]
@@ -1721,6 +1749,11 @@ pub enum ServerMsg {
         /// back.
         cut: bool,
     },
+    /// The server's stickers, every one, in the order they were added:
+    /// after the `Admins` of a login, and to everyone as an admin adds or
+    /// removes one.
+    #[wire(since = 8)]
+    Stickers(Vec<Sticker>),
 }
 
 impl Quote {
@@ -1732,12 +1765,14 @@ impl Quote {
 
 impl Excerpt {
     /// What a reply shows of a message: its author, with the name and color
-    /// they had, its text, whether it holds a picture, and its file's name.
+    /// they had, its text, whether it holds a picture or a sticker, and its
+    /// file's name.
     pub fn new(
         (from, name, color): (UserId, String, Color),
         text: &str,
         picture: bool,
         file: Option<&str>,
+        sticker: bool,
     ) -> Self {
         let cut = |s: &str| s.chars().take(EXCERPT_CHARS).collect::<String>();
         let line = text.lines().map(str::trim).find(|l| !l.is_empty());
@@ -1747,6 +1782,7 @@ impl Excerpt {
             color,
             text: cut(line.unwrap_or_default()),
             picture,
+            sticker,
             file: file.map(cut),
         }
     }
@@ -1756,9 +1792,10 @@ impl Chat {
     /// Whether a peer of wire revision `rev` takes it: its file, if any,
     /// is within `MAX_FILE`, and its text is within `MAX_CHAT_CHARS`. A peer
     /// before `RECALL_REV` would show a recalled message as one with no
-    /// text.
+    /// text, and one before `STICKERS_REV` a sticker so.
     pub fn readable_at(&self, rev: u16) -> bool {
         (rev >= RECALL_REV || self.recalled.is_none())
+            && (rev >= STICKERS_REV || self.sticker.is_none())
             && (self.file.as_ref()).is_none_or(|f| f.size as usize <= crate::blob::MAX_FILE)
             && self.text.chars().count() <= MAX_CHAT_CHARS
     }
@@ -1769,16 +1806,26 @@ impl Chat {
         self.mentions.clear();
         self.image = None;
         self.file = None;
+        self.sticker = None;
         self.command = None;
         self.reply = None;
         self.recalled = Some(by);
+    }
+
+    /// The blobs it names.
+    pub fn blobs(&self) -> impl Iterator<Item = Hash> + use<> {
+        let picture = self.image.map(|p| [p.full, p.thumb]);
+        (picture.into_iter().flatten())
+            .chain(self.file.as_ref().map(|f| f.hash))
+            .chain(self.sticker.map(|s| s.hash))
     }
 
     /// What a reply shows of it; `None` for a recalled message.
     pub fn excerpt(&self) -> Option<Excerpt> {
         let file = self.file.as_ref().map(|f| f.name.as_str());
         let author = (self.from, self.name.clone(), self.color);
-        let excerpt = || Excerpt::new(author, &self.text, self.image.is_some(), file);
+        let (picture, sticker) = (self.image.is_some(), self.sticker.is_some());
+        let excerpt = || Excerpt::new(author, &self.text, picture, file, sticker);
         self.recalled.is_none().then(excerpt)
     }
 
@@ -1789,8 +1836,9 @@ impl Chat {
         self.from != user && (quotes || self.mentions.iter().any(|m| m.user == user))
     }
 
-    /// Whether its reply and its recall hold together: a quote is one line
-    /// within its bounds, and a recalled message says nothing.
+    /// Whether its parts hold together: a quote is one line within its
+    /// bounds, a sticker invokes no command, and a recalled message says
+    /// nothing.
     pub fn whole(&self) -> bool {
         let line = |s: &str, max| s.chars().count() <= max && !s.chars().any(char::is_control);
         let quoted = self.reply.as_ref().and_then(|q| q.said.as_ref());
@@ -1803,9 +1851,11 @@ impl Chat {
             && self.mentions.is_empty()
             && self.image.is_none()
             && self.file.is_none()
+            && self.sticker.is_none()
             && self.command.is_none()
             && self.reply.is_none();
-        quote && (self.recalled.is_none() || silent)
+        let alone = self.sticker.is_none() || self.command.is_none();
+        quote && alone && (self.recalled.is_none() || silent)
     }
 }
 
@@ -1886,6 +1936,7 @@ impl ServerMsg {
             ServerMsg::Playing { .. } if rev < PLAYING_REV => return None,
             ServerMsg::Still { .. } if rev < STILL_REV => return None,
             ServerMsg::Recalled { .. } if rev < RECALL_REV => return None,
+            ServerMsg::Stickers(_) if rev < STICKERS_REV => return None,
             ServerMsg::State { id, state } if rev < 3 && state.off => {
                 Cow::Owned(ServerMsg::State {
                     id: *id,
@@ -2171,6 +2222,9 @@ pub enum Denied {
     /// may go through later.
     #[wire(since = 8)]
     Busy,
+    /// The server's set holds `MAX_STICKERS` stickers.
+    #[wire(since = 8)]
+    TooManyStickers,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Wire)]
@@ -2255,19 +2309,24 @@ pub fn valid_chat(text: &str) -> bool {
     valid_chat_within(text, MAX_CHAT_CHARS)
 }
 
-/// A message holds a picture or a file at most, and a valid one within `_rev`'s
-/// bounds. With one it may have no text; else `valid_chat_within` holds.
-pub fn valid_say_at(text: &str, picture: bool, file: Option<&ChatFile>, _rev: u16) -> bool {
+/// A message holds a picture, a file or a sticker at most, and a valid one.
+/// With a sticker it has no text, and with one of the others it may have
+/// none; else `valid_chat` holds.
+pub fn valid_say(
+    text: &str,
+    picture: bool,
+    file: Option<&ChatFile>,
+    sticker: Option<&Sticker>,
+) -> bool {
     let attached = picture || file.is_some();
-    !(picture && file.is_some())
-        && file.is_none_or(|f| f.valid() && f.size as usize <= crate::blob::MAX_FILE)
-        && ((attached && text.is_empty()) || valid_chat_within(text, MAX_CHAT_CHARS))
-}
-
-/// A message holds a picture or a file at most, and a valid one. With one
-/// it may have no text; else `valid_chat` holds.
-pub fn valid_say(text: &str, picture: bool, file: Option<&ChatFile>) -> bool {
-    valid_say_at(text, picture, file, crate::WIRE_REV)
+    match sticker {
+        Some(sticker) => sticker.valid() && !attached && text.is_empty(),
+        None => {
+            !(picture && file.is_some())
+                && file.is_none_or(ChatFile::valid)
+                && ((attached && text.is_empty()) || valid_chat(text))
+        }
+    }
 }
 
 /// At most `MAX_MENTIONS` mentions, in the order of `text`: each spans an
@@ -2347,19 +2406,77 @@ mod tests {
         assert!(!valid_chat("a\tb"));
         assert!(!valid_chat("a\rb"));
         assert!(!valid_chat(&"a".repeat(MAX_CHAT_CHARS + 1)));
-        assert!(valid_say("", true, None));
-        assert!(!valid_say("", false, None));
-        assert!(!valid_say(" ", true, None));
-        assert!(valid_say("hi", true, None));
+        assert!(valid_say("", true, None, None));
+        assert!(!valid_say("", false, None, None));
+        assert!(!valid_say(" ", true, None, None));
+        assert!(valid_say("hi", true, None, None));
         let file = |size| ChatFile {
             hash: Hash([1; 32]),
             name: "a.zip".into(),
             size,
         };
-        assert!(valid_say("", false, Some(&file(1))));
-        assert!(valid_say("hi", false, Some(&file(1))));
-        assert!(!valid_say("", false, Some(&file(0))), "an empty file");
-        assert!(!valid_say("", true, Some(&file(1))), "a picture and a file");
+        assert!(valid_say("", false, Some(&file(1)), None));
+        assert!(valid_say("hi", false, Some(&file(1)), None));
+        assert!(!valid_say("", false, Some(&file(0)), None), "an empty file");
+        assert!(
+            !valid_say("", true, Some(&file(1)), None),
+            "a picture and a file"
+        );
+    }
+
+    #[test]
+    fn a_sticker_is_a_message_of_its_own() {
+        let sticker = |width, height| Sticker {
+            hash: Hash([1; 32]),
+            width,
+            height,
+        };
+        let file = ChatFile {
+            hash: Hash([2; 32]),
+            name: "a.zip".into(),
+            size: 1,
+        };
+        let some = sticker(320, 1);
+        assert!(valid_say("", false, None, Some(&some)));
+        assert!(!valid_say("hi", false, None, Some(&some)), "a text");
+        assert!(!valid_say("", true, None, Some(&some)), "a picture");
+        assert!(!valid_say("", false, Some(&file), Some(&some)), "a file");
+        for (width, height) in [(0, 1), (1, 0), (321, 1), (1, 321)] {
+            assert!(!valid_say("", false, None, Some(&sticker(width, height))));
+        }
+        let chat = Chat {
+            text: String::new(),
+            mentions: Vec::new(),
+            file: None,
+            sticker: Some(some),
+            ..worst_chat(1, MAX_CHAT_CHARS, 1)
+        };
+        assert!(chat.whole());
+        assert_eq!(chat.blobs().collect::<Vec<_>>(), [some.hash]);
+        let said = chat.excerpt().unwrap();
+        assert!(said.sticker && !said.picture && said.text.is_empty());
+        let mut recalled = chat.clone();
+        recalled.recall(RecalledBy::Author);
+        assert_eq!(recalled.sticker, None);
+        let invokes = Chat {
+            command: Some(Invoke {
+                bot: UserId([1; 32]),
+                name: "roll".into(),
+            }),
+            ..chat
+        };
+        assert!(!invokes.whole());
+    }
+
+    #[test]
+    fn a_full_set_of_stickers_fits_one_message() {
+        let sticker = Sticker {
+            hash: Hash([0xff; 32]),
+            width: u16::MAX,
+            height: u16::MAX,
+        };
+        let news = ServerMsg::Stickers(vec![sticker; MAX_STICKERS]);
+        assert!(fits_at(&news, STICKERS_REV));
     }
 
     #[test]
@@ -2493,6 +2610,8 @@ mod tests {
             command: None,
             reply: None,
             recalled: None,
+            // Shorter than a file, which it never comes with.
+            sticker: None,
         }
     }
 
@@ -2752,15 +2871,28 @@ mod tests {
     }
 
     /// A peer before revision 8 gets no recalled message, no word of a
-    /// recall, and a reply as a plain message.
+    /// recall, no sticker, and a reply as a plain message.
     #[test]
-    fn an_older_peer_hears_of_no_recall_and_reads_a_reply_as_plain_text() {
+    fn an_older_peer_hears_of_no_recall_or_sticker_and_reads_a_reply_as_plain_text() {
         let old = RECALL_REV - 1;
         let channel = ChannelId(1);
         let kept = worst_reply(1, MAX_MENTIONS * 2 + 1, 1);
         let mut gone = kept.clone();
         gone.seq = 2;
         gone.recall(RecalledBy::Author);
+        let sticker = Sticker {
+            hash: Hash([1; 32]),
+            width: 320,
+            height: 240,
+        };
+        let stuck = Chat {
+            seq: 3,
+            text: String::new(),
+            mentions: Vec::new(),
+            file: None,
+            sticker: Some(sticker),
+            ..kept.clone()
+        };
         let posted = |chat: &Chat| Posted {
             channel,
             chat: chat.clone(),
@@ -2785,16 +2917,16 @@ mod tests {
                 },
             ]
         };
-        let both = lists(vec![kept.clone(), gone.clone()]);
+        let both = lists(vec![kept.clone(), gone.clone(), stuck.clone()]);
         for (full, left) in both.iter().zip(lists(vec![kept.clone()])) {
             assert_eq!(full.readable_at(old).unwrap().into_owned(), left);
             assert_eq!(&*full.readable_at(RECALL_REV).unwrap(), full);
         }
-        let news = ServerMsg::Chat {
-            channel,
-            chat: gone,
-        };
-        assert_eq!(news.readable_at(old), None);
+        for chat in [gone, stuck] {
+            let news = ServerMsg::Chat { channel, chat };
+            assert_eq!(news.readable_at(old), None);
+        }
+        assert_eq!(ServerMsg::Stickers(vec![sticker]).readable_at(old), None);
         let news = ServerMsg::Recalled {
             recalls: Vec::new(),
             newest: 1,
@@ -3239,6 +3371,7 @@ mod tests {
             channel: None,
             command: Some(invoke),
             reply: None,
+            sticker: None,
         };
         let plain: ClientMsg = wire::from_slice(&wire::to_vec(&say, 3).unwrap(), 3).unwrap();
         let ClientMsg::Say { command: sent, .. } = plain else {

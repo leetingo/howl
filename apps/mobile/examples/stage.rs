@@ -80,6 +80,7 @@ fn main() {
         guide.channel,
         "开黑攻略.pdf".into(),
         howl_client::Source::Bytes(vec![7; 180_000]),
+        None,
     ));
     std::thread::sleep(Duration::from_millis(500));
     let args: Vec<String> = std::env::args().collect();

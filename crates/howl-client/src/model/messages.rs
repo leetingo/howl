@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use howl_proto::{
     ChannelInfo, ChannelRead, Chat as Said, ChatFile, ClientMsg, Invoke, KEPT_MENTIONS, Mention,
-    Picture, Posted, Presence, Quote, Recall, RecalledBy, SayId, ServerMsg, User, now_ms,
+    Picture, Posted, Presence, Quote, Recall, RecalledBy, SayId, ServerMsg, Sticker, User, now_ms,
     valid_say,
 };
 use tokio::time::Instant;
@@ -153,14 +153,14 @@ pub(super) fn own(
     me: &User,
     text: String,
     mentions: Vec<Mention>,
-    (image, file): (Option<Picture>, Option<ChatFile>),
+    (image, file, sticker): (Option<Picture>, Option<ChatFile>, Option<Sticker>),
     command: Option<Invoke>,
     reply: Option<Quote>,
 ) -> Line {
     // A server closes a link for a message it cannot take.
     assert!(
-        valid_say(&text, image.is_some(), file.as_ref()),
-        "{text:?} {file:?}"
+        valid_say(&text, image.is_some(), file.as_ref(), sticker.as_ref()),
+        "{text:?} {file:?} {sticker:?}"
     );
     Line {
         id: id.take(),
@@ -174,6 +174,7 @@ pub(super) fn own(
         mentions,
         image,
         file,
+        sticker,
         delivery: Delivery::Failed,
         bot: false,
         command,
@@ -409,7 +410,7 @@ impl Messages {
         fx: &mut Fx,
     ) {
         if let Some(outbox) = outbox {
-            outbox.line(line.id, line.blobs());
+            outbox.line(line.id, line.uploads());
             line.delivery = Delivery::Sending;
         }
         self.add_line(key, channel, line, fx);
@@ -418,7 +419,8 @@ impl Messages {
     /// Sends a failed message of `me`'s again, in the channel it was
     /// written for, if the room has it, on a server before wire revision
     /// 3 only while the user is there, and if its file fits the room's
-    /// `max_file`. Returns whether it went to the outbox; a file too large
+    /// `max_file`, and a sticker if the session speaks of them. Returns
+    /// whether it went to the outbox; a file too large
     /// stays failed, as does a message of another identity, which `me`
     /// cannot send as its author.
     pub(super) fn resend(
@@ -436,7 +438,8 @@ impl Messages {
             true => room.channel(channel).is_some(),
             false => s.presence.channel() == channel,
         };
-        if line.delivery != Delivery::Failed || line.author != me || !there {
+        let old = line.sticker.is_some() && !room.stickers();
+        if line.delivery != Delivery::Failed || line.author != me || !there || old {
             return Ok(false);
         }
         let max = room.max_file;
@@ -447,7 +450,7 @@ impl Messages {
         let (channel, mut line) = self.chats.take(id).unwrap();
         line.delivery = Delivery::Sending;
         line.at = now_ms();
-        s.outbox.line(id, line.blobs());
+        s.outbox.line(id, line.uploads());
         self.add_line(key, channel, line, fx);
         Ok(true)
     }
@@ -540,10 +543,12 @@ impl Messages {
         (self.chats.all()).flat_map(move |(channel, line)| {
             if line.delivery != Delivery::Sent {
                 line.blobs()
-            } else if let Some(p) = line.image
-                && Some(channel) == here
-            {
-                vec![p.thumb]
+            } else if Some(channel) == here {
+                let thumb = line.image.map(|p| p.thumb);
+                thumb
+                    .into_iter()
+                    .chain(line.sticker.map(|s| s.hash))
+                    .collect()
             } else {
                 Vec::new()
             }
@@ -553,6 +558,11 @@ impl Messages {
     /// The thumbnails of the chat that shows, or of `here`.
     pub(super) fn thumbs(&self, here: ChannelId) -> impl Iterator<Item = Hash> + '_ {
         (self.chats.lines(self.viewing.unwrap_or(here))).filter_map(|l| Some(l.image?.thumb))
+    }
+
+    /// As `thumbs`, the stickers.
+    pub(super) fn stickers(&self, here: ChannelId) -> impl Iterator<Item = Hash> + '_ {
+        (self.chats.lines(self.viewing.unwrap_or(here))).filter_map(|l| Some(l.sticker?.hash))
     }
 
     /// What this user read, and the mentions they did not, as a login
@@ -656,8 +666,7 @@ impl Messages {
         let history = came != Came::Live;
         let mine = said.from == me;
         s.messages.settle(&mut said);
-        let pictured = said.image.iter().flat_map(|p| [p.full, p.thumb]);
-        let blobs: Vec<_> = pictured.chain(said.file.as_ref().map(|f| f.hash)).collect();
+        let blobs: Vec<_> = said.blobs().collect();
         let by = NamedBy::Message {
             server: key,
             channel,
@@ -745,6 +754,7 @@ impl Messages {
                 mentions: said.mentions,
                 image: said.image,
                 file: said.file,
+                sticker: said.sticker,
                 delivery: Delivery::Sent,
                 bot: said.bot,
                 command: said.command,
@@ -848,6 +858,9 @@ impl Messages {
                 color: said.color,
                 at_ms: said.at,
                 text: said.text.clone(),
+                picture: said.image.is_some(),
+                file: said.file.as_ref().map(|f| f.name.clone()),
+                sticker: said.sticker.is_some(),
                 read: false,
                 live,
                 bot: said.bot,
@@ -902,7 +915,7 @@ fn said_in(key: ServerKey, which: impl Fn(ChannelId, u64) -> bool) -> impl Fn(&N
             channel,
             seq,
         } => server == key && which(channel, seq),
-        NamedBy::Face(_) => false,
+        NamedBy::Face(_) | NamedBy::Set(_) | NamedBy::Mine { .. } => false,
     }
 }
 

@@ -46,6 +46,7 @@ pub fn check(app: &mut Headless, peer: &Peer, list: &str, position: Position, li
             peer.channel,
             "图.png".into(),
             howl_client::Source::Bytes(png.into_inner()),
+            None,
         ));
         "图片"
     } else {

@@ -59,7 +59,8 @@ impl Queued {
 enum Queue {
     /// One of this user's chat lines, by id.
     Line(i64),
-    /// An avatar or icon to set, or with `None` to remove.
+    /// An avatar or icon to set, or with `None` to remove, or a sticker to
+    /// add to the server's set.
     Image(Setting, Option<Hash>),
 }
 
@@ -94,6 +95,12 @@ struct Unseen {
     setting: Setting,
     image: Option<Hash>,
     retried: bool,
+}
+
+impl Unseen {
+    fn is_sticker(&self) -> bool {
+        matches!(self.setting, Setting::Sticker(_))
+    }
 }
 
 /// The messages that cannot go: each line fails, and each image setting
@@ -177,13 +184,23 @@ impl Outbox {
     }
 
     /// The images that the link lost: an avatar goes with the next login,
-    /// an icon is lost.
+    /// an icon or a sticker is lost, a sticker also where the server had not
+    /// answered yet.
     pub(super) fn lost_icons(&self) -> usize {
         let icon = |q: &&Queued| match q.msg {
             Queue::Image(Setting::Avatar, _) | Queue::Line(_) => false,
             Queue::Image(_, image) => image.is_some(),
         };
-        self.queue.iter().filter(icon).count()
+        let asked = self.unseen.iter().filter(|u| u.is_sticker());
+        self.queue.iter().filter(icon).count() + asked.count()
+    }
+
+    /// The server refused a sticker for its set. It answers in order, so that
+    /// was the first one asked for, which goes no more.
+    pub(super) fn sticker_refused(&mut self) {
+        if let Some(refused) = self.unseen.iter().position(Unseen::is_sticker) {
+            self.unseen.remove(refused);
+        }
     }
 
     /// The image settings the room shows now need no retry.
@@ -355,6 +372,7 @@ impl Outbox {
                         mentions: line.mentions.clone(),
                         image: line.image,
                         file: line.file.clone(),
+                        sticker: line.sticker,
                         channel: Some(channel),
                         command: line.command.clone(),
                         reply: line.reply.as_ref().map(|q| q.seq),

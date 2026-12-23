@@ -535,6 +535,9 @@ mod tests {
             read: false,
             live: true,
             bot: true,
+            picture: false,
+            file: None,
+            sticker: false,
             reply: false,
         };
         let mut s = online(vec![member(1, 1)]);
@@ -561,6 +564,9 @@ mod tests {
             read,
             live: true,
             bot: false,
+            picture: false,
+            file: None,
+            sticker: false,
             reply: false,
         };
         let with = |mentions| {

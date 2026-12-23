@@ -33,6 +33,7 @@ mod room;
 mod settings;
 mod shares;
 mod show;
+mod stickers;
 mod talk;
 mod voice;
 
@@ -438,6 +439,7 @@ fn chat(from: UserId, at: u64, text: &str) -> howl_proto::Chat {
         command: None,
         reply: None,
         recalled: None,
+        sticker: None,
     }
 }
 
@@ -467,18 +469,20 @@ fn echoes(out: &[Out], seq: u64) -> Vec<howl_proto::Chat> {
                 mentions,
                 image,
                 file,
+                sticker,
                 ..
             },
-        ) => Some((*say_id, text, mentions, *image, file)),
+        ) => Some((*say_id, text, mentions, *image, file, *sticker)),
         _ => None,
     });
     (says.zip(seq..))
         .map(
-            |((say_id, text, mentions, image, file), seq)| howl_proto::Chat {
+            |((say_id, text, mentions, image, file, sticker), seq)| howl_proto::Chat {
                 say_id,
                 mentions: mentions.clone(),
                 image,
                 file: file.clone(),
+                sticker,
                 ..chat(ME, seq, text)
             },
         )
@@ -735,6 +739,20 @@ fn fetched(n: u8, size: usize) -> BlobEvent {
 impl T {
     /// The image the step started to make, made as `made` says.
     fn made(&mut self, out: &[Out], made: Result<Made, ImageError>) -> (Option<Sent>, Vec<Out>) {
+        let (told, out) = self.answered(out, made);
+        let sent = told.map(|told| match told {
+            Told::Sent(sent) => sent,
+            Told::Added(_) => panic!("no message"),
+        });
+        (sent, out)
+    }
+
+    /// As `made`, with the answer to a message or to a sticker added.
+    fn answered(
+        &mut self,
+        out: &[Out],
+        made: Result<Made, ImageError>,
+    ) -> (Option<Told>, Vec<Out>) {
         let job = (out.iter())
             .find_map(|o| match o {
                 Out::Make { job, .. } => Some(*job),
@@ -753,7 +771,7 @@ impl T {
     fn ask(&mut self) -> Vec<Out> {
         let answer = self
             .m
-            .attach(A, LOBBY, "a.jpg".into(), Source::Bytes(vec![1]));
+            .attach(A, LOBBY, "a.jpg".into(), Source::Bytes(vec![1]), None);
         assert!(matches!(answer, Answer::Later(_)));
         self.step()
     }

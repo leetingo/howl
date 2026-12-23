@@ -1,6 +1,6 @@
 //! Who may log in and who may run the server: the members, the invites
 //! still open, the extensions and their links, and what every user sees of
-//! the server. The hub owns one
+//! the server, its stickers among them. The hub owns one
 //! `Book`, read from the database at the start, so no admission reads the
 //! disk; after a change the hub queues a copy of the whole book for it.
 
@@ -11,7 +11,7 @@ use std::net::IpAddr;
 use howl_proto::{
     Ban, BanTarget, ChannelId, CloseReason, Color, Command, Denied, EXTENSION_LINK_TIME,
     ExtensionInfo, Hash, INVITE_DAYS, InviteInfo, MAX_ADMIN_INVITES, MAX_BANS, MAX_EXTENSIONS,
-    MAX_MEMBERS, MemberInfo, Scopes, ServerInfo, Token, UserId, Wants,
+    MAX_MEMBERS, MAX_STICKERS, MemberInfo, Scopes, ServerInfo, Sticker, Token, UserId, Wants,
 };
 use unicode_normalization::UnicodeNormalization;
 
@@ -135,6 +135,9 @@ pub struct Book {
     pub bans: HashMap<BanTarget, Ban>,
     pub extensions: HashMap<UserId, Extension>,
     pub extension_links: HashMap<Token, ExtensionLink>,
+    /// The server's set, in the order added; at most `MAX_STICKERS`, each
+    /// once.
+    pub stickers: Vec<Sticker>,
     /// The last channel id given, which no channel gets again.
     pub last_channel: ChannelId,
     /// Changed since the last `take_changed`.
@@ -163,6 +166,7 @@ impl Book {
             bans: HashMap::new(),
             extensions: HashMap::new(),
             extension_links: HashMap::new(),
+            stickers: Vec::new(),
             changed: false,
         }
     }
@@ -198,6 +202,30 @@ impl Book {
 
     pub fn require_admin(&self, id: UserId) -> Result<(), Denied> {
         self.is_admin(id).then_some(()).ok_or(Denied::NotAdmin)
+    }
+
+    /// Adds a sticker after the others: `Ok(false)` when the set holds it.
+    pub fn add_sticker(&mut self, by: UserId, sticker: Sticker) -> Result<bool, Denied> {
+        self.require_admin(by)?;
+        if self.stickers.iter().any(|s| s.hash == sticker.hash) {
+            return Ok(false);
+        }
+        if self.stickers.len() >= MAX_STICKERS {
+            return Err(Denied::TooManyStickers);
+        }
+        self.stickers.push(sticker);
+        self.changed = true;
+        Ok(true)
+    }
+
+    /// Takes a sticker out of the set: `Ok(false)` when it holds no such one.
+    pub fn remove_sticker(&mut self, by: UserId, hash: Hash) -> Result<bool, Denied> {
+        self.require_admin(by)?;
+        let before = self.stickers.len();
+        self.stickers.retain(|s| s.hash != hash);
+        let changed = self.stickers.len() < before;
+        self.changed |= changed;
+        Ok(changed)
     }
 
     /// Whether the book changed since the last call, and so must be kept.
@@ -842,6 +870,31 @@ mod tests {
         let mut key = [0u8; 32];
         key[4] = n;
         UserId(key)
+    }
+
+    #[test]
+    fn a_full_set_takes_no_sticker_until_one_goes() {
+        let mut book = book();
+        let sticker = |n: usize| Sticker {
+            hash: Hash([n as u8; 32]),
+            width: 320,
+            height: 320,
+        };
+        for n in 0..MAX_STICKERS {
+            assert_eq!(book.add_sticker(ANN, sticker(n)), Ok(true));
+        }
+        book.take_changed();
+        let one_more = sticker(MAX_STICKERS);
+        assert_eq!(
+            book.add_sticker(ANN, one_more),
+            Err(Denied::TooManyStickers)
+        );
+        assert_eq!(book.add_sticker(ANN, sticker(0)), Ok(false), "held already");
+        assert!(!book.take_changed());
+        assert_eq!(book.remove_sticker(ANN, sticker(0).hash), Ok(true));
+        assert!(book.take_changed());
+        assert_eq!(book.add_sticker(ANN, one_more), Ok(true));
+        assert_eq!(book.stickers.last(), Some(&one_more));
     }
 
     #[test]

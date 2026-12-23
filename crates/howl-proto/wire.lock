@@ -3541,6 +3541,7 @@ Chat = struct
   command: Option<Invoke>
   reply: Option<Quote>
   recalled: Option<RecalledBy>
+  sticker: Option<Sticker>
 ChatFile = struct
   hash: Hash
   name: String
@@ -3560,6 +3561,7 @@ ClientMsg = enum
     channel: Option<ChannelId>
     command: Option<Invoke>
     reply: Option<u64>
+    sticker: Option<Sticker>
   4 Rename
     0: String
   5 Members
@@ -3660,6 +3662,10 @@ ClientMsg = enum
   46 Recall
     channel: ChannelId
     seq: u64
+  47 AddSticker
+    0: Hash
+  48 RemoveSticker
+    0: Hash
 CloseReason = enum
   0 Replaced
   1 BadName
@@ -3699,12 +3705,14 @@ Denied = enum
   13 NotOnline
   14 NoScope
   15 Busy
+  16 TooManyStickers
 Excerpt = struct
   from: UserId
   name: String
   color: Color
   text: String
   picture: bool
+  sticker: bool
   file: Option<String>
 ExtAct = enum
   0 Ping
@@ -3999,6 +4007,8 @@ ServerMsg = enum
     recalls: Vec<Recall>
     newest: u64
     cut: bool
+  44 Stickers
+    0: Vec<Sticker>
 ShareEnd = enum
   0 Stopped
   1 Lost
@@ -4030,6 +4040,10 @@ SocketAddr = struct
 Spot = struct
   channel: ChannelId
   voice: bool
+Sticker = struct
+  hash: Hash
+  width: u16
+  height: u16
 Token = struct
   0: [u8; 16]
 User = struct

@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use howl_proto::{
-    BlobReply, BlobReq, Hash, Link, MAX_FILE, MAX_PICTURE, Open, PART, PART_TIME, PUT_REFILL,
-    Purpose, jpeg_dimensions,
+    BlobReply, BlobReq, Hash, Image, Link, MAX_FILE, MAX_PICTURE, Open, PART, PART_TIME,
+    PUT_REFILL, Purpose,
 };
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
@@ -61,7 +61,7 @@ impl Blobs {
         let _ = self.up.send(Way::Put(hash));
     }
 
-    /// The bytes must fit `purpose`: a JPEG for any but a file.
+    /// The bytes must fit `purpose`: the image it names, but for a file.
     pub fn get(&self, hash: Hash, purpose: Purpose) {
         let target = match purpose {
             Purpose::File => &self.files,
@@ -268,8 +268,7 @@ async fn get(link: &mut Blob, dir: &Path, hash: Hash, purpose: Purpose) -> Done 
     // other bytes under the name may not fill the cache with them.
     let checked = move || match sink {
         Sink::Memory(bytes) => {
-            let (w, h) = jpeg_dimensions(&bytes).unwrap_or((0, 0));
-            let fits = purpose.allows(w, h, bytes.len());
+            let fits = purpose.allows(Image::of(&bytes), bytes.len());
             Ok((fits && Hash::of(&bytes) == hash).then_some(Content::Bytes(bytes)))
         }
         Sink::Disk(writer) => {

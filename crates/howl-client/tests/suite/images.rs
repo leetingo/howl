@@ -43,7 +43,10 @@ fn answer(sent: impl Future<Output = Sent>) -> Sent {
 
 fn attach(user: &User, key: ServerKey, name: &str, bytes: Vec<u8>) -> Sent {
     let source = Source::Bytes(bytes);
-    answer(user.client.attach(key, ChannelId(1), name.into(), source))
+    answer(
+        user.client
+            .attach(key, ChannelId(1), name.into(), source, None),
+    )
 }
 
 fn say(user: &User, key: ServerKey, text: &str) -> Sent {

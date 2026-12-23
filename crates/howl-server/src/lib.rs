@@ -116,13 +116,14 @@ impl Server {
         let (conn, lock) = store::open(db, &seed)?;
         let incoming = store::incoming(db)?;
         let db = conn;
-        let (recent, events) = store::recent(&db)?;
+        let (recent, events, plain) = store::recent(&db)?;
         let kept = Kept {
             next_seq: store::next_seq(&db, now_ms())?,
             book: store::book(&db, now_ms())?,
             index: Index::new(store::blobs(&db)?, BLOB_QUOTA),
             recent,
             events,
+            plain,
             reads: store::reads(&db)?,
             recalls: store::recalls(&db)?,
         };

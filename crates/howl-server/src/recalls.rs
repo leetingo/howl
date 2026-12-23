@@ -112,6 +112,7 @@ mod tests {
                 command: None,
                 reply: None,
                 recalled: Some(RecalledBy::Author),
+                sticker: None,
             },
         }
     }

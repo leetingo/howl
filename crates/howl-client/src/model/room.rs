@@ -3,7 +3,7 @@
 
 use howl_proto::{
     COMMANDS_REV, ChannelInfo, EXTENSIONS_REV, MAX_CHANNELS, PLAYING_REV, PRESENCE_REV, RECALL_REV,
-    RecalledBy, STILL_REV, ServerInfo, ServerMsg, User, VoiceState,
+    RecalledBy, STICKERS_REV, STILL_REV, ServerInfo, ServerMsg, Sticker, User, VoiceState,
 };
 use tokio::time::Instant;
 
@@ -28,6 +28,9 @@ pub(super) struct RoomState {
     pub(super) relay_bitrate: u32,
     pub(super) relay_ceiling: u32,
     pub(super) open: bool,
+    /// The server's set, newest last; as an earlier session last heard it
+    /// until this one does.
+    pub(super) set: Vec<Sticker>,
     /// `ServerInfo::max_file`.
     pub(super) max_file: usize,
     pub(super) members: Vec<Mem>,
@@ -72,6 +75,7 @@ impl RoomState {
             relay_bitrate: server.relay_bitrate,
             relay_ceiling: server.relay_ceiling,
             open: server.open,
+            set: Vec::new(),
             members,
             admins: 0,
             notice: None,
@@ -92,6 +96,11 @@ impl RoomState {
     /// The session speaks of bot commands: an older one never names them.
     pub(super) fn commands(&self) -> bool {
         self.rev >= COMMANDS_REV
+    }
+
+    /// The session speaks of stickers.
+    pub(super) fn stickers(&self) -> bool {
+        self.rev >= STICKERS_REV
     }
 
     /// The session speaks of replies and recalls.
@@ -356,6 +365,8 @@ impl RoomState {
             create_channel: admin && self.channels.len() < MAX_CHANNELS,
             delete_channel: admin && self.channels.len() > 1,
             drop_admin: admin && self.admins > 1,
+            send_stickers: self.stickers(),
+            manage_stickers: admin && self.stickers(),
         }
     }
 
@@ -398,6 +409,7 @@ impl RoomState {
             Setting::Avatar => self.me().user.avatar == image,
             Setting::ServerIcon => self.icon == image,
             Setting::ChannelIcon(channel) => self.channel(channel).map(|c| c.icon) == Some(image),
+            Setting::Sticker(hash) => self.set.iter().any(|s| s.hash == hash),
         }
     }
 

@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use howl_proto::{
-    BLOBS_IN_FLIGHT, BlobRefusal, BlobReply, BlobReq, Hash, IDLE_TIMEOUT, Link, MAX_FILE,
-    MAX_PICTURE, PART, SMALL_BLOBS_IN_FLIGHT, UserId, jpeg_dimensions, now_ms,
+    BLOBS_IN_FLIGHT, BlobRefusal, BlobReply, BlobReq, Hash, IDLE_TIMEOUT, Image, Link, MAX_FILE,
+    MAX_PICTURE, PART, SMALL_BLOBS_IN_FLIGHT, UserId, now_ms,
 };
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Semaphore, mpsc, oneshot};
@@ -224,10 +224,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Blobs<S> {
         let received = timeout(within, self.receive(size)).await.ok()??;
         let reply = match check(&received, hash) {
             Err(refusal) => BlobReply::Refused(refusal),
-            Ok((width, height)) => {
+            Ok(image) => {
                 let meta = Meta {
-                    width,
-                    height,
+                    image,
                     size: size as u32,
                     used: now_ms(),
                 };
@@ -294,13 +293,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Blobs<S> {
     }
 }
 
-/// A JPEG's sides, else 0 by 0, if the bytes are the blob named. Any bytes
-/// may be a file; what else they may be, `Purpose` tells from the sides,
-/// which only a blob within `MAX_PICTURE` needs.
-fn check(received: &Received, hash: Hash) -> Result<(u16, u16), BlobRefusal> {
+/// The image the bytes hold, if any, once they are the blob named. Any
+/// bytes may be a file; what else they may be, `Purpose` tells from the
+/// image, which only a blob within `MAX_PICTURE` needs.
+fn check(received: &Received, hash: Hash) -> Result<Option<Image>, BlobRefusal> {
     if received.hash != hash {
         return Err(BlobRefusal::WrongHash);
     }
-    let sides = received.picture.as_deref().and_then(jpeg_dimensions);
-    Ok(sides.unwrap_or((0, 0)))
+    Ok(received.picture.as_deref().and_then(Image::of))
 }

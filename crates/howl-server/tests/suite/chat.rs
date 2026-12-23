@@ -35,6 +35,7 @@ async fn says(
         file: None,
         command: None,
         reply: None,
+        sticker: None,
     })
     .await;
     let mut stamped = None;
@@ -135,6 +136,7 @@ async fn a_login_tells_what_its_user_read_and_the_mentions_they_did_not() {
         file: None,
         command: None,
         reply: None,
+        sticker: None,
     };
     moves(&mut ann, SIDE).await;
     let mut mentioned = Vec::new();
@@ -222,6 +224,7 @@ async fn mentions(who: &mut Session, whom: UserId, text: &str, n: usize) -> Vec<
             file: None,
             command: None,
             reply: None,
+            sticker: None,
         })
         .await;
         stamped.push(loop {
@@ -358,6 +361,7 @@ async fn a_chat_out_of_bounds_ends_the_link() {
                 file: None,
                 command: None,
                 reply: None,
+                sticker: None,
             })
             .await;
             assert_eq!(bob.next().await, ServerMsg::Closed(CloseReason::BadMessage));
@@ -445,6 +449,7 @@ async fn a_say_sent_again_gets_back_the_message_taken_before() {
         file: None,
         command: None,
         reply: None,
+        sticker: None,
     };
     ann.send(say("once")).await;
     let taken = loop {
@@ -495,6 +500,7 @@ async fn send_say(who: &mut Session, text: &str) -> SayId {
         file: None,
         command: None,
         reply: None,
+        sticker: None,
     })
     .await;
     say_id
@@ -624,6 +630,7 @@ async fn mentions_of_members_stay_with_their_message() {
         file: None,
         command: None,
         reply: None,
+        sticker: None,
     })
     .await;
     let chat = loop {

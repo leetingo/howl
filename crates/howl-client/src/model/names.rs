@@ -1,9 +1,12 @@
-//! What servers show that names each blob this device holds. Lines leave
-//! the chat held long before their files leave the cache, so the names last
-//! apart from them, and as long as the file. What this user alone names,
-//! their avatars and the lines not sent yet, is in `Model::pinned`.
+//! What names each blob this device holds: what servers show, and
+//! 我的表情, which is the blobs with `NamedBy::Mine` and nothing besides.
+//! Lines leave the chat held long before their files leave the cache, so
+//! the names last apart from them, and as long as the file. This user's
+//! avatars and the lines not sent yet are in `Model::pinned`.
 
 use std::collections::{HashMap, HashSet};
+
+use howl_proto::Sticker;
 
 use super::fx::Fx;
 use crate::cache::Cache;
@@ -61,8 +64,63 @@ impl Names {
         let names = self.blobs.get(&blob).into_iter().flatten();
         names.filter_map(|by| match by {
             NamedBy::Message { server, .. } => Some(*server),
-            NamedBy::Face(_) => None,
+            NamedBy::Face(_) | NamedBy::Set(_) | NamedBy::Mine { .. } => None,
         })
+    }
+
+    /// Whether the blob's file stays when it loses another name. An avatar
+    /// or icon counts only while a server shows it, as `Model::pinned`
+    /// tells.
+    pub(super) fn keep(&self, blob: Hash) -> bool {
+        let mut names = self.blobs.get(&blob).into_iter().flatten();
+        names.any(|by| !matches!(by, NamedBy::Face(_)))
+    }
+
+    /// 我的表情, newest first.
+    pub(super) fn mine(&self) -> Vec<Sticker> {
+        let mut mine: Vec<_> = (self.blobs.iter())
+            .flat_map(|(hash, names)| names.iter().map(move |by| (*hash, *by)))
+            .filter_map(|(hash, by)| match by {
+                NamedBy::Mine { width, height, nth } => Some((
+                    nth,
+                    Sticker {
+                        hash,
+                        width,
+                        height,
+                    },
+                )),
+                _ => None,
+            })
+            .collect();
+        mine.sort_unstable_by_key(|(nth, _)| std::cmp::Reverse(*nth));
+        mine.into_iter().map(|(_, sticker)| sticker).collect()
+    }
+
+    /// Puts the sticker, whose blob is held, first in 我的表情.
+    pub(super) fn add_mine(&mut self, sticker: Sticker, fx: &mut Fx) {
+        let nths = self.blobs.values().flatten().filter_map(|by| match by {
+            NamedBy::Mine { nth, .. } => Some(*nth),
+            _ => None,
+        });
+        let nth = nths.max().map_or(0, |last| last + 1);
+        let (width, height) = (sticker.width, sticker.height);
+        self.add(sticker.hash, NamedBy::Mine { width, height, nth }, fx);
+    }
+
+    /// The set of server `key` holds `stickers` and no other from now on.
+    pub(super) fn set(&mut self, key: ServerKey, stickers: &[Sticker], fx: &mut Fx) {
+        let set: HashSet<_> = stickers.iter().map(|s| s.hash).collect();
+        let by = NamedBy::Set(key);
+        for (&blob, names) in &mut self.blobs {
+            if set.contains(&blob) {
+                if names.insert(by) {
+                    fx.write(Write::Named(blob, by));
+                }
+            } else if names.remove(&by) {
+                fx.write(Write::Unnamed(blob, by));
+                self.lost.push(blob);
+            }
+        }
     }
 
     /// The blobs nothing names, as far as this memory goes.
@@ -78,6 +136,15 @@ impl Names {
                 fx.write(Write::Unnamed(blob, by));
                 self.lost.push(blob);
             }
+        }
+    }
+
+    /// Takes the sticker out of 我的表情.
+    pub(super) fn lose_mine(&mut self, sticker: Hash, fx: &mut Fx) {
+        let names = self.blobs.get_mut(&sticker).into_iter();
+        for by in names.flat_map(|n| n.extract_if(|by| matches!(by, NamedBy::Mine { .. }))) {
+            fx.write(Write::Unnamed(sticker, by));
+            self.lost.push(sticker);
         }
     }
 

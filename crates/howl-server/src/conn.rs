@@ -340,8 +340,9 @@ fn validate(msg: &ClientMsg, bounds: &Bounds) -> Result<(), CloseReason> {
             mentions,
             image,
             file,
+            sticker,
             ..
-        } if !valid_say(text, image.is_some(), file.as_ref())
+        } if !valid_say(text, image.is_some(), file.as_ref(), sticker.as_ref())
             || !valid_mentions(text, mentions) =>
         {
             Err(CloseReason::BadMessage)
@@ -399,6 +400,8 @@ fn is_manage(msg: &ClientMsg) -> bool {
             | ClientMsg::ExtensionLink
             | ClientMsg::SetExtension { .. }
             | ClientMsg::RemoveExtension(_)
+            | ClientMsg::AddSticker(_)
+            | ClientMsg::RemoveSticker(_)
     )
 }
 
@@ -1052,6 +1055,7 @@ mod tests {
             file: None,
             command: None,
             reply: None,
+            sticker: None,
         }
     }
 
@@ -1822,6 +1826,7 @@ mod tests {
             file: None,
             command: None,
             reply: None,
+            sticker: None,
         };
         link.send(&empty).await.unwrap();
         let closed = link.recv::<ServerMsg>().await.unwrap();
@@ -1849,6 +1854,7 @@ mod tests {
             file: None,
             command: None,
             reply: None,
+            sticker: None,
         };
         link.send(&say).await.unwrap();
         assert_eq!(

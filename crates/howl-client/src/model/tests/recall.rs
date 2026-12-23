@@ -307,6 +307,7 @@ fn a_reply_keeps_its_original_through_a_resend_and_a_restart() {
             color: Color::default(),
             text: "when?".into(),
             picture: false,
+            sticker: false,
             file: None,
         }),
     });
@@ -325,6 +326,72 @@ fn a_reply_keeps_its_original_through_a_resend_and_a_restart() {
     echo.reply = Some(Quote { seq: 5, said: None });
     t.msg(A, link, heard(1, echo.clone()));
     assert_eq!(mine(&mut t).reply, echo.reply);
+}
+
+/// A picture and a file name their original on each try as a text does:
+/// after the core made them, after the upload, again when the server lost
+/// a blob, and after a lost link and a restart. An original recalled while
+/// the core makes the file shows no word of it.
+#[test]
+fn a_picture_and_a_file_keep_their_original_until_they_go() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    t.msg(A, link, heard(1, chat(BOB, 5, "show me")));
+    t.msg(A, link, heard(1, chat(BOB, 6, "oops")));
+    let attach = |t: &mut T, seq| {
+        let source = Source::Bytes(vec![1]);
+        let later = t.m.attach(A, LOBBY, "a.pdf".into(), source, Some(seq));
+        assert!(matches!(later, Answer::Later(_)));
+        t.step()
+    };
+    let replies = |out: &[Out]| -> Vec<Option<u64>> {
+        out.iter()
+            .filter_map(|o| match o {
+                Out::Send(A, ClientMsg::Say { reply, .. }) => Some(*reply),
+                _ => None,
+            })
+            .collect()
+    };
+    let p = picture(1);
+    let out = attach(&mut t, 5);
+    let made = Made::Picture(p, [vec![1; 1000], vec![2; 100]]);
+    let out = t.made(&out, Ok(made)).1;
+    assert_eq!(out, [Out::Put(A, p.full), Out::Put(A, p.thumb)]);
+    let upload = |t: &mut T, link| {
+        t.blob(A, link, BlobEvent::Stored(p.full));
+        t.blob(A, link, BlobEvent::Stored(p.thumb))
+    };
+    let out = upload(&mut t, link);
+    assert_eq!(replies(&out), [Some(5)]);
+    let lost = echo(&out, 7).say_id;
+    t.msg(A, link, ServerMsg::NotSaid(lost));
+    assert_eq!(replies(&upload(&mut t, link)), [Some(5)]);
+
+    let out = attach(&mut t, 6);
+    t.msg(A, link, gone(6, RecalledBy::Author, 10, 12));
+    let file = Made::File(hash(7), Content::Bytes(vec![1]));
+    assert_eq!(t.made(&out, Ok(file)).0, Some(Ok(())));
+    let words = |t: &mut T| -> Vec<_> {
+        let mine = t.shown().into_iter().filter(|m| m.author == ME);
+        mine.map(|m| m.reply.unwrap())
+            .map(|q| (q.seq, q.said.map(|s| s.text)))
+            .collect()
+    };
+    let quoted = [(5, Some("show me".to_owned())), (6, None)];
+    assert_eq!(words(&mut t), quoted);
+
+    let mut t = t.restart();
+    let link = t.online(A, vec![user(2, 1)]);
+    assert_eq!(words(&mut t), quoted);
+    let ids: Vec<i64> = (t.shown().iter())
+        .filter(|m| m.delivery == Delivery::Failed)
+        .map(|m| m.id)
+        .collect();
+    t.resend(ids[0]);
+    assert_eq!(replies(&upload(&mut t, link)), [Some(5)]);
+    t.resend(ids[1]);
+    let out = t.blob(A, link, BlobEvent::Stored(hash(7)));
+    assert_eq!(replies(&out), [Some(6)]);
 }
 
 /// A message the server took, and that was recalled before its author
@@ -491,7 +558,7 @@ impl T {
     }
 
     /// The next start of the app, on the same store and files.
-    fn restart(self) -> Self {
+    pub(super) fn restart(self) -> Self {
         let mut cache = Cache::empty("/images".into());
         let blobs: Vec<Hash> = self.cache().blobs().collect();
         for blob in blobs {

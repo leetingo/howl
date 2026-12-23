@@ -27,6 +27,7 @@ fn images_are_made_one_at_a_time_and_a_later_change_wins() {
         file: None,
         command: None,
         reply: None,
+        sticker: None,
     };
     assert_eq!(masked(sent), [Out::Send(A, say(p)), Out::Send(A, say(q))]);
 
@@ -184,14 +185,14 @@ fn an_attachment_answers_with_what_went_or_why_not() {
     let mut t = T::new();
     t.online(A, vec![]);
     let attach = |t: &mut T, name: &str, bytes: Vec<u8>| {
-        t.m.attach(A, LOBBY, name.into(), Source::Bytes(bytes))
+        t.m.attach(A, LOBBY, name.into(), Source::Bytes(bytes), None)
     };
     assert_eq!(
         attach(&mut t, "a", vec![]),
         Answer::Now(Err(NotSent::EmptyFile))
     );
     let gone =
-        t.m.attach(A, ChannelId(9), "a".into(), Source::Bytes(vec![1]));
+        t.m.attach(A, ChannelId(9), "a".into(), Source::Bytes(vec![1]), None);
     assert_eq!(gone, Answer::Now(Err(NotSent::NotHere)), "no such channel");
     let out = t.ask();
     let large = t.made(&out, Err(ImageError::TooLarge)).0;

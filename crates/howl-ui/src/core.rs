@@ -538,7 +538,7 @@ impl Core {
         name: String,
         source: Source,
     ) -> impl Future<Output = Sent> + use<> {
-        (self.client).attach(at.server, at.channel, name, source)
+        (self.client).attach(at.server, at.channel, name, source, None)
     }
 
     /// Where a phone puts the file it hands to another app: only the last

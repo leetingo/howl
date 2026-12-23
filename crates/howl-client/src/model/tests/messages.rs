@@ -27,6 +27,7 @@ fn a_mention_goes_by_id_and_marks_the_message_that_names_this_user() {
                 file: None,
                 command: None,
                 reply: None,
+                sticker: None,
             }
         )]
     );
@@ -311,6 +312,7 @@ fn an_own_message_shows_at_once_and_turns_into_the_servers_copy() {
         file: None,
         command: None,
         reply: None,
+        sticker: None,
     };
     assert_eq!((kept, masked(out)), (true, vec![Out::Send(A, say)]));
     let second = echo(&t.say("one").1, 6);
@@ -852,6 +854,7 @@ fn a_failed_message_is_resent_in_its_channel_only() {
             file: None,
             command: None,
             reply: None,
+            sticker: None,
         }
     )),);
     assert_eq!(t.said(A), [s("again", Delivery::Sending)]);
@@ -1064,6 +1067,7 @@ fn a_failed_message_stays_until_the_user_resends_or_discards_it() {
             file: None,
             command: None,
             reply: None,
+            sticker: None,
         }
     )));
 }
@@ -1269,6 +1273,7 @@ fn a_message_the_server_lost_a_blob_of_goes_again_once() {
             file: None,
             command: None,
             reply: None,
+            sticker: None,
         }
     )));
 }

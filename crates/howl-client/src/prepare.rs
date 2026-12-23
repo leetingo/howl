@@ -11,11 +11,11 @@
 mod sticker;
 
 use std::io::{Cursor, Read, Seek as _};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use howl_proto::{
     AVATAR_SIDE, Hash, MAX_FILE, MAX_PICTURE, MAX_SIDE, MAX_SMALL, MAX_STILL, Picture, STILL_SIDE,
-    THUMB_SIDE,
+    Sticker, THUMB_SIDE,
 };
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::{self, FilterType};
@@ -23,7 +23,7 @@ use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageReader, Rgb, RgbImage};
 
 use crate::cache::{Content, PartWriter};
-use crate::view::{ImageError, Still};
+use crate::view::{ImageError, Source, Still};
 
 /// The most pixels the core decodes, as a 50 MP photo takes 200 MB.
 pub const MAX_PIXELS: u64 = 50_000_000;
@@ -46,7 +46,6 @@ pub enum Shape {
     /// A chat picture if the bytes make one, else a file as it is.
     Attachment,
     /// A small WebP, moving if the image moves.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no action sends one yet"))]
     Sticker,
 }
 
@@ -99,31 +98,16 @@ pub fn read_image(path: &Path) -> Result<Vec<u8>, ImageError> {
     })
 }
 
-/// What the user chose to send: its bytes, as some systems give them, or
-/// the path of a file, which the core reads only as far as it must.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Source {
-    Bytes(Vec<u8>),
-    Path(PathBuf),
-}
-
 /// The blobs made, each under its hash.
 #[derive(Debug, PartialEq)]
 pub enum Made {
     /// The full picture's bytes, then the thumbnail's.
     Picture(Picture, [Vec<u8>; 2]),
     Avatar(Hash, Vec<u8>),
+    /// The sticker, then its WebP.
     Sticker(Sticker, Vec<u8>),
     /// A file as it is, of any size, which a server may refuse.
     File(Hash, Content),
-}
-
-/// A sticker's WebP, by its hash and its sides.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Sticker {
-    pub hash: Hash,
-    pub width: u16,
-    pub height: u16,
 }
 
 /// Makes the blobs of this shape from what the user chose, and writes a
@@ -372,7 +356,7 @@ fn encode(image: &RgbImage, qualities: &[u8], max: usize, icc: Option<&[u8]>) ->
 
 #[cfg(test)]
 mod tests {
-    use howl_proto::{Purpose, jpeg_dimensions};
+    use howl_proto::{Image, Purpose, jpeg_dimensions};
     use image::{ImageFormat, Rgba, RgbaImage};
 
     use super::*;
@@ -431,8 +415,8 @@ mod tests {
         assert_eq!((p.width, p.height), (2048, 1152));
         assert_eq!(jpeg_dimensions(&full), Some((2048, 1152)));
         assert_eq!(jpeg_dimensions(&thumb), Some((480, 270)));
-        assert!(Purpose::Full.allows(p.width, p.height, full.len()));
-        assert!(Purpose::Thumb.allows(480, 270, thumb.len()));
+        assert!(Purpose::Full.allows(Image::of(&full), full.len()));
+        assert!(Purpose::Thumb.allows(Image::of(&thumb), thumb.len()));
         // A small one keeps its size.
         let (small, [_, thumb]) = picture(&jpeg(&halves(300, 200))).unwrap();
         assert_eq!((small.width, small.height), (300, 200));
@@ -465,7 +449,7 @@ mod tests {
             },
         );
         let face = avatar(&jpeg(&wide)).unwrap();
-        assert!(Purpose::Avatar.allows(256, 256, face.len()));
+        assert!(Purpose::Avatar.allows(Image::of(&face), face.len()));
         assert_eq!(jpeg_dimensions(&face), Some((256, 256)));
         let out = decoded(&face);
         assert!(near(*out.get_pixel(5, 128), RED));
@@ -512,11 +496,11 @@ mod tests {
         let (p, [full, thumb]) = picture(&jpeg(&noise)).unwrap();
         assert!(p.width < 2048);
         assert_eq!(jpeg_dimensions(&full), Some((p.width, p.height)));
-        assert!(Purpose::Full.allows(p.width, p.height, full.len()));
-        let (w, h) = jpeg_dimensions(&thumb).unwrap();
-        assert!(Purpose::Thumb.allows(w, h, thumb.len()));
+        assert!(Purpose::Full.allows(Image::of(&full), full.len()));
+        assert!(Purpose::Thumb.allows(Image::of(&thumb), thumb.len()));
         let face = imageops::resize(&noise, 256, 256, FilterType::Nearest);
-        assert!(Purpose::Avatar.allows(256, 256, avatar(&jpeg(&face)).unwrap().len()));
+        let face = avatar(&jpeg(&face)).unwrap();
+        assert!(Purpose::Avatar.allows(Image::of(&face), face.len()));
     }
 
     #[test]

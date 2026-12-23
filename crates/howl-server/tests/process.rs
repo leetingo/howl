@@ -132,6 +132,7 @@ async fn sigterm_stops_the_server_with_the_chat_saved_and_reports_a_reader() {
         file: None,
         command: None,
         reply: None,
+        sticker: None,
     })
     .await
     .unwrap();
@@ -246,6 +247,7 @@ async fn a_recall_lost_in_a_crash_was_told_to_no_one() {
         file: None,
         command: None,
         reply: None,
+        sticker: None,
     })
     .await
     .unwrap();

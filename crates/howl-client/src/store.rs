@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use howl_audio::trigger::{Bindings, Button, Hotkey, Key, Trigger};
 use howl_proto::{
     ChannelId, ChatFile, Excerpt, Invoke, Mention, Picture, Presence, Quote, RecalledBy, SayId,
-    Spot,
+    Spot, Sticker,
 };
 use rusqlite::fallible_iterator::FallibleIterator;
 use rusqlite::{Batch, Connection, OptionalExtension, Row, params};
@@ -84,8 +84,9 @@ const PRESENCE: &str = "CREATE TABLE presence (
     CHECK ((to_channel IS NULL) = (to_voice IS NULL))
 ) STRICT, WITHOUT ROWID;";
 
-/// Who names each file of the cache, as `NamedBy` tells: the messages, and
-/// the servers that showed it as an avatar or icon.
+/// What names each file of the cache, as `NamedBy` tells: the messages, the
+/// servers that showed it as an avatar or icon or have it in their set of
+/// stickers, and 我的表情.
 const BLOBS: &str = "CREATE TABLE blob_message (
     blob BLOB NOT NULL,
     server BLOB NOT NULL,
@@ -97,6 +98,17 @@ CREATE TABLE blob_face (
     blob BLOB NOT NULL,
     server BLOB NOT NULL,
     PRIMARY KEY (blob, server)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE blob_set (
+    blob BLOB NOT NULL,
+    server BLOB NOT NULL,
+    PRIMARY KEY (blob, server)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE blob_mine (
+    blob BLOB PRIMARY KEY,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    nth INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID;";
 
 /// `MIGRATIONS[i]` brings schema `OLDEST + i` to the next, in batches of
@@ -149,6 +161,8 @@ const MIGRATIONS: [&[&str]; (VERSION - OLDEST) as usize] = [
        ALTER TABLE message ADD COLUMN reply_picture INTEGER;
        ALTER TABLE message ADD COLUMN reply_file TEXT;
        ALTER TABLE message ADD COLUMN recalled INTEGER;
+       ALTER TABLE message ADD COLUMN sticker BLOB;
+       ALTER TABLE message ADD COLUMN reply_sticker INTEGER;
        DELETE FROM message WHERE seq IS NOT NULL;
        DELETE FROM presence;",
     ],
@@ -290,9 +304,9 @@ impl Default for Prefs {
     }
 }
 
-/// What a server shows that names a blob, and so keeps its file in the
-/// cache. This user's own avatars and the lines a server has not numbered
-/// name blobs too, by their own rows.
+/// What names a blob, and so keeps its file in the cache. This user's own
+/// avatars and the lines a server has not numbered name blobs too, by their
+/// own rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NamedBy {
     /// The message `seq`, which no recall was heard of. Its line may be
@@ -305,6 +319,11 @@ pub enum NamedBy {
     /// An avatar or icon there, now or before: a start cannot tell which,
     /// as no store keeps a server's members.
     Face(ServerKey),
+    /// The server's set of stickers, as it last told it.
+    Set(ServerKey),
+    /// 我的表情, this device's own set, which these rows are: a sticker of
+    /// these sides, newer than those of a lower `nth`.
+    Mine { width: u16, height: u16, nth: u64 },
 }
 
 /// Everything `Store::load` reads back.
@@ -509,7 +528,11 @@ impl Store {
                      reply_file TEXT,
                      -- 0 recalled by its author, 1 by an admin, NULL for
                      -- not recalled.
-                     recalled INTEGER
+                     recalled INTEGER,
+                     -- `width` and `height` are its sides: a message has no
+                     -- picture beside it.
+                     sticker BLOB,
+                     reply_sticker INTEGER
                  ) STRICT;
                  {READ}
                  {PRESENCE}
@@ -615,7 +638,8 @@ impl Store {
              width, height, file, file_name, file_size, color";
         let sql = format!(
             "SELECT {columns}, mentions, say_id, bot, command_bot, command_name, reply, reply_from,
-                 reply_name, reply_color, reply_text, reply_picture, reply_file, recalled
+                 reply_name, reply_color, reply_text, reply_picture, reply_file, recalled, sticker,
+                 reply_sticker
              FROM message
              ORDER BY server, channel, at, id"
         );
@@ -677,11 +701,30 @@ impl Store {
                 Ok((Hash(row.get(0)?), by))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut faces = (self.db).prepare("SELECT blob, server FROM blob_face")?;
-        for face in faces.query_map([], |row| {
-            Ok((Hash(row.get(0)?), NamedBy::Face(ServerKey(row.get(1)?))))
+        let mut servers_names = (self.db).prepare(
+            "SELECT blob, server, 0 FROM blob_face
+             UNION ALL SELECT blob, server, 1 FROM blob_set",
+        )?;
+        for name in servers_names.query_map([], |row| {
+            let server = ServerKey(row.get(1)?);
+            let by = match row.get(2)? {
+                false => NamedBy::Face(server),
+                true => NamedBy::Set(server),
+            };
+            Ok((Hash(row.get(0)?), by))
         })? {
-            named.push(face?);
+            named.push(name?);
+        }
+        let mut mine = (self.db).prepare("SELECT blob, width, height, nth FROM blob_mine")?;
+        for name in mine.query_map([], |row| {
+            let by = NamedBy::Mine {
+                width: row.get(1)?,
+                height: row.get(2)?,
+                nth: row.get::<_, i64>(3)? as u64,
+            };
+            Ok((Hash(row.get(0)?), by))
+        })? {
+            named.push(name?);
         }
         Ok(Kept {
             servers,
@@ -818,10 +861,10 @@ impl Store {
                          text, delivery, seq, image, thumb, width, height,
                          file, file_name, file_size, color, mentions, say_id, bot, command_bot,
                          command_name, reply, reply_from, reply_name, reply_color, reply_text,
-                         reply_picture, reply_file, recalled)
+                         reply_picture, reply_file, recalled, sticker, reply_sticker)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
                          ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27,
-                         ?28, ?29, ?30)",
+                         ?28, ?29, ?30, ?31, ?32)",
                     params![
                         line.id,
                         server.0,
@@ -834,8 +877,8 @@ impl Store {
                         line.seq.map(|s| s as i64),
                         line.image.map(|p| p.full.0),
                         line.image.map(|p| p.thumb.0),
-                        line.image.map(|p| p.width),
-                        line.image.map(|p| p.height),
+                        sides(line).map(|(width, _)| width),
+                        sides(line).map(|(_, height)| height),
                         line.file.as_ref().map(|f| f.hash.0),
                         line.file.as_ref().map(|f| &f.name),
                         line.file.as_ref().map(|f| f.size),
@@ -852,7 +895,9 @@ impl Store {
                         quoted(line).map(|s| &s.text),
                         quoted(line).map(|s| s.picture),
                         quoted(line).and_then(|s| s.file.as_ref()),
-                        line.recalled.map(recalled_to)
+                        line.recalled.map(recalled_to),
+                        line.sticker.map(|s| s.hash.0),
+                        quoted(line).map(|s| s.sticker)
                     ],
                 )?,
                 Write::RemoveLine(id) => tx.execute("DELETE FROM message WHERE id = ?1", [id])?,
@@ -908,6 +953,15 @@ impl Store {
                     "INSERT OR REPLACE INTO blob_face (blob, server) VALUES (?1, ?2)",
                     [blob.0, server.0],
                 )?,
+                Write::Named(blob, NamedBy::Set(server)) => tx.execute(
+                    "INSERT OR REPLACE INTO blob_set (blob, server) VALUES (?1, ?2)",
+                    [blob.0, server.0],
+                )?,
+                Write::Named(blob, NamedBy::Mine { width, height, nth }) => tx.execute(
+                    "INSERT OR REPLACE INTO blob_mine (blob, width, height, nth)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![blob.0, width, height, *nth as i64],
+                )?,
                 Write::Unnamed(blob, NamedBy::Message { server, seq, .. }) => tx.execute(
                     "DELETE FROM blob_message WHERE blob = ?1 AND server = ?2 AND seq = ?3",
                     params![blob.0, server.0, *seq as i64],
@@ -916,9 +970,19 @@ impl Store {
                     "DELETE FROM blob_face WHERE blob = ?1 AND server = ?2",
                     [blob.0, server.0],
                 )?,
+                Write::Unnamed(blob, NamedBy::Set(server)) => tx.execute(
+                    "DELETE FROM blob_set WHERE blob = ?1 AND server = ?2",
+                    [blob.0, server.0],
+                )?,
+                Write::Unnamed(blob, NamedBy::Mine { .. }) => {
+                    tx.execute("DELETE FROM blob_mine WHERE blob = ?1", [blob.0])?
+                }
                 Write::ForgetBlob(blob) => {
-                    tx.execute("DELETE FROM blob_face WHERE blob = ?1", [blob.0])?;
-                    tx.execute("DELETE FROM blob_message WHERE blob = ?1", [blob.0])?
+                    for table in ["blob_message", "blob_face", "blob_set", "blob_mine"] {
+                        let sql = format!("DELETE FROM {table} WHERE blob = ?1");
+                        tx.execute(&sql, [blob.0])?;
+                    }
+                    0
                 }
             };
         }
@@ -931,8 +995,22 @@ fn quoted(line: &Line) -> Option<&Excerpt> {
     line.reply.as_ref()?.said.as_ref()
 }
 
+/// The sides of the picture or the sticker a line holds.
+fn sides(line: &Line) -> Option<(u16, u16)> {
+    let picture = line.image.map(|p| (p.width, p.height));
+    picture.or(line.sticker.map(|s| (s.width, s.height)))
+}
+
 fn clear_server(tx: &rusqlite::Transaction, key: ServerKey) -> rusqlite::Result<()> {
-    for table in ["read", "message", "presence", "blob_message", "blob_face"] {
+    let tables = [
+        "read",
+        "message",
+        "presence",
+        "blob_message",
+        "blob_face",
+        "blob_set",
+    ];
+    for table in tables {
         tx.execute(&format!("DELETE FROM {table} WHERE server = ?1"), [key.0])?;
     }
     Ok(())
@@ -1100,7 +1178,7 @@ fn copy_before_migration(db: &Connection, path: &Path, version: i32) -> io::Resu
         .map_err(|e| io::Error::other(format!("cannot write {}: {}", to.display(), e.error)))
 }
 
-/// A line from columns 2 to 29, as `Store::load` selects them.
+/// A line from columns 2 to 31, as `Store::load` selects them.
 fn line(row: &Row) -> rusqlite::Result<Line> {
     // A line still sending when the client stopped shows failed. A later
     // `History` or `Page` that holds the server's copy turns it sent, by
@@ -1121,6 +1199,7 @@ fn line(row: &Row) -> rusqlite::Result<Line> {
         mentions: mentions_from(row.get(17)?),
         image: picture(row)?,
         file: file(row)?,
+        sticker: sticker(row)?,
         delivery,
         bot: row.get(19)?,
         command: match (row.get(20)?, row.get(21)?) {
@@ -1136,7 +1215,7 @@ fn line(row: &Row) -> rusqlite::Result<Line> {
     })
 }
 
-/// The message a line replies to, from columns 22 to 28.
+/// The message a line replies to, from columns 22 to 28 and 31.
 fn reply(row: &Row) -> rusqlite::Result<Option<Quote>> {
     let Some(seq) = row.get::<_, Option<i64>>(22)? else {
         return Ok(None);
@@ -1149,6 +1228,7 @@ fn reply(row: &Row) -> rusqlite::Result<Option<Quote>> {
             text,
             picture: row.get::<_, Option<bool>>(27)?.unwrap_or_default(),
             file: row.get(28)?,
+            sticker: row.get::<_, Option<bool>>(31)?.unwrap_or_default(),
         }),
         _ => None,
     };
@@ -1170,6 +1250,23 @@ fn picture(row: &Row) -> rusqlite::Result<Option<Picture>> {
         (Some(full), Some(thumb), (Some(width), Some(height))) => Some(Picture {
             full: Hash(full),
             thumb: Hash(thumb),
+            width,
+            height,
+        }),
+        _ => None,
+    })
+}
+
+/// A message's sticker, from column 30 and its sides in 11 and 12.
+fn sticker(row: &Row) -> rusqlite::Result<Option<Sticker>> {
+    let hash = row.get::<_, Option<[u8; 32]>>(30)?;
+    let sides = (
+        row.get::<_, Option<u16>>(11)?,
+        row.get::<_, Option<u16>>(12)?,
+    );
+    Ok(match (hash, sides) {
+        (Some(hash), (Some(width), Some(height))) => Some(Sticker {
+            hash: Hash(hash),
             width,
             height,
         }),
@@ -1248,12 +1345,15 @@ pub(crate) fn before_schema_7(path: &Path) {
         ("message", "reply_picture"),
         ("message", "reply_file"),
         ("message", "recalled"),
+        ("message", "sticker"),
+        ("message", "reply_sticker"),
     ] {
         let sql = format!("ALTER TABLE {table} DROP COLUMN {column}");
         file.execute_batch(&sql).unwrap();
     }
-    file.execute_batch("DROP TABLE blob_message; DROP TABLE blob_face;")
-        .unwrap();
+    for table in ["blob_message", "blob_face", "blob_set", "blob_mine"] {
+        file.execute_batch(&format!("DROP TABLE {table}")).unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -1300,7 +1400,7 @@ mod tests {
     /// What is written reads back after a restart: a named server with
     /// its invite, avatar and this user's color there, an unnamed one,
     /// every setting, and a line with its picture and its author's color, a
-    /// reply and a recalled one.
+    /// reply, a recalled one and a sticker that replies to one.
     #[test]
     fn what_is_written_reads_back_after_a_restart() {
         let dir = tempfile::tempdir().unwrap();
@@ -1383,6 +1483,7 @@ mod tests {
             reply: None,
             recalled: None,
             live: false,
+            sticker: None,
         };
         let filed = Line {
             id: 2,
@@ -1424,6 +1525,7 @@ mod tests {
                 color: Color::new(4).unwrap(),
                 text: String::new(),
                 picture: true,
+                sticker: false,
                 file: Some("报告.pdf".into()),
             }),
         );
@@ -1434,7 +1536,25 @@ mod tests {
             ..line.clone()
         };
         recalled.recall(RecalledBy::Admin);
-        let rest = [&quoted, &lost, &recalled].map(|l| Write::Line {
+        let sticking = Line {
+            sticker: Some(Sticker {
+                hash: Hash([8; 32]),
+                width: 320,
+                height: 180,
+            }),
+            text: String::new(),
+            at: 5,
+            ..replying(
+                7,
+                Some(Excerpt {
+                    sticker: true,
+                    picture: false,
+                    file: None,
+                    ..quoted.reply.clone().unwrap().said.unwrap()
+                }),
+            )
+        };
+        let rest = [&quoted, &lost, &recalled, &sticking].map(|l| Write::Line {
             server: server.key,
             channel: ChannelId(1),
             line: l.clone(),
@@ -1464,11 +1584,11 @@ mod tests {
         drop(store);
         let kept = Store::open(&path, ME).unwrap().load(ME).unwrap();
         let lobby = |line| (server.key, ChannelId(1), line);
-        let lines = [line, filed, invoking, quoted, lost, recalled];
+        let lines = [line, filed, invoking, quoted, lost, recalled, sticking];
         assert_eq!(kept.lines, lines.map(lobby));
         assert_eq!(kept.servers, [server, saved(2)]);
         assert_eq!(kept.prefs, prefs);
-        assert_eq!(kept.next_line, 7);
+        assert_eq!(kept.next_line, 8);
     }
 
     /// A schema 1 store, from before echo cancellation, availability,
@@ -1509,6 +1629,7 @@ mod tests {
             reply: None,
             recalled: None,
             live: false,
+            sticker: None,
         };
         let out = Saved {
             voice: false,
@@ -1798,6 +1919,7 @@ mod tests {
             reply: None,
             recalled: None,
             live: false,
+            sticker: None,
         };
         let write = Write::Line {
             server: saved(1).key,
@@ -1915,6 +2037,7 @@ mod tests {
             reply: None,
             recalled: None,
             live: false,
+            sticker: None,
         };
         let failed = Line {
             id: 2,
@@ -2018,6 +2141,7 @@ mod tests {
             reply: None,
             recalled: None,
             live: false,
+            sticker: None,
         };
         let sent = Line {
             id: 1,
@@ -2069,7 +2193,14 @@ mod tests {
         assert_eq!(kept.reads, [(server, channel, 7)]);
         assert!(kept.events.is_empty(), "a gap would show in no tail");
         let fresh = Store::open(":memory:".as_ref(), ME).unwrap();
-        for table in ["server", "message", "blob_message", "blob_face"] {
+        for table in [
+            "server",
+            "message",
+            "blob_message",
+            "blob_face",
+            "blob_set",
+            "blob_mine",
+        ] {
             assert_eq!(columns(&store.db, table), columns(&fresh.db, table));
         }
         let copy = dir.path().join(format!("{STORE_FILE}.schema-6.bak"));
@@ -2193,6 +2324,7 @@ mod tests {
             reply: None,
             recalled: None,
             live: false,
+            sticker: None,
         };
         let server = ServerKey([1; 32]);
         let channel = ChannelId(1);

@@ -647,6 +647,9 @@ mod tests {
             read,
             live,
             bot: false,
+            picture: false,
+            file: None,
+            sticker: false,
             reply: false,
         };
         let with = |mentions: Vec<Mentioned>| {
@@ -694,6 +697,9 @@ mod tests {
             read: false,
             live: true,
             bot: true,
+            picture: false,
+            file: None,
+            sticker: false,
             reply: false,
         };
         let mut s = server(A, "杭州");
@@ -765,6 +771,9 @@ mod tests {
             read: false,
             live: true,
             bot: false,
+            picture: false,
+            file: None,
+            sticker: false,
             reply: false,
         };
         let bots = Mentioned {
@@ -807,6 +816,7 @@ mod tests {
                     "人齐了吗？",
                     false,
                     None,
+                    false,
                 )),
             }),
             ..msg(id, 2, true, "快了")
@@ -816,6 +826,9 @@ mod tests {
         assert_eq!(body(&mut n, reply(3, 3)), "m2 回复 m3：快了");
         let mut s = server(A, "杭州");
         s.room.as_mut().unwrap().mentions = vec![Mentioned {
+            picture: false,
+            file: None,
+            sticker: false,
             channel: ChannelId(1),
             seq: 9,
             author: UserId([2; 32]),

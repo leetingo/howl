@@ -157,6 +157,7 @@ async fn a_link_that_ends_during_its_login_leaves_no_user_online() {
             file: None,
             command: None,
             reply: None,
+            sticker: None,
         };
         (ghost_link)
             .send_together(&open("Ghost", Some(ghost_inv)), &[bad])
@@ -190,6 +191,7 @@ async fn a_ping_sent_with_the_open_is_answered_after_the_welcome() {
         assert!(matches!(link.recv().await, Ok(ServerMsg::Unread { .. })));
         assert!(matches!(link.recv().await, Ok(ServerMsg::Shares(_))));
         assert!(matches!(link.recv().await, Ok(ServerMsg::Admins(1))));
+        assert!(matches!(link.recv().await, Ok(ServerMsg::Stickers(_))));
         // Ann's own presence line comes once the disk keeps it, before or
         // after the answer.
         let answer = loop {
@@ -237,6 +239,7 @@ async fn a_request_before_the_open_ends_the_link_with_the_reason() {
                 file: None,
                 command: None,
                 reply: None,
+                sticker: None,
             },
             ClientMsg::Rename("Ann".into()),
         ] {

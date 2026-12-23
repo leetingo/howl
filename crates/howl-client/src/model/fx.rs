@@ -14,6 +14,7 @@ pub(super) struct Fx {
     /// What to keep, in order, since the last `take_writes`.
     writes: Vec<Write>,
     servers: bool,
+    stickers: bool,
     chats: Vec<ServerKey>,
     members: Vec<ServerKey>,
 }
@@ -25,6 +26,7 @@ impl Fx {
             answers: Vec::new(),
             writes: Vec::new(),
             servers: true,
+            stickers: true,
             chats: Vec::new(),
             members: Vec::new(),
         }
@@ -62,6 +64,10 @@ impl Fx {
         self.servers = true;
     }
 
+    pub(super) fn stickers_changed(&mut self) {
+        self.stickers = true;
+    }
+
     pub(super) fn chat_changed(&mut self, key: ServerKey) {
         self.chats.push(key);
     }
@@ -88,6 +94,10 @@ impl Fx {
 
     pub(super) fn take_servers_changed(&mut self) -> bool {
         std::mem::take(&mut self.servers)
+    }
+
+    pub(super) fn take_stickers_changed(&mut self) -> bool {
+        std::mem::take(&mut self.stickers)
     }
 
     /// The servers whose chat may have changed, once each.

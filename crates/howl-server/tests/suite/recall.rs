@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::common::{
     Session, blob_link, get, held, jpeg, open, put, released, run, start_at, start_running,
-    start_with,
+    start_with, wait_for,
 };
 use howl_proto::{
     BlobReply, ChannelId, Chat, ClientMsg, Denied, Excerpt, HISTORY, Hash, Keypair, Mention, Open,
@@ -28,6 +28,7 @@ fn text(text: &str, reply: Option<u64>) -> ClientMsg {
         file: None,
         command: None,
         reply,
+        sticker: None,
     }
 }
 
@@ -87,6 +88,7 @@ fn quote(of: &Chat) -> Option<Quote> {
             text: of.text.clone(),
             picture: of.image.is_some(),
             file: of.file.as_ref().map(|f| f.name.clone()),
+            sticker: false,
         }),
     })
 }
@@ -182,6 +184,7 @@ async fn a_reply_quotes_its_original_in_its_channel() {
         file: None,
         command: None,
         reply: Some(first.seq),
+        sticker: None,
     })
     .await;
     assert_eq!(heard(&mut ann).await.reply, None, "of another channel");
@@ -218,6 +221,8 @@ async fn a_recall_takes_a_message_from_everyone_and_from_the_disk() {
     recalls(&mut bob, SIDE, mine.seq).await;
     recalls(&mut bob, LOBBY, mine.seq).await;
     recalls(&mut bob, LOBBY, mine.seq).await;
+    // Ann's comes second, whichever link the server reads first.
+    wait_for(&db, "SELECT count(*) FROM chat WHERE recalled IS NOT NULL").await;
     recalls(&mut ann, LOBBY, other.seq).await;
     let of = |chat: &Chat, by, last: &Chat| Recall {
         channel: LOBBY,
@@ -358,6 +363,7 @@ async fn a_login_reads_replies_to_it_and_no_recalled_mention() {
         file: None,
         command: None,
         reply: None,
+        sticker: None,
     };
     let mut said = Vec::new();
     for msg in [
@@ -392,10 +398,10 @@ async fn a_login_reads_replies_to_it_and_no_recalled_mention() {
 }
 
 /// A peer of revision 7 reads neither recalled messages nor recalls, and a
-/// reply as a plain message. A page of recalled ones alone does not stop it,
-/// nor do they hide the newest message left.
+/// reply as a plain message. More recalled ones than a history holds hide
+/// none of the messages before them, nor the newest message left.
 #[tokio::test(start_paused = true)]
-async fn a_revision_7_peer_pages_past_what_was_recalled() {
+async fn a_revision_7_peer_reads_past_what_was_recalled() {
     held(async {
         let (addr, key, admin) = start_with(&["Lobby"]).await;
         let mut t = three((addr, key), admin).await;
@@ -422,7 +428,7 @@ async fn a_revision_7_peer_pages_past_what_was_recalled() {
             reply: None,
             ..last.clone()
         };
-        assert_eq!(bob.history, [plain]);
+        assert_eq!(bob.history, [first.clone(), plain]);
         assert_eq!(bob.recalled, None);
         assert_eq!(page(&mut bob, last.seq).await, (vec![first.clone()], true));
         // Now all the lines the server keeps at hand are recalled ones.
@@ -526,6 +532,7 @@ async fn a_recalled_pictures_files_go_unless_another_message_names_them() {
             file: None,
             command: None,
             reply: None,
+            sticker: None,
         };
         said.push(says(&mut t.bob, picture).await);
     }
@@ -564,6 +571,7 @@ async fn a_recall_in_a_deleted_channel_harms_no_one() {
             file: None,
             command: None,
             reply: None,
+            sticker: None,
         };
         said.push(says(&mut ann, aside).await);
     }

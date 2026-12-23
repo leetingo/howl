@@ -132,7 +132,13 @@ impl Original {
         let author = (m.author, m.name.clone(), m.color);
         Some(Original {
             seq,
-            said: Excerpt::new(author, &m.text, m.image.is_some(), file),
+            said: Excerpt::new(
+                author,
+                &m.text,
+                m.image.is_some(),
+                file,
+                m.sticker.is_some(),
+            ),
         })
     }
 
