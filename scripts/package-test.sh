@@ -148,10 +148,10 @@ test_licences() {
         done
         run search "$dir" -F -e "$HOME" | rg -q . && fail "the notices of $crate for $target hold the home path"
     done <<'END'
-howl-desktop aarch64-apple-darwin opus/COPYING,rnnoise/COPYING,silero/LICENSE,icons/LICENSE,WebRTC,oniguruma/COPYING,katex.LICENSE,TypeScript/LICENSE,LICENSE-BoringSSL
-howl-desktop x86_64-pc-windows-gnu opus/COPYING,rnnoise/COPYING,silero/LICENSE,icons/LICENSE,WebRTC,mingw-w64
-howl-mobile aarch64-linux-android opus/COPYING,rnnoise/COPYING,silero/LICENSE,icons/LICENSE,WebRTC,nsh-platform-android
-howl-mobile aarch64-apple-ios opus/COPYING,rnnoise/COPYING,silero/LICENSE,icons/LICENSE,WebRTC,nsh-platform-ios
+howl-desktop aarch64-apple-darwin opus/COPYING,rnnoise/COPYING,silero/LICENSE,icons/LICENSE,WebRTC,oniguruma/COPYING,katex.LICENSE,TypeScript/LICENSE,LICENSE-BoringSSL,libwebp-sys
+howl-desktop x86_64-pc-windows-gnu opus/COPYING,rnnoise/COPYING,silero/LICENSE,icons/LICENSE,WebRTC,mingw-w64,libwebp-sys
+howl-mobile aarch64-linux-android opus/COPYING,rnnoise/COPYING,silero/LICENSE,icons/LICENSE,WebRTC,nsh-platform-android,libwebp-sys
+howl-mobile aarch64-apple-ios opus/COPYING,rnnoise/COPYING,silero/LICENSE,icons/LICENSE,WebRTC,nsh-platform-ios,libwebp-sys
 howl-server x86_64-unknown-linux-gnu LICENSE-BoringSSL
 howl-server aarch64-unknown-linux-gnu LICENSE-BoringSSL
 howl-bot aarch64-apple-darwin LICENSE-BoringSSL
