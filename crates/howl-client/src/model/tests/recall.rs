@@ -465,7 +465,7 @@ impl T {
     /// The next start of the app, on the same store and files.
     fn restart(self) -> Self {
         let mut cache = Cache::empty("/images".into());
-        let blobs: Vec<Hash> = self.cache().blobs().into_iter().collect();
+        let blobs: Vec<Hash> = self.cache().blobs().collect();
         for blob in blobs {
             cache.save(blob, Content::Bytes(vec![0; 100]));
             cache.done(FileDone::Saved(blob, true));
