@@ -435,8 +435,8 @@ fn chat(from: UserId, at: u64, text: &str) -> howl_proto::Chat {
         file: None,
         bot: false,
         command: None,
-        recalled: None,
         reply: None,
+        recalled: None,
     }
 }
 

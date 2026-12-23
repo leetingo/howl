@@ -763,6 +763,10 @@ pub struct Recall {
     pub channel: ChannelId,
     pub seq: u64,
     pub by: RecalledBy,
+    /// The channel's newest message not recalled, as of this telling; 0 for
+    /// none. Until then the recalled one may have been its newest, and a
+    /// client need not hold the one before it.
+    pub last: u64,
 }
 
 /// `@` and a member's name in a chat message's text, as the sender's
@@ -2792,6 +2796,7 @@ mod tests {
             channel: ChannelId(u32::MAX),
             seq: u64::MAX,
             by: RecalledBy::Admin,
+            last: u64::MAX,
         };
         let news = ServerMsg::Recalled {
             recalls: vec![recall; KEPT_RECALLS],

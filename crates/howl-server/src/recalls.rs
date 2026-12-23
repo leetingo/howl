@@ -2,9 +2,9 @@
 //! the recalls it missed, and what stops a message sent again after its
 //! recall.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
-use howl_proto::{KEPT_RECALLS, Posted, Recall, SayId, ServerMsg, UserId};
+use howl_proto::{ChannelId, KEPT_RECALLS, Posted, Recall, SayId, ServerMsg, UserId};
 
 #[derive(Default)]
 pub struct Recalls {
@@ -13,17 +13,27 @@ pub struct Recalls {
     kept: VecDeque<(u64, Posted)>,
     /// The number of the newest recall not in `kept`; 0 while it holds all.
     left_out: u64,
+    /// By channel: its newest message left as its newest recall landed. It
+    /// still is while the messages since are recalled ones.
+    lasts: HashMap<ChannelId, u64>,
 }
 
 impl Recalls {
-    /// Adds the recall numbered `number`, above every one added.
-    pub fn add(&mut self, number: u64, posted: Posted) {
+    /// Adds the recall numbered `number`, above every one added, which left
+    /// the message `last` the newest of its channel.
+    pub fn add(&mut self, number: u64, posted: Posted, last: u64) {
+        self.lasts.insert(posted.channel, last);
         self.kept.push_back((number, posted));
         if self.kept.len() > KEPT_RECALLS
             && let Some((number, _)) = self.kept.pop_front()
         {
             self.left_out = number;
         }
+    }
+
+    /// The newest message `channel` had left as of its newest recall.
+    pub fn last(&self, channel: ChannelId) -> u64 {
+        self.lasts.get(&channel).copied().unwrap_or(0)
     }
 
     /// The message `say_id` of `from`, if it was recalled lately.
@@ -48,37 +58,39 @@ impl Recalls {
     }
 
     /// What a login hears that knows the recalls up to the number `known`;
-    /// `None` when that is all of them.
-    pub fn after(&self, known: u64) -> Option<ServerMsg> {
+    /// `None` when that is all of them. `last` gives a channel's newest
+    /// message not recalled.
+    pub fn after(&self, known: u64, last: impl Fn(ChannelId) -> u64) -> Option<ServerMsg> {
         let newest = self.kept.back().map(|(number, _)| *number)?;
         if newest <= known {
             return None;
         }
         let cut = known < self.left_out;
-        let missed = self
-            .kept
-            .iter()
-            .filter(|(number, _)| !cut && *number > known);
+        let missed = (self.kept.iter()).filter(|(number, _)| !cut && *number > known);
         Some(ServerMsg::Recalled {
-            recalls: missed.filter_map(|(_, p)| recall(p)).collect(),
+            recalls: missed
+                .filter_map(|(_, p)| recall(p, last(p.channel)))
+                .collect(),
             newest,
             cut,
         })
     }
 }
 
-/// What everyone hears of `posted`, once recalled.
-pub fn recall(posted: &Posted) -> Option<Recall> {
+/// What everyone hears of `posted`, once recalled, `last` being its
+/// channel's newest message left.
+pub fn recall(posted: &Posted, last: u64) -> Option<Recall> {
     Some(Recall {
         channel: posted.channel,
         seq: posted.chat.seq,
         by: posted.chat.recalled?,
+        last,
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use howl_proto::{ChannelId, Chat, Color, RecalledBy};
+    use howl_proto::{Chat, Color, RecalledBy};
 
     use super::*;
 
@@ -109,19 +121,20 @@ mod tests {
     #[test]
     fn a_login_that_missed_more_than_the_server_keeps_is_told_so() {
         let mut recalls = Recalls::default();
-        assert_eq!(recalls.after(0), None);
+        assert_eq!(recalls.after(0, |_| 0), None);
         // The recall of the message n has the number 1000 + n.
         let last = 2 + KEPT_RECALLS as u64;
         for n in 1..=last {
-            recalls.add(1000 + n, posted(n));
+            recalls.add(1000 + n, posted(n), 0);
         }
-        let heard = |known| match recalls.after(known)? {
+        let heard = |known| match recalls.after(known, |_| 7)? {
             ServerMsg::Recalled {
                 recalls,
                 newest,
                 cut,
             } => {
                 assert_eq!(newest, 1000 + last);
+                assert!(recalls.iter().all(|r| r.last == 7));
                 Some((recalls.len(), recalls.first().map(|r| r.seq), cut))
             }
             other => panic!("{other:?}"),

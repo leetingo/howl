@@ -219,10 +219,11 @@ async fn a_recall_takes_a_message_from_everyone_and_from_the_disk() {
     recalls(&mut bob, LOBBY, mine.seq).await;
     recalls(&mut bob, LOBBY, mine.seq).await;
     recalls(&mut ann, LOBBY, other.seq).await;
-    let of = |chat: &Chat, by| Recall {
+    let of = |chat: &Chat, by, last: &Chat| Recall {
         channel: LOBBY,
         seq: chat.seq,
         by,
+        last: last.seq,
     };
     let mut newest = 0;
     for who in [&mut ann, &mut bob, &mut cy] {
@@ -230,8 +231,8 @@ async fn a_recall_takes_a_message_from_everyone_and_from_the_disk() {
         assert!(two[0].1 < two[1].1, "the numbers go up");
         newest = two[1].1;
         two.sort_by_key(|(r, _)| r.seq);
-        assert_eq!(two[0].0, of(&mine, RecalledBy::Author));
-        assert_eq!(two[1].0, of(&other, RecalledBy::Admin));
+        assert_eq!(two[0].0, of(&mine, RecalledBy::Author, &other));
+        assert_eq!(two[1].0, of(&other, RecalledBy::Admin, &reply));
     }
     let left = vec![
         blank(&mine, RecalledBy::Author),
@@ -313,6 +314,7 @@ async fn a_login_hears_of_the_recalls_it_missed() {
             channel: LOBBY,
             seq: two.seq,
             by: RecalledBy::Admin,
+            last: 0,
         }],
         newest,
         cut: false,
@@ -390,12 +392,14 @@ async fn a_login_reads_replies_to_it_and_no_recalled_mention() {
 }
 
 /// A peer of revision 7 reads neither recalled messages nor recalls, and a
-/// reply as a plain message. A page of recalled ones alone does not stop it.
+/// reply as a plain message. A page of recalled ones alone does not stop it,
+/// nor do they hide the newest message left.
 #[tokio::test(start_paused = true)]
 async fn a_revision_7_peer_pages_past_what_was_recalled() {
     held(async {
         let (addr, key, admin) = start_with(&["Lobby"]).await;
         let mut t = three((addr, key), admin).await;
+        let dan = open("Dan", Some(t.ann.invite(false).await));
         let first = says(&mut t.cy, text("first", None)).await;
         let mut gone = Vec::new();
         for n in 0..HISTORY + 2 {
@@ -421,8 +425,13 @@ async fn a_revision_7_peer_pages_past_what_was_recalled() {
         assert_eq!(bob.history, [plain]);
         assert_eq!(bob.recalled, None);
         assert_eq!(page(&mut bob, last.seq).await, (vec![first.clone()], true));
+        // Now all the lines the server keeps at hand are recalled ones.
+        recalls(&mut t.cy, LOBBY, last.seq).await;
+        assert_eq!(recalled(&mut t.cy).await.0.last, first.seq);
+        let dan = Session::log_in(addr, &key, &Keypair::generate(), &dan).await;
+        assert_eq!(dan.unwrap().reads[0].last, first.seq);
         recalls(&mut t.cy, LOBBY, first.seq).await;
-        recalled(&mut t.cy).await;
+        assert_eq!(recalled(&mut t.cy).await.0.last, 0);
         bob.send(ClientMsg::Members).await;
         loop {
             match bob.next().await {

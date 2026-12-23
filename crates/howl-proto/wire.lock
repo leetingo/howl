@@ -3855,6 +3855,7 @@ Recall = struct
   channel: ChannelId
   seq: u64
   by: RecalledBy
+  last: u64
 RecalledBy = enum
   0 Author
   1 Admin

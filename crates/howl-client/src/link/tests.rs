@@ -183,8 +183,8 @@ fn pictured(width: u16, height: u16) -> howl_proto::Chat {
         file: None,
         bot: false,
         command: None,
-        recalled: None,
         reply: None,
+        recalled: None,
     }
 }
 
@@ -639,8 +639,8 @@ async fn a_message_that_breaks_the_protocol_ends_the_link() {
                 file: None,
                 bot: false,
                 command: None,
-                recalled: None,
                 reply: None,
+                recalled: None,
             },
         },
         // A picture's box needs sides a server keeps.

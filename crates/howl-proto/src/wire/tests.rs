@@ -917,11 +917,13 @@ fn samples() -> Vec<(String, Sample, u16)> {
                     channel: ChannelId(1),
                     seq: 46,
                     by: RecalledBy::Author,
+                    last: 0,
                 },
                 Recall {
                     channel: ChannelId(70_000),
                     seq: 1_766_325_480_000,
                     by: RecalledBy::Admin,
+                    last: 1_766_325_479_000,
                 },
             ],
             newest: 1_766_325_480_001,

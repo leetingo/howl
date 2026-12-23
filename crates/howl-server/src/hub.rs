@@ -683,7 +683,7 @@ impl Hub {
         let info = self.book.info.clone();
         let welcome = ServerMsg::welcome(users, info, voice.clone(), rev);
         // Before any line, as a client that is told to drops those it held.
-        let recalls = self.recalls.after(recalled);
+        let recalls = self.recalls.after(recalled, |c| self.last(c));
         let history = self.history(place.channel, rev);
         let unread = self.reads.unread(id, &self.lasts(rev), mentions, rev);
         let shares = ServerMsg::Shares(self.shares.all());
@@ -1829,7 +1829,11 @@ impl Hub {
     /// Tells everyone of a recall the disk keeps, or `by` why it does not.
     /// The hub's own copies lose what the disk's lost.
     fn publish_recall(&mut self, UnsavedRecall { number, by, end }: UnsavedRecall) {
-        let Recalled { posted, unnamed } = match end {
+        let Recalled {
+            posted,
+            last,
+            unnamed,
+        } = match end {
             RecallEnd::Done(recalled) => *recalled,
             RecallEnd::NotYours => {
                 return self.send(To::User(by), ServerMsg::Denied(Denied::NotAdmin));
@@ -1855,8 +1859,8 @@ impl Hub {
                 quote.said = None;
             }
         }
-        let news = recall(&posted);
-        self.recalls.add(number, posted);
+        let news = recall(&posted, last);
+        self.recalls.add(number, posted, last);
         for parked in &mut self.parked {
             let user = parked.login.id;
             parked.said = (parked.said.drain(..))
@@ -1882,14 +1886,20 @@ impl Hub {
         let channels = self.book.info.channels.iter();
         let last = |c| {
             let recent = self.recent.get(&c).into_iter().flatten();
-            let mut readable = recent.rev().filter(|m| m.readable_at(rev)).peekable();
-            let line = readable.peek().map_or(0, |m| m.seq);
-            let last = readable.find(|m| m.recalled.is_none());
+            let line = recent.rev().find(|m| m.readable_at(rev));
+            let last = self.last(c);
             let event = self.events.get(&c).and_then(|e| e.back());
-            let tail = line.max(event.map_or(0, |e| e.seq));
-            (c, last.map_or(0, |m| m.seq), tail)
+            let tail = line.map_or(last, |m| m.seq).max(event.map_or(0, |e| e.seq));
+            (c, last, tail)
         };
         channels.map(|c| last(c.id)).collect()
+    }
+
+    /// The seq of the channel's newest message not recalled, 0 for none.
+    fn last(&self, channel: ChannelId) -> u64 {
+        let recent = self.recent.get(&channel).into_iter().flatten();
+        let last = recent.rev().find(|m| m.recalled.is_none());
+        last.map_or_else(|| self.recalls.last(channel), |m| m.seq)
     }
 
     /// `user` has read `channel` up to `seq`, at most its newest message.

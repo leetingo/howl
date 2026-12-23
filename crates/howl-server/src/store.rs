@@ -166,6 +166,9 @@ pub enum RecallEnd {
 pub struct Recalled {
     /// The message as the chat keeps it now.
     pub posted: Posted,
+    /// The newest message its channel has left, of those before the recall;
+    /// 0 for none.
+    pub last: u64,
     /// The blobs it named that no other message names.
     pub unnamed: Vec<Hash>,
 }
@@ -1411,11 +1414,15 @@ pub fn recalls(db: &Connection) -> io::Result<Recalls> {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         newest.reverse();
-        Ok(newest)
+        let with_last = |(number, posted): (u64, Posted)| {
+            let last = last_left(db, posted.channel, i64::MAX as u64)?;
+            Ok((number, posted, last))
+        };
+        newest.into_iter().map(with_last).collect()
     };
     let mut recalls = Recalls::default();
-    for (number, posted) in read().map_err(io::Error::other)? {
-        recalls.add(number, posted);
+    for (number, posted, last) in read().map_err(io::Error::other)? {
+        recalls.add(number, posted, last);
     }
     Ok(recalls)
 }
@@ -2039,8 +2046,24 @@ fn apply_recall(tx: &Connection, recall: &RecallWrite) -> rusqlite::Result<Recal
     }
     Ok(RecallEnd::Done(Box::new(Recalled {
         posted: Posted { channel, chat },
+        last: last_left(tx, channel, recall.number)?,
         unnamed,
     })))
+}
+
+/// The newest message of `channel` with a seq below `before` that is not
+/// recalled; 0 for none.
+fn last_left(db: &Connection, channel: ChannelId, before: u64) -> rusqlite::Result<u64> {
+    let last = db
+        .prepare_cached(
+            "SELECT id FROM chat WHERE channel = ?1 AND id < ?2 AND recalled IS NULL
+             ORDER BY id DESC LIMIT 1",
+        )?
+        .query_row(params![channel.0, before as i64], |row| {
+            row.get::<_, i64>(0)
+        })
+        .optional()?;
+    Ok(last.unwrap_or(0) as u64)
 }
 
 fn apply_presence(tx: &Connection, channel: ChannelId, p: &Presence) -> rusqlite::Result<()> {
@@ -3100,7 +3123,7 @@ mod tests {
         let (db, _lock) = super::open(&path, &[]).unwrap();
         let (chats, _) = older(&db, LOBBY, u64::MAX, 1, WIRE_REV).unwrap();
         assert_eq!(chats, [chat(7, "5")]);
-        assert_eq!(recalls(&db).unwrap().after(0), None);
+        assert_eq!(recalls(&db).unwrap().after(0, |_| 0), None);
         let copies = fs::read_dir(dir.path()).unwrap().filter(|f| {
             let name = f.as_ref().unwrap().file_name();
             name.to_str().unwrap().starts_with("server.db.schema-4.")
@@ -3151,19 +3174,23 @@ mod tests {
         };
         let ends = write_batch(&mut db, &mut batch).unwrap().ends;
         assert_eq!(ends.quotes, [(2, Some(Quote { seq: 1, said: None }))]);
-        let done = |mut chat: Chat, unnamed| {
+        let done = |mut chat: Chat, last, unnamed| {
             chat.recall(RecalledBy::Author);
             let posted = Posted {
                 channel: LOBBY,
                 chat,
             };
-            RecallEnd::Done(Box::new(Recalled { posted, unnamed }))
+            RecallEnd::Done(Box::new(Recalled {
+                posted,
+                last,
+                unnamed,
+            }))
         };
         assert_eq!(
             ends.recalls,
             [
-                (4, done(with_file(1, 9), vec![])),
-                (5, done(with_file(3, 8), vec![Hash([8; 32])])),
+                (4, done(with_file(1, 9), 3, vec![])),
+                (5, done(with_file(3, 8), 2, vec![Hash([8; 32])])),
                 (6, RecallEnd::Nothing),
             ]
         );
