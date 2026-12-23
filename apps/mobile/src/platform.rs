@@ -1,6 +1,7 @@
 //! What differs by mobile platform: asking Android for the microphone,
-//! and for the camera before a camera share, handing a file to another
-//! app, and the device's video.
+//! and for the camera before a camera share, leaving Android's app with
+//! the call going on, handing a file to another app, and the device's
+//! video.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -28,9 +29,11 @@ pub enum MicAnswer {
 /// The answer comes when the future does, as the system's prompt answers.
 type MicHook = Box<dyn Fn() -> Pin<Box<dyn Future<Output = MicAnswer>>> + Send + Sync>;
 type CameraHook = Box<dyn Fn() -> bool + Send + Sync>;
+type ToBackHook = Box<dyn Fn() + Send + Sync>;
 
 static MIC_HOOK: Mutex<Option<MicHook>> = Mutex::new(None);
 static CAMERA_HOOK: Mutex<Option<CameraHook>> = Mutex::new(None);
+static TO_BACK_HOOK: Mutex<Option<ToBackHook>> = Mutex::new(None);
 
 /// Test hook replacing the platform microphone permission request.
 #[doc(hidden)]
@@ -93,6 +96,25 @@ pub async fn camera_allowed() -> bool {
     }
     #[cfg(not(target_os = "android"))]
     true
+}
+
+/// Test hook replacing the move of Android's app to the background.
+#[doc(hidden)]
+pub fn set_to_back_hook(hook: Option<ToBackHook>) {
+    *TO_BACK_HOOK.lock().unwrap_or_else(|e| e.into_inner()) = hook;
+}
+
+/// Moves Android's app to the background. Its activity stays, and the
+/// call with it.
+pub fn to_back() {
+    let hook = TO_BACK_HOOK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(hook) = &*hook {
+        hook();
+    }
+    #[cfg(target_os = "android")]
+    if hook.is_none() {
+        crate::android::to_back();
+    }
 }
 
 /// Hands a chat file to another app: Android opens it in its default

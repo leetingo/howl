@@ -20,6 +20,7 @@ use howl_client::{
 };
 use howl_mobile::{App, Config, configure};
 use howl_ui::invite::Invite;
+use howl_ui::media::{Shows, screen_view};
 use howl_ui::{flows, strings};
 use nsh_core::notifications::{NotificationCommand, NotificationEvent};
 use nsh_core::platform::{Environment, Languages, Lifecycle, Locale, Os};
@@ -9361,6 +9362,117 @@ fn the_float_keeps_the_calls_watch_while_another_server_shows() {
         pick_server(&mut app, "周末车队");
         app.tick(300);
         assert!(picture(&app), "{os:?}: the watch stays in the float");
+    });
+}
+
+/// The watched picture has one view, which its newest mount takes, as on
+/// an iPhone. So only the page in view may mount it: the watch page opened
+/// from the list, also once the keyboard closed, then the room's tile, and
+/// the floating window anew on each return to the root.
+#[test]
+fn only_the_page_in_view_takes_the_watched_picture() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let _xu = Peer::sharing(&dir.join("xu"), &link, "老许", 0);
+        let video = FakeVideo::phone();
+        let mut app = launch(os, &dir.join("me"), Some(video.clone()));
+        // The mounted views of the picture, oldest first.
+        let mounted: Arc<Mutex<Vec<nsh_core::NodeId>>> = Arc::default();
+        let seen = Arc::clone(&mounted);
+        app.observe(move |_, batch| {
+            let mut seen = seen.lock().unwrap();
+            for item in &batch.items {
+                match item {
+                    nsh_core::MountItem::Component { id, name }
+                        if **name == *screen_view(Shows::Watch) =>
+                    {
+                        seen.push(*id)
+                    }
+                    nsh_core::MountItem::Delete { id } => seen.retain(|s| s != id),
+                    _ => {}
+                }
+            }
+        });
+        let views = || mounted.lock().unwrap().clone();
+        welcome(&mut app, &link);
+        until(&mut app, "the badge", |a| {
+            named(a, "观看老许的窗口").is_some()
+        });
+        watch_from_list(&mut app, "观看老许的窗口");
+        app.wait_id("id:page-watch");
+        until(&mut app, "the share", |_| video.decoded() > 0);
+        app.settle();
+        let page = views();
+        assert_eq!(page.len(), 1, "{os:?}: the watch page alone");
+
+        for high in [336.0, 0.0] {
+            app.set_environment("the keyboard", |e| e.keyboard_height = px(high))
+                .unwrap();
+            app.settle();
+        }
+        assert_eq!(views(), page, "{os:?}: the watch page after the keyboard");
+
+        let mut last = page;
+        for _ in 0..2 {
+            to_channels(&mut app);
+            until(&mut app, "the picture in the float", |a| {
+                a.count("id:float >> id:screen-face") == 1
+            });
+            app.settle();
+            let float = views();
+            assert_eq!(float.len(), 1, "{os:?}: the float alone");
+            assert_ne!(float, last, "{os:?}: the float takes the picture anew");
+
+            app.tap("id:float");
+            until(&mut app, "the tile", |a| a.count("id:share-view") == 1);
+            app.settle();
+            last = views();
+            assert_eq!(last.len(), 1, "{os:?}: the tile alone");
+            assert_ne!(last, float, "{os:?}: the tile takes the picture");
+        }
+    });
+}
+
+/// Android's Back on the root moves the app to the background while this
+/// user is in a call, which goes on. On another page it goes back, and out
+/// of a call it leaves the app as the system does. An iPhone has no Back.
+#[test]
+fn back_on_the_root_keeps_the_call() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            howl_mobile::set_to_back_hook(None);
+        }
+    }
+    both_os(|os, dir| {
+        let _reset = Reset;
+        let moves = Arc::new(AtomicUsize::new(0));
+        let moved = Arc::clone(&moves);
+        howl_mobile::set_to_back_hook(Some(Box::new(move || {
+            moved.fetch_add(1, SeqCst);
+        })));
+        let (link, _) = server("杭州");
+        let mut app = enter(os, &dir.join("me"), &link);
+        open_my_channel(&mut app);
+        app.back().unwrap();
+        app.wait_id("id:float");
+        assert_eq!(moves.load(SeqCst), 0, "{os:?}: back from the room page");
+        if os == Os::Ios {
+            assert!(app.back().is_err(), "no Back to take");
+            return;
+        }
+        for n in 1..=2 {
+            app.back().unwrap();
+            assert_eq!(moves.load(SeqCst), n, "the app goes to the background");
+            assert_eq!(app.count("id:dock-place"), 1, "the call goes on");
+        }
+
+        disconnect(&mut app, "杭州");
+        to_channels(&mut app);
+        until(&mut app, "no call", |a| a.count("id:dock-place") == 0);
+        assert!(app.back().is_err(), "the system's Back out of a call");
+        assert_eq!(moves.load(SeqCst), 2);
     });
 }
 

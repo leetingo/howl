@@ -45,7 +45,7 @@ pub use android::__nsh_native_components_android;
 #[cfg(target_os = "ios")]
 pub use ios::__nsh_native_components_ios;
 #[doc(hidden)]
-pub use platform::{MicAnswer, set_camera_hook, set_mic_hook};
+pub use platform::{MicAnswer, set_camera_hook, set_mic_hook, set_to_back_hook};
 pub use state::{Config, configure};
 
 use nsh_core::prelude::*;
