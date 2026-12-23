@@ -77,6 +77,9 @@ pub enum Out {
     /// watchers stop waiting for it.
     Bye(ServerKey),
     Send(ServerKey, ClientMsg),
+    /// The network changed under the link: it must answer now, or it ends
+    /// as `LinkEvent::Lost`.
+    Check(ServerKey),
     /// Learns the key of the server at `addr`; `Model::probed` takes it.
     Probe {
         request: u64,
@@ -649,7 +652,11 @@ impl Model {
                 // A copy found at the start is checked now, online or not.
                 self.images.touch(file, &mut self.fx);
             }
-            Action::NetworkChanged => self.dial_each(Entry::redial),
+            Action::NetworkChanged => {
+                self.dial_each(Entry::redial);
+                let online = self.servers.iter().filter(|e| e.conn.session().is_some());
+                self.fx.extend(online.map(|e| Out::Check(e.saved.key)));
+            }
             Action::Background(background) => {
                 if background {
                     self.media.background();

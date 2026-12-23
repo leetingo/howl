@@ -655,6 +655,11 @@ async fn run(
                         link.send(msg);
                     }
                 }
+                Out::Check(server) => {
+                    if let Some(link) = links.get(&server) {
+                        link.check();
+                    }
+                }
                 Out::Put(server, hash) | Out::Get(server, hash, _) => {
                     let Some((link, dial)) = dials.get(&server) else {
                         continue;
