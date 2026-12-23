@@ -1145,6 +1145,37 @@ fn voice_denoises_by_default_and_toggles_off() {
     );
 }
 
+/// A microphone that is missing or fails to open costs the user their
+/// voice, not what others say or a share's sound.
+#[test]
+fn a_speaker_without_a_microphone_plays_voices_and_shares() {
+    let (mut voice, rig) = running();
+    let packets = tone_packets(20);
+    let mut out = [0.0; FRAME];
+    let mut heard = |voice: &mut Voice, share: bool| {
+        let mut heard = 0.0_f32;
+        for (i, packet) in packets.iter().enumerate() {
+            match share {
+                true => voice.deliver_share(8, i as u32, packet, Duration::ZERO),
+                false => voice.deliver(9, i as u32, packet),
+            }
+            rig.process(&[0.0; FRAME], &mut out);
+            heard = heard.max(peak(&out));
+        }
+        heard
+    };
+    rig.emit(DeviceEvent::SpeakerOnly {
+        output: dev("spk-1", "Spk", true),
+        error: DeviceError::NoDevice(Direction::Input),
+    });
+    let _ = wait_events(&mut voice, 1);
+    assert!(heard(&mut voice, false) > 0.1, "a voice");
+    assert_eq!(reports(&mut voice), [(9, true)]);
+    voice.forget(9);
+    assert!(heard(&mut voice, true) > 0.1, "a share's sound");
+    rig.release_callbacks();
+}
+
 /// 试音 plays the microphone until the device reports a new output, and
 /// stops there before the core hears of it: the core says again whether
 /// it may play on.

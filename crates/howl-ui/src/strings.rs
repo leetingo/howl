@@ -585,6 +585,7 @@ words! {
     AUDIO_NO_OUTPUT: "未找到输出设备", "No output device found";
     AUDIO_NO_DEVICE: "未找到音频设备", "No audio device found";
     AUDIO_FAILED: "音频设备启动失败", "The audio device did not start";
+    AUDIO_MIC_FAILED: "麦克风启动失败", "The microphone did not start";
     /// A phone call or Siri holds the audio; voice comes back after it.
     AUDIO_INTERRUPTED: "系统正在使用音频", "The system is using the audio";
     MIC_DENIED: "未允许使用麦克风", "Microphone access is not allowed";

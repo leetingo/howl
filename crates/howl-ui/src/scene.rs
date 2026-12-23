@@ -1922,17 +1922,17 @@ impl MicButton {
 }
 
 /// What the call shows for audio state: the mic button state and
-/// a short one-line error when the audio device failed.
+/// a short one-line error when the audio device or its microphone failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VoiceStatus {
     pub mic: MicButton,
     pub error: Option<Word>,
 }
 
-/// Turns `Audio::error`, or else a denied microphone, into the mic
-/// button's state and a short line over the call bar; healthy audio
-/// leaves the mic as a normal mute toggle. A denied microphone still lets
-/// the speaker play. An admin's mute of this user in the call (`silenced`)
+/// Turns a failed device or a denied microphone into the mic button's
+/// state and a short line over the call bar; healthy audio leaves the mic
+/// as a normal mute toggle. Without its microphone the speaker still
+/// plays. An admin's mute of this user in the call (`silenced`)
 /// keeps the toggle, which still sets their own state, and says on the
 /// line why their voice goes nowhere.
 pub fn voice_status(audio: &Audio, settings: Option<&Settings>, silenced: bool) -> VoiceStatus {
@@ -1994,11 +1994,15 @@ pub fn voice_settings(audio: &Audio, settings: Option<&Settings>) -> VoiceSettin
 }
 
 /// Why the user cannot talk: the device's failure first, as nothing plays
-/// then, or else a denied microphone.
+/// then, or else a denied microphone, which is why it fails, or else the
+/// microphone's own failure.
 fn audio_problem(audio: &Audio) -> Option<Word> {
+    let plays = audio.active_output.is_some();
     match &audio.error {
-        Some(error) => Some(audio_error_line(error, audio.output_carries_mic)),
-        None => audio.mic_denied.then_some(strings::MIC_DENIED),
+        None if audio.mic_denied => Some(strings::MIC_DENIED),
+        Some(_) if plays && audio.mic_denied => Some(strings::MIC_DENIED),
+        Some(AudioError::Os { .. }) if plays => Some(strings::AUDIO_MIC_FAILED),
+        error => (error.as_ref()).map(|e| audio_error_line(e, audio.output_carries_mic)),
     }
 }
 
@@ -3628,6 +3632,38 @@ mod tests {
         );
         let fine = voice_settings(&Audio::default(), Some(&s));
         assert_eq!((fine.error, fine.allow_mic), (None, false));
+    }
+
+    /// While the speaker plays, the line is about the microphone alone: a
+    /// denial says more than the failure it causes.
+    #[test]
+    fn a_failed_microphone_is_named_while_the_speaker_plays() {
+        let failed = AudioError::Os {
+            step: "microphone",
+            status: -1,
+        };
+        let line = |audio: &Audio| voice_status(audio, None, false).error;
+        let alone = Audio {
+            active_output: Some(dev("spk-1", "内置扬声器", true)),
+            error: Some(failed),
+            ..Audio::default()
+        };
+        assert_eq!(line(&alone), Some(strings::AUDIO_MIC_FAILED));
+        let missing = Audio {
+            error: Some(AudioError::NoDevice(AudioDirection::Input)),
+            ..alone.clone()
+        };
+        assert_eq!(line(&missing), Some(strings::AUDIO_NO_INPUT));
+        let refused = Audio {
+            mic_denied: true,
+            ..alone
+        };
+        assert_eq!(line(&refused), Some(strings::MIC_DENIED));
+        let stopped = Audio {
+            active_output: None,
+            ..refused
+        };
+        assert_eq!(line(&stopped), Some(strings::AUDIO_FAILED));
     }
 
     #[test]

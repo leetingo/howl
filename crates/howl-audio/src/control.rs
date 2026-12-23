@@ -25,8 +25,8 @@ pub(crate) trait Backend {
 pub(crate) struct ReportState<L> {
     emit: Emit,
     listed: Option<L>,
-    #[allow(dead_code)]
-    route: Option<(Device, Device)>,
+    /// The last `Switched` or `SpeakerOnly`.
+    route: Option<DeviceEvent>,
     failed: Option<DeviceError>,
 }
 
@@ -58,10 +58,15 @@ impl<L: PartialEq> ReportState<L> {
 
     #[allow(dead_code)]
     pub(crate) fn emit_switched(&mut self, route: (Device, Device), force: bool) {
-        if force || self.route.as_ref() != Some(&route) {
-            let (input, output) = route.clone();
-            self.route = Some(route);
-            self.emit(DeviceEvent::Switched { input, output });
+        let (input, output) = route;
+        self.emit_running(DeviceEvent::Switched { input, output }, force);
+    }
+
+    /// Reports `running`, a `Switched` or a `SpeakerOnly`.
+    pub(crate) fn emit_running(&mut self, running: DeviceEvent, force: bool) {
+        if force || self.route.as_ref() != Some(&running) {
+            self.route = Some(running.clone());
+            self.emit(running);
         }
     }
 
@@ -79,11 +84,6 @@ impl<L: PartialEq> ReportState<L> {
     #[allow(dead_code)]
     pub(crate) fn clear_route(&mut self) {
         self.route = None;
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn has_route(&self) -> bool {
-        self.route.is_some()
     }
 }
 

@@ -26,7 +26,8 @@ use crate::follow::{Follower, Plan, Platform};
 use crate::vpio::{self, check};
 use crate::{Choice, Device, DeviceError, DeviceName, Direction, Playback, lock};
 
-/// The least microphone buffer, in frames (16 KB).
+/// The least microphone buffer, in frames (16 KB), and the longest period of
+/// a unit on a speaker alone.
 const MIN_INPUT: usize = 4096;
 
 /// The most a unit's teardown or failed open waits for its echo stream to
@@ -72,6 +73,7 @@ impl Platform for Mac {
     type Look = Look;
     type Pick = Picked;
     type Unit = Unit;
+    const POLL: Option<Duration> = None;
 
     fn look(&self) -> Result<Look, DeviceError> {
         Look::read()
@@ -81,26 +83,52 @@ impl Platform for Mac {
         look.list(direction)
     }
 
+    fn device((_, device): Picked) -> Device {
+        device
+    }
+
     fn plan(
         look: &Look,
         choice: &Choice,
         unit: Option<&Unit>,
     ) -> Result<Plan<Picked>, DeviceError> {
-        look.plan(choice, unit.map(|unit| (unit.input_id, unit.output_id)))
+        look.plan(choice, unit.map(|unit| (unit.input, unit.output)))
     }
 
     fn open(
         &self,
-        input: Picked,
-        output: Picked,
+        input: Option<Picked>,
+        (output, _): Picked,
         cancel_echo: bool,
         shared: &Arc<Shared>,
     ) -> Result<Unit, DeviceError> {
-        Unit::open(input, output, cancel_echo, shared)
+        let Some((input, _)) = input else {
+            return Unit::speaker(output, shared);
+        };
+        let unit = Unit::held(input, output, cancel_echo, shared)?;
+        unit.audio.hold(false);
+        Ok(unit)
     }
 
-    fn devices(unit: &mut Unit) -> (&mut Device, &mut Device) {
-        (&mut unit.input, &mut unit.output)
+    /// Only an open tells whether VPIO takes the microphone, so the new
+    /// unit starts silent while the old one plays.
+    fn add_mic(
+        &self,
+        unit: &mut Option<Unit>,
+        (input, _): Picked,
+        (output, _): Picked,
+        cancel_echo: bool,
+        shared: &Arc<Shared>,
+    ) -> Result<(), DeviceError> {
+        let added = Unit::held(input, output, cancel_echo, shared)?;
+        *unit = None;
+        added.audio.hold(false);
+        *unit = Some(added);
+        Ok(())
+    }
+
+    fn allowed(_: &Look, _: Option<DeviceError>) -> Option<bool> {
+        None
     }
 }
 
@@ -258,23 +286,27 @@ impl Look {
         serving.map(|info| info.device(default)).collect()
     }
 
+    /// `running` is the microphone, if any, and the speaker of the unit.
     fn plan(
         &self,
         choice: &Choice,
-        running: Option<(AudioObjectID, AudioObjectID)>,
+        running: Option<(Option<AudioObjectID>, AudioObjectID)>,
     ) -> Result<Plan<Picked>, DeviceError> {
         let side = |uid: &Option<String>, direction| {
             let default = self.default(direction);
-            let info = resolve(uid.as_deref(), default, &self.all, direction)
-                .ok_or(DeviceError::NoDevice(direction))?;
-            Ok((info.id, info.device(default)))
+            let info = resolve(uid.as_deref(), default, &self.all, direction)?;
+            Some((info.id, info.device(default)))
         };
-        let input = side(&choice.input, Direction::Input)?;
-        let output = side(&choice.output, Direction::Output)?;
-        Ok(if running == Some((input.0, output.0)) {
-            Plan::Keep(input.1, output.1)
-        } else {
-            Plan::Open(input, output)
+        let input = side(&choice.input, Direction::Input);
+        let output = side(&choice.output, Direction::Output)
+            .ok_or(DeviceError::NoDevice(Direction::Output))?;
+        let mic = running.filter(|&(_, speaker)| speaker == output.0);
+        Ok(match (mic, input) {
+            (Some((mic, _)), input) if mic == input.as_ref().map(|input| input.0) => {
+                Plan::Keep(input.map(|input| input.1), output.1)
+            }
+            (Some((None, _)), Some(input)) => Plan::AddMic(input, output),
+            (_, input) => Plan::Open(input, output),
         })
     }
 }
@@ -555,36 +587,46 @@ fn text(object: AudioObjectID, selector: AudioObjectPropertySelector) -> Option<
     Some(string.to_string())
 }
 
-/// One running VPIO instance on two devices.
+/// One running VPIO instance on two devices, or a unit on a speaker alone.
 struct Unit {
-    _vpio: vpio::Unit,
-    input_id: AudioObjectID,
-    output_id: AudioObjectID,
-    input: Device,
-    output: Device,
+    audio: vpio::Unit,
+    input: Option<AudioObjectID>,
+    output: AudioObjectID,
 }
 
 impl Unit {
-    /// The caller holds the Turn, so the streams that appear during the
-    /// open are this unit's echo reference.
-    fn open(
-        (input_id, input): Picked,
-        (output_id, output): Picked,
+    fn speaker(output: AudioObjectID, shared: &Arc<Shared>) -> Result<Self, DeviceError> {
+        let audio = vpio::Unit::speaker(output, MIN_INPUT, shared)?;
+        audio.start()?;
+        Ok(Self {
+            audio,
+            input: None,
+            output,
+        })
+    }
+
+    /// Starts a VPIO instance that is silent until its `hold` ends. The
+    /// caller holds the Turn, so the streams that appear during the open
+    /// are this unit's echo reference.
+    fn held(
+        input: AudioObjectID,
+        output: AudioObjectID,
         cancel_echo: bool,
         shared: &Arc<Shared>,
     ) -> Result<Self, DeviceError> {
         lock(&ECHOES).before = Some(speakers());
-        let devices = Some((input_id, output_id));
-        let vpio = vpio::Unit::open(devices, MIN_INPUT, cancel_echo, shared);
+        let vpio = vpio::Unit::new(Some((input, output)), MIN_INPUT, cancel_echo, shared);
+        let vpio = vpio.and_then(|vpio| {
+            vpio.hold(true);
+            vpio.start().map(|()| vpio)
+        });
         let echoes = lock(&ECHOES).learn(speakers());
         match vpio {
             Ok(mut vpio) => {
                 vpio.then(move || outlive(&echoes));
                 Ok(Self {
-                    _vpio: vpio,
-                    input_id,
-                    output_id,
-                    input,
+                    audio: vpio,
+                    input: Some(input),
                     output,
                 })
             }
@@ -788,8 +830,8 @@ mod tests {
 
     #[test]
     fn a_choice_that_resolves_to_the_running_devices_keeps_the_unit() {
-        let plan = look().plan(&Choice::default(), Some((1, 2)));
-        let expected = Plan::Keep(device("mic", true), device("speaker", true));
+        let plan = look().plan(&Choice::default(), Some((Some(1), 2)));
+        let expected = Plan::Keep(Some(device("mic", true)), device("speaker", true));
         assert_eq!(plan, Ok(expected));
     }
 
@@ -800,24 +842,72 @@ mod tests {
             output: None,
             ..Choice::default()
         };
-        let plan = look().plan(&choice, Some((1, 2)));
-        let expected = Plan::Open((3, device("headset", false)), (2, device("speaker", true)));
+        let plan = look().plan(&choice, Some((Some(1), 2)));
+        let speaker = (2, device("speaker", true));
+        let expected = Plan::Open(Some((3, device("headset", false))), speaker);
         assert_eq!(plan, Ok(expected));
     }
 
     #[test]
     fn after_a_failure_the_same_devices_get_a_new_unit() {
         let plan = look().plan(&Choice::default(), None);
-        let expected = Plan::Open((1, device("mic", true)), (2, device("speaker", true)));
+        let expected = Plan::Open(Some((1, device("mic", true))), (2, device("speaker", true)));
         assert_eq!(plan, Ok(expected));
     }
 
     #[test]
-    fn a_side_that_resolves_to_nothing_fails() {
-        let mut look = look();
-        look.all.retain(|info| !info.inputs);
-        let plan = look.plan(&Choice::default(), Some((1, 2)));
-        assert_eq!(plan, Err(DeviceError::NoDevice(Direction::Input)));
+    fn only_a_missing_speaker_fails_and_the_microphone_joins_when_it_comes() {
+        let mut no_mic = look();
+        no_mic.all.retain(|info| !info.inputs);
+        let speaker = || (2, device("speaker", true));
+        let choice = Choice::default();
+        let plan = no_mic.plan(&choice, Some((Some(1), 2)));
+        assert_eq!(plan, Ok(Plan::Open(None, speaker())), "the microphone went");
+        let plan = no_mic.plan(&choice, Some((None, 2)));
+        assert_eq!(plan, Ok(Plan::Keep(None, speaker().1)), "still none");
+        let plan = look().plan(&choice, Some((None, 2)));
+        let mic = (1, device("mic", true));
+        assert_eq!(plan, Ok(Plan::AddMic(mic, speaker())), "it came");
+        let plan = look().plan(&choice, Some((None, 3)));
+        assert!(
+            matches!(plan, Ok(Plan::Open(Some(_), _))),
+            "another speaker"
+        );
+
+        let mut no_speaker = look();
+        no_speaker.all.retain(|info| !info.outputs);
+        let plan = no_speaker.plan(&choice, Some((Some(1), 2)));
+        assert_eq!(plan, Err(DeviceError::NoDevice(Direction::Output)));
+    }
+
+    /// Opens no microphone and plays silence.
+    #[test]
+    #[ignore = "needs audio hardware"]
+    fn a_speaker_alone_runs_the_callback_with_silence_for_the_microphone() {
+        let _turn = lock(&TESTS);
+        let _held = Turn::take(|| false);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&calls);
+        let shared = Arc::new(Shared::new(
+            Boundary::default(),
+            move |input: &[f32], _, output: &mut [f32], _| {
+                assert_eq!(input.len(), output.len());
+                lock(&seen).push((input.len(), input.iter().all(|&s| s == 0.0)));
+                output.fill(0.0);
+            },
+        ));
+        let speaker = Look::read().unwrap().default(Direction::Output).unwrap();
+        let mac = Mac(Arc::new(Control::new(Choice::default())));
+        let output = (speaker, device("speaker", true));
+        let unit = mac.open(None, output, true, &shared).unwrap();
+        thread::sleep(Duration::from_secs(1));
+        drop(unit);
+        let calls = std::mem::take(&mut *lock(&calls));
+        let frames: usize = calls.iter().map(|call| call.0).sum();
+        println!("{} periods, {frames} frames in 1 s", calls.len());
+        assert!((40_000..56_000).contains(&frames), "{frames} frames");
+        assert!(calls.iter().all(|call| call.1), "sound from no microphone");
+        assert_eq!(LIVE.load(SeqCst), 0, "the unit stayed");
     }
 
     #[test]
@@ -870,7 +960,7 @@ mod tests {
         // No device has this ID, so the open fails after New.
         let mic = (999_999, device("none", false));
         let mac = Mac(Arc::new(Control::new(Choice::default())));
-        let opened = mac.open(mic, (speaker, device("speaker", true)), true, &shared);
+        let opened = mac.open(Some(mic), (speaker, device("speaker", true)), true, &shared);
         let error = opened.err();
         assert!(matches!(error, Some(DeviceError::Os { .. })), "{error:?}");
         assert_eq!(
@@ -915,9 +1005,10 @@ mod tests {
         loop {
             match events.recv_timeout(Duration::from_secs(15)).unwrap() {
                 DeviceEvent::Switched { input, output } => return (input, output),
-                DeviceEvent::Devices { .. } => {}
-                DeviceEvent::Failed(error) => panic!("{error}"),
-                DeviceEvent::Microphone { .. } => unreachable!("the desktops never send it"),
+                DeviceEvent::Devices { .. } | DeviceEvent::Microphone { .. } => {}
+                DeviceEvent::SpeakerOnly { error, .. } | DeviceEvent::Failed(error) => {
+                    panic!("{error}")
+                }
             }
         }
     }

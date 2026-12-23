@@ -1,19 +1,22 @@
 //! The device follower that the macOS and Windows backends run. It moves
-//! the callback to a unit on the devices the Choice resolves to, and reports
-//! what it finds as events.
+//! the callback to a unit on the devices the Choice resolves to, or on the
+//! speaker alone while no microphone opens, and reports what it finds as
+//! events.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::callback::Shared;
 use crate::control::{Backend, Control, Emit, ReportState, Wait};
+use crate::permission::Permission;
 use crate::turn::Turn;
 use crate::{Choice, Device, DeviceError, DeviceEvent, Direction};
 
 /// A device change comes as a burst: a headset adds a device, then becomes
 /// the default.
 pub(crate) const SETTLE: Duration = Duration::from_millis(100);
-/// How often a Duplex without a unit tries again.
+/// How often a Duplex without a unit, or whose unit has no microphone,
+/// tries again.
 pub(crate) const RETRY: Duration = Duration::from_secs(1);
 
 /// What a platform gives the follower. It lives on the Duplex's thread.
@@ -21,41 +24,67 @@ pub(crate) trait Platform {
     /// The devices and the system defaults at one moment.
     type Look;
     /// What a unit opens one side by.
-    type Pick;
-    /// Audio running on two devices, until it drops.
+    type Pick: Clone;
+    /// Audio running on a speaker, and on a microphone unless there is none
+    /// that opens, until it drops.
     type Unit;
+    /// How often to look while a unit runs with its microphone, for what
+    /// the system does not announce.
+    const POLL: Option<Duration>;
 
     fn look(&self) -> Result<Self::Look, DeviceError>;
     fn list(look: &Self::Look, direction: Direction) -> Vec<Device>;
+    fn device(pick: Self::Pick) -> Device;
     /// Keeps `unit` if the Choice resolves to its devices and it still
     /// works. The follower passes no unit whose echo cancellation differs
-    /// from the Choice's.
+    /// from the Choice's. Fails only without a speaker.
     fn plan(
         look: &Self::Look,
         choice: &Choice,
         unit: Option<&Self::Unit>,
     ) -> Result<Plan<Self::Pick>, DeviceError>;
-    /// The caller holds the Turn and has dropped its last unit.
+    /// Without `input`, the unit plays on the speaker alone and opens no
+    /// microphone. The caller holds the Turn and has dropped its last unit.
     fn open(
         &self,
-        input: Self::Pick,
+        input: Option<Self::Pick>,
         output: Self::Pick,
         cancel_echo: bool,
         shared: &Arc<Shared>,
     ) -> Result<Self::Unit, DeviceError>;
-    /// The devices `unit` runs on, as last reported.
-    fn devices(unit: &mut Self::Unit) -> (&mut Device, &mut Device);
+    /// Replaces `unit`, which plays on `output` alone, with one that has
+    /// the microphone `input` too. While the microphone fails to open, the
+    /// speaker plays on; `unit` is None if the speaker failed.
+    fn add_mic(
+        &self,
+        unit: &mut Option<Self::Unit>,
+        input: Self::Pick,
+        output: Self::Pick,
+        cancel_echo: bool,
+        shared: &Arc<Shared>,
+    ) -> Result<(), DeviceError>;
+    /// The user's answer on the microphone, if the system tells it: in
+    /// `look`, or by `refused`, the error the microphone gave.
+    fn allowed(look: &Self::Look, refused: Option<DeviceError>) -> Option<bool>;
 }
 
-/// What the follower does with what it sees.
+/// What the follower does with what it sees. A side without a microphone
+/// means that the system has none to use.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Plan<P> {
     /// The running unit is on the devices the Choice resolves to, which
     /// these describe now.
-    Keep(Device, Device),
+    Keep(Option<Device>, Device),
+    /// The running unit is on the speaker the Choice resolves to, and has
+    /// no microphone though there is one.
+    AddMic(P, P),
     /// A unit on these devices replaces the running one, if any.
-    Open(P, P),
+    Open(Option<P>, P),
 }
+
+/// The microphone a unit runs on or why it has none, its speaker, and
+/// whether the unit is new; or why no unit runs.
+type Ran = Result<(Result<Device, DeviceError>, Device, bool), DeviceError>;
 
 /// What happened while the follower dropped its old unit or waited for the
 /// Turn.
@@ -96,6 +125,9 @@ pub(crate) struct Follower<P: Platform> {
     control: Arc<Control>,
     shared: Arc<Shared>,
     report: ReportState<[Vec<Device>; 2]>,
+    permission: Permission,
+    /// `unit` has a microphone.
+    hears: bool,
     /// Whether `unit` opened with echo cancellation. Each platform sets it
     /// up as a unit opens, so a change opens a new unit.
     cancel_echo: bool,
@@ -115,6 +147,8 @@ impl<P: Platform> Follower<P> {
             control: Arc::clone(control),
             shared: Arc::clone(shared),
             report: ReportState::new(emit),
+            permission: Permission::default(),
+            hears: false,
             cancel_echo: true,
         }
     }
@@ -123,25 +157,23 @@ impl<P: Platform> Follower<P> {
     /// first `look` emits `Failed` with no `Devices`), and moves the
     /// callback to a unit on the devices the Choice resolves to now.
     fn step(&mut self, mut choice: Choice, mut chosen: bool) {
-        let switched = loop {
-            let plan = self.platform.look().and_then(|look| {
-                self.report(&look);
-                let same = self.cancel_echo == choice.cancel_echo;
-                P::plan(&look, &choice, self.unit.as_ref().filter(|_| same))
-            });
-            break match plan {
+        let ran = loop {
+            let look = match self.platform.look() {
+                Ok(look) => look,
+                Err(error) => break Err(error),
+            };
+            self.report(&look);
+            let same = self.cancel_echo == choice.cancel_echo;
+            let plan = P::plan(&look, &choice, self.unit.as_ref().filter(|_| same));
+            let ran = match plan {
                 // What the system says of a device that keeps running can
                 // change, as an output's playback does on a Mac whose
                 // jack takes headphones: that is news as a switch is.
                 Ok(Plan::Keep(input, output)) => {
-                    let mut changed = false;
-                    if let Some(unit) = &mut self.unit {
-                        let (running_input, running_output) = P::devices(unit);
-                        changed = (&*running_input, &*running_output) != (&input, &output);
-                        (*running_input, *running_output) = (input, output);
-                    }
-                    Ok(changed)
+                    let no_mic = DeviceError::NoDevice(Direction::Input);
+                    Ok((input.ok_or(no_mic), output, false))
                 }
+                Ok(Plan::AddMic(input, output)) => self.add_mic(input, output),
                 Ok(Plan::Open(input, output)) => {
                     self.unit = None;
                     let waited = self.turn.is_none();
@@ -163,35 +195,78 @@ impl<P: Platform> Follower<P> {
                         }
                         AfterTurn::Continue => {}
                     }
-                    let cancel_echo = choice.cancel_echo;
-                    let opened = self.platform.open(input, output, cancel_echo, &self.shared);
-                    opened.map(|unit| {
-                        self.unit = Some(unit);
-                        self.cancel_echo = cancel_echo;
-                        true
-                    })
+                    self.cancel_echo = choice.cancel_echo;
+                    self.open(input, output)
                 }
-                Err(error) => {
-                    self.unit = None;
-                    Err(error)
-                }
+                Err(error) => Err(error),
             };
+            break ran.map(|(input, output, opened)| {
+                let allowed = P::allowed(&look, input.as_ref().err().copied());
+                (input, output, opened, allowed)
+            });
         };
-        if self.unit.is_none() {
-            self.turn = None;
-        }
-        match switched {
-            Ok(switched) => {
+        match ran {
+            Ok((input, output, opened, allowed)) => {
+                self.hears = input.is_ok();
                 self.report.clear_failed();
-                if let (true, Some(unit)) = (switched || chosen, &mut self.unit) {
-                    let (input, output) = P::devices(unit);
-                    self.report.emit(DeviceEvent::Switched {
-                        input: input.clone(),
-                        output: output.clone(),
-                    });
+                let running = match input {
+                    Ok(input) => DeviceEvent::Switched { input, output },
+                    Err(error) => DeviceEvent::SpeakerOnly { output, error },
+                };
+                self.report.emit_running(running, opened || chosen);
+                if let Some(event) = self.permission.report(allowed) {
+                    let allowed = event == DeviceEvent::Microphone { allowed: true };
+                    self.report.emit(event);
+                    // Unverified: a microphone that opened before the user
+                    // allowed it may stay silent until it opens again.
+                    if allowed && self.hears && !opened {
+                        self.unit = None;
+                        self.step(choice, false);
+                    }
                 }
             }
-            Err(error) => self.report.emit_failed(error, chosen),
+            Err(error) => {
+                self.unit = None;
+                self.turn = None;
+                self.report.emit_failed(error, chosen);
+            }
+        }
+    }
+
+    /// Opens a unit on `input` and `output`, or on `output` alone if there
+    /// is no microphone or the first fails, since a microphone's failure
+    /// must not cost the user the sound.
+    fn open(&mut self, input: Option<P::Pick>, output: P::Pick) -> Ran {
+        let open = |input: Option<P::Pick>| {
+            let output = output.clone();
+            (self.platform).open(input, output, self.cancel_echo, &self.shared)
+        };
+        let mut heard = Err(DeviceError::NoDevice(Direction::Input));
+        if let Some(input) = input {
+            heard = match open(Some(input.clone())) {
+                Ok(unit) => {
+                    self.unit = Some(unit);
+                    Ok(P::device(input))
+                }
+                Err(error) => Err(error),
+            };
+        }
+        if heard.is_err() {
+            self.unit = Some(open(None)?);
+        }
+        Ok((heard, P::device(output), true))
+    }
+
+    /// Tries to give the running unit, which has none, its microphone.
+    fn add_mic(&mut self, input: P::Pick, output: P::Pick) -> Ran {
+        let (unit, cancel_echo) = (&mut self.unit, self.cancel_echo);
+        let (mic, speaker) = (input.clone(), output.clone());
+        let added = (self.platform).add_mic(unit, mic, speaker, cancel_echo, &self.shared);
+        let output = P::device(output);
+        match added {
+            Ok(()) => Ok((Ok(P::device(input)), output, true)),
+            Err(error) if self.unit.is_some() => Ok((Err(error), output, false)),
+            Err(error) => Err(error),
         }
     }
 
@@ -209,13 +284,14 @@ impl<P: Platform> Backend for Follower<P> {
     fn follow(&mut self, choice: Choice, chosen: bool) -> Wait {
         self.step(choice, chosen);
         match self.unit {
-            Some(_) => Wait {
-                at: None,
+            Some(_) if self.hears => Wait {
+                at: P::POLL.map(|poll| Instant::now() + poll),
                 change: Some(SETTLE),
             },
             // Opening a unit fires device notifications, even when it
-            // fails, so after a failure only the retry time counts.
-            None => Wait {
+            // fails, so without a unit or its microphone only the retry
+            // time counts.
+            _ => Wait {
                 at: Some(Instant::now() + RETRY),
                 change: None,
             },
@@ -238,6 +314,9 @@ mod tests {
     use crate::duplex::{DROP_WAIT, Duplex};
     use crate::turn::TESTS;
     use crate::{Boundary, Mic, lock};
+
+    /// How often the fake platform looks for what no change tells.
+    const POLL: Duration = Duration::from_millis(50);
 
     /// A Duplex on the fake platform that `start` makes.
     fn start_fake(
@@ -263,6 +342,11 @@ mod tests {
             default,
             playback: crate::Playback::Unknown,
         }
+    }
+
+    /// The device's UID, empty for none.
+    fn uid(device: &Option<Device>) -> String {
+        device.as_ref().map_or_else(String::new, |d| d.uid.clone())
     }
 
     fn input_choice(uid: &str) -> Choice {
@@ -303,7 +387,14 @@ mod tests {
         fn no_mic() -> Self {
             Self {
                 inputs: Vec::new(),
-                outputs: vec![device("speaker", true)],
+                ..Self::all()
+            }
+        }
+
+        fn no_speaker() -> Self {
+            Self {
+                outputs: Vec::new(),
+                ..Self::all()
             }
         }
 
@@ -316,13 +407,13 @@ mod tests {
     }
 
     struct FakeUnit {
-        input: Device,
+        input: Option<Device>,
         output: Device,
         on_drop: Option<Box<dyn FnOnce() + Send>>,
     }
 
     impl FakeUnit {
-        fn new(input: Device, output: Device) -> Self {
+        fn new(input: Option<Device>, output: Device) -> Self {
             Self {
                 input,
                 output,
@@ -331,15 +422,13 @@ mod tests {
         }
 
         fn with_drop(
-            input: Device,
+            input: Option<Device>,
             output: Device,
             on_drop: impl FnOnce() + Send + 'static,
         ) -> Self {
-            Self {
-                input,
-                output,
-                on_drop: Some(Box::new(on_drop)),
-            }
+            let mut unit = Self::new(input, output);
+            unit.on_drop = Some(Box::new(on_drop));
+            unit
         }
     }
 
@@ -352,8 +441,11 @@ mod tests {
     }
 
     type LookFn = Mutex<Box<dyn FnMut() -> Result<FakeLook, DeviceError> + Send>>;
-    type OpenFn =
-        Mutex<Box<dyn FnMut(Device, Device, &Arc<Shared>) -> Result<FakeUnit, DeviceError> + Send>>;
+    type OpenFn = Mutex<
+        Box<
+            dyn FnMut(Option<Device>, Device, &Arc<Shared>) -> Result<FakeUnit, DeviceError> + Send,
+        >,
+    >;
 
     struct FakePlatform {
         look: LookFn,
@@ -361,12 +453,14 @@ mod tests {
         on_drop: Option<Box<dyn FnOnce() + Send>>,
         /// Whether each unit opened with echo cancellation.
         cancel_echo: Arc<Mutex<Vec<bool>>>,
+        /// The user's answer on the microphone.
+        allowed: Arc<Mutex<Option<bool>>>,
     }
 
     impl FakePlatform {
         fn new(
             look: impl FnMut() -> Result<FakeLook, DeviceError> + Send + 'static,
-            open: impl FnMut(Device, Device, &Arc<Shared>) -> Result<FakeUnit, DeviceError>
+            open: impl FnMut(Option<Device>, Device, &Arc<Shared>) -> Result<FakeUnit, DeviceError>
             + Send
             + 'static,
         ) -> Self {
@@ -375,6 +469,7 @@ mod tests {
                 open: Mutex::new(Box::new(open)),
                 on_drop: None,
                 cancel_echo: Arc::default(),
+                allowed: Arc::default(),
             }
         }
     }
@@ -388,47 +483,50 @@ mod tests {
     }
 
     impl Platform for FakePlatform {
-        type Look = FakeLook;
+        type Look = (FakeLook, Option<bool>);
         type Pick = Device;
         type Unit = FakeUnit;
+        const POLL: Option<Duration> = Some(POLL);
 
-        fn look(&self) -> Result<FakeLook, DeviceError> {
-            (lock(&self.look))()
+        fn look(&self) -> Result<Self::Look, DeviceError> {
+            Ok(((lock(&self.look))()?, *lock(&self.allowed)))
         }
 
-        fn list(look: &FakeLook, direction: Direction) -> Vec<Device> {
+        fn list((look, _): &Self::Look, direction: Direction) -> Vec<Device> {
             match direction {
                 Direction::Input => look.inputs.clone(),
                 Direction::Output => look.outputs.clone(),
             }
         }
 
+        fn device(device: Device) -> Device {
+            device
+        }
+
         fn plan(
-            look: &FakeLook,
+            (look, _): &Self::Look,
             choice: &Choice,
             unit: Option<&FakeUnit>,
         ) -> Result<Plan<Device>, DeviceError> {
-            let pick = |all: &[Device], uid: &Option<String>, direction| {
+            let pick = |all: &[Device], uid: &Option<String>| {
                 let chosen = uid
                     .as_ref()
                     .and_then(|uid| all.iter().find(|d| d.uid == *uid));
-                chosen
-                    .or_else(|| all.iter().find(|d| d.default))
-                    .cloned()
-                    .ok_or(DeviceError::NoDevice(direction))
+                chosen.or_else(|| all.iter().find(|d| d.default)).cloned()
             };
-            let input = pick(&look.inputs, &choice.input, Direction::Input)?;
-            let output = pick(&look.outputs, &choice.output, Direction::Output)?;
-            if unit.is_some_and(|u| u.input.uid == input.uid && u.output.uid == output.uid) {
-                Ok(Plan::Keep(input, output))
-            } else {
-                Ok(Plan::Open(input, output))
-            }
+            let input = pick(&look.inputs, &choice.input);
+            let output = pick(&look.outputs, &choice.output)
+                .ok_or(DeviceError::NoDevice(Direction::Output))?;
+            Ok(match (unit.filter(|u| u.output.uid == output.uid), input) {
+                (Some(u), input) if uid(&u.input) == uid(&input) => Plan::Keep(input, output),
+                (Some(FakeUnit { input: None, .. }), Some(input)) => Plan::AddMic(input, output),
+                (_, input) => Plan::Open(input, output),
+            })
         }
 
         fn open(
             &self,
-            input: Device,
+            input: Option<Device>,
             output: Device,
             cancel_echo: bool,
             shared: &Arc<Shared>,
@@ -438,8 +536,20 @@ mod tests {
             Ok(unit)
         }
 
-        fn devices(unit: &mut FakeUnit) -> (&mut Device, &mut Device) {
-            (&mut unit.input, &mut unit.output)
+        fn add_mic(
+            &self,
+            unit: &mut Option<FakeUnit>,
+            input: Device,
+            output: Device,
+            cancel_echo: bool,
+            shared: &Arc<Shared>,
+        ) -> Result<(), DeviceError> {
+            *unit = Some(self.open(Some(input), output, cancel_echo, shared)?);
+            Ok(())
+        }
+
+        fn allowed((_, allowed): &Self::Look, _: Option<DeviceError>) -> Option<bool> {
+            *allowed
         }
     }
 
@@ -447,12 +557,24 @@ mod tests {
         DeviceEvent::Switched { input, output }
     }
 
+    /// The speaker of `FakeLook::all` alone, as `error` says why.
+    fn alone(error: DeviceError) -> DeviceEvent {
+        DeviceEvent::SpeakerOnly {
+            output: device("speaker", true),
+            error,
+        }
+    }
+
     /// Audio on the default microphone and speaker of `FakeLook::all`.
     fn on_mic() -> DeviceEvent {
         switched_to(device("mic", true), device("speaker", true))
     }
 
-    fn plain(input: Device, output: Device, _: &Arc<Shared>) -> Result<FakeUnit, DeviceError> {
+    fn plain(
+        input: Option<Device>,
+        output: Device,
+        _: &Arc<Shared>,
+    ) -> Result<FakeUnit, DeviceError> {
         Ok(FakeUnit::new(input, output))
     }
 
@@ -463,7 +585,9 @@ mod tests {
     fn open_fake(
         choice: Choice,
         look: impl FnMut() -> Result<FakeLook, DeviceError> + Send + 'static,
-        open: impl FnMut(Device, Device, &Arc<Shared>) -> Result<FakeUnit, DeviceError> + Send + 'static,
+        open: impl FnMut(Option<Device>, Device, &Arc<Shared>) -> Result<FakeUnit, DeviceError>
+        + Send
+        + 'static,
     ) -> (Duplex, mpsc::Receiver<DeviceEvent>) {
         let (tx, events) = mpsc::channel();
         let handle = start_fake(
@@ -498,7 +622,9 @@ mod tests {
     /// A Duplex on `FakeLook::all` with the default Choice, once its first
     /// unit runs.
     fn running(
-        open: impl FnMut(Device, Device, &Arc<Shared>) -> Result<FakeUnit, DeviceError> + Send + 'static,
+        open: impl FnMut(Option<Device>, Device, &Arc<Shared>) -> Result<FakeUnit, DeviceError>
+        + Send
+        + 'static,
     ) -> (Duplex, mpsc::Receiver<DeviceEvent>) {
         let (handle, events) = open_fake(Choice::default(), || Ok(FakeLook::all()), open);
         assert_eq!(recv(&events), FakeLook::all().listed());
@@ -550,14 +676,14 @@ mod tests {
             },
         );
         let mic = on_mic();
-        let no_input = DeviceEvent::Failed(DeviceError::NoDevice(Direction::Input));
+        let no_output = DeviceEvent::Failed(DeviceError::NoDevice(Direction::Output));
         assert_eq!(recv(&events), FakeLook::all().listed());
         assert_eq!(recv(&events), mic);
 
-        *lock(&look) = Ok(FakeLook::no_mic());
+        *lock(&look) = Ok(FakeLook::no_speaker());
         handle.changed();
-        assert_eq!(recv(&events), FakeLook::no_mic().listed());
-        assert_eq!(recv(&events), no_input);
+        assert_eq!(recv(&events), FakeLook::no_speaker().listed());
+        assert_eq!(recv(&events), no_output);
         assert!(dropped.load(SeqCst), "a unit on a device that went");
         assert_turn_free();
 
@@ -575,7 +701,7 @@ mod tests {
         );
 
         handle.choose(Choice::default());
-        assert_eq!(recv(&events), no_input, "a choice that fails");
+        assert_eq!(recv(&events), no_output, "a choice that fails");
 
         // A different failure on an unchosen look is reported.
         *lock(&open_err) = Some(DeviceError::NoVoiceProcessing);
@@ -603,6 +729,176 @@ mod tests {
             "the same failure after recovery"
         );
         drop(handle);
+    }
+
+    /// The last unit's feed, and whether the unit still runs.
+    type LastFeed = Arc<Mutex<Option<(Feed, Arc<AtomicBool>)>>>;
+
+    /// A Duplex whose callback plays 0.5, and what a test changes under it.
+    struct Rig {
+        duplex: Duplex,
+        events: mpsc::Receiver<DeviceEvent>,
+        look: Arc<Mutex<FakeLook>>,
+        /// Why no microphone opens.
+        mic_error: Arc<Mutex<Option<DeviceError>>>,
+        allowed: Arc<Mutex<Option<bool>>>,
+        /// Opens tried with a microphone.
+        tries: Arc<AtomicUsize>,
+        /// The microphone of each unit that opened, empty for none.
+        opened: Arc<Mutex<Vec<String>>>,
+        feed: LastFeed,
+    }
+
+    fn rig(look: FakeLook, mic_error: Option<DeviceError>) -> Rig {
+        let look = Arc::new(Mutex::new(look));
+        let mic_error = Arc::new(Mutex::new(mic_error));
+        let tries = Arc::new(AtomicUsize::new(0));
+        let opened = Arc::<Mutex<Vec<String>>>::default();
+        let feed = LastFeed::default();
+        let (look_f, error_f) = (Arc::clone(&look), Arc::clone(&mic_error));
+        let (tries_f, opened_f, feed_f) =
+            (Arc::clone(&tries), Arc::clone(&opened), Arc::clone(&feed));
+        let platform = FakePlatform::new(
+            move || Ok(lock(&look_f).clone()),
+            move |input, output, shared| {
+                if input.is_some() {
+                    tries_f.fetch_add(1, SeqCst);
+                    if let Some(error) = *lock(&error_f) {
+                        return Err(error);
+                    }
+                }
+                lock(&opened_f).push(uid(&input));
+                let runs = Arc::new(AtomicBool::new(true));
+                let echo = Echo::Off { levels: false };
+                *lock(&feed_f) = Some((Feed::new(shared, 4, echo), Arc::clone(&runs)));
+                Ok(FakeUnit::with_drop(input, output, move || {
+                    runs.store(false, SeqCst);
+                }))
+            },
+        );
+        let allowed = Arc::clone(&platform.allowed);
+        let (tx, events) = mpsc::channel();
+        let duplex = start_fake(
+            Choice::default(),
+            Boundary::default(),
+            move |event| {
+                let _ = tx.send(event);
+            },
+            |_, _, output, _| output.fill(0.5),
+            move |_| Ok(platform),
+        )
+        .unwrap();
+        Rig {
+            duplex,
+            events,
+            look,
+            mic_error,
+            allowed,
+            tries,
+            opened,
+            feed,
+        }
+    }
+
+    impl Rig {
+        /// Whether a period of the running unit plays the callback's sound.
+        fn plays(&self) -> bool {
+            let mut output = [0.0; 4];
+            if let Some((feed, runs)) = &*lock(&self.feed)
+                && runs.load(SeqCst)
+            {
+                feed.run(&mut output, |_, _| false);
+            }
+            output == [0.5; 4]
+        }
+
+        fn set_look(&self, look: FakeLook) {
+            *lock(&self.look) = look;
+            self.duplex.changed();
+        }
+    }
+
+    const NO_MIC: DeviceError = DeviceError::NoDevice(Direction::Input);
+
+    #[test]
+    fn without_a_microphone_the_speaker_plays_until_one_appears() {
+        let _turn = lock(&TESTS);
+        let rig = rig(FakeLook::no_mic(), None);
+        assert_eq!(recv(&rig.events), FakeLook::no_mic().listed());
+        assert_eq!(recv(&rig.events), alone(NO_MIC));
+        assert!(rig.plays());
+        rig.duplex.choose(Choice::default());
+        assert_eq!(recv(&rig.events), alone(NO_MIC), "a choice is answered");
+
+        rig.set_look(FakeLook::all());
+        assert_eq!(recv(&rig.events), FakeLook::all().listed());
+        assert_eq!(recv(&rig.events), on_mic());
+        assert!(rig.plays());
+        assert_eq!(*lock(&rig.opened), ["", "mic"]);
+    }
+
+    #[test]
+    fn a_microphone_unplugged_in_a_call_leaves_the_speaker_playing() {
+        let _turn = lock(&TESTS);
+        let rig = rig(FakeLook::all(), None);
+        assert_eq!(recv(&rig.events), FakeLook::all().listed());
+        assert_eq!(recv(&rig.events), on_mic());
+        rig.set_look(FakeLook::no_mic());
+        assert_eq!(recv(&rig.events), FakeLook::no_mic().listed());
+        assert_eq!(recv(&rig.events), alone(NO_MIC));
+        assert!(rig.plays());
+    }
+
+    #[test]
+    fn a_microphone_that_fails_to_open_is_tried_again_beside_the_playing_speaker() {
+        let _turn = lock(&TESTS);
+        let error = |status| DeviceError::Os {
+            step: "microphone",
+            status,
+        };
+        let rig = rig(FakeLook::all(), Some(error(1)));
+        assert_eq!(recv(&rig.events), FakeLook::all().listed());
+        assert_eq!(recv(&rig.events), alone(error(1)));
+        assert!(rig.plays());
+        assert_eq!(rig.tries.load(SeqCst), 1);
+
+        let quiet = rig.events.recv_timeout(RETRY + Duration::from_millis(300));
+        assert_eq!(quiet, Err(RecvTimeoutError::Timeout), "the same error");
+        assert_eq!(rig.tries.load(SeqCst), 2, "not tried again");
+        assert!(rig.plays());
+        *lock(&rig.mic_error) = Some(error(2));
+        assert_eq!(recv(&rig.events), alone(error(2)));
+        assert_eq!(*lock(&rig.opened), [""], "the speaker was opened again");
+
+        *lock(&rig.mic_error) = None;
+        assert_eq!(recv(&rig.events), on_mic());
+        assert!(rig.plays());
+        assert_eq!(*lock(&rig.opened), ["", "mic"]);
+    }
+
+    /// No change of a device tells of the user's answer. One that allows
+    /// the microphone opens it again.
+    #[test]
+    fn the_users_answer_on_the_microphone_is_reported_as_it_changes() {
+        let _turn = lock(&TESTS);
+        let rig = rig(FakeLook::all(), None);
+        let mic = |allowed| DeviceEvent::Microphone { allowed };
+        assert_eq!(recv(&rig.events), FakeLook::all().listed());
+        assert_eq!(recv(&rig.events), on_mic());
+        for _ in 0..2 {
+            *lock(&rig.allowed) = Some(false);
+            assert_eq!(recv(&rig.events), mic(false));
+            assert!(rig.plays());
+            *lock(&rig.allowed) = Some(true);
+            assert_eq!(recv(&rig.events), mic(true));
+            assert_eq!(recv(&rig.events), on_mic());
+        }
+        assert_eq!(
+            rig.events.recv_timeout(POLL * 4),
+            Err(RecvTimeoutError::Timeout),
+            "news without a change"
+        );
+        assert_eq!(*lock(&rig.opened), ["mic", "mic", "mic"]);
     }
 
     #[test]
@@ -725,7 +1021,7 @@ mod tests {
     #[test]
     fn no_event_starts_once_the_duplex_drops() {
         let _turn = lock(&TESTS);
-        for look in [FakeLook::no_mic(), FakeLook::all()] {
+        for look in [FakeLook::no_speaker(), FakeLook::all()] {
             let expected = look.listed();
             let slot: Arc<Mutex<Option<Duplex>>> = Arc::new(Mutex::new(None));
             let owner = Arc::clone(&slot);
@@ -837,7 +1133,8 @@ mod tests {
             Choice::default(),
             || Ok(FakeLook::all()),
             move |i, o, _| {
-                if attempts_f.fetch_add(1, SeqCst) == 0 {
+                // With the microphone, then the speaker alone.
+                if attempts_f.fetch_add(1, SeqCst) < 2 {
                     Err(DeviceError::NoVoiceProcessing)
                 } else {
                     Ok(FakeUnit::new(i, o))
@@ -992,7 +1289,7 @@ mod tests {
                 Ok(FakePlatform::new(
                     || Ok(FakeLook::all()),
                     move |i, o, _| {
-                        lock(&opened_f).push(i.uid.clone());
+                        lock(&opened_f).push(uid(&i));
                         Ok(FakeUnit::new(i, o))
                     },
                 ))
@@ -1231,7 +1528,7 @@ mod tests {
             input_choice("mic"),
             || Ok(FakeLook::all()),
             move |i, o, _| {
-                lock(&opened_f).push(i.uid.clone());
+                lock(&opened_f).push(uid(&i));
                 Ok(FakeUnit::new(i, o))
             },
         );
@@ -1265,7 +1562,7 @@ mod tests {
             Choice::default(),
             move || Ok(lock(&look_f).clone()),
             move |i, o, _| {
-                lock(&opened_f).push(i.uid.clone());
+                lock(&opened_f).push(uid(&i));
                 Ok(FakeUnit::new(i, o))
             },
         );
@@ -1329,14 +1626,14 @@ mod tests {
 
         // Case 4: chosen=false (retry), then choose arrives during Turn wait
         // and the refreshed plan fails with the same error already in self.failed.
-        let look = Arc::new(Mutex::new(FakeLook::no_mic()));
+        let look = Arc::new(Mutex::new(FakeLook::no_speaker()));
         let look_f = Arc::clone(&look);
         let (second, events2) =
             open_fake(Choice::default(), move || Ok(lock(&look_f).clone()), plain);
-        assert_eq!(recv(&events2), FakeLook::no_mic().listed());
+        assert_eq!(recv(&events2), FakeLook::no_speaker().listed());
         assert_eq!(
             recv(&events2),
-            DeviceEvent::Failed(DeviceError::NoDevice(Direction::Input))
+            DeviceEvent::Failed(DeviceError::NoDevice(Direction::Output))
         );
 
         let (first, _events1) = running(plain);
@@ -1346,13 +1643,13 @@ mod tests {
         // list and enter Turn::take.
         assert_eq!(recv(&events2), FakeLook::all().listed());
         thread::sleep(Duration::from_millis(30));
-        *lock(&look) = FakeLook::no_mic();
+        *lock(&look) = FakeLook::no_speaker();
         second.choose(Choice::default());
         drop(first);
-        assert_eq!(recv(&events2), FakeLook::no_mic().listed());
+        assert_eq!(recv(&events2), FakeLook::no_speaker().listed());
         assert_eq!(
             recv(&events2),
-            DeviceEvent::Failed(DeviceError::NoDevice(Direction::Input)),
+            DeviceEvent::Failed(DeviceError::NoDevice(Direction::Output)),
             "lost more=true from choose during Turn wait"
         );
         drop(second);
@@ -1452,7 +1749,7 @@ mod tests {
         let (handle, events) = running(move |i, o, _| {
             let mut opened = lock(&opened_f);
             let first = opened.is_empty();
-            opened.push(i.uid.clone());
+            opened.push(uid(&i));
             drop(opened);
             if first {
                 let in_drop_tx = lock(&in_drop_tx).take().unwrap();

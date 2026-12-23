@@ -1,4 +1,4 @@
-//! The user's answer on the microphone, which only the phones tell.
+//! The user's answer on the microphone.
 
 use std::mem;
 

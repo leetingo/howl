@@ -131,6 +131,12 @@ pub enum DeviceEvent {
     /// switch, after a `choose` that keeps the devices, and when what the
     /// system says of a running device changes, such as `playback`.
     Switched { input: Device, output: Device },
+    /// Audio runs on `output` alone: `error` says why the microphone does
+    /// not, and the callback hears silence. Comes when that begins, when
+    /// the output or the error changes, and after a `choose` that changes
+    /// nothing. The Duplex looks for the microphone again every second, and
+    /// `Switched` says that it runs. iOS never sends it.
+    SpeakerOnly { output: Device, error: DeviceError },
     /// Audio stopped, or could not start. Comes when audio fails, after a
     /// `choose` that fails, and when the error changes. The Duplex tries
     /// again every second until audio runs.
@@ -138,6 +144,7 @@ pub enum DeviceEvent {
     /// The user took the microphone from the app, or gave it back. Without
     /// it the callback hears silence, and the speaker plays on. The
     /// microphone counts as allowed until this says otherwise, so this
-    /// comes only on a change, after a `Switched`. Only iOS and Android tell.
+    /// comes only on a change, after a `Switched` or a `SpeakerOnly`.
+    /// Windows says it only by refusing to open the microphone.
     Microphone { allowed: bool },
 }

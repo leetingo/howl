@@ -22,8 +22,8 @@ use crate::control::{Backend, Control, Emit, ReportState, Wait};
 use crate::permission::Permission;
 use crate::turn::Turn;
 use crate::{
-    CallControl, CallNotice, Choice, Device, DeviceError, Direction, SAMPLE_RATE, lock,
-    press_call_control,
+    CallControl, CallNotice, Choice, Device, DeviceError, DeviceEvent, Direction, SAMPLE_RATE,
+    lock, press_call_control,
 };
 
 /// How often a Duplex without streams tries again.
@@ -399,15 +399,15 @@ impl<S: Pair> Follower<S> {
                 }
             }
             Ok((ids, Some(mic_error))) => {
-                // The microphone failed though not denied: keep the
-                // speaker running and report the real error.
-                if !self.report.has_route() {
-                    self.report.emit_switched(route(ids), true);
-                }
+                // Not denied, or no microphone would have been tried.
+                self.report.clear_failed();
+                let (_, output) = route(ids);
+                let error = mic_error;
+                let alone = DeviceEvent::SpeakerOnly { output, error };
+                self.report.emit_running(alone, chosen);
                 if let Some(event) = self.permission.report(allowed) {
                     self.report.emit(event);
                 }
-                self.report.emit_failed(mic_error, chosen);
             }
             Err(error) => self.report.emit_failed(error, chosen),
         }
@@ -1463,8 +1463,8 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+    use crate::Boundary;
     use crate::turn::TESTS;
-    use crate::{Boundary, DeviceEvent};
 
     const FRAMES: usize = 4;
 
@@ -1819,6 +1819,14 @@ mod tests {
         switched_in(&Listing::default(), input, output, chosen.then_some(output))
     }
 
+    /// `switched`, for a speaker whose microphone fails with `error`.
+    fn alone(output: i32, error: DeviceError) -> DeviceEvent {
+        DeviceEvent::SpeakerOnly {
+            output: android_routes::running(&Listing::default(), true, output, None),
+            error,
+        }
+    }
+
     fn switched_in(listing: &Listing, input: i32, output: i32, wanted: Option<i32>) -> DeviceEvent {
         DeviceEvent::Switched {
             input: android_routes::running(listing, false, input, None),
@@ -1923,10 +1931,7 @@ mod tests {
         };
         rig.mic_error = Some(err);
         rig.follow_as(true, false, None);
-        assert_eq!(
-            rig.taken(),
-            [listed(), switched(0, 4, false), DeviceEvent::Failed(err)]
-        );
+        assert_eq!(rig.taken(), [listed(), alone(4, err)]);
         assert_eq!(rig.open.load(SeqCst), 1, "speaker should be open");
         let speaker_gen = rig.follower.streams.as_ref().unwrap().generation;
 
@@ -1972,7 +1977,7 @@ mod tests {
             "working output was dropped on failed mic reopen"
         );
         assert_eq!(rig.open.load(SeqCst), 1);
-        assert_eq!(rig.taken(), [mic(true), DeviceEvent::Failed(err)]);
+        assert_eq!(rig.taken(), [alone(4, err), mic(true)]);
 
         // Same failure on next poll stays quiet and keeps speaker untouched.
         rig.follow_as(false, false, Some(true));
@@ -2002,10 +2007,7 @@ mod tests {
         rig.follow_as(true, false, Some(true));
         assert_eq!(rig.open.load(SeqCst), 1, "speaker should open alone");
         assert!(!rig.follower.streams.as_ref().unwrap().has_mic);
-        assert_eq!(
-            rig.taken(),
-            [listed(), switched(0, 4, false), DeviceEvent::Failed(err)]
-        );
+        assert_eq!(rig.taken(), [listed(), alone(4, err)]);
     }
 
     #[test]

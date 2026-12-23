@@ -3,11 +3,13 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use std::{iter, slice};
 
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, PROPERTYKEY, WAIT_FAILED, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{
+    CloseHandle, E_ACCESSDENIED, HANDLE, PROPERTYKEY, WAIT_FAILED, WAIT_OBJECT_0,
+};
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
@@ -110,6 +112,7 @@ impl Platform for Wasapi {
     type Look = Look;
     type Pick = Device;
     type Unit = Unit;
+    const POLL: Option<Duration> = None;
 
     fn look(&self) -> Result<Look, DeviceError> {
         Look::read(&self.devices.enumerator)
@@ -117,6 +120,10 @@ impl Platform for Wasapi {
 
     fn list(look: &Look, direction: Direction) -> Vec<Device> {
         look.list(direction)
+    }
+
+    fn device(device: Device) -> Device {
+        device
     }
 
     fn plan(
@@ -127,33 +134,54 @@ impl Platform for Wasapi {
         let working = unit.filter(|unit| !unit.broken.load(Relaxed));
         look.plan(
             choice,
-            working.map(|unit| [&*unit.input.uid, &*unit.output.uid]),
+            working.map(|unit| (unit.input.as_deref(), &*unit.output)),
         )
     }
 
     fn open(
         &self,
-        input: Device,
+        input: Option<Device>,
         output: Device,
         cancel_echo: bool,
         shared: &Arc<Shared>,
     ) -> Result<Unit, DeviceError> {
-        let echo = match cancel_echo {
+        let echo = match cancel_echo && input.is_some() {
             true => Echo::Software,
             false => Echo::Off { levels: false },
         };
         Unit::open(
             &self.devices.enumerator,
-            input,
-            output,
+            input.map(|input| input.uid),
+            output.uid,
             echo,
             shared,
             &self.control,
         )
     }
 
-    fn devices(unit: &mut Unit) -> (&mut Device, &mut Device) {
-        (&mut unit.input, &mut unit.output)
+    /// Tries the microphone first, on a stream of its own.
+    fn add_mic(
+        &self,
+        unit: &mut Option<Unit>,
+        input: Device,
+        output: Device,
+        cancel_echo: bool,
+        shared: &Arc<Shared>,
+    ) -> Result<(), DeviceError> {
+        drop(Mic::open(&self.devices.enumerator, &input.uid, 0, 0)?);
+        *unit = None;
+        *unit = Some(self.open(Some(input), output, cancel_echo, shared)?);
+        Ok(())
+    }
+
+    /// Unverified: Windows refuses a microphone with E_ACCESSDENIED while
+    /// its privacy settings keep it from the app.
+    fn allowed(_: &Look, refused: Option<DeviceError>) -> Option<bool> {
+        match refused {
+            None => Some(true),
+            Some(DeviceError::Os { status, .. }) if status == E_ACCESSDENIED.0 => Some(false),
+            Some(_) => None,
+        }
     }
 }
 
@@ -396,11 +424,12 @@ impl Look {
         all.iter().map(device).collect()
     }
 
-    /// `running` is the input and output UID of working streams.
+    /// `running` is the input UID, if any, and the output UID of working
+    /// streams.
     fn plan(
         &self,
         choice: &Choice,
-        running: Option<[&str; 2]>,
+        running: Option<(Option<&str>, &str)>,
     ) -> Result<Plan<Device>, DeviceError> {
         let side = |uid: &Option<String>, direction| {
             let mut all = self.list(direction);
@@ -408,14 +437,18 @@ impl Look {
                 .as_ref()
                 .and_then(|uid| all.iter().position(|device| device.uid == *uid));
             let at = chosen.or_else(|| all.iter().position(|device| device.default));
-            Ok(all.swap_remove(at.ok_or(DeviceError::NoDevice(direction))?))
+            at.map(|at| all.swap_remove(at))
         };
-        let input = side(&choice.input, Direction::Input)?;
-        let output = side(&choice.output, Direction::Output)?;
-        Ok(if running == Some([&*input.uid, &*output.uid]) {
-            Plan::Keep(input, output)
-        } else {
-            Plan::Open(input, output)
+        let input = side(&choice.input, Direction::Input);
+        let output = side(&choice.output, Direction::Output)
+            .ok_or(DeviceError::NoDevice(Direction::Output))?;
+        let mic = running.filter(|&(_, speaker)| speaker == output.uid);
+        Ok(match (mic, input) {
+            (Some((mic, _)), input) if mic == input.as_ref().map(|input| &*input.uid) => {
+                Plan::Keep(input, output)
+            }
+            (Some((None, _)), Some(input)) => Plan::AddMic(input, output),
+            (_, input) => Plan::Open(input, output),
         })
     }
 }
@@ -477,10 +510,15 @@ fn playback(form: Option<EndpointFormFactor>) -> Playback {
 /// Windows do.
 #[cfg(test)]
 mod fault {
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicU32};
+
+    use crate::DeviceError;
 
     pub(super) static SPEAKER: AtomicBool = AtomicBool::new(false);
     pub(super) static MIC: AtomicBool = AtomicBool::new(false);
+    /// Why no microphone opens.
+    pub(super) static MIC_OPEN: Mutex<Option<DeviceError>> = Mutex::new(None);
     pub(super) static OPENS: AtomicU32 = AtomicU32::new(0);
     /// Microphone reads that worked.
     pub(super) static READS: AtomicU32 = AtomicU32::new(0);
@@ -490,11 +528,11 @@ mod fault {
     }
 }
 
-/// Streams on two devices and the audio thread that runs their periods,
-/// until drop.
+/// A speaker's stream, a microphone's if it has one, and the audio thread
+/// that runs their periods, until drop. It holds the UID of each.
 struct Unit {
-    input: Device,
-    output: Device,
+    input: Option<String>,
+    output: String,
     /// Set once the streams have stopped working and the follower should
     /// replace them.
     broken: Arc<AtomicBool>,
@@ -508,13 +546,13 @@ struct Unit {
 impl Unit {
     fn open(
         enumerator: &IMMDeviceEnumerator,
-        input: Device,
-        output: Device,
+        input: Option<String>,
+        output: String,
         echo: Echo,
         shared: &Arc<Shared>,
         control: &Arc<Control>,
     ) -> Result<Self, DeviceError> {
-        let streams = Streams::open(enumerator, &input.uid, &output.uid, echo, shared)?;
+        let streams = Streams::open(enumerator, input.as_deref(), &output, echo, shared)?;
         let stop = Arc::new(Event::new()?);
         let health = Health {
             opened: Instant::now(),
@@ -572,7 +610,8 @@ impl Health {
     }
 }
 
-/// One speaker stream, whose events pace the Duplex, and its microphone.
+/// One speaker stream, whose events pace the Duplex, and its microphone, if
+/// it has one.
 struct Streams {
     speaker: IAudioClient2,
     render: IAudioRenderClient,
@@ -583,7 +622,7 @@ struct Streams {
     frames: u32,
     /// Kept alive until `Unit::drop` tears it down on the device thread;
     /// never dropped inside `period()`.
-    mic: Mic,
+    mic: Option<Mic>,
     mic_failed: bool,
     /// Its buffer holds one speaker buffer of microphone samples.
     feed: Feed,
@@ -597,25 +636,17 @@ unsafe impl Send for Streams {}
 impl Streams {
     fn open(
         enumerator: &IMMDeviceEnumerator,
-        input: &str,
+        input: Option<&str>,
         output: &str,
         echo: Echo,
         shared: &Arc<Shared>,
     ) -> Result<Self, DeviceError> {
         #[cfg(test)]
         fault::OPENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        // SAFETY: COM is initialized on this thread, and the ids outlive
-        // the calls.
-        let (speaker_device, mic_device) = unsafe {
-            (
-                enumerator
-                    .GetDevice(&HSTRING::from(output))
-                    .map_err(at("speaker"))?,
-                enumerator
-                    .GetDevice(&HSTRING::from(input))
-                    .map_err(at("microphone"))?,
-            )
-        };
+        // SAFETY: COM is initialized on this thread, and the id outlives
+        // the call.
+        let speaker_device =
+            unsafe { enumerator.GetDevice(&HSTRING::from(output)) }.map_err(at("speaker"))?;
         let event = Event::new()?;
         let speaker = client(&speaker_device, 0, Some(&event), AUDCLNT_STREAMOPTIONS_NONE)?;
         // SAFETY: the client is initialized, and its buffer is written whole
@@ -643,7 +674,9 @@ impl Streams {
                 .map_err(at("prefill"))?;
             let period = (period as usize * SAMPLE_RATE as usize).div_ceil(10_000_000);
             let streams = Self {
-                mic: Mic::open(&mic_device, frames, period)?,
+                mic: input
+                    .map(|input| Mic::open(enumerator, input, frames, period))
+                    .transpose()?,
                 mic_failed: false,
                 feed: Feed::new(shared, frames as usize, echo),
                 frames,
@@ -716,6 +749,9 @@ impl Streams {
             // A failed microphone gives silence until the device thread
             // replaces the streams.
             self.feed.run(output, |input, epoch| {
+                let Some(mic) = mic else {
+                    return false;
+                };
                 if !*mic_failed && mic.read(input, epoch).is_err() {
                     *mic_failed = true;
                 }
@@ -742,8 +778,23 @@ struct Mic {
 }
 
 impl Mic {
-    fn open(device: &IMMDevice, frames: u32, period: usize) -> Result<Self, DeviceError> {
-        let client = client(device, MIC_BUFFER, None, AUDCLNT_STREAMOPTIONS_RAW)?;
+    /// Starts the microphone `uid` for a speaker with a buffer of `frames`
+    /// and periods of `period`.
+    fn open(
+        enumerator: &IMMDeviceEnumerator,
+        uid: &str,
+        frames: u32,
+        period: usize,
+    ) -> Result<Self, DeviceError> {
+        #[cfg(test)]
+        if let Some(error) = *crate::lock(&fault::MIC_OPEN) {
+            return Err(error);
+        }
+        // SAFETY: COM is initialized on this thread, and the id outlives
+        // the call.
+        let device =
+            unsafe { enumerator.GetDevice(&HSTRING::from(uid)) }.map_err(at("microphone"))?;
+        let client = client(&device, MIC_BUFFER, None, AUDCLNT_STREAMOPTIONS_RAW)?;
         // SAFETY: the client is initialized.
         unsafe {
             let capture: IAudioCaptureClient = client.GetService().map_err(at("capture client"))?;
@@ -852,7 +903,6 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-    use std::time::Duration;
 
     use windows::Win32::Media::Audio::{DEVICE_STATE_UNPLUGGED, eConsole};
 
@@ -924,26 +974,47 @@ mod tests {
     #[test]
     fn a_chosen_device_wins_and_a_missing_one_falls_back_to_the_default() {
         let plan = look().plan(&choice(Some("headset-mic"), Some("gone")), None);
-        let expected = Plan::Open(device("headset-mic", false), device("speaker", true));
+        let mic = Some(device("headset-mic", false));
+        let expected = Plan::Open(mic, device("speaker", true));
         assert_eq!(plan, Ok(expected));
     }
 
     #[test]
-    fn a_side_with_neither_choice_nor_default_fails() {
+    fn only_a_speaker_with_neither_choice_nor_default_fails() {
         let mut look = look();
         look.input = None;
+        let speaker = || device("speaker", true);
         let plan = look.plan(&Choice::default(), None);
-        assert_eq!(plan, Err(DeviceError::NoDevice(Direction::Input)));
-        let plan = look.plan(&choice(Some("mic"), None), None);
-        let expected = Plan::Open(device("mic", false), device("speaker", true));
+        assert_eq!(plan, Ok(Plan::Open(None, speaker())));
+        let plan = look.plan(&Choice::default(), Some((None, "speaker")));
+        assert_eq!(plan, Ok(Plan::Keep(None, speaker())));
+        let plan = look.plan(&choice(Some("mic"), None), Some((None, "speaker")));
+        let expected = Plan::AddMic(device("mic", false), speaker());
         assert_eq!(plan, Ok(expected));
+        look.output = None;
+        let plan = look.plan(&Choice::default(), None);
+        assert_eq!(plan, Err(DeviceError::NoDevice(Direction::Output)));
+    }
+
+    #[test]
+    fn only_a_refused_microphone_counts_as_denied() {
+        let failed = |status| DeviceError::Os {
+            step: "Activate",
+            status,
+        };
+        let allowed = |error| Wasapi::allowed(&look(), error);
+        assert_eq!(allowed(Some(failed(E_ACCESSDENIED.0))), Some(false));
+        assert_eq!(allowed(Some(failed(-1))), None);
+        let gone = DeviceError::NoDevice(Direction::Input);
+        assert_eq!(allowed(Some(gone)), None);
+        assert_eq!(allowed(None), Some(true));
     }
 
     /// Streams on `input` and `output` with no audio thread.
-    fn unit(input: Device, output: Device, broken: bool) -> Unit {
+    fn unit(input: &Device, output: &Device, broken: bool) -> Unit {
         Unit {
-            input,
-            output,
+            input: Some(input.uid.clone()),
+            output: output.uid.clone(),
             broken: Arc::new(AtomicBool::new(broken)),
             stop: Arc::new(Event::new().unwrap()),
             thread: None,
@@ -954,16 +1025,16 @@ mod tests {
     fn working_streams_on_the_devices_are_kept_and_broken_ones_replaced() {
         let (mic, speaker) = (device("mic", true), device("speaker", true));
         for (broken, expected) in [
-            (false, Plan::Keep(mic.clone(), speaker.clone())),
-            (true, Plan::Open(mic.clone(), speaker.clone())),
+            (false, Plan::Keep(Some(mic.clone()), speaker.clone())),
+            (true, Plan::Open(Some(mic.clone()), speaker.clone())),
         ] {
-            let running = unit(mic.clone(), speaker.clone(), broken);
+            let running = unit(&mic, &speaker, broken);
             let plan = Wasapi::plan(&look(), &Choice::default(), Some(&running));
             assert_eq!(plan, Ok(expected), "broken: {broken}");
         }
-        let headset = unit(device("headset-mic", false), speaker.clone(), false);
+        let headset = unit(&device("headset-mic", false), &speaker, false);
         let plan = Wasapi::plan(&look(), &Choice::default(), Some(&headset));
-        assert_eq!(plan, Ok(Plan::Open(mic, speaker)), "other devices");
+        assert_eq!(plan, Ok(Plan::Open(Some(mic), speaker)), "other devices");
     }
 
     #[test]
@@ -1055,9 +1126,10 @@ mod tests {
         loop {
             match events.recv_timeout(Duration::from_secs(5)).unwrap() {
                 DeviceEvent::Switched { input, output } => return (input, output),
-                DeviceEvent::Devices { .. } => {}
-                DeviceEvent::Failed(error) => panic!("{error}"),
-                DeviceEvent::Microphone { .. } => unreachable!("the desktops never send it"),
+                DeviceEvent::Devices { .. } | DeviceEvent::Microphone { .. } => {}
+                DeviceEvent::SpeakerOnly { error, .. } | DeviceEvent::Failed(error) => {
+                    panic!("{error}")
+                }
             }
         }
     }
@@ -1331,6 +1403,45 @@ mod tests {
         assert!(switches as u64 >= opened, "{switches} Switched events");
         assert!(reads_back > 50, "the microphone never came back");
         assert!(opened_back <= 1, "{opened_back} opens once it works");
+    }
+
+    /// As when Windows' privacy settings keep the microphone from the app.
+    #[test]
+    #[ignore = "needs audio hardware"]
+    fn a_microphone_that_will_not_open_leaves_the_speaker_playing_until_it_does() {
+        let _turn = lock(&TESTS);
+        let _limit = watchdog(Duration::from_secs(20));
+        let (duplex, events, heard) = listen();
+        let refused = DeviceError::Os {
+            step: "Activate",
+            status: E_ACCESSDENIED.0,
+        };
+        *lock(&fault::MIC_OPEN) = Some(refused);
+        fault::MIC.store(true, SeqCst);
+        let next = || loop {
+            match events.recv_timeout(Duration::from_secs(5)).unwrap() {
+                DeviceEvent::Devices { .. } => {}
+                event => return event,
+            }
+        };
+        let alone = next();
+        fault::MIC.store(false, SeqCst);
+        let denied = next();
+        let (calls, opened) = (heard.calls.load(SeqCst), opens());
+        thread::sleep(Duration::from_secs(3));
+        let (played, reopened) = (heard.calls.load(SeqCst) - calls, opens() - opened);
+        *lock(&fault::MIC_OPEN) = None;
+        let back = [next(), next()];
+        drop(duplex);
+        assert!(
+            matches!(alone, DeviceEvent::SpeakerOnly { error, .. } if error == refused),
+            "{alone:?}"
+        );
+        assert_eq!(denied, DeviceEvent::Microphone { allowed: false });
+        assert!(played > 250, "the speaker stopped: {played} calls");
+        assert_eq!(reopened, 0, "the speaker was opened again");
+        assert!(matches!(back[0], DeviceEvent::Switched { .. }), "{back:?}");
+        assert_eq!(back[1], DeviceEvent::Microphone { allowed: true });
     }
 
     #[test]
