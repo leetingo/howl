@@ -294,7 +294,11 @@ fn address_row(link: Signal<String>) -> View {
         )
         .child(text_key(|| strings::PASTE).on_press(move || {
             owned(async move {
-                link.set(clipboard_text().await.trim().to_owned());
+                let pasted = clipboard_text().await;
+                // Also when the user refuses the system's paste prompt.
+                if !pasted.trim().is_empty() {
+                    link.set(pasted.trim().to_owned());
+                }
             });
         }))
 }

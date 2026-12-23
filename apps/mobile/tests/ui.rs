@@ -7998,10 +7998,19 @@ fn a_sent_draft_leaves_a_field_whose_word_is_not_finished() {
 #[test]
 fn a_pasted_address_replaces_a_word_that_is_not_finished() {
     both_room(|os, mut app, _link, _dir| {
-        app.set_clipboard(Some("howl://127.0.0.1:1/x".to_owned()));
+        app.set_clipboard(None);
         app.tap("id:rail-add");
         app.wait_id("id:invite");
+        app.type_text("id:invite", "192.168.1.10").unwrap();
+        app.tap("role:button[粘贴]");
+        app.settle();
+        assert_eq!(
+            app.screen().input_text("id:invite").unwrap(),
+            Some("192.168.1.10"),
+            "{os:?}: nothing to paste leaves the address"
+        );
         app.compose("id:invite", "ni").unwrap();
+        app.set_clipboard(Some("howl://127.0.0.1:1/x".to_owned()));
         app.tap("role:button[粘贴]");
         until(&mut app, "the link pasted", |a| {
             a.screen().input_text("id:invite").unwrap() == Some("howl://127.0.0.1:1/x")
