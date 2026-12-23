@@ -321,11 +321,7 @@ impl Model {
         prefs.active = (prefs.active).filter(|a| servers.iter().any(|e| e.saved.key == *a));
         let mut fx = Fx::new();
         let media = media::Media::new(&prefs, &mut fx);
-        let mut images = images::Images::new(cache, kept.named, &mut fx);
-        // A crash may have kept a line and not the names it gave.
-        for (blob, by) in servers.iter().flat_map(|e| e.messages.named(e.saved.key)) {
-            images.names_mut().add(blob, by, &mut fx);
-        }
+        let images = images::Images::new(cache, kept.named, &mut fx);
         let mut model = Self {
             me,
             lines: messages::LineIds::new(kept.next_line),

@@ -493,6 +493,15 @@ fn a_file_goes_with_the_last_message_that_names_it_long_after_the_lines() {
     t.msg(B, other, gone(5, RecalledBy::Author, 30, 31));
     assert_eq!(t.deleted(), [thumb]);
     assert_eq!(t.named(), []);
+
+    // One on its way from B as the last message to name it goes, on A.
+    for (key, link) in [(A, link), (B, other)] {
+        t.msg(key, link, heard(1, pictured(40, 2)));
+    }
+    t.msg(B, other, gone(40, RecalledBy::Author, 30, 41));
+    t.msg(A, link, gone(40, RecalledBy::Author, 30, 41));
+    t.blob(B, other, fetched(102, 100));
+    assert!(!t.cache().has(picture(2).thumb));
 }
 
 /// A picture of a line not sent yet stays when a message with the same one

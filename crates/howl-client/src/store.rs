@@ -377,9 +377,9 @@ pub enum Write {
 
 impl Store {
     /// Opens the file, or memory for `:memory:`, and creates the schema in
-    /// an empty one. A store from `OLDEST` on moves up to this schema and
-    /// keeps what it holds, after a copy as `copy_before_migration` says;
-    /// its read marks become `me`'s. Any other file is refused and left as
+    /// an empty one. A store from `OLDEST` on moves up to this schema as
+    /// `MIGRATIONS` says, after a copy as `copy_before_migration` says; its
+    /// read marks become `me`'s. Any other file is refused and left as
     /// it was.
     pub fn open(path: &Path, me: UserId) -> io::Result<Self> {
         let db = Connection::open(path).map_err(io::Error::other)?;

@@ -1,6 +1,7 @@
-//! Who names each blob this device holds, the one word on whether its file
-//! may stay. Lines leave the chat held long before their files leave the
-//! cache, so the names last apart from them, and as long as the file.
+//! What servers show that names each blob this device holds. Lines leave
+//! the chat held long before their files leave the cache, so the names last
+//! apart from them, and as long as the file. What this user alone names,
+//! their avatars and the lines not sent yet, is in `Model::pinned`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -55,7 +56,7 @@ impl Names {
         self.blobs.get(&blob).is_some_and(|n| n.contains(&by))
     }
 
-    /// The servers with a message that names the blob, once for each.
+    /// The server of each message that names the blob.
     pub(super) fn said_on(&self, blob: Hash) -> impl Iterator<Item = ServerKey> + '_ {
         let names = self.blobs.get(&blob).into_iter().flatten();
         names.filter_map(|by| match by {
