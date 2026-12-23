@@ -447,6 +447,20 @@ fn the_main_windows_popups_keep_the_rules() {
             check_action_menu(app, ActionMenu::Player, "id:more", window);
             check_action_menu(app, ActionMenu::Preview, "id:preview-more", window);
         }
+        // The share's own window: as it opens, and as low as the menu asks.
+        point_at_picture(app);
+        app.press("id:pop-out").unwrap();
+        app.wait_id("id:popped");
+        on_a_screen(app, "id:player");
+        for window in [
+            size(px(theme::POP_OUT_WIDTH), px(theme::POP_OUT_HEIGHT)),
+            size(px(400.0), px(240.0)),
+        ] {
+            app.set_viewport(window).unwrap();
+            app.settle();
+            point_at_picture(app);
+            check_action_menu(app, ActionMenu::Player, "id:more", window);
+        }
     }
 }
 
