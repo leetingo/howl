@@ -11,10 +11,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
-use jni::sys::{jboolean, jint};
+use jni::sys::jint;
 use jni::{JNIEnv, JavaVM, NativeMethod};
 use ndk_sys as ffi;
 
+use crate::android_focus::Focus;
 use crate::android_routes::{self, Listing, Steer};
 use crate::backlog::Backlog;
 use crate::callback::{Echo, Feed, Shared};
@@ -431,9 +432,9 @@ impl<S> Drop for Follower<S> {
     }
 }
 
-/// The Control of the follower whose CallSession holds audio focus, so focus
-/// changes wake it immediately without waiting for the next poll.
-static FOCUS_CONTROL: Mutex<Option<Arc<Control>>> = Mutex::new(None);
+/// The audio focus of the CallSession that runs, and its follower's Control,
+/// so a focus change wakes it without waiting for the next look.
+static FOCUS: Mutex<Option<(Arc<Control>, Focus)>> = Mutex::new(None);
 
 /// JNI bridge to `app.howl.audio.CallService` and `app.howl.audio.CallAudio`
 /// in `android/howl-audio.jar`, which the app packs, initialized once from
@@ -447,9 +448,8 @@ struct AndroidBridge {
 }
 
 /// JNI callback invoked by `app.howl.audio.CallAudio.nativeFocusChanged`.
-/// CallAudio keeps the loss; the follower asks for it as it looks.
-extern "system" fn on_focus_change(_env: JNIEnv<'_>, _class: JClass<'_>, _lost: jboolean) {
-    focus_changed();
+extern "system" fn on_focus_change(_env: JNIEnv<'_>, _class: JClass<'_>, change: jint) {
+    focus_changed(change);
 }
 
 /// JNI callback invoked by `app.howl.audio.CallService.nativeControl` with
@@ -474,8 +474,9 @@ fn control_code(control: CallControl) -> jint {
     }
 }
 
-fn focus_changed() {
-    if let Some(control) = &*lock(&FOCUS_CONTROL) {
+fn focus_changed(change: i32) {
+    if let Some((control, focus)) = &mut *lock(&FOCUS) {
+        focus.change(change);
         control.set(|state| state.changed = true);
     }
 }
@@ -535,7 +536,7 @@ impl AndroidBridge {
             if let Some(ref audio_cls) = call_audio {
                 let methods = [NativeMethod {
                     name: "nativeFocusChanged".into(),
-                    sig: "(Z)V".into(),
+                    sig: "(I)V".into(),
                     fn_ptr: on_focus_change as *mut c_void,
                 }];
                 let _ =
@@ -714,6 +715,17 @@ impl AndroidBridge {
         )
     }
 
+    fn in_phone_call(&self) -> bool {
+        self.call_static(
+            &self.call_audio,
+            "inPhoneCall",
+            "(Landroid/content/Context;)Z",
+            &[],
+            |v| v.z(),
+        )
+        .unwrap_or(false)
+    }
+
     /// CallRoute.list's text.
     fn route_list(&self) -> Option<String> {
         let cls = self.call_route.as_ref()?;
@@ -769,12 +781,12 @@ struct CallSession {
 
 impl CallSession {
     fn new(control: Arc<Control>) -> Self {
-        *lock(&FOCUS_CONTROL) = Some(Arc::clone(&control));
+        *lock(&FOCUS) = Some((Arc::clone(&control), Focus::default()));
         Self { control }
     }
 
     /// Ensures the foreground service and audio focus are active. Returns
-    /// whether audio focus is currently lost (interrupted).
+    /// whether another app's use of audio pauses the call.
     fn ensure(&self) -> bool {
         let Some(bridge) = android_bridge() else {
             return false;
@@ -782,25 +794,31 @@ impl CallSession {
         // CallService.start is a fast no-op once running, and retries after
         // RECORD_AUDIO is granted on Android 14+.
         let _ = bridge.start_service();
-        // Only AUDIOFOCUS_REQUEST_GRANTED (1) leaves focus held. Once
-        // CallAudio has asked, it answers from the loss it tracks, and
-        // after a failure it asks again.
-        bridge.request_focus().is_some_and(|result| result != 1)
+        // Locked across the request, so a change that Android reports at
+        // once comes after the answer.
+        let mut slot = lock(&FOCUS);
+        let Some((_, focus)) = slot
+            .as_mut()
+            .filter(|(control, _)| Arc::ptr_eq(control, &self.control))
+        else {
+            return false;
+        };
+        focus.look(|| bridge.request_focus(), || bridge.in_phone_call())
     }
 }
 
 impl Drop for CallSession {
     fn drop(&mut self) {
-        {
-            let mut slot = lock(&FOCUS_CONTROL);
-            if slot.as_ref().is_some_and(|c| Arc::ptr_eq(c, &self.control)) {
-                *slot = None;
-            }
-        }
+        let ended = lock(&FOCUS)
+            .take_if(|(control, _)| Arc::ptr_eq(control, &self.control))
+            .is_some();
         if let Some(bridge) = android_bridge() {
             // Calls of other apps go where Android picks again.
             bridge.route(-1);
-            bridge.abandon_focus();
+            // A session that started meanwhile keeps its focus.
+            if ended {
+                bridge.abandon_focus();
+            }
             bridge.stop_service();
         }
     }
@@ -2378,9 +2396,9 @@ mod tests {
     fn a_focus_change_wakes_the_follower() {
         let _turns = lock(&TESTS);
         let control = Arc::new(Control::new(Choice::default()));
-        *lock(&FOCUS_CONTROL) = Some(Arc::clone(&control));
-        focus_changed();
+        *lock(&FOCUS) = Some((Arc::clone(&control), Focus::default()));
+        focus_changed(-2);
         assert!(control.state().changed);
-        *lock(&FOCUS_CONTROL) = None;
+        *lock(&FOCUS) = None;
     }
 }
