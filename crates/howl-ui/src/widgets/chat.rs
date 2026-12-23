@@ -21,6 +21,10 @@ pub struct Timeline {
     pinned: Stored<bool>,
     closing: Stored<bool>,
     shift: Signal<f32>,
+    owner: Owner,
+    /// Counts the motions, so that only the last one's end takes `shift`
+    /// back.
+    motion: Stored<u32>,
     recalls: Stored<Vec<i64>>,
     pub jump: Jump,
 }
@@ -45,6 +49,7 @@ impl Timeline {
         let pinned = stored(true);
         let shift = signal(0.0);
         let closing = stored(false);
+        let motion = stored(0);
         watch_measure(
             move || list.node(),
             move |m, _| {
@@ -84,6 +89,11 @@ impl Timeline {
                     return;
                 };
                 let go = follow.with(|f| f.changed((key, channel), all, me));
+                if go == Some(Scroll::Open) {
+                    // A recall's motion in the chat before is not this one's.
+                    motion.with(|n| *n += 1);
+                    shift.set(0.0);
+                }
                 folds.update(|f| f.keep(all, go));
                 if let Some(go) = go {
                     list.scroll_to_end(go == Scroll::Follow);
@@ -112,6 +122,8 @@ impl Timeline {
             pinned,
             shift,
             closing,
+            owner: Owner::current(),
+            motion,
             recalls: live.recalls,
             jump,
             follow,
@@ -248,6 +260,19 @@ impl Timeline {
         bounds
     }
 
+    /// `anchor` and `closing` wait for the layout of this batch. One that
+    /// moves nothing, a gray line as tall as the message, must not leave
+    /// them to a later scroll.
+    fn expire(self) {
+        self.owner.run(|| {
+            crate::task::owned(async move {
+                next_frame().await;
+                self.anchor.replace(None);
+                self.closing.replace(false);
+            })
+        });
+    }
+
     /// The message was recalled a moment ago, and its row eases.
     fn animates(self, id: i64) -> bool {
         self.recalls.with(|ids| ids.contains(&id)) && !untracked(reduce_motion)
@@ -310,15 +335,22 @@ impl Timeline {
                 } else if animate && !pinned {
                     self.closing.replace(true);
                 }
+                self.expire();
                 if !animate {
                     alpha.set(0.0);
                     shown.set(Vec::new());
                     return;
                 }
                 let end = motion::recall(alpha);
+                let motion = self.motion.with(|n| {
+                    *n += 1;
+                    *n
+                });
                 crate::task::owned(async move {
                     if end.await {
-                        self.shift.set(0.0);
+                        if self.motion.get() == motion {
+                            self.shift.set(0.0);
+                        }
                         shown.set(Vec::new());
                     }
                 });

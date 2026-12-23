@@ -7350,6 +7350,50 @@ fn a_recall_near_the_end_keeps_the_newest_message_in_view() {
     });
 }
 
+/// With larger text a line and the gray line in its place can be as tall,
+/// and nothing around them moves. The list then still goes as the user
+/// scrolls.
+#[test]
+fn a_recall_that_moves_nothing_leaves_the_next_scroll_alone() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let lan = Peer::join(&dir.join("lan"), &link, "阿岚", 0, false);
+        let xu = Peer::join(&dir.join("xu"), &link, "老许", 0, false);
+        let mut app = enter(os, &dir.join("me"), &link);
+        open_chat(&mut app);
+        app.wait_id("id:message");
+        app.set_environment("larger text", |e| e.font_scale = 1.1)
+            .unwrap();
+        for i in 1..=20 {
+            lan.say(&format!("第{i}条"));
+        }
+        said(&mut app, "第20条");
+        for i in 21..=60 {
+            xu.say(&format!("第{i}条"));
+        }
+        said(&mut app, "第60条");
+        app.settle();
+        let (_, top, ..) = place(&app, "id:messages");
+        let gone = said(&mut app, "第20条");
+        let y = |a: &Headless| place(a, "text:第21条").1;
+        let by = place(&app, &gone).1 - top + 10.0;
+        app.scroll("id:messages", px(by)).unwrap();
+        app.settle();
+        let before = y(&app);
+        lan.recall("第20条");
+        until(&mut app, "the gray line", |a| {
+            nodes(a)
+                .iter()
+                .any(|n| n.name.starts_with("阿岚 撤回了一条消息，"))
+        });
+        app.settle();
+        assert_eq!(y(&app), before, "{os:?}: as tall");
+        app.scroll("id:messages", px(20.0)).unwrap();
+        app.settle();
+        assert_eq!(y(&app), before - 20.0, "{os:?}");
+    });
+}
+
 /// On the narrowest phone, a long name and long words of a message replied
 /// to end short: in the message's column over the reply, and before the ×
 /// over the field. A long name leaves the words half the line.
