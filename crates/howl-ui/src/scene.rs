@@ -2287,6 +2287,7 @@ mod tests {
         let lobby = (ServerKey([1; 32]), ChannelId(1));
         let row = |seq| {
             ChatRow::Presence(PresenceRow {
+                key: RowKey::Presence(seq),
                 day: None,
                 seq,
                 mark: PresenceMark::Came,
