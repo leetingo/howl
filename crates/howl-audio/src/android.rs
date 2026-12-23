@@ -791,8 +791,8 @@ impl CallSession {
         let Some(bridge) = android_bridge() else {
             return false;
         };
-        // CallService.start is a fast no-op once running, and retries after
-        // RECORD_AUDIO is granted on Android 14+.
+        // CallService.start is a fast no-op once running, and moves the
+        // service to the microphone's type once the user allows it.
         let _ = bridge.start_service();
         // Locked across the request, so a change that Android reports at
         // once comes after the answer.

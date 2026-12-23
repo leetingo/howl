@@ -16,9 +16,10 @@ import android.os.Build;
 import android.os.IBinder;
 
 /**
- * Foreground service that keeps voice calls alive in the background with
- * microphone access while a call audio device is open. Its notification's
- * buttons come back to it as intents and go to Rust as they are.
+ * Foreground service that keeps voice calls alive in the background, with
+ * microphone access if the user allows it, while a call audio device is
+ * open. Its notification's buttons come back to it as intents and go to
+ * Rust as they are.
  */
 public final class CallService extends Service {
     // A channel keeps the importance it was made with, so a new one takes
@@ -61,6 +62,8 @@ public final class CallService extends Service {
     // two of Rust's notices.
     private static volatile Notice notice = new Notice("", "", "", null, false, -1, null, -1);
     private static volatile boolean running = false;
+    // Whether the running service has the microphone's type.
+    private static volatile boolean records = false;
     // When the call began. Android's status-bar call timer counts from the
     // notification's `when`, so every update of one call keeps it.
     private static volatile long since = System.currentTimeMillis();
@@ -95,28 +98,36 @@ public final class CallService extends Service {
     }
 
     /**
-     * Starts the foreground service if Android permits it now. On Android 14+
-     * a microphone foreground service requires RECORD_AUDIO; returns false
-     * until granted so the caller retries after permission is granted.
+     * Starts the foreground service if Android permits it now. Android 14+
+     * refuses the microphone's type without RECORD_AUDIO, so the service
+     * plays media until the user allows the microphone. The caller asks
+     * again at each look, which moves the service to the microphone's type.
      */
     public static boolean start(Context context) {
         if (context == null) {
             return false;
         }
-        if (running) {
+        if (running && (records || !micAllowed(context))) {
             return true;
         }
-        if (Build.VERSION.SDK_INT >= 34
-                && context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-                        != PackageManager.PERMISSION_GRANTED) {
-            return false;
-        }
+        Intent intent = new Intent(context, CallService.class);
         try {
-            context.startForegroundService(new Intent(context, CallService.class));
+            if (running) {
+                // Android may refuse the new type, as in the background. It
+                // ends an app that fails after startForegroundService.
+                context.startService(intent);
+            } else {
+                context.startForegroundService(intent);
+            }
             return true;
         } catch (RuntimeException e) {
             return false;
         }
+    }
+
+    private static boolean micAllowed(Context context) {
+        return context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
     }
 
     /** Stops the foreground service and clears the ongoing notification. */
@@ -151,7 +162,7 @@ public final class CallService extends Service {
             }
             return START_NOT_STICKY;
         }
-        // A run of the service is one open microphone: a new call.
+        // A run of the service is one open device: a new call.
         if (!running) {
             since = System.currentTimeMillis();
         }
@@ -160,19 +171,25 @@ public final class CallService extends Service {
             ensureChannel(nm);
         }
         Notification notification = buildNotification(this);
+        boolean mic = micAllowed(this);
         try {
             if (Build.VERSION.SDK_INT >= 30) {
                 startForeground(
                         NOTIFICATION_ID,
                         notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+                        mic
+                                ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                                : ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
             } else {
                 startForeground(NOTIFICATION_ID, notification);
             }
+            records = mic;
             running = true;
         } catch (RuntimeException e) {
-            running = false;
-            stopSelf();
+            // A running service keeps the type it has.
+            if (!running) {
+                stopSelf();
+            }
         }
         return START_NOT_STICKY;
     }
