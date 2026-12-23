@@ -373,9 +373,8 @@ fn presence_popover(line: ReadSignal<PresenceLine>, shown: Signal<Option<At>>) -
                 visible,
                 Trigger::At(|anchor| anchor),
                 close,
+                Some((move || line.with(PresenceLine::label)).into_reactive()),
                 view()
-                    .role(AccessibilityRole::Dialog)
-                    .label(move || line.with(PresenceLine::label))
                     .px(px(theme::SPACE_6))
                     .py(px(theme::SPACE_4))
                     .child(presence_events(line)),

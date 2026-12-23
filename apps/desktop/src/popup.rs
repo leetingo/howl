@@ -279,12 +279,14 @@ pub enum At {
 }
 
 /// A card over the window while `presence` lasts; a press outside it and
-/// Escape `close` it.
+/// Escape `close` it. With a `name` it is a dialog to the screen reader,
+/// which finds the role, the name and the id on one view, the surface.
 pub fn popover<T: Copy + PartialEq + 'static>(
     which: Popover,
     presence: Presence<T>,
     trigger: Trigger<T>,
     close: impl Fn() + Copy + 'static,
+    name: Option<Reactive<SharedString>>,
     content: View,
 ) -> impl IntoElement {
     let surface = if which.glass() {
@@ -292,6 +294,10 @@ pub fn popover<T: Copy + PartialEq + 'static>(
             .text_color(move || colors().text_primary)
     } else {
         look::popover_surface()
+    };
+    let surface = match name {
+        Some(name) => surface.role(AccessibilityRole::Dialog).label(name),
+        None => surface,
     };
     let surface = surface.test_id(which.id()).child(if which.scrolls() {
         content.flex_shrink(1.0).min_h(px(0.0)).into_element()

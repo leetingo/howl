@@ -12,7 +12,7 @@ use howl_server::Keypair;
 use howl_ui::core::{AudioDevice, AudioEvent, AudioPlayback, DeviceName, Media};
 use howl_ui::theme;
 use nsh_core::EllipsizeMode;
-use nsh_core::prelude::{Bounds, Points, Size, point, px, size};
+use nsh_core::prelude::{AccessibilityRole, Bounds, Points, Size, point, px, size};
 
 use support::drive::{Driver, open_chat, place, point_at_picture, start_speaking, until};
 use support::{Peer, config, keep_invites, members_only_server_granting};
@@ -288,6 +288,12 @@ fn check_popover(
     app.settle();
     let popup = Sides::of(app, id);
     stays_in(popup, window, &what);
+    // The screen reader finds the id where it finds the dialog.
+    if !matches!(which, Popover::Person | Popover::Bot | Popover::Live) {
+        let surface = app.screen().accessibility(Some(id)).unwrap().unwrap();
+        assert_eq!(surface.role, Some(AccessibilityRole::Dialog), "{what}");
+        assert!(!surface.name.is_empty(), "{what} has no name");
+    }
     let key = Sides::of(app, key);
     assert!(
         popup.left <= key.middle() && key.middle() <= popup.right,

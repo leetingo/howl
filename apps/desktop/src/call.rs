@@ -824,6 +824,7 @@ fn live_popover(
         visible,
         Trigger::At(|(_, anchor)| anchor),
         close,
+        None,
         card,
     )
 }
@@ -867,6 +868,7 @@ fn audio_key(state: State, audio_open: Signal<bool>) -> impl IntoElement {
                     visible,
                     Trigger::Within(at, at),
                     close,
+                    Some(strings::AUDIO_SETTINGS.into_reactive()),
                     audio(state, audio_open),
                 )
             },
@@ -880,8 +882,6 @@ fn audio(state: State, audio_open: Signal<bool>) -> View {
     view()
         .px(px(theme::SPACE_7))
         .py(px(theme::SPACE_3))
-        .role(AccessibilityRole::Dialog)
-        .label(strings::AUDIO_SETTINGS)
         .child(
             audio_row(strings::NOISE_SUPPRESSION).child(view().test_id("denoise").child(switch(
                 strings::NOISE_SUPPRESSION,

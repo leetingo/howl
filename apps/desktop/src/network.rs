@@ -41,8 +41,6 @@ pub fn popover(state: State) -> View {
     view()
         .p(px(theme::NET_PAD))
         .gap(px(theme::SPACE_6))
-        .role(AccessibilityRole::Dialog)
-        .label(strings::NETWORK)
         .child(head(server))
         .child(hero(state, server, trend, signal))
         .child(card(state, trend, span))

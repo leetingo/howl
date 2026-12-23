@@ -7,6 +7,7 @@
 //! opens the notifications above it.
 
 use howl_ui::icons;
+use howl_ui::language::Word;
 use howl_ui::live::core;
 use howl_ui::motion::{self, Feedback, Presence};
 use howl_ui::scene::{self, Phase, Signal};
@@ -104,7 +105,8 @@ pub fn welcome_tools(state: State) -> View {
 
 fn notes(state: State, which: Popover, at: ElementRef, trigger: ElementRef) -> impl IntoElement {
     let open = move || state.dock_popover.get() == Some(DockPopover::Inbox);
-    over_dock(state, which, at, trigger, open, move || {
+    let name = strings::NOTIFICATIONS;
+    over_dock(state, which, at, trigger, open, name, move || {
         inbox::popover(state)
     })
 }
@@ -122,9 +124,16 @@ fn net(state: State, at: ElementRef, trigger: ElementRef) -> impl IntoElement {
     let open = move || {
         state.dock_popover.get() == Some(DockPopover::Network) && state.live.call().is_some()
     };
-    over_dock(state, Popover::Network, at, trigger, open, move || {
-        network::popover(state)
-    })
+    let name = strings::NETWORK;
+    over_dock(
+        state,
+        Popover::Network,
+        at,
+        trigger,
+        open,
+        name,
+        move || network::popover(state),
+    )
 }
 
 /// A popover of the dock's, against `at`, opened by `trigger`.
@@ -134,6 +143,7 @@ fn over_dock(
     at: ElementRef,
     trigger: ElementRef,
     open: impl Fn() -> bool + 'static,
+    name: Word,
     content: impl Fn() -> View + 'static,
 ) -> impl IntoElement {
     let visible = Presence::while_open(open);
@@ -145,6 +155,7 @@ fn over_dock(
                 visible,
                 Trigger::Within(at, trigger),
                 move || state.dock_popover.set(None),
+                Some(name.into_reactive()),
                 content(),
             )
         },
