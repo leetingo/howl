@@ -1,11 +1,12 @@
 //! A channel's chat as the rows it shows: its messages and, between them,
 //! a gray row for each person who came online, went offline, joined or
-//! left voice, or changed channel. Rows of one run past the newest few
-//! fold, so a busy evening never floods the chat.
+//! left voice, or changed channel, and one in place of each message
+//! recalled. Presence rows of one run past the newest few fold, so a busy
+//! evening never floods the chat.
 
 use std::collections::{BTreeMap, HashSet};
 
-use howl_client::{Channel, ChannelId, Chat, Message, Presence, Spot};
+use howl_client::{Channel, ChannelId, Chat, Message, Presence, RecalledBy, Spot};
 
 use super::{GROUP_MS, Head, Scroll, clock, day_in, local_in};
 use crate::language::Word;
@@ -34,13 +35,14 @@ const PEOPLE_UNDER_FOLD: usize = 2;
 )]
 pub enum ChatRow {
     Message(Head, Message),
+    /// What one person did, a message they recalled included.
     Presence(PresenceRow),
     Fold(FoldRow),
 }
 
 /// What tells rows apart while a list shows them: a message keeps its id
-/// from sending to sent, a person's row is its event's seq, and a fold is
-/// its name.
+/// from sending to sent, a person's row is the seq of its event or of the
+/// message recalled, and a fold is its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RowKey {
     Message(i64),
@@ -67,16 +69,17 @@ impl ChatRow {
     }
 }
 
-/// One person of a run of presence events: the last thing they did in
-/// this channel over the run, at its own time. A run is of one channel, on
+/// A gray row for one person: a message of theirs that was recalled, at
+/// the time they sent it, or the last thing they did in this channel over a
+/// run of presence events, at its own time. A run is of one channel, on
 /// one day, with no message between its events, at most `PRESENCE_GAP_MS`
-/// between neighbours and from the first. It is never unread and never a
-/// notification.
+/// between neighbours and from the first. The row is never unread and never
+/// a notification.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PresenceRow {
     /// The day over it, where a new day starts.
     pub day: Option<String>,
-    /// The seq of the event it shows.
+    /// The seq of the event it shows, or of the message recalled.
     pub seq: u64,
     pub mark: PresenceMark,
     pub name: String,
@@ -178,6 +181,8 @@ pub enum PresenceInk {
 pub enum PresenceMark {
     Came,
     Went,
+    /// A message of theirs was recalled.
+    Recalled,
 }
 
 impl PresenceMark {
@@ -185,6 +190,7 @@ impl PresenceMark {
         match self {
             PresenceMark::Came => "log-in",
             PresenceMark::Went => "log-out",
+            PresenceMark::Recalled => "message-x",
         }
     }
 }
@@ -236,9 +242,30 @@ impl<'a> Rows<'a> {
         (self.day.replace(d) != Some(d)).then(|| day_in(at_ms, self.zone.clone()))
     }
 
+    /// A message, or the row in place of one recalled, which ends a run of
+    /// names.
     fn said(&mut self, m: &'a Message) {
+        if let Some((seq, by)) = m.seq.zip(m.recalled) {
+            let day = self.day_over(m.at_ms);
+            self.above = None;
+            let word = match by {
+                RecalledBy::Author => strings::RECALLED,
+                RecalledBy::Admin => strings::RECALLED_BY_ADMIN,
+            };
+            self.rows.push(ChatRow::Presence(PresenceRow {
+                day,
+                seq,
+                mark: PresenceMark::Recalled,
+                name: m.name.clone(),
+                did: said(word, ""),
+                at_ms: m.at_ms,
+            }));
+            return;
+        }
+        // A reply shows who it is from over its quote.
         let author = self.above.is_none_or(|p| {
-            p.author != m.author
+            m.reply.is_some()
+                || p.author != m.author
                 || self.date(p.at_ms) != self.date(m.at_ms)
                 || m.at_ms.saturating_sub(p.at_ms) >= GROUP_MS
         });
@@ -905,6 +932,83 @@ mod tests {
     }
 
     /// A chat of presence rows alone still asks for older messages.
+    fn recalled(seq: u64, by: RecalledBy, at: u64) -> Message {
+        Message {
+            name: "阿岚".into(),
+            recalled: Some(by),
+            ..said(seq, at)
+        }
+    }
+
+    /// A recalled message's row says whose it was and who took it, at the
+    /// time it was sent, and is no part of the runs around it.
+    #[test]
+    fn a_recalled_message_has_one_gray_row_in_its_place() {
+        let rows = rows(
+            vec![
+                recalled(3, RecalledBy::Author, EVENING + MIN),
+                recalled(4, RecalledBy::Admin, EVENING + MIN),
+            ],
+            vec![came(1, 1, 0), came(2, 2, 0), came(5, 3, 2), came(6, 4, 2)],
+        );
+        assert_eq!(
+            texts(&rows),
+            [
+                "阿青 上线",
+                "老陈 上线",
+                "阿岚 撤回了一条消息",
+                "阿岚 的消息已被管理员删除",
+                "小林 上线",
+                "阿岚 上线",
+            ],
+            "two runs, none folded"
+        );
+        let ChatRow::Presence(gone) = &rows[2] else {
+            panic!("{rows:?}");
+        };
+        assert_eq!(
+            (gone.mark, gone.at_ms, rows[2].key()),
+            (PresenceMark::Recalled, EVENING + MIN, RowKey::Presence(3))
+        );
+        let label = gone.label();
+        assert!(label.starts_with("阿岚 撤回了一条消息，"), "{label}");
+    }
+
+    /// The name line shows again under a recalled message, whose row is of
+    /// another shape, and over a reply, whose quote follows it.
+    #[test]
+    fn a_recalled_message_and_a_reply_end_a_name_run() {
+        let reply = Message {
+            reply: Some(howl_client::Quote { seq: 1, said: None }),
+            ..said(3, EVENING)
+        };
+        let named = |messages| -> Vec<bool> {
+            (rows(messages, Vec::new()).iter())
+                .filter_map(|r| match r {
+                    ChatRow::Message(head, _) => Some(head.author),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            named(vec![
+                said(1, EVENING),
+                said(2, EVENING),
+                reply,
+                said(4, EVENING)
+            ]),
+            [true, false, true, false]
+        );
+        assert_eq!(
+            named(vec![
+                said(1, EVENING),
+                recalled(2, RecalledBy::Author, EVENING),
+                said(3, EVENING)
+            ]),
+            [true, true]
+        );
+    }
+
     #[test]
     fn presence_rows_alone_have_older_messages_above() {
         let chat = Chat {

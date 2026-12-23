@@ -172,6 +172,10 @@ words! {
     WENT_OFFLINE: "下线", "went offline";
     MOVED_IN_FROM: "从 {} 移入", "moved in from {}";
     MOVED_OUT_TO: "移至 {}", "moved to {}";
+    // A recalled message's row, after its author's name.
+    RECALLED: "撤回了一条消息", "recalled a message";
+    /// An admin took it away: the row names no admin.
+    RECALLED_BY_ADMIN: "的消息已被管理员删除", "had a message removed";
     /// Folds the rows an open fold shows; closed, it says `presence_more`.
     SHOW_LESS: "收起", "Show less";
     /// A channel a presence row names that this device does not know,
@@ -325,9 +329,19 @@ words! {
     NOT_SENT: "未发送", "Not sent";
     /// The day over its first message, as `jiff`'s `strftime` writes it.
     DAY_FORMAT: "%Y年%-m月%-d日", "%b %-d, %Y";
-    // A failed message's menu.
+    // A message's menu.
+    REPLY: "回复", "Reply";
+    /// The author takes their message back for everyone.
+    RECALL: "撤回", "Recall";
     RESEND: "重新发送", "Resend";
+    /// Forgets this user's failed message, or an admin takes another's away.
+    DELETE: "删除", "Delete";
     DISCARD: "删除", "Delete";
+    /// The line over a reply whose original was recalled.
+    ORIGINAL_RECALLED: "原消息已撤回", "Original message recalled";
+    /// What a press on that line does, for a screen reader.
+    GO_TO_ORIGINAL: "跳到原消息", "Go to the original";
+    CANCEL_REPLY: "取消回复", "Cancel reply";
     /// The message field, as a screen reader names it on every app.
     WRITE: "发消息", "Message";
     SEND: "发送", "Send";
@@ -959,6 +973,11 @@ macro_rules! formatters {
 formatters! {
     /// A message: who said it, then what.
     said(who: &str => "Ann", what: &str => "hi") => "{who}：{what}", "{who}: {what}";
+    /// Whom a message answers, as a screen reader says it.
+    reply_to(name: &str => "Ann") => "回复 {name}", "Reply to {name}";
+    /// The line over the field while the user writes a reply, as a screen
+    /// reader says it.
+    replying_to(name: &str => "Ann") => "正在回复 {name}", "Replying to {name}";
     /// Who answered whom, in a notification.
     replied_to(who: &str => "Ann", name: &str => "Bob") => "{who} 回复 {name}", "{who} replied to {name}";
     /// A bot's name where no tag can follow it, as in a notification.

@@ -21,12 +21,12 @@ pub use howl_client::{
     Denied, DeviceKind, DeviceName, Failure, FileState, Game, Hash, ImageError, Img, ImgState,
     Invite, LEVEL_FLOOR, Lens, MAX_CHAT_CHARS, MAX_DB, MAX_FILE, MAX_IMAGE_BYTES, MAX_NAME_CHARS,
     MAX_PIXELS, MAX_REACH, MIN_DB, Media, Member, MemberInfo, Message, MessageFile, MessageImage,
-    MicLevel, NotSent, Notice, NoticeKind, Older, Pick, Playback, RELAY_BITRATES, Refusal, Room,
-    STATS_HISTORY, Sample, SendStats, Sent, Server, ServerKey, Settings, ShareBitrate, ShareFps,
-    ShareId, ShareKind, ShareLayer, ShareProblem, ShareQuality, ShareSource, ShareStats, Sharing,
-    Source, Status, Still, Talk, Threshold, Token, Transmit, Transport, Unfetched, Update, UserId,
-    VERSION, Version, Video, VoiceQuality, Volume, WatchLayers, WatchStats, WatcherStats,
-    config_dir, now_ms,
+    MicLevel, NotSent, Notice, NoticeKind, Older, Pick, Playback, RELAY_BITRATES, RecalledBy,
+    Refusal, Room, STATS_HISTORY, Sample, SendStats, Sent, Server, ServerKey, Settings,
+    ShareBitrate, ShareFps, ShareId, ShareKind, ShareLayer, ShareProblem, ShareQuality,
+    ShareSource, ShareStats, Sharing, Source, Status, Still, Talk, Threshold, Token, Transmit,
+    Transport, Unfetched, Update, UserId, VERSION, Version, Video, VoiceQuality, Volume,
+    WatchLayers, WatchStats, WatcherStats, config_dir, now_ms,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -37,7 +37,7 @@ use crate::images::Target;
 use crate::invite::Named;
 pub use crate::invite::{FieldProblem, InviteInfo};
 use crate::language::Word;
-use crate::scene::{Leave, MicButton, PersonAction, Phase};
+use crate::scene::{ChatPowers, Leave, MicButton, PersonAction, Phase};
 use crate::share::{Asked, ShareChoices};
 use crate::{grace, invite, scene, theme};
 
@@ -523,7 +523,7 @@ impl Core {
             at.channel,
             sent.text.clone(),
             sent.command.clone(),
-            None,
+            sent.reply,
         );
         let _ = self.sending.send((sent, Box::pin(kept)));
     }
@@ -616,14 +616,22 @@ impl Core {
     }
 
     /// Sends `m`, a failed message of the chat of `server`, again, only
-    /// while `scene::can_resend` lets it: a menu keeps the items it
+    /// while `ChatPowers::resends` lets it: a menu keeps the items it
     /// opened with. The core answers as it does a new message.
     pub fn resend(
         &self,
         server: Option<&Server>,
         m: &Message,
     ) -> Option<impl Future<Output = Sent> + use<>> {
-        scene::can_resend(server, m).then(|| self.client.resend(m.id))
+        ChatPowers::of(server)
+            .resends(m)
+            .then(|| self.client.resend(m.id))
+    }
+
+    /// 撤回 or an admin's 删除: takes message `id` of the chat shown from
+    /// everyone. The core drops it while the server is not online.
+    pub(crate) fn recall(&self, id: i64) {
+        self.run(vec![Action::Recall(id)]);
     }
 
     /// The name for every server without one of its own. A name the
@@ -1546,17 +1554,17 @@ mod tests {
     fn a_resend_goes_only_while_online_and_as_its_author() {
         let mine = fixture::message(1, 1);
         let online = server(A, Status::Online, true);
-        assert!(scene::can_resend(Some(&online), &mine));
+        assert!(ChatPowers::of(Some(&online)).resends(&mine));
         let before_import = fixture::message(2, 7);
-        assert!(!scene::can_resend(Some(&online), &before_import));
+        assert!(!ChatPowers::of(Some(&online)).resends(&before_import));
         let retrying = Status::Retrying {
             attempt: 1,
             retry_at_ms: 0,
             error: Failure::Dropped,
         };
         let down = server(A, retrying, true);
-        assert!(!scene::can_resend(Some(&down), &mine));
-        assert!(!scene::can_resend(None, &mine));
+        assert!(!ChatPowers::of(Some(&down)).resends(&mine));
+        assert!(!ChatPowers::of(None).resends(&mine));
     }
 
     /// The call's leave key, on the call bar and on the system's call

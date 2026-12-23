@@ -18,10 +18,12 @@ use crate::language::{self, Lang, Word};
 use crate::theme::Palette;
 use crate::{strings, theme};
 
+mod message;
 mod runs;
 mod talk;
 mod timeline;
 mod voice;
+pub use message::*;
 pub use runs::*;
 pub use talk::*;
 pub use timeline::*;
@@ -1527,16 +1529,6 @@ pub fn countdown(retry_at_ms: u64, now_ms: u64) -> String {
     )
 }
 
-/// Whether 重新发送 can send `m`, a failed message of the chat shown:
-/// only while the server is online, and only as its author. A message of
-/// an identity this device used before an import stays failed.
-pub fn can_resend(server: Option<&Server>, m: &Message) -> bool {
-    Phase::of(server) == Phase::Online
-        && server
-            .and_then(|s| s.room.as_ref())
-            .is_some_and(|r| r.me == m.author)
-}
-
 /// Whether a server needs the user: it retries, or it refused them. The
 /// server rail marks it.
 pub fn needs_user(server: &Server) -> bool {
@@ -2107,9 +2099,14 @@ pub fn audio_error_line(error: &AudioError, output_carries_mic: bool) -> Word {
     }
 }
 
+/// Whether 重新发送 can send `m`, a failed message of the chat shown.
+pub fn can_resend(server: Option<&Server>, m: &Message) -> bool {
+    ChatPowers::of(server).resends(m)
+}
+
 /// A message as assistive technology reads it: who, a bot's mark, when,
-/// what, a picture if it has one, and whether it is still on its way or
-/// failed.
+/// what it answers, what it says, a picture if it has one, and whether it
+/// is still on its way or failed.
 pub fn spoken_message(m: &Message) -> String {
     let state = match m.delivery {
         Delivery::Sending => Some(strings::SENDING),
@@ -2120,11 +2117,14 @@ pub fn spoken_message(m: &Message) -> String {
     if m.bot {
         name = format!("{name} {}", strings::BOT.get());
     }
-    let said = strings::said(&format!("{name} {}", clock(m.at_ms)), &message_words(m));
-    match state {
-        Some(state) => strings::spoken(&[&said, state.get()]),
-        None => said,
-    }
+    let words = message_words(m);
+    let quote = Quoted::of(m).and_then(|q| q.spoken());
+    let parts = [quote.as_deref(), Some(&words), state.map(|s| s.get())];
+    let parts: Vec<&str> = parts.into_iter().flatten().collect();
+    strings::said(
+        &format!("{name} {}", clock(m.at_ms)),
+        &strings::spoken(&parts),
+    )
 }
 
 /// What comes before a chat's oldest line, which the line above it says:
@@ -2697,6 +2697,12 @@ mod tests {
         assert_eq!(spoken_message(&m), format!("林 {at}：报告.pdf"));
         m.bot = true;
         assert_eq!(spoken_message(&m), format!("林 机器人 {at}：报告.pdf"));
+        m.bot = false;
+        m.reply = Some(howl_client::Quote { seq: 1, said: None });
+        assert_eq!(
+            spoken_message(&m),
+            format!("林 {at}：原消息已撤回，报告.pdf")
+        );
     }
 
     fn dropped_at(at_ms: u64) -> Retry {
@@ -2878,7 +2884,7 @@ mod tests {
         s.room = Some(room(1, vec![member(1, 1)]));
         assert_eq!(Phase::of(Some(&s)), Phase::Online);
         let mine = fixture::message(1, 1);
-        assert!(can_resend(Some(&s), &mine));
+        assert!(ChatPowers::of(Some(&s)).resends(&mine));
         s.status = Status::Connecting { attempt: 1 };
         assert!(Phase::of(Some(&s)).shows_room());
         s.status = retrying(2, 3200);
@@ -2889,7 +2895,10 @@ mod tests {
                 room: true
             }
         );
-        assert!(!can_resend(Some(&s), &mine), "a room shown, but offline");
+        assert!(
+            !ChatPowers::of(Some(&s)).resends(&mine),
+            "a room shown, but offline"
+        );
         s.status = Status::Refused(Refusal::Full);
         assert_eq!(Phase::of(Some(&s)), Phase::Lobby(Some(Refusal::Full)));
         assert!(Phase::of(Some(&s)).asks_to_join());
