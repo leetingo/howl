@@ -1,7 +1,7 @@
 //! A press on a quote: the chat's list goes to the message it quotes, and
 //! that message flashes. For one older than the messages held, page after
-//! page comes until it is there, unless the user scrolls or another chat
-//! shows first.
+//! page comes until it is there, unless the user scrolls, another chat
+//! shows or a page brings nothing older first.
 
 use std::time::Duration;
 
@@ -24,6 +24,8 @@ enum At {
         /// The chat held it at the press: it is near enough to scroll to in
         /// view of the user.
         near: bool,
+        /// The oldest line held while a page was on its way.
+        before: Option<u64>,
     },
     /// The list goes to the message `seq`, which flashes.
     Found { seq: u64, near: bool },
@@ -76,7 +78,13 @@ impl Jump {
     pub fn new(live: Live, server: impl Fn() -> Option<ServerKey> + 'static) -> Jump {
         let at = signal(At::Idle);
         effect(move || {
-            let At::Seeking { chat, seq, near } = at.get() else {
+            let At::Seeking {
+                chat,
+                seq,
+                near,
+                before,
+            } = at.get()
+            else {
                 return;
             };
             let key = server().filter(|k| *k == chat.0);
@@ -87,14 +95,23 @@ impl Jump {
             let step = key.and_then(|key| {
                 live.chats.with(|all| {
                     let held = all.get(&key).filter(|c| c.channel == chat.1)?;
-                    Some(Step::to(seq, held, online))
+                    Some((Step::to(seq, held, online), scene::oldest(held)))
                 })
             });
             match step {
-                Some(Step::Here) => at.set(At::Found { seq, near }),
-                Some(Step::Page) => live.ask_older(key),
-                Some(Step::Wait) => {}
-                Some(Step::Never) | None => at.set(At::Idle),
+                Some((Step::Here, _)) => at.set(At::Found { seq, near }),
+                // The page that came brought no older message, or none came:
+                // the same one would do no more.
+                Some((Step::Page, oldest)) if oldest == before => at.set(At::Idle),
+                Some((Step::Page, _)) => live.ask_older(key),
+                Some((Step::Wait, oldest)) if oldest != before => at.set(At::Seeking {
+                    chat,
+                    seq,
+                    near,
+                    before: oldest,
+                }),
+                Some((Step::Wait, _)) => {}
+                Some((Step::Never, _)) | None => at.set(At::Idle),
             }
         });
         effect(move || {
@@ -117,6 +134,7 @@ impl Jump {
                 chat: (server, chat.channel),
                 seq,
                 near: chat.messages.iter().any(|m| m.seq == Some(seq)),
+                before: None,
             })
         });
         self.at.set(seeking.unwrap_or_default());
@@ -215,6 +233,25 @@ mod tests {
             jump.to(KEY, 5);
             jump.stop();
             assert_eq!(landing(jump), Some((5, true)), "it is there already");
+        });
+    }
+
+    /// A page that fails, or brings none, ends the jump: the same page
+    /// would come to nothing again. The next press asks anew.
+    #[test]
+    fn a_jump_ends_once_a_page_brings_no_older_message() {
+        with_jump(|live, jump| {
+            jump.to(KEY, 2);
+            shows(live, chat(&[4, 5], Older::Loading));
+            shows(live, chat(&[3, 4, 5], Older::More));
+            shows(live, chat(&[3, 4, 5], Older::Loading));
+            // A message that comes meanwhile is no page.
+            shows(live, chat(&[3, 4, 5, 6], Older::Loading));
+            shows(live, chat(&[3, 4, 5, 6], Older::More));
+            shows(live, chat(&[1, 2, 3, 4, 5, 6], Older::Start));
+            assert_eq!(landing(jump), None, "it failed, so the user stays");
+            jump.to(KEY, 2);
+            assert_eq!(landing(jump), Some((2, true)));
         });
     }
 
