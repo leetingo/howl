@@ -29,14 +29,14 @@ use nsh_core::prelude::*;
 use nsh_core::{AccessibilityValue, Checked, LiveRegion};
 
 use crate::controls::{
-    self, Button, Field, Segments, banner, boxes, button, device_button, edited, form_row, group,
-    note, noted, pane_body, pane_header, pane_title, segmented, separator, switch,
+    self, AVATAR_WORDS, Button, Field, Segments, banner, boxes, button, device_button, edited,
+    form_row, group, image_menu, note, noted, pane_body, pane_header, pane_title, segmented,
+    separator, switch,
 };
 use crate::look;
-use crate::parts::{
-    self, AVATAR_WORDS, Typeset, bad_image, icon, image_menu, seen, sized_avatar, tip,
-};
+use crate::parts::{self, Typeset, bad_image, icon, seen, sized_avatar, tip};
 use crate::playing::reads_games;
+use crate::popup::{ActionMenu, ValueMenu};
 use crate::state::{Page, State};
 
 impl Page {
@@ -567,10 +567,10 @@ fn device_row(state: State, input: bool) -> impl IntoElement {
         DeviceControl::Picker { note, .. } => note,
         DeviceControl::Hidden => None,
     };
-    let id = if input {
-        "input-device"
+    let which = if input {
+        ValueMenu::InputDevice
     } else {
-        "output-device"
+        ValueMenu::OutputDevice
     };
     form_row(
         noted(
@@ -586,11 +586,8 @@ fn device_row(state: State, input: bool) -> impl IntoElement {
                         .child(note(line)),
                 )
             }),
-        )
-        // As wide as its words: a long device name gives way to them.
-        .flex_auto()
-        .flex_none(),
-        device_button(input, id, control, running),
+        ),
+        device_button(which, input, control, running),
     )
 }
 
@@ -761,6 +758,7 @@ fn key_control(state: State, hotkey: Hotkey) -> View {
         shown.row(hotkey).is_some_and(|k| k.can_clear)
     };
     view()
+        .w(px(theme::VALUE_WIDTH))
         .flex_row()
         .items_center()
         .gap(px(theme::SPACE_5))
@@ -786,8 +784,8 @@ fn key_button(state: State, hotkey: Hotkey) -> View {
     view()
         .flex_row()
         .items_center()
-        .flex_none()
-        .w(px(theme::SETTINGS_CONTROL))
+        .flex_1()
+        .min_w(px(0.0))
         .h(px(theme::HIT_MIN))
         .px(px(theme::SPACE_5))
         .rounded(px(theme::RADIUS_CONTROL))
@@ -1244,7 +1242,7 @@ fn passphrase_row(
                 }
             })
             .label(label)
-            .w(px(theme::FIELD_WIDTH))
+            .w(px(theme::VALUE_WIDTH))
             .field(),
     )
 }
@@ -1276,6 +1274,7 @@ fn override_row(state: State, s: ReadSignal<Server>) -> impl IntoElement {
             .items_center()
             .gap(px(theme::SPACE_4))
             .child(image_menu(
+                ActionMenu::Avatar,
                 move || {
                     let s = s.get();
                     let name = s.name.clone().unwrap_or_else(global);
@@ -1335,7 +1334,7 @@ fn name_field(
     let input = theme::field()
         .placeholder(placeholder)
         .label(label)
-        .w(px(theme::FIELD_WIDTH))
+        .w(px(theme::VALUE_WIDTH))
         .field();
     edited(input, Edit::new(value, apply), |e| {
         e.commit();

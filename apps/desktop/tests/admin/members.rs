@@ -2,16 +2,16 @@
 //! person popover admin grant, server settings rename, member list admin
 //! revoke, an offline member's last seen, and member removal.
 
-use crate::support::drive::{WAIT, named, nodes, open_chat, place, start, until};
+use crate::support::drive::{Driver, WAIT, named, nodes, open_chat, place, start, until};
 use crate::support::{Peer, members_only_server, members_only_server_with};
 use howl_desktop::Invite;
-use nsh_testing::{DialogAnswer, Headless};
+use nsh_testing::DialogAnswer;
 
 /// ⋯ on Bob's row of 成员.
 const BOB: &str = "Bob，更多";
 
 /// What the menu of the key named `more` holds; it stays open.
-fn actions(app: &mut Headless, more: &str) -> Vec<String> {
+fn actions(app: &mut Driver, more: &str) -> Vec<String> {
     app.press(&format!("role:button[{more}]")).unwrap();
     let items = app.menu().expect("the row's menu");
     items.into_iter().map(|e| e.label).collect()

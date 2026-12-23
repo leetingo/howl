@@ -113,6 +113,7 @@ fn an_admin_creates_renames_reorders_and_deletes_channels() {
             .map(|e| e.label.as_str())
             .collect();
         assert_eq!(disabled, off, "{row}");
+        app.close_menu().unwrap();
     }
     app.press_menu(&more("电影"), "上移");
     until(&mut app, "电影 up", |a| {

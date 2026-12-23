@@ -23,17 +23,19 @@ use howl_ui::theme::{self, colors};
 use howl_ui::{share, strings};
 use nsh_core::desktop::WindowKind;
 use nsh_core::element::ImageSrc;
-use nsh_core::element::desktop::{MenuItem, OpenChange, window};
+use nsh_core::element::desktop::{OpenChange, window};
 use nsh_core::prelude::*;
 
 use crate::column::{delete_channel, name_channel};
 use crate::controls::{
-    self, Button, Field, banner, boxes, button, edited, empty_note, form_row, group, menu_button,
-    more_key, nav_tab, note, noted, pane_body, pane_header, pane_title, separator, switch,
+    self, Button, Field, ICON_WORDS, banner, boxes, button, edited, empty_note, form_row, group,
+    image_menu, more_key, nav_tab, note, noted, pane_body, pane_header, pane_title, separator,
+    switch,
 };
 use crate::extensions;
 use crate::look::bare_key;
-use crate::parts::{Face, ICON_WORDS, Typeset, admin_badge, avatar, bad_image, face, image_menu};
+use crate::parts::{Face, Typeset, admin_badge, avatar, bad_image, face};
+use crate::popup::{ActionMenu, MenuItem, ValueMenu, value_menu};
 use crate::settings::least_size;
 use crate::state::State;
 use crate::volume::{ask, in_order};
@@ -378,6 +380,7 @@ fn overview(state: State, key: ServerKey) -> impl IntoElement {
                 .child(form_row(
                     text(strings::SERVER_ICON).font(theme::FONT_BODY),
                     image_menu(
+                        ActionMenu::ServerIcon,
                         server_face,
                         || strings::SERVER_ICON.get().into(),
                         ICON_WORDS,
@@ -393,9 +396,9 @@ fn overview(state: State, key: ServerKey) -> impl IntoElement {
                     move || {
                         view().child(separator()).child(form_row(
                             text(strings::RELAY_LIMIT).font(theme::FONT_BODY),
-                            menu_button(
+                            value_menu(
+                                ValueMenu::RelayLimit,
                                 || strings::RELAY_LIMIT.get().to_owned(),
-                                "relay-limit",
                                 move || share::relay_label(relay()),
                                 relay_menu,
                             ),
@@ -528,6 +531,7 @@ fn channels(state: State, key: ServerKey) -> impl IntoElement {
                     items
                 };
                 let icon = image_menu(
+                    ActionMenu::ChannelIcon,
                     move || face(c.with(|c| images::channel_face(&c.1))),
                     move || strings::icon_of(&name()),
                     ICON_WORDS,
@@ -546,18 +550,23 @@ fn channels(state: State, key: ServerKey) -> impl IntoElement {
                     .flex_none()
                     .items_center()
                     .gap(px(theme::SPACE_4))
-                    .child(menu_button(
-                        move || strings::voice_quality_of(&name()),
-                        &format!("voice-quality-{}", untracked(id).0),
-                        move || {
-                            strings::voice_quality_is(scene::voice_quality_label(quality()).get())
-                        },
-                        quality_menu,
-                    ))
+                    .child(
+                        value_menu(
+                            ValueMenu::VoiceQuality,
+                            move || strings::voice_quality_of(&name()),
+                            move || {
+                                strings::voice_quality_is(
+                                    scene::voice_quality_label(quality()).get(),
+                                )
+                            },
+                            quality_menu,
+                        )
+                        .test_id(&format!("voice-quality-{}", untracked(id).0)),
+                    )
                     // One channel has no place to move to.
                     .child(when(
                         move || can_delete() || all().len() > 1,
-                        move || more_key(name, more),
+                        move || more_key(ActionMenu::Channel, name, more),
                     ));
                 let channel = untracked(id);
                 let edit = Edit::new(name, move |next| {
@@ -611,7 +620,7 @@ fn name_input(what: Word, id: &str, problem: Signal<Option<Word>>) -> Input {
         .placeholder(what)
         .label(what)
         .test_id(id)
-        .w(px(theme::FIELD_WIDTH))
+        .w(px(theme::VALUE_WIDTH))
         .flex_shrink(1.0)
         .min_w(px(0.0))
         .field()
@@ -769,7 +778,13 @@ fn member_row(state: State, row: ReadSignal<MemberRow>) -> impl IntoElement {
         )
         .child(when(
             move || !actions().is_empty(),
-            move || more_key(move || row.with(MemberRow::full_name), more),
+            move || {
+                more_key(
+                    ActionMenu::Member,
+                    move || row.with(MemberRow::full_name),
+                    more,
+                )
+            },
         ))
 }
 

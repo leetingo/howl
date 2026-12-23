@@ -13,13 +13,13 @@ use howl_ui::motion::Feedback;
 use howl_ui::theme::{self, colors};
 use howl_ui::{images, strings};
 use nsh_core::element::set_clipboard_text;
-use nsh_core::overlay::OverlayAnchor;
 use nsh_core::prelude::*;
 
 use crate::controls::{
     Button, boxes, button, empty_note, form_row, group, section_header, separator, switch,
 };
 use crate::parts::{Typeset, avatar, bot_badge, face, icon, new_request_badge, spinner, tip};
+use crate::popup::At;
 use crate::state::{BotCardAt, State};
 use crate::volume::ask;
 
@@ -105,15 +105,14 @@ fn row(
 ) -> impl IntoElement {
     let at = element_ref();
     let manage = move || row.with(|r| r.manage);
-    let press = move |anchor: Option<OverlayAnchor>| {
+    let press = move |at: At| {
         let id = row.with_untracked(|r| r.id);
         if untracked(manage) {
             open.set(Some(id));
             return;
         }
-        let anchor = anchor.or_else(|| at.node().map(OverlayAnchor::Node));
-        if let (Some(key), Some(anchor)) = (untracked(move || shown_key(state)), anchor) {
-            state.open_bot_card(card, key, id, anchor);
+        if let Some(key) = untracked(move || shown_key(state)) {
+            state.open_bot_card(card, key, id, at);
         }
     };
     let online = move || row.with(|r| r.online);
@@ -139,10 +138,10 @@ fn row(
         .tooltip(tip(move || row.with(ExtensionRow::detail)))
         .test_id("extension-row")
         .element_ref(&at)
-        .on_press(move || press(None))
+        .on_press(move || press(At::View(at)))
         .on_context_menu(move |e: &ContextMenuEvent| {
             if !untracked(manage) {
-                press(Some(OverlayAnchor::Point(e.page_position)));
+                press(At::Pointer(e.page_position));
             }
         })
         .child(

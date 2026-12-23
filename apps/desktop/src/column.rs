@@ -18,8 +18,6 @@ use howl_ui::theme::{self, colors};
 use howl_ui::update::AvailableUpdate;
 use howl_ui::{images, share, strings};
 use nsh_core::AccessibilityValue;
-use nsh_core::element::desktop::{MenuItem, popup_menu};
-use nsh_core::overlay::OverlayAnchor;
 use nsh_core::prelude::*;
 
 use crate::controls::{Button, button};
@@ -29,6 +27,7 @@ use crate::parts::{
     Typeset, admin_badge, bot_badge, card_avatar, card_selected, card_tertiary, face_of, icon,
     icon_picture, live_badge, mark_slot, name_line, tip_of, unread_dot, you_tag,
 };
+use crate::popup::{self, ActionMenu, At, MenuItem, action_menu};
 use crate::rail;
 use crate::state::State;
 use crate::volume::ask;
@@ -173,7 +172,13 @@ fn update_banner(state: State, update: AvailableUpdate) -> View {
 /// A channel's menu: 查看消息, which shows its chat and moves nothing
 /// (`scene::can_view_chat`); for an admin 重命名 and 新建频道, which edit in the column,
 /// and 删除频道, which asks first.
-fn channel_menu(state: State, channel: ChannelId, name: String, editing: Signal<Option<Editing>>) {
+fn channel_menu(
+    state: State,
+    channel: ChannelId,
+    name: String,
+    editing: Signal<Option<Editing>>,
+    at: At,
+) {
     let Some(server) = state.server_untracked() else {
         return;
     };
@@ -201,9 +206,7 @@ fn channel_menu(state: State, channel: ChannelId, name: String, editing: Signal<
             ChannelAction::Delete => delete_channel(key, channel, &name),
         }));
     }
-    if !items.is_empty() {
-        drop(popup_menu(items));
-    }
+    popup::context_menu(items, at);
 }
 
 /// The channel's icon and its name in a field, which Return or a click
@@ -347,7 +350,9 @@ fn server_title(state: State, s: ReadSignal<Server>) -> impl IntoElement {
         .flex_row()
         .items_center()
         .gap(px(theme::SPACE_2))
-        .child(
+        .child(action_menu(
+            ActionMenu::Server,
+            signal(false),
             view()
                 .flex_shrink(1.0)
                 .min_w(px(0.0))
@@ -362,7 +367,6 @@ fn server_title(state: State, s: ReadSignal<Server>) -> impl IntoElement {
                 .role(AccessibilityRole::Button)
                 .label(move || strings::spoken(&[&title(), strings::SERVER_MENU.get()]))
                 .test_id("server")
-                .on_press(move || rail::server_menu(state, &s.get_untracked()))
                 .child(
                     text(title)
                         .font(theme::FONT_PANE_TITLE)
@@ -373,7 +377,8 @@ fn server_title(state: State, s: ReadSignal<Server>) -> impl IntoElement {
                 .child(icon("chevron-down", theme::ICON_XS, move || {
                     colors().text_secondary
                 })),
-        )
+            move || rail::server_menu(state, &s.get_untracked()),
+        ))
         .child(view().flex_1())
         .child(when(joins, move || {
             button(Button::Secondary, strings::JOIN_VOICE)
@@ -483,8 +488,9 @@ fn channel(
                 };
                 core(|c| c.join(&server, id));
             })
-            .on_context_menu(move |_: &ContextMenuEvent| {
-                channel_menu(state, id, untracked(name), editing);
+            .on_context_menu(move |e: &ContextMenuEvent| {
+                let at = At::Pointer(e.page_position);
+                channel_menu(state, id, untracked(name), editing, at);
             })
             // The channel's icon, else the speaker.
             .child(
@@ -597,7 +603,7 @@ fn group(
 /// ring, the name, which a speaker shows strong in the accent, 你 after
 /// this user's, 机器人 after a bot's, the game they play in the room these
 /// leave, then the 直播 tag and the mic or sound mark. A press or a right
-/// click opens their popover beside the row, or a bot's card; this user's
+/// click opens their popover against the row, or a bot's card; this user's
 /// own row opens nothing. On a server that knows a status, the avatar
 /// shows its dot, and the hover the status, its text and the game whole.
 /// A drag takes them to another channel, as `drag` allows.
@@ -711,13 +717,11 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
                 .element_ref(&at)
                 .map(|v| drag::draggable(v, state.mover, at, move || m.with(|m| m.id)))
                 .on_press(move || {
-                    if let Some(node) = at.node() {
-                        state.open_member(&m.get(), OverlayAnchor::Node(node));
-                    }
+                    state.open_member(&m.get(), At::View(at));
                 })
                 // A bot has no admin menu: its card is all there is.
                 .on_context_menu(move |e: &ContextMenuEvent| match m.get() {
-                    m if m.bot => state.open_member(&m, OverlayAnchor::Point(e.page_position)),
+                    m if m.bot => state.open_member(&m, At::Pointer(e.page_position)),
                     m => crate::volume::context_menu(state, &m, e.page_position),
                 })
                 .child(card_avatar(

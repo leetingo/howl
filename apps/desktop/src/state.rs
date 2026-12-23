@@ -12,16 +12,17 @@ use howl_ui::share::{self, Asked, ShareChoices, Watch};
 use howl_ui::theme;
 use howl_ui::update::Updater;
 use nsh_core::element::desktop::{WindowRef, current_window};
-use nsh_core::overlay::OverlayAnchor;
 use nsh_core::prelude::*;
 
+use crate::controls::choices;
 use crate::drag::Mover;
 use crate::fullscreen::FullScreen;
 use crate::parts::{Face, face};
+use crate::popup::{At, MenuItem};
 
 /// The bot whose card is open, on which server, and what the card is
 /// placed against.
-pub type BotCardAt = (ServerKey, UserId, OverlayAnchor);
+pub type BotCardAt = (ServerKey, UserId, At);
 
 /// What the dock opens above itself; one at a time.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -54,7 +55,7 @@ pub struct State {
     /// watch it there or it ends.
     pub watch_asked: Signal<Option<(ServerKey, ShareId)>>,
     /// Whose popover is open, and what it is placed against.
-    pub volume: Signal<Option<(UserId, OverlayAnchor)>>,
+    pub volume: Signal<Option<(UserId, At)>>,
     /// The bot whose card is open in the main window.
     pub bot: Signal<Option<BotCardAt>>,
     /// The server just added, which comes into view once the core lists
@@ -93,7 +94,7 @@ pub struct State {
     /// pressed.
     pub picking: Signal<Option<(Asked, ShareChoices)>>,
     /// 我的直播 is open, against the call bar's 共享屏幕.
-    pub my_live: Signal<Option<OverlayAnchor>>,
+    pub my_live: Signal<Option<At>>,
     /// 统计信息 is on: a plate over each big picture.
     pub stats: Signal<bool>,
     /// The preview of this user's share shows big on the stage, not in
@@ -333,34 +334,34 @@ impl State {
     }
 
     /// The menu of the largest picture this user's shares send.
-    pub fn quality_menu(&self) {
+    pub fn quality_menu(&self) -> Vec<MenuItem> {
         let size = self.live.picked_size.get_untracked();
         let shown = share::quality_shown(untracked(|| self.live.share_quality()), size);
-        crate::controls::choice_popup(
+        choices(
             share::qualities(size),
             shown,
             |q| share::quality_label(q).get(),
             |q| {
                 core(|c| c.set_share_quality(q));
             },
-        );
+        )
     }
 
     /// The menu of the pictures a second this user's shares send.
-    pub fn fps_menu(&self) {
+    pub fn fps_menu(&self) -> Vec<MenuItem> {
         let most = self.live.most_fps.get_untracked();
         let shown = share::fps_shown(untracked(|| self.live.share_fps()), most);
-        crate::controls::choice_popup(share::fps_choices(most), shown, share::fps_label, |f| {
+        choices(share::fps_choices(most), shown, share::fps_label, |f| {
             core(|c| c.set_share_fps(f));
-        });
+        })
     }
 
     /// The menu of the most bits a second this user's shares send.
-    pub fn bitrate_menu(&self) {
+    pub fn bitrate_menu(&self) -> Vec<MenuItem> {
         let shown = untracked(|| self.live.share_bitrate());
-        crate::controls::choice_popup(share::bitrate_choices(), shown, share::bitrate_label, |b| {
+        choices(share::bitrate_choices(), shown, share::bitrate_label, |b| {
             core(|c| c.set_share_bitrate(b));
-        });
+        })
     }
 
     /// Goes back to the share this user watches on `server`, out of view.
@@ -582,7 +583,7 @@ impl State {
 
     /// What a press on `m` opens against `at`: a bot's card, or a
     /// person's popover.
-    pub fn open_member(&self, m: &Member, at: OverlayAnchor) {
+    pub fn open_member(&self, m: &Member, at: At) {
         match self.server_untracked() {
             Some(s) if m.bot => self.open_bot_card(self.bot, s.key, m.id, at),
             _ => self.open_volume(m, at),
@@ -596,14 +597,14 @@ impl State {
         at: Signal<Option<BotCardAt>>,
         server: ServerKey,
         id: UserId,
-        anchor: OverlayAnchor,
+        anchor: At,
     ) {
         at.set(Some((server, id, anchor)));
         self.live.bot_card_opens(server);
     }
 
     /// Opens the person's popover against `at`. This user has none.
-    pub fn open_volume(&self, m: &Member, at: OverlayAnchor) {
+    pub fn open_volume(&self, m: &Member, at: At) {
         if self.live.room().is_some_and(|r| r.me != m.id) {
             self.volume.set(Some((m.id, at)));
         }

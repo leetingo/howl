@@ -1,13 +1,13 @@
 //! The watched share's menu, 更多: 观看画质 over a share of several
 //! layers, and 统计信息, a plate over the picture.
 
-use crate::support::drive::{named, point_at_picture, start, until};
+use crate::support::drive::{Driver, named, point_at_picture, start, until};
 use crate::support::video::{FakeVideo, config};
 use crate::support::{Peer, server};
 use howl_client::ShareSource;
 
 /// The menu 更多 opens: its items, and those checked.
-fn menu(app: &mut nsh_testing::Headless) -> (Vec<String>, Vec<String>) {
+fn menu(app: &mut Driver) -> (Vec<String>, Vec<String>) {
     point_at_picture(app);
     app.press("id:more").unwrap();
     let items = app.menu().expect("the menu");
@@ -58,23 +58,15 @@ fn a_watcher_chooses_a_layer_and_reads_the_stats() {
             && named(a, "连接，IPv6 直连").is_some()
     });
     let (items, checked) = menu(&mut app);
-    assert_eq!(
-        items,
-        [
-            "观看画质 > 自动（1080p）",
-            "观看画质 > 1080p",
-            "观看画质 > 720p",
-            "统计信息",
-        ]
-    );
-    assert_eq!(checked, ["观看画质 > 自动（1080p）", "统计信息"]);
-    app.choose_menu_item("观看画质 > 720p").unwrap();
+    assert_eq!(items, ["自动（1080p）", "1080p", "720p", "统计信息",]);
+    assert_eq!(checked, ["自动（1080p）", "统计信息"]);
+    app.choose_menu_item("720p").unwrap();
     until(&mut app, "the plate at 720p", |a| {
         named(a, "分辨率，1280×720").is_some() && named(a, "观看画质，720p").is_some()
     });
     let (_, checked) = menu(&mut app);
-    assert_eq!(checked, ["观看画质 > 720p", "统计信息"]);
-    app.choose_menu_item("观看画质 > 自动").unwrap();
+    assert_eq!(checked, ["720p", "统计信息"]);
+    app.choose_menu_item("自动").unwrap();
     until(&mut app, "自动 again, at the top layer", |a| {
         named(a, "观看画质，自动（1080p）").is_some()
     });

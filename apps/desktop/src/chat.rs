@@ -17,10 +17,8 @@ use howl_ui::scene::{ChatRow, Follow, Head, NoticeLine, PresenceLine};
 use howl_ui::theme::{self, box_shadow, colors, shadows};
 use howl_ui::widgets::{a11y_selected, presence_spans};
 use howl_ui::{scene, slash, strings};
-use nsh_core::element::desktop::{MenuItem, popup_menu, popup_menu_at};
 use nsh_core::element::{FileDropEvent, set_clipboard_text};
 use nsh_core::keymap::When;
-use nsh_core::overlay::{Align, OverlayAnchor, Placement};
 use nsh_core::prelude::*;
 use nsh_core::{Checked, LiveRegion, PasteEvent};
 
@@ -28,8 +26,8 @@ use crate::parts::{
     Typeset, avatar, bot_badge, card_avatar, card_fill, card_tertiary, face, icon, name_line, tip,
     tip_of,
 };
+use crate::popup::{self, At, MenuItem, Popover, Trigger};
 use crate::state::State;
-use crate::{controls, look};
 
 /// The panel while it is open and there is a room; the stage takes its
 /// width while it is closed. In a window narrower than the one the app
@@ -270,7 +268,7 @@ fn row(state: State, at: impl Fn() -> Option<ChatRow> + Copy + 'static) -> impl 
 fn presence(line: ReadSignal<PresenceLine>) -> impl IntoElement {
     let day = move || line.with(|p| p.day.clone());
     let fits = move || line.with(|p| fits_tip(p.events.len()));
-    let shown = signal(None::<OverlayAnchor>);
+    let shown = signal(None::<At>);
     // A row reused for a short line closes the long one's list.
     effect(move || {
         if fits() {
@@ -301,7 +299,7 @@ fn presence(line: ReadSignal<PresenceLine>) -> impl IntoElement {
                     .role(AccessibilityRole::Button)
                     .focusable(true)
                     .focus_ring()
-                    .on_press(move || shown.set(at.node().map(OverlayAnchor::Node)))
+                    .on_press(move || shown.set(Some(At::View(at))))
             }),
         )
         .child(presence_popover(line, shown))
@@ -363,39 +361,24 @@ fn presence_row(line: ReadSignal<PresenceLine>) -> View {
         )
 }
 
-/// A long line's events against the line while `shown`, scrolling within
-/// the smallest window; a press outside or Escape closes it.
-fn presence_popover(
-    line: ReadSignal<PresenceLine>,
-    shown: Signal<Option<OverlayAnchor>>,
-) -> impl IntoElement {
+/// A long line's events against the line while `shown`.
+fn presence_popover(line: ReadSignal<PresenceLine>, shown: Signal<Option<At>>) -> impl IntoElement {
     let visible = motion::Presence::new(move || shown.get());
     when(
         move || visible.mounted(),
         move || {
             let close = move || shown.set(None);
-            look::popup(
-                overlay()
-                    .on_press_outside(move |_: &Point<Points>| close())
-                    .on_cancel(close),
+            popup::popover(
+                Popover::Events,
                 visible,
-                Placement::Top,
-                Align::Center,
-                look::Trigger::Anchor(|anchor| anchor),
-                controls::popover(theme::POPOVER_WIDTH)
+                Trigger::At(|anchor| anchor),
+                close,
+                view()
                     .role(AccessibilityRole::Dialog)
                     .label(move || line.with(PresenceLine::label))
-                    .test_id("presence-events")
-                    .child(
-                        scroll()
-                            .max_h(px(theme::WINDOW_MIN_HEIGHT - theme::SPACE_16))
-                            .child(
-                                view()
-                                    .px(px(theme::SPACE_6))
-                                    .py(px(theme::SPACE_4))
-                                    .child(presence_events(line)),
-                            ),
-                    ),
+                    .px(px(theme::SPACE_6))
+                    .py(px(theme::SPACE_4))
+                    .child(presence_events(line)),
             )
         },
     )
@@ -458,7 +441,9 @@ fn said(state: State, row: impl Fn() -> (Head, Message) + Copy + 'static) -> imp
     let sending = move || get().delivery == Delivery::Sending;
     let failed = move || get().delivery == Delivery::Failed;
     let hovered = signal(false);
-    let menu = move |at: Option<Point<Points>>| message_menu(state, untracked(get), at);
+    let row = element_ref();
+    let menu = move |at: At| message_menu(state, untracked(get), at);
+    let at_row = move || menu(At::View(row));
     view()
         .child(when(move || day().is_some(), move || day_line(day)))
         .child(
@@ -481,6 +466,7 @@ fn said(state: State, row: impl Fn() -> (Head, Message) + Copy + 'static) -> imp
                 })
                 .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
                 .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
+                .element_ref(&row)
                 .accessible(true)
                 .role(move || {
                     if failed() {
@@ -504,10 +490,10 @@ fn said(state: State, row: impl Fn() -> (Head, Message) + Copy + 'static) -> imp
                 })
                 .on_press(move || {
                     if untracked(failed) {
-                        menu(None);
+                        at_row();
                     }
                 })
-                .on_context_menu(move |e: &ContextMenuEvent| menu(Some(e.page_position)))
+                .on_context_menu(move |e: &ContextMenuEvent| menu(At::Pointer(e.page_position)))
                 .child(when(mention, move || {
                     view()
                         .absolute()
@@ -611,11 +597,11 @@ fn said(state: State, row: impl Fn() -> (Head, Message) + Copy + 'static) -> imp
                         ))
                         .child(when(
                             move || get().image.is_some(),
-                            move || picture(state, get, menu),
+                            move || picture(state, get, at_row),
                         ))
                         .child(when(
                             move || get().file.is_some(),
-                            move || file(state, get, menu),
+                            move || file(state, get, at_row),
                         ))
                         .child(when(failed, move || failed_line(state, get))),
                 )
@@ -648,21 +634,17 @@ fn bot_opens_card(
     spoken: bool,
 ) -> View {
     let at = element_ref();
-    let open = move |anchor: Option<OverlayAnchor>| {
-        let server = state.server_untracked();
-        let anchor = anchor.or_else(|| at.node().map(OverlayAnchor::Node));
-        if let (Some(server), Some(anchor)) = (server, anchor) {
+    let open = move |at: At| {
+        if let Some(server) = state.server_untracked() {
             let id = untracked(get).author;
-            state.open_bot_card(state.bot, server.key, id, anchor);
+            state.open_bot_card(state.bot, server.key, id, at);
         }
     };
     let v = v
         .element_ref(&at)
         .cursor_pointer()
-        .on_press(move || open(None))
-        .on_context_menu(move |e: &ContextMenuEvent| {
-            open(Some(OverlayAnchor::Point(e.page_position)))
-        });
+        .on_press(move || open(At::View(at)))
+        .on_context_menu(move |e: &ContextMenuEvent| open(At::Pointer(e.page_position)));
     if !spoken {
         return v.accessibility_elements_hidden(true);
     }
@@ -782,7 +764,7 @@ fn tools(state: State, get: impl Fn() -> Message + Copy + 'static) -> impl IntoE
 
 /// A message's menu: 复制 for its text; for a failed one, 重新发送 and
 /// 删除.
-fn message_menu(state: State, m: Message, at: Option<Point<Points>>) {
+fn message_menu(state: State, m: Message, at: At) {
     let mut items = Vec::new();
     if !m.text.is_empty() {
         let words = m.text.clone();
@@ -809,13 +791,7 @@ fn message_menu(state: State, m: Message, at: Option<Point<Points>>) {
                 }),
         );
     }
-    if items.is_empty() {
-        return;
-    }
-    drop(match at {
-        Some(at) => popup_menu_at(items, at),
-        None => popup_menu(items),
-    });
+    popup::context_menu(items, at);
 }
 
 /// A notice as a chat row: an icon in the avatars' column, then who in
@@ -874,7 +850,7 @@ fn notice_row(
 fn picture(
     state: State,
     get: impl Fn() -> Message + Copy + 'static,
-    menu: impl Fn(Option<Point<Points>>) + Copy + 'static,
+    menu: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
     let image = move || get().image.expect("shown only with a picture");
     let shown = move || images::thumbnail(&image());
@@ -907,7 +883,7 @@ fn picture(
         .tile_feedback()
         .on_press(move |event: &PressEvent| {
             if untracked(failed) {
-                return menu(None);
+                return menu();
             }
             let server = untracked(|| opens().then(|| state.live.server()).flatten());
             if let Some(server) = server {
@@ -937,7 +913,7 @@ fn picture(
 fn file(
     state: State,
     get: impl Fn() -> Message + Copy + 'static,
-    menu: impl Fn(Option<Point<Points>>) + Copy + 'static,
+    menu: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
     let file = move || get().file.expect("shown only with a file");
     let failed = move || get().delivery == Delivery::Failed;
@@ -969,7 +945,7 @@ fn file(
         .test_id("file")
         .on_press(move || {
             if untracked(failed) {
-                return menu(None);
+                return menu();
             }
             let server = untracked(|| saves().then(|| state.live.server()).flatten());
             if let Some(server) = server {
@@ -1194,7 +1170,7 @@ fn list_keys(
 
 /// A list's surface over the composer.
 fn list_surface() -> View {
-    crate::controls::popover_surface()
+    crate::look::popover_surface()
         .absolute()
         .left(px(theme::SPACE_6))
         .right(px(theme::SPACE_6))

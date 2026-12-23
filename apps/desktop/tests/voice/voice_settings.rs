@@ -220,7 +220,7 @@ fn a_long_device_name_stays_in_its_row() {
             "{id} ends at {}, not {end}",
             x + w
         );
-        assert!(w <= theme::MENU_BUTTON_MAX, "{id} is {w} wide");
+        assert_eq!(w, theme::VALUE_WIDTH, "{id}");
         assert!(x > label_x + theme::SPACE_12, "{id} at {x} over its name");
     }
     let (x, _, w, _) = place(&app, "id:input-device");
@@ -228,7 +228,7 @@ fn a_long_device_name_stays_in_its_row() {
     assert!(tx >= x && tx + tw <= x + w, "{tx}+{tw} in {x}+{w}");
 }
 
-/// In a narrow window a long device name ends short, and the row's name
+/// In the smallest window a long device name ends short, and the row's name
 /// stays whole on its line.
 #[test]
 fn a_long_device_name_leaves_the_row_its_name() {
@@ -247,14 +247,20 @@ fn a_long_device_name_leaves_the_row_its_name() {
     app.wait_id("id:input-device");
     let names = ["text:输入设备", "text:输出设备"];
     let whole = names.map(|n| place(&app, n));
-    app.set_viewport(size(px(560.0), px(640.0))).unwrap();
+    let least = size(
+        px(theme::SETTINGS_MIN_WIDTH),
+        px(theme::SETTINGS_MIN_HEIGHT),
+    );
+    app.set_viewport(least).unwrap();
     app.settle();
-    for (name, whole) in names.into_iter().zip(whole) {
-        let (_, _, w, h) = place(&app, name);
-        assert_eq!((w, h), (whole.2, whole.3), "{name}");
-    }
     let (x, _, w, _) = place(&app, "id:input-device");
-    assert!(x + w <= 560.0, "the button ends at {}", x + w);
+    for (name, whole) in names.into_iter().zip(whole) {
+        let (left, _, wide, high) = place(&app, name);
+        assert_eq!(high, whole.3, "{name} on one line");
+        assert!(left + wide < x, "{name} ends at {}", left + wide);
+    }
+    assert!(x + w <= least.width.0, "the button ends at {}", x + w);
+    assert_eq!(w, theme::VALUE_WIDTH);
 }
 
 /// The menu stays open while a device comes, and a pick from it holds.
