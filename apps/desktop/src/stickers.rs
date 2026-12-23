@@ -74,6 +74,13 @@ fn place_key(state: State, place: Place) -> impl IntoElement {
     let open = signal(false);
     let at = element_ref();
     let visible = Presence::while_open(move || open.get());
+    // The system's file picker takes the window's focus and the presses,
+    // both of which count as presses outside: the stickers it adds show here.
+    let close = move || {
+        if !untracked(|| state.live.picking_stickers()) {
+            open.set(false);
+        }
+    };
     effect(move || {
         if !state.live.online() {
             open.set(false);
@@ -116,7 +123,7 @@ fn place_key(state: State, place: Place) -> impl IntoElement {
                     Popover::Stickers,
                     visible,
                     Trigger::Key(at),
-                    move || open.set(false),
+                    close,
                     Some(strings::STICKERS.into_reactive()),
                     picker(state, place.clone(), open),
                 )
@@ -316,7 +323,12 @@ fn add_key(state: State, set: impl Fn() -> Set + 'static, named: bool) -> View {
         .role(AccessibilityRole::Button)
         .label(strings::ADD_STICKERS)
         .test_id("add-stickers")
-        .on_press(move || state.live.pick_sticker_files(untracked(&set)))
+        .on_press(move || {
+            // The picker's popup still takes presses under the file picker.
+            if !untracked(|| state.live.picking_stickers()) {
+                state.live.pick_sticker_files(untracked(&set));
+            }
+        })
         .child(icon("plus", theme::ICON_LG, ink))
         .children(named.then(|| {
             text(strings::ADD_STICKERS)
