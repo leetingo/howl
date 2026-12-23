@@ -10,7 +10,10 @@
 //! in place, as a bot card's 管理扩展 does; anyone else's press opens the
 //! bot's card.
 
-use howl_ui::core::{Channel, ChannelId, DEFAULT_RELAY_BITRATE, ServerKey, UserId, VoiceQuality};
+use howl_ui::core::{
+    Channel, ChannelId, DEFAULT_RELAY_BITRATE, Server, ServerKey, UserId, VoiceQuality,
+};
+use howl_ui::edit::Edit;
 use howl_ui::images::{self, Target};
 use howl_ui::language::Word;
 use howl_ui::live::core;
@@ -26,8 +29,8 @@ use nsh_core::prelude::*;
 
 use crate::column::{delete_channel, name_channel};
 use crate::controls::{
-    Button, Field, banner, button, choice_popup, empty_note, form_row, group, nav_tab, separator,
-    switch,
+    Button, Field, banner, button, choice_popup, edited, empty_note, form_row, group, nav_tab,
+    separator, switch,
 };
 use crate::extensions;
 use crate::look::bare_key;
@@ -132,17 +135,23 @@ fn content(state: State) -> impl IntoElement {
         if p.allowed(state) { p } else { Page::Members }
     });
     let page = move || page.get();
+    // Made again for another server in view: a name typed for one never
+    // goes to the other.
+    let shown = computed(move || state.live.server().map(|s| s.key));
     view()
         .flex_1()
         .flex_row()
         .bg(move || colors().surface_window)
         .text_color(move || colors().text_primary)
-        .child(when(allowed, move || {
-            view()
-                .flex_1()
-                .flex_row()
-                .child(nav(state, chosen, open, page))
-                .child(pane(state, page, open))
+        .child(dynamic(move || {
+            let server = shown.get()?;
+            Some(when(allowed, move || {
+                view()
+                    .flex_1()
+                    .flex_row()
+                    .child(nav(state, chosen, open, page))
+                    .child(pane(state, server, page, open))
+            }))
         }))
 }
 
@@ -237,6 +246,7 @@ fn server_tile(state: State) -> impl IntoElement {
 /// the open extension's name after 返回, and its page.
 fn pane(
     state: State,
+    key: ServerKey,
     page: impl Fn() -> Page + Copy + 'static,
     open: Signal<Option<UserId>>,
 ) -> impl IntoElement {
@@ -319,8 +329,8 @@ fn pane(
                     .child(dynamic(move || match opened.get() {
                         Some(id) => extensions::sheet(state, id).into_element(),
                         None => crate::controls::page(page, &Page::ALL, move |p| match p {
-                            Page::Overview => overview(state).into_element(),
-                            Page::Channels => channels(state).into_element(),
+                            Page::Overview => overview(state, key).into_element(),
+                            Page::Channels => channels(state, key).into_element(),
                             Page::Members => members(state, open).into_element(),
                             Page::Extensions => extensions::page(state, open).into_element(),
                             Page::Bans => bans(state).into_element(),
@@ -333,28 +343,13 @@ fn pane(
 
 /// 概览: the server's name, its icon and the relay's bitrate, then
 /// 服务器版本. A server that relays none shows no bitrate.
-fn overview(state: State) -> impl IntoElement {
-    let key = move || state.live.server().map(|s| s.key);
-    let label = move || state.live.server().map(|s| s.label).unwrap_or_default();
-    // What the user typed, and the name it was typed over: it shows until
-    // the server's name changes, so a name sent stays as the link drops.
-    let draft = signal(None::<(String, String)>);
-    let typed = move || (draft.get()).and_then(|(t, over)| (over == label()).then_some(t));
-    let problem = signal(None::<Word>);
-    let commit = move || {
-        let server = state.server_untracked().map(|s| s.key);
-        let (Some(next), Some(server)) = (untracked(typed), server) else {
-            draft.set(None);
-            return;
-        };
-        let mut res = None;
-        core(|c| res = Some(c.rename_server(server, &next)));
-        match res {
-            Some(Ok(())) => problem.set(None),
-            Some(Err(err)) => problem.set(Some(err.line())),
-            None => {}
-        }
+fn overview(state: State, key: ServerKey) -> impl IntoElement {
+    let label = move || {
+        let named = |all: &Vec<Server>| Some(all.iter().find(|s| s.key == key)?.label.clone());
+        state.live.servers.with(named).unwrap_or_default()
     };
+    let edit = Edit::new(label, move |next| state.live.rename_server(key, next));
+    let problem = edit.problem();
     let server_face = move || {
         let server = state.live.server();
         let label = server.as_ref().map(|s| s.label.clone()).unwrap_or_default();
@@ -377,12 +372,9 @@ fn overview(state: State) -> impl IntoElement {
         share::relay_choices(room.map_or(0, |r| r.relay_ceiling))
     };
     let relay_menu = move || {
-        let (Some(key), now) = (untracked(key), untracked(relay)) else {
-            return;
-        };
         choice_popup(
             untracked(choices),
-            now,
+            untracked(relay),
             share::relay_choice,
             move |bitrate| {
                 core(|c| c.set_relay_bitrate(key, bitrate));
@@ -395,26 +387,13 @@ fn overview(state: State) -> impl IntoElement {
             group()
                 .child(form_row(
                     text(strings::SERVER_NAME).font(theme::FONT_BODY),
-                    theme::field()
-                        .value(move || typed().unwrap_or_else(label))
-                        .on_change(move |v: &str| {
-                            draft.set(Some((v.to_owned(), untracked(label))));
-                            problem.set(None);
-                        })
-                        .on_submit(move |_: &str| commit())
-                        .on_blur(commit)
-                        .placeholder(strings::SERVER_NAME)
-                        .label(strings::SERVER_NAME)
-                        .test_id("server-name")
-                        .w(px(theme::FIELD_WIDTH))
-                        .field()
-                        .border_color(move || {
-                            if problem.get().is_some() {
-                                colors().danger
-                            } else {
-                                colors().line_border
-                            }
-                        }),
+                    edited(
+                        name_input(strings::SERVER_NAME, "server-name", problem),
+                        edit,
+                        |e| {
+                            e.commit();
+                        },
+                    ),
                 ))
                 .child(field_problem(problem, "server-name-error"))
                 .child(separator())
@@ -425,15 +404,9 @@ fn overview(state: State) -> impl IntoElement {
                         || strings::SERVER_ICON.get().into(),
                         ICON_WORDS,
                         server_set,
+                        move || state.live.pick_image(Target::ServerIcon(key)),
                         move || {
-                            if let Some(key) = untracked(key) {
-                                state.live.pick_image(Target::ServerIcon(key));
-                            }
-                        },
-                        move || {
-                            if let Some(key) = untracked(key) {
-                                core(|c| c.set_server_icon(key, None));
-                            }
+                            core(|c| c.set_server_icon(key, None));
                         },
                     ),
                 ))
@@ -509,8 +482,7 @@ fn field_problem(problem: Signal<Option<Word>>, id: &'static str) -> impl IntoEl
 /// voice quality and icon, and 删除频道 while another is left; then
 /// 新建频道. A press on a value opens the menu of the choices, with the
 /// one set marked.
-fn channels(state: State) -> impl IntoElement {
-    let key = move || state.live.server().map(|s| s.key);
+fn channels(state: State, key: ServerKey) -> impl IntoElement {
     let can_create = move || {
         state
             .live
@@ -539,9 +511,6 @@ fn channels(state: State) -> impl IntoElement {
                 let name = move || c.with(|c| c.1.name.clone());
                 let quality = move || c.with(|c| c.1.quality);
                 let quality_menu = move || {
-                    let Some(key) = untracked(key) else {
-                        return;
-                    };
                     let (channel, now) = (untracked(id), untracked(quality));
                     choice_popup(
                         VoiceQuality::ALL,
@@ -554,7 +523,7 @@ fn channels(state: State) -> impl IntoElement {
                 };
                 let at = move || all().iter().position(|c| c.0 == id());
                 let place = move |by: isize| {
-                    let (Some(key), Some(from)) = (untracked(key), untracked(at)) else {
+                    let Some(from) = untracked(at) else {
                         return;
                     };
                     let list: Vec<Channel> = untracked(all).into_iter().map(|c| c.1).collect();
@@ -600,25 +569,23 @@ fn channels(state: State) -> impl IntoElement {
                         ICON_WORDS,
                         move || c.with(|c| c.1.icon.is_some()),
                         move || {
-                            if let Some(key) = untracked(key) {
-                                let to = Target::ChannelIcon(key, untracked(id));
-                                state.live.pick_image(to);
-                            }
+                            let to = Target::ChannelIcon(key, untracked(id));
+                            state.live.pick_image(to);
                         },
                         move || {
-                            if let Some(key) = untracked(key) {
-                                core(|c| c.set_channel_icon(key, untracked(id), None));
-                            }
+                            core(|c| c.set_channel_icon(key, untracked(id), None));
                         },
                     ))
                     .child(when(can_delete, move || {
                         button(Button::Destructive, strings::DELETE_CHANNEL).on_press(move || {
-                            if let Some(key) = untracked(key) {
-                                delete_channel(key, untracked(id), &untracked(name));
-                            }
+                            delete_channel(key, untracked(id), &untracked(name));
                         })
                     }));
-                let (draft, problem) = (signal(None), signal(None));
+                let channel = untracked(id);
+                let edit = Edit::new(name, move |next| {
+                    state.live.rename_channel(key, channel, next)
+                });
+                let problem = edit.problem();
                 // Ids are the server's, not places in the list: the first
                 // row is whichever channel the server lists first.
                 let first = move || all().first().map(|c| c.0) == Some(id());
@@ -628,79 +595,36 @@ fn channels(state: State) -> impl IntoElement {
                         || separator().test_id("channel-rule"),
                     ))
                     .child(form_row(
-                        name_field(
-                            state,
-                            Some(untracked(id)),
-                            name,
-                            draft,
-                            problem,
-                            &format!("channel-name-{}", untracked(id).0),
+                        edited(
+                            name_input(
+                                strings::CHANNEL_NAME,
+                                &format!("channel-name-{}", channel.0),
+                                problem,
+                            ),
+                            edit,
+                            // The server may still refuse it, as a name
+                            // another channel has: the field shows the
+                            // server's.
+                            |e| {
+                                if e.commit() {
+                                    e.clear();
+                                }
+                            },
                         ),
                         controls,
                     ))
                     .child(field_problem(problem, "channel-name-error"))
             },
         )))
-        .child(when(can_create, move || new_channel(state)))
+        .child(when(can_create, move || new_channel(state, key)))
         .child(dynamic(move || state.live.bad_image_line().map(bad_image)))
 }
 
-/// Names `channel` `next`, or creates a channel so named for `None`:
-/// done, the field shows the name the server has again; refused, why
-/// shows under it.
-fn commit_name(
-    state: State,
-    channel: Option<ChannelId>,
-    next: &str,
-    draft: Signal<Option<String>>,
-    problem: Signal<Option<Word>>,
-) {
-    let Some(server) = state.server_untracked() else {
-        return;
-    };
-    if channel.is_none() && !scene::channel_menu(&server).contains(&ChannelAction::Create) {
-        return;
-    }
-    match name_channel(server.key, channel, next) {
-        Ok(()) => draft.set(None),
-        Err(why) => problem.set(Some(why.line())),
-    }
-}
-
-/// A channel's name: `channel`'s, which Return or a click away saves, or
-/// a new one's, which Return creates.
-fn name_field(
-    state: State,
-    channel: Option<ChannelId>,
-    name: impl Fn() -> String + Copy + 'static,
-    draft: Signal<Option<String>>,
-    problem: Signal<Option<Word>>,
-    id: &str,
-) -> impl IntoElement {
-    let commit = move || {
-        let Some(next) = draft.get_untracked() else {
-            return;
-        };
-        if channel.is_some() && next == untracked(name) {
-            draft.set(None);
-            return;
-        }
-        commit_name(state, channel, &next, draft, problem);
-    };
+/// A name's field, `what` it is, its border red while `problem` holds.
+fn name_input(what: Word, id: &str, problem: Signal<Option<Word>>) -> Input {
     theme::field()
-        .value(move || draft.get().unwrap_or_else(name))
-        .on_change(move |v: &str| {
-            draft.set(Some(v.to_owned()));
-            problem.set(None);
-        })
-        .on_submit(move |_: &str| commit())
-        .on_blur(move || {
-            if channel.is_some() {
-                commit();
-            }
-        })
-        .placeholder(strings::CHANNEL_NAME)
-        .label(strings::CHANNEL_NAME)
+        .placeholder(what)
+        .label(what)
         .test_id(id)
         .w(px(theme::FIELD_WIDTH))
         .field()
@@ -713,13 +637,21 @@ fn name_field(
         })
 }
 
-/// 新建频道: a name, then 创建; the channel goes after the others.
-fn new_channel(state: State) -> impl IntoElement {
-    let draft = signal(None::<String>);
+/// 新建频道: a name, then 创建 or Return; the channel goes after the
+/// others.
+fn new_channel(state: State, key: ServerKey) -> impl IntoElement {
+    let draft = signal(String::new());
     let problem = signal(None::<Word>);
     let create = move || {
-        let next = draft.get_untracked().unwrap_or_default();
-        commit_name(state, None, &next, draft, problem);
+        let allowed = (state.server_untracked())
+            .is_some_and(|s| scene::channel_menu(&s).contains(&ChannelAction::Create));
+        if !allowed {
+            return;
+        }
+        match name_channel(key, None, &draft.get_untracked()) {
+            Ok(()) => draft.set(String::new()),
+            Err(why) => problem.set(Some(why.line())),
+        }
     };
     group()
         .child(form_row(
@@ -728,14 +660,15 @@ fn new_channel(state: State) -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap(px(theme::SPACE_4))
-                .child(name_field(
-                    state,
-                    None,
-                    String::new,
-                    draft,
-                    problem,
-                    "channel-new",
-                ))
+                .child(
+                    name_input(strings::CHANNEL_NAME, "channel-new", problem)
+                        .value(move || draft.get())
+                        .on_change(move |v: &str| {
+                            draft.set(v.to_owned());
+                            problem.set(None);
+                        })
+                        .on_submit(move |_: &str| create()),
+                )
                 .child(
                     button(Button::Secondary, strings::CREATE)
                         .test_id("channel-create")

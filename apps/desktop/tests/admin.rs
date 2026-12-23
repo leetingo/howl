@@ -28,3 +28,5 @@ mod move_user;
 mod names;
 #[path = "admin/remove_server.rs"]
 mod remove_server;
+#[path = "admin/typed.rs"]
+mod typed;

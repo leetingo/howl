@@ -2,8 +2,9 @@
 //! and the page shown, under its title, on the right.
 
 use howl_ui::core::{
-    Hotkey, LEVEL_FLOOR, STATUS_TEXT_CHARS, Server, ServerKey, Threshold, VERSION,
+    FieldProblem, Hotkey, LEVEL_FLOOR, STATUS_TEXT_CHARS, Server, ServerKey, Threshold, VERSION,
 };
+use howl_ui::edit::Edit;
 use howl_ui::feeds::Feed;
 use howl_ui::images::Target;
 use howl_ui::language::{self, Language, Word};
@@ -27,8 +28,8 @@ use nsh_core::prelude::*;
 use nsh_core::{AccessibilityValue, Checked, LiveRegion};
 
 use crate::controls::{
-    Button, Field, Segments, banner, button, section_header, segmented, separator, setting_row,
-    switch,
+    Button, Field, Segments, banner, button, edited, section_header, segmented, separator,
+    setting_row, switch,
 };
 use crate::parts::{AVATAR_WORDS, Typeset, bad_image, icon, image_menu, seen};
 use crate::playing::reads_games;
@@ -1019,8 +1020,8 @@ fn identity(state: State) -> impl IntoElement {
                 strings::NAME,
                 // A name the core would refuse is dropped, and the field shows
                 // the kept one again.
-                name_field(strings::NAME, global, strings::NAME, move |name| {
-                    let _ = core(|c| c.set_name(&name));
+                name_field(strings::NAME, global, strings::NAME, |name| {
+                    core(|c| c.set_name(name))
                 }),
             )
             .map(state.guide.anchor(GuideTarget::Identity)),
@@ -1218,9 +1219,7 @@ fn override_row(state: State, s: ReadSignal<Server>) -> impl IntoElement {
                 strings::SAME_AS_GLOBAL,
                 move || s.get().name.unwrap_or_default(),
                 move || s.with(|s| strings::name_on(&s.label)),
-                move |name| {
-                    let _ = core(|c| c.set_server_name(key, &name, &global()));
-                },
+                move |name| core(|c| c.set_server_name(key, name, &global())),
             )),
     )
 }
@@ -1243,35 +1242,29 @@ fn status_field(state: State) -> impl IntoElement {
         settings.and_then(|s| s.note).unwrap_or_default()
     };
     name_field(strings::STATUS_TEXT, note, strings::STATUS_TEXT, |note| {
-        let _ = core(|c| c.set_note(&note));
+        core(|c| c.set_note(note))
     })
     .max_length(STATUS_TEXT_CHARS)
     .element_ref(&at)
     .test_id("status-text")
 }
 
-/// A name that applies when the field loses the focus or on Enter, so a
-/// half-typed name never reaches the core.
+/// A name that applies as `Edit` says, so a half-typed name never reaches
+/// the core. One the core refuses goes from the field, which has no place
+/// to say why.
 fn name_field(
     placeholder: Word,
-    value: impl Fn() -> String + Copy + 'static,
+    value: impl Fn() -> String + 'static,
     label: impl IntoReactive<SharedString>,
-    apply: impl Fn(String) + Copy + 'static,
+    apply: impl Fn(&str) -> Option<Result<(), FieldProblem>> + 'static,
 ) -> Input {
-    let draft = signal(None::<String>);
-    let commit = move || {
-        if let Some(d) = draft.get_untracked() {
-            draft.set(None);
-            apply(d.trim().to_owned());
-        }
-    };
-    theme::field()
-        .value(move || draft.get().unwrap_or_else(value))
-        .on_change(move |v: &str| draft.set(Some(v.to_owned())))
-        .on_submit(move |_: &str| commit())
-        .on_blur(commit)
+    let input = theme::field()
         .placeholder(placeholder)
         .label(label)
         .w(px(theme::FIELD_WIDTH))
-        .field()
+        .field();
+    edited(input, Edit::new(value, apply), |e| {
+        e.commit();
+        e.clear();
+    })
 }

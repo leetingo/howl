@@ -20,11 +20,11 @@ use nsh_core::platform::{Lifecycle, NetworkKind};
 use nsh_core::prelude::*;
 
 use crate::core::{
-    AddressJoin, Audio, Ban, CanShare, ChannelId, Chat, Core, Event, Hash, Held, ImageError,
-    InviteCopy, InviteInfo, Lens, Media, Member, MemberInfo, Message, MessageFile, MessageImage,
-    MicLevel, NotSent, Pick, Room, Server, ServerKey, Settings, ShareBitrate, ShareFps,
-    ShareProblem, ShareQuality, ShareSource, ShareStats, Talk, Unfetched, Update, UserId, Video,
-    Volume, address_answer, invite_to_copy, now_ms,
+    AddressJoin, Audio, Ban, CanShare, ChannelId, Chat, Core, Event, FieldProblem, Hash, Held,
+    ImageError, InviteCopy, InviteInfo, Lens, Media, Member, MemberInfo, Message, MessageFile,
+    MessageImage, MicLevel, NotSent, Pick, Room, Server, ServerKey, Settings, ShareBitrate,
+    ShareFps, ShareProblem, ShareQuality, ShareSource, ShareStats, Talk, Unfetched, Update, UserId,
+    Video, Volume, address_answer, invite_to_copy, now_ms,
 };
 use crate::cues::{self, Heard};
 use crate::drafts::{self, Drafts, Fill, Place};
@@ -1239,6 +1239,32 @@ impl Live {
     /// the link as the core sent it.
     pub fn kept_open(&self) -> scene::ServerMenu {
         scene::server_menu(self.server().map(|s| self.shown(s)).as_ref())
+    }
+
+    /// `Core::rename_server` while this user administers `server`, online
+    /// as the apps show it; `None` once not, as when its page closed
+    /// because of that.
+    pub fn rename_server(self, server: ServerKey, name: &str) -> Option<Result<(), FieldProblem>> {
+        core(|c| (self.administers(server)).then(|| c.rename_server(server, name))).flatten()
+    }
+
+    /// `Core::rename_channel`, as `rename_server`; the core drops a name
+    /// for a channel the server no longer has.
+    pub fn rename_channel(
+        self,
+        server: ServerKey,
+        channel: ChannelId,
+        name: &str,
+    ) -> Option<Result<(), FieldProblem>> {
+        core(|c| (self.administers(server)).then(|| c.rename_channel(server, channel, name)))
+            .flatten()
+    }
+
+    fn administers(self, server: ServerKey) -> bool {
+        let server =
+            (self.servers).with_untracked(|all| all.iter().find(|s| s.key == server).cloned());
+        let shown = untracked(|| server.map(|s| self.shown(s)));
+        scene::server_menu(shown.as_ref()).server_settings
     }
 
     /// The picker opened at `asked` stays open: this user is still there,
