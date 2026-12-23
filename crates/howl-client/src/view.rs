@@ -732,7 +732,7 @@ pub enum AdminChange {
         user: UserId,
         admin: bool,
     },
-    /// The member must be invited again to come back.
+    /// The member comes back with an invite still open, unless banned.
     Remove(UserId),
     /// Mutes a member for everyone, or lifts it; it lasts across their
     /// sessions.

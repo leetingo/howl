@@ -216,10 +216,10 @@ impl PersonAction {
     }
 
     /// What the user confirms before the action on `name` runs, if
-    /// anything: a removal takes a new invite to undo, or on an `open`
-    /// server only the address. A kick asks nothing: the person may join
-    /// again at once. The `suffix` that tells `name` from
-    /// another person's shows here as on their row.
+    /// anything: the removed come back with any invite still open, or on an
+    /// `open` server with the address alone, and only a ban keeps them out.
+    /// A kick asks nothing: the person may join again at once. The `suffix`
+    /// that tells `name` from another person's shows here as on their row.
     pub fn confirm(self, name: &str, suffix: Option<&str>, open: bool) -> Option<Confirm> {
         match self {
             PersonAction::Remove => Some(Confirm::plain(
@@ -3771,7 +3771,11 @@ mod tests {
     fn only_a_removal_asks_first() {
         let remove = PersonAction::Remove.confirm("Bob", None, false).unwrap();
         assert_eq!(remove.title, "移出 Bob？");
-        assert_eq!(remove.description, strings::CONFIRM_REMOVE_DESC);
+        // The link they joined with may still be open.
+        assert_eq!(
+            remove.description.get(),
+            "对方仍可凭有效的邀请链接再次加入。如需阻止，请使用封禁。"
+        );
         assert_eq!(remove.action, strings::REMOVE_MEMBER);
         // Of two people named 老许, the question names the one chosen.
         let twin = PersonAction::Remove

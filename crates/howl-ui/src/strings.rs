@@ -96,8 +96,8 @@ words! {
     /// Ends their call; they stay a member and may join again.
     KICK: "移出通话", "Remove from call";
     CANCEL: "取消", "Cancel";
-    CONFIRM_REMOVE_DESC: "移出后需要新的邀请链接才能再次加入。",
-        "To join again, they need a new invite link.";
+    CONFIRM_REMOVE_DESC: "对方仍可凭有效的邀请链接再次加入。如需阻止，请使用封禁。",
+        "They can join again with a valid invite link. To keep them out, ban them.";
     /// The removal's line on a server anyone with the address joins.
     CONFIRM_REMOVE_OPEN_DESC: "此服务器允许凭地址加入，移出后对方仍可凭服务器地址再次加入。",
         "This server allows joining by address. They can join again with the server address.";

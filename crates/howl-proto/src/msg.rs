@@ -1195,7 +1195,8 @@ pub enum ClientMsg {
         id: UserId,
         admin: bool,
     },
-    /// Removes a member, who must be invited again to come back.
+    /// Removes a member and the invites they made. Any other invite still
+    /// open lets them back in.
     Remove(UserId),
     /// `valid_name` must hold.
     SetServerName(String),

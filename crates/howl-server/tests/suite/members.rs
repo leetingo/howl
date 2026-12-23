@@ -125,7 +125,7 @@ async fn admins_grant_and_revoke_and_everyone_hears_of_it() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_removed_member_is_dropped_at_once_and_needs_a_new_invite() {
+async fn a_removed_member_is_dropped_at_once_and_needs_an_open_invite() {
     held(async {
         let (addr, key, admin) = start().await;
         let bob = Keypair::generate();

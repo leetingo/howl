@@ -472,8 +472,9 @@ impl Book {
         Ok(true)
     }
 
-    /// Removes `id` and the invites they made, so none of them brings
-    /// them back.
+    /// Removes `id` and the invites they made, so none of those brings
+    /// them back. Any other member invite still open does, the one they
+    /// joined with too; a ban keeps them out.
     pub fn remove(&mut self, by: UserId, id: UserId) -> Result<(), Denied> {
         self.check(by, id, true)?;
         self.forget(id);
@@ -1066,7 +1067,7 @@ mod tests {
     }
 
     #[test]
-    fn a_removed_member_needs_a_new_invite_and_their_own_ones_are_gone() {
+    fn a_removed_member_needs_an_open_invite_and_their_own_ones_are_gone() {
         let mut book = book();
         let (token, _) = book.invite(ANN, 1, false, NOW).unwrap();
         book.admit(BOB, IP, "Bob", Some(token), NOW, false).unwrap();
@@ -1082,6 +1083,8 @@ mod tests {
             Err(CloseReason::BadInvite)
         );
         assert_eq!(book.remove(ANN, BOB), Err(Denied::NotMember));
+        let again = book.admit(BOB, IP, "Bob", Some(token), NOW, false);
+        assert_eq!(again, Ok(()), "the link he joined with");
     }
 
     /// Only an admin mutes a member for everyone or lifts it, and the mute
