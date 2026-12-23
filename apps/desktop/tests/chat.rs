@@ -34,6 +34,8 @@ mod older;
 mod order;
 #[path = "chat/picture.rs"]
 mod picture;
+#[path = "chat/recall_motion.rs"]
+mod recall_motion;
 #[path = "chat/reply.rs"]
 mod reply;
 #[path = "chat/sticker.rs"]

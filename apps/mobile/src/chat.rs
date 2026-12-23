@@ -136,7 +136,7 @@ fn timeline(state: State) -> impl IntoElement {
     };
     timeline
         .list(
-            move |row, in_view| message(chat, row, in_view),
+            move |row, named, in_view| message(chat, row, named, in_view),
             presence,
             move |row| fold(row, move |f| timeline.toggle(f)),
             day,
@@ -327,7 +327,12 @@ fn menu_items(items: Vec<MessageItem>) -> Vec<nsh_base::MenuButtonItem> {
 /// A message. Held, it opens the system's menu, `Live::message_menu`,
 /// which says whose bot a command in it goes to; a failed one opens it
 /// with a tap.
-fn message(chat: Around, row: ReadSignal<Row>, in_view: InView) -> impl IntoElement {
+fn message(
+    chat: Around,
+    row: ReadSignal<Row>,
+    named: AnimatedValue,
+    in_view: InView,
+) -> impl IntoElement {
     let l = &PHONE;
     let state = chat.state;
     let failed = move || row.with(|(_, m)| m.delivery == Delivery::Failed);
@@ -354,7 +359,7 @@ fn message(chat: Around, row: ReadSignal<Row>, in_view: InView) -> impl IntoElem
         })
     };
     let body = move || {
-        message_body(chat, row, in_view)
+        message_body(chat, row, named, in_view)
             .rounded(px(l.message_radius))
             .transition_colors()
             .duration(|| motion::duration(howl_ui::theme::DURATION_RELEASE))
@@ -409,7 +414,7 @@ fn message(chat: Around, row: ReadSignal<Row>, in_view: InView) -> impl IntoElem
     )
 }
 
-fn message_body(chat: Around, row: ReadSignal<Row>, in_view: InView) -> View {
+fn message_body(chat: Around, row: ReadSignal<Row>, named: AnimatedValue, in_view: InView) -> View {
     let state = chat.state;
     let l = &PHONE;
     let m = move || row.with(|(_, m)| m.clone());
@@ -436,21 +441,27 @@ fn message_body(chat: Around, row: ReadSignal<Row>, in_view: InView) -> View {
         .px(px(l.page))
         .py(px(l.message_y))
         .mt(move || px(if joined() { 0.0 } else { l.message_gap }))
-        .child(view().w(px(l.avatar_message)).flex_none().child(when(
-            move || !joined(),
-            move || {
-                when(bot, move || {
-                    view()
-                        .role(AccessibilityRole::Button)
-                        .label(move || strings::spoken(&[&name(), strings::BOT.get()]))
-                        .tile_feedback()
-                        .test_id("author-bot")
-                        .on_press(open_card)
-                        .child(avatar(face, l.avatar_message, || false, || None))
-                })
-                .otherwise(move || avatar(face, l.avatar_message, || false, || None))
-            },
-        )))
+        .child(
+            view()
+                .w(px(l.avatar_message))
+                .flex_none()
+                .bind_opacity(&named)
+                .child(when(
+                    move || !joined(),
+                    move || {
+                        when(bot, move || {
+                            view()
+                                .role(AccessibilityRole::Button)
+                                .label(move || strings::spoken(&[&name(), strings::BOT.get()]))
+                                .tile_feedback()
+                                .test_id("author-bot")
+                                .on_press(open_card)
+                                .child(avatar(face, l.avatar_message, || false, || None))
+                        })
+                        .otherwise(move || avatar(face, l.avatar_message, || false, || None))
+                    },
+                )),
+        )
         .child(
             view()
                 .flex_1()
@@ -463,6 +474,7 @@ fn message_body(chat: Around, row: ReadSignal<Row>, in_view: InView) -> View {
                             .flex_row()
                             .items_baseline()
                             .gap(px(l.message_time_gap))
+                            .bind_opacity(&named)
                             .child(
                                 view()
                                     .flex_row()

@@ -1,5 +1,7 @@
 //! Shared scroll anchoring and transitions for the desktop and phone chats.
 
+use std::time::Duration;
+
 use nsh_core::element::{watch_measure, watch_scroll};
 use nsh_core::prelude::*;
 
@@ -8,6 +10,7 @@ use crate::jump::Jump;
 use crate::live::Live;
 use crate::motion;
 use crate::scene::{self, ChatRow, FoldRow, Folds, Follow, Head, PresenceRow, RowKey, Scroll};
+use crate::theme;
 
 /// Whether the list shows any of a row. The list also keeps rows above and
 /// below the ones it shows.
@@ -19,10 +22,14 @@ pub struct InView {
     row: Signal<(f32, f32)>,
 }
 
+/// As long as `motion::recall`.
+const LEAVES: Duration = Duration::from_millis(theme::DURATION_RELEASE as u64);
+
 impl InView {
-    /// Yes at once, and no a frame late: a list that gets lower scrolls back
-    /// to its end within the frame, and a row must not stop and start again
-    /// for that. It tells of a new answer only, not of each step of a scroll.
+    /// Yes at once, and no after a recall's motion, in which a row may still
+    /// be leaving. The wait also spans a list that gets lower and scrolls
+    /// back to its end: no row in view stops and starts again. It tells of a
+    /// new answer only, not of each step of a scroll.
     pub fn watch(self) -> ReadSignal<bool> {
         let now = computed(move || {
             let ((top, height), (y, bottom)) = (self.list.get(), self.row.get());
@@ -34,9 +41,9 @@ impl InView {
                 shows.set(true);
                 return;
             }
-            // A yes before the frame ends this task.
+            // A yes meanwhile ends this task.
             crate::task::owned(async move {
-                next_frame().await;
+                timer(LEAVES).await;
                 shows.set(false);
             });
         });
@@ -57,6 +64,10 @@ pub struct Timeline {
     pinned: Stored<bool>,
     closing: Stored<bool>,
     shift: Signal<f32>,
+    owner: Owner,
+    /// Counts the motions, so that only the last one's end takes `shift`
+    /// back.
+    motion: Stored<u32>,
     recalls: Stored<Vec<i64>>,
     pub jump: Jump,
 }
@@ -81,6 +92,7 @@ impl Timeline {
         let pinned = stored(true);
         let shift = signal(0.0);
         let closing = stored(false);
+        let motion = stored(0);
         watch_measure(
             move || list.node(),
             move |m, _| {
@@ -121,6 +133,11 @@ impl Timeline {
                     return;
                 };
                 let go = follow.with(|f| f.changed((key, channel), all, me));
+                if go == Some(Scroll::Open) {
+                    // A recall's motion in the chat before is not this one's.
+                    motion.with(|n| *n += 1);
+                    shift.set(0.0);
+                }
                 folds.update(|f| f.keep(all, go));
                 if let Some(go) = go {
                     list.scroll_to_end(go == Scroll::Follow);
@@ -149,6 +166,8 @@ impl Timeline {
             pinned,
             shift,
             closing,
+            owner: Owner::current(),
+            motion,
             recalls: live.recalls,
             jump,
             follow,
@@ -164,7 +183,8 @@ impl Timeline {
 
     pub fn list<M: IntoElement, P: IntoElement, F: IntoElement, D: IntoElement>(
         self,
-        message: impl Fn(ReadSignal<(Head, Message)>, InView) -> M + Copy + 'static,
+        // The second argument is the opacity of the avatar and the author line.
+        message: impl Fn(ReadSignal<(Head, Message)>, AnimatedValue, InView) -> M + Copy + 'static,
         person: impl Fn(ReadSignal<PresenceRow>) -> P + Copy + 'static,
         fold: impl Fn(ReadSignal<FoldRow>) -> F + Copy + 'static,
         day: impl Fn(String) -> D + Copy + 'static,
@@ -285,20 +305,59 @@ impl Timeline {
         bounds
     }
 
+    /// `anchor` and `closing` wait for the layout of this batch. One that
+    /// moves nothing, a gray line as tall as the message, must not leave
+    /// them to a later scroll.
+    fn expire(self) {
+        self.owner.run(|| {
+            crate::task::owned(async move {
+                next_frame().await;
+                self.anchor.replace(None);
+                self.closing.replace(false);
+            })
+        });
+    }
+
+    /// The message was recalled a moment ago, and its row eases.
+    fn animates(self, id: i64) -> bool {
+        self.recalls.with(|ids| ids.contains(&id)) && !untracked(reduce_motion)
+    }
+
+    /// The row over `at` eases into a gray line, or is under the list's
+    /// end, where nobody sees the difference.
+    fn under_a_recall(self, at: Position, bounds: Signal<(f32, f32)>) -> bool {
+        let above = untracked(|| {
+            let above = at.index().checked_sub(1)?;
+            self.rows.with(|rows| rows.get(above).map(ChatRow::key))
+        });
+        let (top, _) = self.viewport.get_untracked();
+        bounds.get_untracked().0 > top
+            && matches!(above, Some(RowKey::Message(id)) if self.animates(id))
+    }
+
     fn message<M: IntoElement>(
         self,
         at: Position,
         bounds: Signal<(f32, f32)>,
         item: Memo<Option<ChatRow>>,
         alpha: AnimatedValue,
-        draw: impl Fn(ReadSignal<(Head, Message)>, InView) -> M + 'static,
+        draw: impl Fn(ReadSignal<(Head, Message)>, AnimatedValue, InView) -> M + 'static,
     ) -> impl IntoElement {
         let shown = signal(Vec::<(Head, Message)>::new());
+        let named = animated_value(1.0);
         let retiring = computed(move || item.with(|r| matches!(r, Some(ChatRow::Presence(_)))));
         effect(move || {
             let row = item.get();
             if let Some(ChatRow::Message(head, m)) = row {
                 alpha.set(1.0);
+                let same = |(h, was): &(Head, Message)| (was.id == m.id).then_some(h.author);
+                let had = shown.with_untracked(|v| v.first().and_then(same));
+                match (had, head.author) {
+                    (Some(false), true) if self.under_a_recall(at, bounds) => motion::named(named),
+                    // The line may still be on its way.
+                    (Some(true), true) => {}
+                    _ => named.set(1.0),
+                }
                 shown.set(vec![(head, m)]);
                 return;
             }
@@ -312,8 +371,7 @@ impl Timeline {
                 && y < top + height
                 && bottom > top
             {
-                let animate =
-                    self.recalls.with(|ids| ids.contains(&id)) && !untracked(reduce_motion);
+                let animate = self.animates(id);
                 let pinned = self.pinned.get();
                 if !pinned && y < top && bottom < top + height {
                     let next = self
@@ -323,15 +381,22 @@ impl Timeline {
                 } else if animate && !pinned {
                     self.closing.replace(true);
                 }
+                self.expire();
                 if !animate {
                     alpha.set(0.0);
                     shown.set(Vec::new());
                     return;
                 }
                 let end = motion::recall(alpha);
+                let motion = self.motion.with(|n| {
+                    *n += 1;
+                    *n
+                });
                 crate::task::owned(async move {
                     if end.await {
-                        self.shift.set(0.0);
+                        if self.motion.get() == motion {
+                            self.shift.set(0.0);
+                        }
                         shown.set(Vec::new());
                     }
                 });
@@ -366,6 +431,7 @@ impl Timeline {
                     .bind_opacity(&alpha.interpolate(&[0.0, 0.5, 1.0], &[0.0, 0.0, 1.0]))
                     .child(draw(
                         row,
+                        named,
                         InView {
                             list: self.viewport,
                             row: bounds,

@@ -71,6 +71,40 @@ fn hold(app: &mut Headless, list: &str, what: &str) -> Vec<(NodeId, bool, Option
     }
 }
 
+/// Recalls the message over a sticker in view, whose row then says its author
+/// and moves: at no frame does a sticker that stays in view stop or start
+/// again.
+fn recall_over_one(app: &mut Headless, peer: &Peer, list: &str) {
+    let view = app.screen().layout(list).unwrap().unwrap().bounds;
+    let text = (0..30).rev().map(|n| format!("第{n}条")).find(|text| {
+        let at = app.screen().layout(&format!("text:{text}")).unwrap();
+        at.is_some_and(|at| {
+            let y = at.bounds.origin.y.0;
+            y > view.origin.y.0 && y + 60.0 < view.bottom().0
+        })
+    });
+    let text = text.expect("a message with its sticker in view");
+    let before = stickers(app, list);
+    peer.recall(&text);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.screen().shows(&text) {
+        assert!(Instant::now() < deadline, "{text} stays");
+        app.wait(Duration::from_millis(16)).unwrap();
+    }
+    for frame in 0..=16 {
+        let now = stickers(app, list);
+        let mut stay = 0;
+        for (row, _, plays) in before.iter().filter(|s| s.1) {
+            if let Some((_, _, still)) = now.iter().find(|n| n.0 == *row && n.1) {
+                assert_eq!(still, plays, "{text} recalled, frame {frame}");
+                stay += 1;
+            }
+        }
+        assert!(stay > 0, "none in view");
+        app.wait(Duration::from_millis(16)).unwrap();
+    }
+}
+
 /// `app` just opened the chat `fill` filled, whose list is `list`; `lower`
 /// makes that lower and `raise` puts it back.
 pub fn check(
@@ -102,9 +136,11 @@ pub fn check(
         assert!(Instant::now() < deadline, "the first message never came");
         // At once, not when the scroll rests.
         let all = stickers(app, list);
-        assert!(!wrong(&all), "scroll {n}: {all:?}");
+        assert!(all.iter().all(|s| !s.1 || s.2.is_some()), "{n}: {all:?}");
         step(app, &format!("scroll {n}"));
     }
+    recall_over_one(app, peer, list);
+    step(app, "a recall at the start");
     lower(app);
     step(app, "a lower list away from its end");
     raise(app);
@@ -114,6 +150,8 @@ pub fn check(
     while app.scroll(list, Points(400.0)).is_ok() {
         step(app, "down");
     }
+    recall_over_one(app, peer, list);
+    step(app, "a recall at the end");
     let last = peer.stickers()[0];
     peer.say_sticker(last);
     step(app, "a new sticker at the end");
