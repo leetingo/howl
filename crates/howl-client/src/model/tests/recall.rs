@@ -345,7 +345,18 @@ fn who_may_recall_what_and_when() {
         id: ME,
         admin: true,
     };
+    t.m.updates();
     t.msg(A, link, admin);
+    let told = |u: &Update| {
+        matches!(
+            u,
+            Update::Chat {
+                server: A,
+                chat: Some(_)
+            }
+        )
+    };
+    assert!(t.m.updates().iter().any(told), "the menus change at once");
     assert_eq!(may(&mut t), [Some(RecalledBy::Admin), author]);
     assert_eq!(t.act(Action::Recall(ids[0])), [recall(5)]);
     t.msg(A, link, gone(5, RecalledBy::Admin, 6, 7));

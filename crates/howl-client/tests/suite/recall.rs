@@ -4,6 +4,7 @@ use std::path::Path;
 
 use crate::common::{TestServer, User, photo};
 use howl_client::{Action, ChannelId, Message, RecalledBy, STORE_FILE, ServerKey, Source};
+use howl_proto::HISTORY;
 
 const LOBBY: ChannelId = ChannelId(1);
 
@@ -162,4 +163,39 @@ fn a_recall_reaches_one_online_and_one_offline_alike() {
         assert!(!text.contains("secret") && !text.contains("spam"), "{text}");
         assert_eq!(images(dir.path()), 0);
     }
+}
+
+/// A recall of a message older than the lines a login brings: only the
+/// catch-up can tell of it.
+#[test]
+fn a_recall_missed_offline_reaches_a_message_older_than_the_login_brings() {
+    let server = TestServer::start(&["Lobby"]);
+    let key = server.key();
+    let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let mut bob = User::start(dirs[0].path(), "Bob", &[&server]);
+    let mut cy = User::start(dirs[1].path(), "Cy", &[&server]);
+    bob.connect(key);
+    cy.connect(key);
+    say(&mut bob, key, "secret 1234", None);
+    let secret = sent(&bob, key, "secret 1234").unwrap();
+    let (id, original) = (secret.id, secret.seq);
+    say(&mut bob, key, "thanks", original);
+    for n in 0..HISTORY + 2 {
+        say(&mut bob, key, &format!("later {n}"), None);
+    }
+    let last = format!("later {}", HISTORY + 1);
+    // With no gap, the next login keeps every line held.
+    cy.until("the last message", |u| sent(u, key, &last).is_some());
+    drop(cy);
+    recall(&bob, key, id);
+    bob.until("the recall", |u| recalled(u, key).len() == 1);
+
+    let mut cy = User::open(dirs[1].path());
+    assert!(rows(dirs[1].path()).contains("secret"));
+    cy.connect(key);
+    cy.until("the recall", |u| recalled(u, key).len() == 1);
+    assert_eq!(quoted(&cy, key, "thanks"), Some(None));
+    drop((bob, cy));
+    let text = rows(dirs[1].path());
+    assert!(text.contains(&last) && !text.contains("secret"), "{text}");
 }

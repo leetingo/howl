@@ -2483,7 +2483,8 @@ impl Hub {
 /// through, but never a message an extension said, so no two answer each
 /// other forever. A message that invokes its command it hears with
 /// `CHAT_COMMANDS` alone, once, with the `command`; any other extension
-/// hears it as plain chat.
+/// hears it as plain chat. A quote holds words of another message, so only
+/// `CHAT_READ`, which hears them all, gets it.
 fn event(msg: &ServerMsg, me: UserId, scopes: Scopes) -> Option<ExtEvent> {
     Some(match msg {
         ServerMsg::Renamed { id, name } => ExtEvent::Renamed {
@@ -2504,6 +2505,7 @@ fn event(msg: &ServerMsg, me: UserId, scopes: Scopes) -> Option<ExtEvent> {
             }
             let chat = Chat {
                 command: chat.command.clone().filter(|_| invoked),
+                reply: (chat.reply.clone()).filter(|_| scopes.contains(Scopes::CHAT_READ)),
                 ..chat.clone()
             };
             ExtEvent::Chat {

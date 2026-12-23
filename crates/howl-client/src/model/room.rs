@@ -264,6 +264,10 @@ impl RoomState {
                 lists.patch(key, id, |m| m.name = name, fx);
             }
             ServerMsg::Admin { id, admin } => {
+                // Whose messages this user may recall changes with it.
+                if id == self.me().user.id {
+                    fx.chat_changed(key);
+                }
                 if let Some(m) = self.member(id) {
                     m.user.admin = admin;
                 }

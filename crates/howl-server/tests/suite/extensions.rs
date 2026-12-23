@@ -201,6 +201,51 @@ async fn a_bot_hears_its_mentions_or_every_message_as_its_scopes_say() {
     .await;
 }
 
+/// A bot that hears only its mentions gets no words of the message a reply
+/// quotes; one with `CHAT_READ` does.
+#[tokio::test(start_paused = true)]
+async fn a_bot_hears_a_quote_only_with_chat_read() {
+    held(async {
+        let mut s = setup().await;
+        let (mut dice, _) = s.bot("Dice", MENTIONS, MENTIONS).await;
+        let (mut log, _) = s.bot("Log", READ, READ).await;
+        member_says(&mut s.ann, "between us", Vec::new()).await;
+        let original = loop {
+            if let ServerMsg::Chat { chat, .. } = s.ann.next().await {
+                break chat.seq;
+            }
+        };
+        assert_eq!(heard(&mut log).await, (LOBBY, "between us".into()));
+        s.ann
+            .send(ClientMsg::Say {
+                channel: Some(LOBBY),
+                say_id: SayId::generate(),
+                text: "@Dice roll".into(),
+                mentions: vec![Mention {
+                    user: dice.id,
+                    start: 0,
+                    end: 5,
+                }],
+                image: None,
+                file: None,
+                command: None,
+                reply: Some(original),
+            })
+            .await;
+        let mut quotes = Vec::new();
+        for bot in [&mut dice, &mut log] {
+            quotes.push(loop {
+                if let ExtEvent::Chat { chat, .. } = bot.next().await {
+                    assert_eq!(chat.text, "@Dice roll");
+                    break chat.reply.and_then(|q| q.said).map(|s| s.text);
+                }
+            });
+        }
+        assert_eq!(quotes, [None, Some("between us".into())]);
+    })
+    .await;
+}
+
 /// With `CHAT_WRITE` a bot says a message to any channel: everyone gets it
 /// marked as a bot's, the disk keeps the mark, and `Done` names its seq.
 /// No extension hears it, its own author included.
