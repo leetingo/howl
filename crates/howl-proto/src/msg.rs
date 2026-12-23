@@ -1723,6 +1723,35 @@ pub enum ServerMsg {
     },
 }
 
+impl Quote {
+    /// Whether it quotes a message of `user`'s, not recalled.
+    pub fn names(&self, user: UserId) -> bool {
+        self.said.as_ref().is_some_and(|said| said.from == user)
+    }
+}
+
+impl Excerpt {
+    /// What a reply shows of a message: its author, with the name and color
+    /// they had, its text, whether it holds a picture, and its file's name.
+    pub fn new(
+        (from, name, color): (UserId, String, Color),
+        text: &str,
+        picture: bool,
+        file: Option<&str>,
+    ) -> Self {
+        let cut = |s: &str| s.chars().take(EXCERPT_CHARS).collect::<String>();
+        let line = text.lines().map(str::trim).find(|l| !l.is_empty());
+        Self {
+            from,
+            name,
+            color,
+            text: cut(line.unwrap_or_default()),
+            picture,
+            file: file.map(cut),
+        }
+    }
+}
+
 impl Chat {
     /// Whether a peer of wire revision `rev` takes it: its file, if any,
     /// is within `MAX_FILE`, and its text is within `MAX_CHAT_CHARS`. A peer
@@ -1747,25 +1776,17 @@ impl Chat {
 
     /// What a reply shows of it; `None` for a recalled message.
     pub fn excerpt(&self) -> Option<Excerpt> {
-        let cut = |s: &str| s.chars().take(EXCERPT_CHARS).collect::<String>();
-        let line = self.text.lines().map(str::trim).find(|l| !l.is_empty());
-        self.recalled.is_none().then(|| Excerpt {
-            from: self.from,
-            name: self.name.clone(),
-            color: self.color,
-            text: cut(line.unwrap_or_default()),
-            picture: self.image.is_some(),
-            file: self.file.as_ref().map(|f| cut(&f.name)),
-        })
+        let file = self.file.as_ref().map(|f| f.name.as_str());
+        let author = (self.from, self.name.clone(), self.color);
+        let excerpt = || Excerpt::new(author, &self.text, self.image.is_some(), file);
+        self.recalled.is_none().then(excerpt)
     }
 
     /// Whether it is someone else's that calls on `user`: it mentions them,
     /// or replies to a message of theirs.
     pub fn names(&self, user: UserId) -> bool {
-        let quoted = self.reply.as_ref().and_then(|q| q.said.as_ref());
-        self.from != user
-            && (self.mentions.iter().any(|m| m.user == user)
-                || quoted.is_some_and(|said| said.from == user))
+        let quotes = self.reply.as_ref().is_some_and(|q| q.names(user));
+        self.from != user && (quotes || self.mentions.iter().any(|m| m.user == user))
     }
 
     /// Whether its reply and its recall hold together: a quote is one line
