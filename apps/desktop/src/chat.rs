@@ -1009,6 +1009,10 @@ fn composer(state: State) -> impl IntoElement {
             .map(|at| drafts.with(|d| d.get(&at).to_owned()))
             .unwrap_or_default()
     };
+    let corrects = move || {
+        let at = state.conversation();
+        !at.is_some_and(|at| drafts.with(|d| d.invokes(&at)))
+    };
     let write = move |text: &str| {
         if let Some(at) = untracked(|| state.conversation()) {
             drafts.update(|d| d.write(at, text));
@@ -1085,6 +1089,7 @@ fn composer(state: State) -> impl IntoElement {
                     .on_focus(move || input.focus(true))
                     .on_blur(move || input.focus(false))
                     .on_submit(move |_: &str| send())
+                    .auto_correct(corrects)
                     .paste_max_size(files::READ_MAX)
                     .on_paste(move |e: &PasteEvent| send_chosen(state, || files::pasted(e)))
                     .disabled(move || !online())
