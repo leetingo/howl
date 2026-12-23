@@ -30,8 +30,8 @@ use nsh_core::{AccessibilityValue, Checked, LiveRegion};
 
 use crate::controls::{
     self, AVATAR_WORDS, Button, Field, Segments, banner, boxes, button, device_button, edited,
-    form_row, group, image_menu, note, noted, pane_body, pane_header, pane_title, segmented,
-    separator, switch,
+    form_row, group, image_menu, kept_in_view, note, noted, pane_body, pane_header, pane_title,
+    segmented, separator, switch,
 };
 use crate::look;
 use crate::parts::{self, Typeset, bad_image, icon, seen, sized_avatar, tip, width_of};
@@ -479,7 +479,7 @@ fn voice(state: State) -> impl IntoElement {
                 ))
                 .child(dynamic(move || voice_problem(state, unopened))),
         )
-        .child(
+        .child(kept_in_view(
             view()
                 .child(
                     group()
@@ -517,7 +517,8 @@ fn voice(state: State) -> impl IntoElement {
                 .child(dynamic(move || {
                     state.talk_settings().problem.map(talk_problem)
                 })),
-        )
+            move || state.talk_settings().transmit,
+        ))
         .child(
             group()
                 .child(key_row(state, Hotkey::Mute))
@@ -733,14 +734,15 @@ fn under_row(line: impl IntoElement) -> View {
 /// A hotkey's row, and under it why its key does not act now.
 fn key_row(state: State, hotkey: Hotkey) -> View {
     let problem = move || state.talk_settings().row(hotkey)?.problem;
-    view()
+    let row = view()
         .child(form_row(
             text(scene::key_label(hotkey)).font(theme::FONT_BODY),
             key_control(state, hotkey),
         ))
         .child(dynamic(move || {
             problem().map(|line| under_row(banner(line, true)))
-        }))
+        }));
+    kept_in_view(row, problem)
 }
 
 /// Names the row's key in test ids.
@@ -1089,7 +1091,7 @@ fn server_names(state: State) -> impl IntoElement {
     let open = signal(false);
     motion::arrange_on(move || open.get());
     let line = move || state.live.servers.with(|all| scene::names_line(all));
-    group()
+    let names = group()
         .child(
             form_row(
                 text(strings::NAME_ON_SERVERS)
@@ -1138,7 +1140,8 @@ fn server_names(state: State) -> impl IntoElement {
                     },
                 ))
             },
-        ))
+        ));
+    kept_in_view(names, move || open.get())
 }
 
 /// 显示正在玩的游戏, and under it who sees the game and which games show.
@@ -1166,7 +1169,7 @@ fn identity_file(state: State) -> impl IntoElement {
     let export =
         move || live.export_identity(state, &first.get_untracked(), &second.get_untracked());
     let import = move || live.import_identity(&first.get_untracked(), crate::volume::ask);
-    group()
+    let forms = group()
         .child(form_row(
             text(strings::IDENTITY_FILE).font(theme::FONT_BODY),
             view()
@@ -1191,11 +1194,12 @@ fn identity_file(state: State) -> impl IntoElement {
         .child(when(exporting, move || {
             view()
                 .child(separator())
-                .child(passphrase_row(strings::PASSPHRASE, first, None))
+                .child(passphrase_row(strings::PASSPHRASE, first, true, None))
                 .child(separator())
                 .child(passphrase_row(
                     strings::PASSPHRASE_AGAIN,
                     second,
+                    false,
                     Some(Box::new(export)),
                 ))
                 .child(
@@ -1213,6 +1217,7 @@ fn identity_file(state: State) -> impl IntoElement {
                 .child(passphrase_row(
                     strings::PASSPHRASE,
                     first,
+                    true,
                     Some(Box::new(import)),
                 ))
                 .child(form_keys(live, strings::IMPORT, import))
@@ -1233,19 +1238,23 @@ fn identity_file(state: State) -> impl IntoElement {
                     .test_id("identity-line")
                     .accessibility_live_region(|| LiveRegion::Polite),
             ))
-        }))
+        }));
+    kept_in_view(forms, move || live.transfer.get())
 }
 
-/// A field whose text shows as dots, its Enter running `submit`.
+/// A field whose text shows as dots, its Enter running `submit`. The `first`
+/// of a form takes the focus as it opens.
 fn passphrase_row(
     label: Word,
     typed: Signal<String>,
+    first: bool,
     submit: Option<Box<dyn Fn()>>,
 ) -> impl IntoElement {
     form_row(
         text(label).font(theme::FONT_BODY),
         theme::field()
             .masked(true)
+            .auto_focus(first)
             .value(move || typed.get())
             .on_change(move |v: &str| typed.set(v.to_owned()))
             .on_submit(move |_: &str| {

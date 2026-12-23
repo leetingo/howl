@@ -1,5 +1,7 @@
 //! Shared desktop controls for dialogs, settings and menus.
 
+use std::cell::Cell;
+
 use howl_ui::edit::Edit;
 use howl_ui::language::Word;
 use howl_ui::live::core;
@@ -10,7 +12,7 @@ use howl_ui::theme::{self, box_shadow, colors, shadows};
 use howl_ui::widgets::{a11y_checked, a11y_selected};
 use nsh_base::{SliderElement, SliderValue, slider as base_slider};
 use nsh_core::prelude::*;
-use nsh_core::{AccessibilityValue, LiveRegion};
+use nsh_core::{AccessibilityValue, LiveRegion, ScrollAlignment};
 
 use crate::look;
 use crate::parts::{Face, Typeset, avatar, fluent, icon, tip};
@@ -104,6 +106,29 @@ pub fn pane_body(page: impl IntoElement) -> Scroll {
             .pb(px(theme::SPACE_12))
             .child(page),
     )
+}
+
+/// `part` of a page, which scrolls into view each time `opened` changes:
+/// what a press there opens may stand under the window's lower edge.
+pub fn kept_in_view<T: PartialEq + 'static>(part: View, opened: impl Fn() -> T + 'static) -> View {
+    let at = element_ref();
+    let opened = computed(opened);
+    let ready = Cell::new(false);
+    effect(move || {
+        opened.with(|_| ());
+        if ready.replace(true) {
+            at.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
+        }
+    });
+    // A little more than the part, so that it ends before the window does.
+    let around = view()
+        .absolute()
+        .inset_0()
+        .top(px(-theme::SPACE_8))
+        .bottom(px(-theme::SPACE_8))
+        .pointer_events(PointerEvents::None)
+        .element_ref(&at);
+    part.relative().child(around)
 }
 
 /// A page's boxes, one under the other.
