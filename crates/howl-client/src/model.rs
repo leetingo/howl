@@ -19,14 +19,14 @@ use howl_audio::trigger::{Bindings, Report};
 use crate::cache::Content;
 use crate::cache::{Cache, FileDone, FileJob};
 use crate::chat;
-use crate::prepare::{Made, Shape, Source};
+use crate::prepare::{Made, Shape};
 use crate::send::{chat_file, chat_text_within};
 use crate::share::{self, PlaneEvent};
 use crate::store::{Kept, Mic, NamedBy, Prefs, Saved, Write};
 use crate::view::{
     Action, Added, AudioEvent, ChannelId, Failure, Hash, ImageError, Invite, MAX_DB, MIN_DB,
     MicLevel, NewSticker, NotAdded, NotSent, NoticeKind, Refusal, Sent, ServerKey, ShareProblem,
-    ShareSource, Threshold, Unfetched, Update, UserId, Version, Volume,
+    ShareSource, Source, Threshold, Unfetched, Update, UserId, Version, Volume,
 };
 
 mod admin;
@@ -207,13 +207,11 @@ pub enum Told {
 /// What a message of this user's holds besides its text: a bot command
 /// goes only with text alone.
 enum Said {
-    /// The command the user picked from the list, and the seq of the
-    /// message it replies to, if any.
-    Text(Option<Invoke>, Option<u64>),
+    /// The command the user picked from the list, if any.
+    Text(Option<Invoke>),
     Picture(Picture),
     File(ChatFile),
-    /// The sticker, and the seq of the message it replies to, if any.
-    Sticker(Sticker, Option<u64>),
+    Sticker(Sticker),
 }
 
 /// The avatar or icon an image message sets on its server, or the sticker
@@ -1372,19 +1370,20 @@ impl Model {
         reply: Option<u64>,
     ) -> Sent {
         let text = chat_text_within(text, MAX_CHAT_CHARS)?;
-        self.say_now(key, channel, text, Said::Text(picked, reply))
+        self.say_now(key, channel, text, Said::Text(picked), reply)
     }
 
     /// Keeps what the user chose as a message of its own: a picture if
     /// the core can make one of it, else a file under the name `chat_file`
     /// makes. The core makes it off its thread, and the user may move
-    /// meanwhile, so the answer comes later.
+    /// meanwhile, so the answer comes later. It replies as `say` does.
     pub fn attach(
         &mut self,
         key: ServerKey,
         channel: ChannelId,
         name: String,
         source: Source,
+        reply: Option<u64>,
     ) -> Answer<Sent> {
         let checked = match source {
             Source::Bytes(ref bytes) if bytes.is_empty() => Err(NotSent::EmptyFile),
@@ -1397,6 +1396,7 @@ impl Model {
             server: key,
             channel,
             name,
+            reply,
         };
         Answer::Later(self.images.make(job, source, &mut self.fx))
     }
@@ -1414,7 +1414,7 @@ impl Model {
         if !e.is_some_and(|e| e.room.as_ref().is_some_and(RoomState::stickers)) {
             return Err(NotSent::NotHere);
         }
-        self.say_now(key, channel, String::new(), Said::Sticker(sticker, reply))
+        self.say_now(key, channel, String::new(), Said::Sticker(sticker), reply)
     }
 
     /// Adds a sticker to the set of server `to`, or to 我的表情. The server
@@ -1512,19 +1512,26 @@ impl Model {
         }
     }
 
-    fn say_now(&mut self, key: ServerKey, channel: ChannelId, text: String, said: Said) -> Sent {
+    fn say_now(
+        &mut self,
+        key: ServerKey,
+        channel: ChannelId,
+        text: String,
+        said: Said,
+        reply: Option<u64>,
+    ) -> Sent {
         self.here(key, channel)?;
         let e = entry(&mut self.servers, key).unwrap();
         let mentions = chat::mentions(&text, &e.people());
         // A command is a message of text alone.
-        let (command, reply, attached) = match said {
-            Said::Text(picked, reply) => {
+        let (command, attached) = match said {
+            Said::Text(picked) => {
                 let command = chat::command(&text, picked, e.lists.bots());
-                (command, reply, (None, None, None))
+                (command, (None, None, None))
             }
-            Said::Picture(picture) => (None, None, (Some(picture), None, None)),
-            Said::File(file) => (None, None, (None, Some(file), None)),
-            Said::Sticker(sticker, reply) => (None, reply, (None, None, Some(sticker))),
+            Said::Picture(picture) => (None, (Some(picture), None, None)),
+            Said::File(file) => (None, (None, Some(file), None)),
+            Said::Sticker(sticker) => (None, (None, None, Some(sticker))),
         };
         let reply = reply.map(|seq| e.messages.quote(channel, seq));
         let me = &e.room.as_ref().unwrap().me().user;
@@ -1613,7 +1620,10 @@ impl Model {
             }
             (
                 Some(Job::Attach {
-                    server, channel, ..
+                    server,
+                    channel,
+                    reply,
+                    ..
                 }),
                 Ok(Made::Picture(picture, [full, thumb])),
             ) => {
@@ -1625,6 +1635,7 @@ impl Model {
                     channel,
                     String::new(),
                     said,
+                    reply,
                 )))
             }
             (
@@ -1632,6 +1643,7 @@ impl Model {
                     server,
                     channel,
                     name,
+                    reply,
                 }),
                 Ok(Made::File(hash, content)),
             ) => {
@@ -1639,7 +1651,7 @@ impl Model {
                 if file.is_ok() {
                     self.save(hash, content);
                 }
-                let said = |f| self.say_now(server, channel, String::new(), Said::File(f));
+                let said = |f| self.say_now(server, channel, String::new(), Said::File(f), reply);
                 Some(Told::Sent(file.and_then(said)))
             }
             (Some(Job::Set(target)), Ok(Made::Avatar(hash, bytes))) => {

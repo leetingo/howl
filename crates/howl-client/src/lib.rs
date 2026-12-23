@@ -52,7 +52,7 @@ pub use howl_video::Screen;
 pub use howl_video::{Mount, Place};
 pub use howl_video::{ShareNotice, set_share_notice};
 pub use platform::config_dir;
-pub use prepare::{MAX_IMAGE_BYTES, MAX_PIXELS, Source, read_image};
+pub use prepare::{MAX_IMAGE_BYTES, MAX_PIXELS, read_image};
 // The text a message sends, so a front end enables its send key as the
 // core decides.
 pub use send::chat_text;

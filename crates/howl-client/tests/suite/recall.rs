@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::common::{TestServer, User, photo};
 use howl_client::{
-    Action, ChannelId, ImgState, Message, RecalledBy, STORE_FILE, ServerKey, Source,
+    Action, ChannelId, ImgState, Message, NewSticker, RecalledBy, STORE_FILE, ServerKey, Source,
 };
 use howl_proto::HISTORY;
 
@@ -61,6 +61,60 @@ fn images(dir: &Path) -> usize {
     std::fs::read_dir(dir.join("images")).unwrap().count()
 }
 
+/// A picture, a file and a sticker, which have no text, answer a message
+/// as a text does: each side sees the quote, and the author of the original
+/// has a note that tells what answered.
+#[test]
+fn what_has_no_text_replies_too() {
+    let server = TestServer::start(&["Lobby"]);
+    let key = server.key();
+    let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let mut ann = User::start(dirs[0].path(), "Ann", &[&server]);
+    let mut bob = User::start(dirs[1].path(), "Bob", &[&server]);
+    ann.connect(key);
+    bob.connect(key);
+    say(&mut ann, key, "show me", None);
+    bob.until("the question", |u| sent(u, key, "show me").is_some());
+    let question = seq(&bob, key, "show me");
+
+    let chosen = [("p.jpg", photo(640, 480, 3)), ("a.pdf", vec![1; 1000])];
+    for (n, (name, bytes)) in chosen.into_iter().enumerate() {
+        let source = Source::Bytes(bytes);
+        drop((bob.client).attach(key, LOBBY, name.into(), source, question));
+        bob.until("it sent", |u| {
+            let all = messages(u, key);
+            all.len() == n + 2 && all.iter().all(|m| m.seq.is_some())
+        });
+    }
+    let new = NewSticker::Image(Source::Bytes(photo(320, 200, 4)));
+    drop(bob.client.add_sticker(None, new));
+    let own = |u: &User| u.stickers.get(&None).and_then(|s| Some(s.first()?.sticker));
+    bob.until("his sticker", |u| own(u).is_some());
+    let sticker = own(&bob).unwrap();
+    drop((bob.client).say_sticker(key, LOBBY, sticker, question));
+
+    for user in [&mut ann, &mut bob] {
+        user.until("three answers with their quote", |u| {
+            let quote = |m: &Message| Some(m.reply.as_ref()?.said.as_ref()?.text.clone());
+            let answers = messages(u, key).iter().filter(|m| m.seq.is_some());
+            answers
+                .filter(|m| quote(m).as_deref() == Some("show me"))
+                .count()
+                == 3
+        });
+    }
+    let notes = &ann.room(key).unwrap().mentions;
+    let told: Vec<_> = (notes.iter().rev())
+        .map(|m| (m.picture, m.file.as_deref(), m.sticker, m.text.as_str()))
+        .collect();
+    let expected = [
+        (true, None, false, ""),
+        (false, Some("a.pdf"), false, ""),
+        (false, None, true, ""),
+    ];
+    assert_eq!(told, expected);
+}
+
 /// Bob says, replies and recalls; an admin takes one more away. Ann, online,
 /// and Cy, offline meanwhile and started again since, end with the same
 /// chat, and neither holds a recalled word on the screen or in the store.
@@ -98,7 +152,7 @@ fn a_recall_reaches_one_online_and_one_offline_alike() {
     say(&mut bob, key, "secret 1234", question);
     let secret = seq(&bob, key, "secret 1234");
     let picture = Source::Bytes(photo(640, 480, 3));
-    drop((bob.client).attach(key, LOBBY, "p.jpg".into(), picture));
+    drop((bob.client).attach(key, LOBBY, "p.jpg".into(), picture, None));
     bob.until("his picture sent", |u| {
         (messages(u, key).iter()).any(|m| m.image.is_some() && m.seq.is_some())
     });
@@ -229,7 +283,7 @@ fn until_pictures(user: &mut User, key: ServerKey, n: usize) -> Vec<i64> {
 
 fn attach(user: &User, key: ServerKey, seed: u8) {
     let picture = Source::Bytes(photo(640, 480, seed));
-    drop((user.client).attach(key, LOBBY, "p.jpg".into(), picture));
+    drop((user.client).attach(key, LOBBY, "p.jpg".into(), picture, None));
 }
 
 /// Bob, and Cy, who has Bob's two pictures in the cache and stopped offline,

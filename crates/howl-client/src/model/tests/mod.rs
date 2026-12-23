@@ -771,7 +771,7 @@ impl T {
     fn ask(&mut self) -> Vec<Out> {
         let answer = self
             .m
-            .attach(A, LOBBY, "a.jpg".into(), Source::Bytes(vec![1]));
+            .attach(A, LOBBY, "a.jpg".into(), Source::Bytes(vec![1]), None);
         assert!(matches!(answer, Answer::Later(_)));
         self.step()
     }

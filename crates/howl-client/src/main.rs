@@ -399,7 +399,7 @@ fn run(args: Args, video: DeviceVideo) -> Result<(), Box<dyn std::error::Error>>
                 Some(Command::Attach(name, path)) => {
                     if let Some(channel) = *here.lock().unwrap() {
                         let source = Source::Path(path);
-                        print_unsent(client.attach(server, channel, name, source));
+                        print_unsent(client.attach(server, channel, name, source, None));
                     }
                 }
                 Some(Command::Unread(path, why)) => eprintln!("cannot use {path}: {why:?}"),

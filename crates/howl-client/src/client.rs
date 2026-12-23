@@ -23,12 +23,12 @@ use crate::identity::{IdentityError, Imported, Opened, passphrase_bytes, passphr
 use crate::link::{BYE_WAIT, Dial, FromLink, Handle, probe};
 use crate::model::{Answer, LinkEvent, Model, Out, Told};
 use crate::platform::keep_private;
-use crate::prepare::{Made, Source, make};
+use crate::prepare::{Made, make};
 use crate::store::{STORE_FILE, Store, Write};
 use crate::video::Video;
 use crate::view::{
     Action, Added, AudioEvent, ChannelId, Cue, Failure, ImageError, MicLevel, NewSticker, NotAdded,
-    NotSent, Sent, ServerKey, ShareProblem, ShareSource, Threshold, Update,
+    NotSent, Sent, ServerKey, ShareProblem, ShareSource, Source, Threshold, Update,
 };
 
 /// The media encodes one packet per 20 ms frame but cannot wake the loop,
@@ -187,6 +187,7 @@ enum Request {
         channel: ChannelId,
         name: String,
         source: Source,
+        reply: Option<u64>,
         kept: oneshot::Sender<Sent>,
     },
     SaySticker {
@@ -372,13 +373,15 @@ impl Client {
     /// core can make one of it, a JPEG, PNG, WebP or GIF of at most
     /// `MAX_PIXELS`, else a file. The answer comes once the core has made
     /// the picture or named the file by its hash, about 0.1 s for a phone
-    /// photo and up to a second for a whole chat file. Never blocks.
+    /// photo and up to a second for a whole chat file. With `reply` it
+    /// replies as `say` does. Never blocks.
     pub fn attach(
         &self,
         server: ServerKey,
         channel: ChannelId,
         name: String,
         source: Source,
+        reply: Option<u64>,
     ) -> impl Future<Output = Sent> + Send + use<> {
         let (kept, answer) = oneshot::channel();
         let _ = self.actions.send(Request::Attach {
@@ -386,6 +389,7 @@ impl Client {
             channel,
             name,
             source,
+            reply,
             kept,
         });
         async move { answer.await.unwrap_or(Err(NotSent::NotHere)) }
@@ -982,8 +986,9 @@ fn take(
             channel,
             name,
             source,
+            reply,
             kept,
-        } => match model.attach(server, channel, name, source) {
+        } => match model.attach(server, channel, name, source, reply) {
             Answer::Now(sent) => {
                 let _ = kept.send(sent);
             }

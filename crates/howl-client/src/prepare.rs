@@ -11,7 +11,7 @@
 mod sticker;
 
 use std::io::{Cursor, Read, Seek as _};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use howl_proto::{
     AVATAR_SIDE, Hash, MAX_FILE, MAX_PICTURE, MAX_SIDE, MAX_SMALL, MAX_STILL, Picture, STILL_SIDE,
@@ -23,7 +23,7 @@ use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageReader, Rgb, RgbImage};
 
 use crate::cache::{Content, PartWriter};
-use crate::view::{ImageError, Still};
+use crate::view::{ImageError, Source, Still};
 
 /// The most pixels the core decodes, as a 50 MP photo takes 200 MB.
 pub const MAX_PIXELS: u64 = 50_000_000;
@@ -96,14 +96,6 @@ pub fn read_image(path: &Path) -> Result<Vec<u8>, ImageError> {
         ReadLimitError::TooLarge => ImageError::TooLarge,
         ReadLimitError::Unreadable => ImageError::Unreadable,
     })
-}
-
-/// What the user chose to send: its bytes, as some systems give them, or
-/// the path of a file, which the core reads only as far as it must.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Source {
-    Bytes(Vec<u8>),
-    Path(PathBuf),
 }
 
 /// The blobs made, each under its hash.

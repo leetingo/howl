@@ -592,6 +592,8 @@ mod tests {
             read,
             live,
             bot: false,
+            picture: false,
+            file: None,
             sticker: false,
         };
         let with = |mentions: Vec<Mentioned>| {
@@ -638,6 +640,8 @@ mod tests {
             read: false,
             live: true,
             bot: true,
+            picture: false,
+            file: None,
             sticker: false,
         };
         let mut s = server(A, "杭州");
@@ -709,6 +713,8 @@ mod tests {
             read: false,
             live: true,
             bot: false,
+            picture: false,
+            file: None,
             sticker: false,
         };
         let bots = Mentioned {

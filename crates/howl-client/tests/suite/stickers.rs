@@ -194,7 +194,7 @@ fn stickers_reach_everyone_and_last_where_they_are_kept() {
 
     for n in 0..6 {
         let picture = Source::Bytes(photo(1600, 1200, n));
-        let sent = bob.client.attach(key, LOBBY, "p.jpg".into(), picture);
+        let sent = bob.client.attach(key, LOBBY, "p.jpg".into(), picture, None);
         assert_eq!(answer(sent), Ok(()));
         let pictures = 4 + usize::from(n) + 1;
         bob.until("a picture sent", |u| said(u, key).len() == pictures);

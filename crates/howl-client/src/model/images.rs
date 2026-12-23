@@ -11,9 +11,11 @@ use super::fx::Fx;
 use super::names::Names;
 use super::{Setting, Update};
 use crate::cache::{Cache, Content, FileDone, FileJob};
-use crate::prepare::{Shape, Source};
+use crate::prepare::Shape;
 use crate::store::NamedBy;
-use crate::view::{ChannelId, FileState, Hash, Img, ImgState, MessageFile, ServerKey, Unfetched};
+use crate::view::{
+    ChannelId, FileState, Hash, Img, ImgState, MessageFile, ServerKey, Source, Unfetched,
+};
 
 /// What to do with an image or a file once it is made.
 #[derive(Debug)]
@@ -24,6 +26,8 @@ pub(super) enum Job {
         server: ServerKey,
         channel: ChannelId,
         name: String,
+        /// The seq of the message it replies to, if any.
+        reply: Option<u64>,
     },
     /// A sticker for the server's set, or for 我的表情.
     Sticker(Option<ServerKey>),

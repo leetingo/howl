@@ -855,6 +855,8 @@ impl Messages {
                 color: said.color,
                 at_ms: said.at,
                 text: said.text.clone(),
+                picture: said.image.is_some(),
+                file: said.file.as_ref().map(|f| f.name.clone()),
                 sticker: said.sticker.is_some(),
                 read: false,
                 live,

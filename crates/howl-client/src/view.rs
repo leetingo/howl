@@ -5,7 +5,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::prepare::Source;
 use howl_audio::trigger::{Access, Bindings, Hotkey, Trigger};
 pub use howl_audio::{
     Cue, Device as AudioDevice, DeviceError as AudioError, DeviceEvent as AudioEvent, DeviceKind,
@@ -1390,8 +1389,12 @@ pub struct Mentioned {
     pub color: Color,
     /// Milliseconds since the Unix epoch, by the server's clock.
     pub at_ms: u64,
-    /// Empty for a sticker, which may reply to a message of this user's.
+    /// Empty for a picture, a file or a sticker, which may reply to a
+    /// message of this user's.
     pub text: String,
+    pub picture: bool,
+    /// The file's name.
+    pub file: Option<String>,
     pub sticker: bool,
     /// This user read its channel up to it, on this device or another.
     pub read: bool,
@@ -1688,6 +1691,14 @@ pub enum NotAdded {
 
 /// The answer to `Client::add_sticker`.
 pub type Added = Result<(), NotAdded>;
+
+/// What the user chose to send: its bytes, as some systems give them, or
+/// the path of a file, which the core reads only as far as it must.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Source {
+    Bytes(Vec<u8>),
+    Path(PathBuf),
+}
 
 /// What the user adds to a set of stickers.
 #[derive(Debug, PartialEq, Eq)]
