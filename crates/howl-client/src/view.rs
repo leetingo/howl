@@ -791,8 +791,9 @@ pub enum AdminChange {
     },
     /// Grants the extension `scopes`, within what it asks for, and
     /// enables or disables it; a disabled one keeps its grant and may not
-    /// connect. `wants` and `name` are what the admin saw it ask for, which
-    /// the server records as decided. Sent only to a server with
+    /// connect. `wants` and `name` are what the admin answers of what it
+    /// asks for: all of it to approve it, and else only what was answered
+    /// before, with the scopes granted now. Sent only to a server with
     /// `Room::extensions`. The news is `Update::Extensions`.
     SetExtension {
         id: UserId,

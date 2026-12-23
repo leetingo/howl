@@ -1158,11 +1158,7 @@ mod plan {
         button: ExtensionButton,
         chosen: Scopes,
     ) -> Action {
-        let change = match sheet.asks(button, chosen) {
-            Some((scopes, enabled)) => sheet.decision(scopes, enabled),
-            None => AdminChange::RemoveExtension(sheet.id()),
-        };
-        admin(server, change)
+        admin(server, sheet.asks(button, chosen))
     }
 
     pub fn extension_switched(
@@ -1170,8 +1166,7 @@ mod plan {
         sheet: &ExtensionSheet,
         chosen: Scopes,
     ) -> Option<Action> {
-        let (scopes, enabled) = sheet.switched(chosen)?;
-        Some(admin(server, sheet.decision(scopes, enabled)))
+        Some(admin(server, sheet.switched(chosen)?))
     }
 
     pub fn admin(server: ServerKey, change: AdminChange) -> Action {
@@ -1319,6 +1314,47 @@ mod tests {
         assert_eq!(
             press(&off, ExtensionButton::Enable),
             set(Scopes::PRESENCE, true)
+        );
+
+        // It asks for a new name and `CHAT_WRITE`. Only 批准 names them,
+        // for a server that approves all a request names.
+        let few = Scopes::PRESENCE;
+        let asking = |enabled| ExtensionInfo {
+            decided: few,
+            new_name: Some("Admin".into()),
+            ..info(few, by, enabled)
+        };
+        let set = |scopes, enabled, wants, name: &str| Action::Admin {
+            server: A,
+            change: AdminChange::SetExtension {
+                id,
+                scopes,
+                enabled,
+                wants,
+                name: name.into(),
+            },
+        };
+        let (on, off) = (sheet(asking(true)), sheet(asking(false)));
+        assert_eq!(
+            press(&on, ExtensionButton::Disable),
+            set(few, false, few, "Dice")
+        );
+        assert_eq!(
+            press(&off, ExtensionButton::Enable),
+            set(few, true, few, "Dice")
+        );
+        assert_eq!(
+            plan::extension_switched(A, &off, Scopes::NONE),
+            Some(set(Scopes::NONE, false, few, "Dice"))
+        );
+        assert_eq!(
+            plan::extension_switched(A, &off, all),
+            Some(set(all, false, all, "Dice")),
+            "a scope switched on is answered"
+        );
+        assert_eq!(
+            press(&on, ExtensionButton::Approve),
+            set(chosen, true, wants, "Admin")
         );
     }
 

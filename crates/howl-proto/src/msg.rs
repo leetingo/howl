@@ -845,7 +845,7 @@ pub struct ExtensionInfo {
     /// What admins granted it, within `decided`. Its link gets
     /// `grant & wants`.
     pub grant: Scopes,
-    /// What its link asked for when an admin last set the grant. An
+    /// What it asked for that an admin answered, granted or not. An
     /// extension an admin approved asks for new scopes while `wants` holds
     /// one beyond `decided`; a scope the admin left out of the grant was
     /// decided on, and asks for nothing.
@@ -1343,10 +1343,11 @@ pub enum ClientMsg {
         scopes: Scopes,
         enabled: bool,
         /// What the admin saw it ask for: its `wants`, which become
-        /// `decided` within what it asks for now.
+        /// `decided` within what it asks for now if this approves it, as it
+        /// was enabled and stays so. Else only those in `scopes` do.
         wants: Scopes,
         /// The name the admin saw it ask for: its `new_name`, or its
-        /// `name`. It takes that name if it still asks for it.
+        /// `name`. An approval gives it that name if it still asks for it.
         name: String,
     },
     /// Removes an extension and its grant: its key registers again only
