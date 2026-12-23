@@ -663,8 +663,6 @@ mod tests {
         })
     }
 
-    /// A still keeps its shape and its alpha, a larger one shrinks, and a
-    /// smaller one does not grow.
     /// The first picture starts clear at its sides, which the encoder
     /// leaves out of it: the still has them all the same.
     #[test]
@@ -691,6 +689,8 @@ mod tests {
         assert_eq!(howl_proto::webp_still(&webp), None, "it does not move");
     }
 
+    /// A still keeps its shape and its alpha, a larger one shrinks, and a
+    /// smaller one does not grow.
     #[test]
     fn a_still_becomes_a_small_webp_with_its_alpha() {
         let disc = |side: u32| {

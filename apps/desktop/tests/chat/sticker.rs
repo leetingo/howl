@@ -1,13 +1,15 @@
 //! Stickers in the chat: the picker its key in the field opens, one sent,
 //! one of another's kept, and one taken out of 我的表情.
 
+use howl_client::harness::moving_face;
+use howl_client::{Action, AdminChange};
 use howl_ui::{flows, theme};
-use nsh_core::prelude::{px, size};
+use nsh_core::prelude::{Point, px, size};
 use nsh_testing::Headless;
 
-use crate::support::drive::{Driver, named, open_chat, place, start, until};
-use crate::support::pictures::{picked, png};
-use crate::support::{Peer, config, drives, members_only_server_with};
+use crate::support::drive::{Driver, named, nodes, open_chat, place, start, until};
+use crate::support::pictures::{picked, png, sources};
+use crate::support::{Peer, Pipe, config, drives, id_of, members_only_server_with};
 
 fn count(app: &Headless, id: &str) -> usize {
     app.screen().count(&format!("id:{id}")).unwrap()
@@ -16,15 +18,31 @@ fn count(app: &Headless, id: &str) -> usize {
 /// 阿岚, an admin whose server has two stickers, and this user online there
 /// with the chat open.
 fn joined(dir: &std::path::Path) -> (Peer, Driver) {
+    let (peer, app, _) = joined_with(dir, &[png(300, 200), png(40, 30)]);
+    (peer, app)
+}
+
+/// As `joined`, with `stickers` in the server's set, and the pipe this user's
+/// links go through.
+fn joined_with(dir: &std::path::Path, stickers: &[Vec<u8>]) -> (Peer, Driver, Pipe) {
     let (addr, key, admin, mut invites) = members_only_server_with(1);
     let peer = Peer::join_with_invite(&dir.join("peer"), addr, key, "阿岚", 0, false, Some(admin));
-    peer.add_sticker(png(300, 200));
-    peer.add_sticker(png(40, 30));
-    let mut app = start(config(dir.join("me"), addr, key, invites.pop()));
+    for sticker in stickers {
+        peer.add_sticker(sticker.clone());
+    }
+    let pipe = Pipe::to(addr);
+    let mut app = start(config(dir.join("me"), pipe.addr, key, invites.pop()));
     app.answer_picks_myself();
     open_chat(&mut app);
     app.wait_id("id:stickers");
-    (peer, app)
+    (peer, app, pipe)
+}
+
+/// How many of the images shown are a sticker's file, which plays if it
+/// moves, and not its first picture alone.
+fn files_shown(app: &Headless) -> usize {
+    let still = |s: &String| s.starts_with("data:");
+    sources(app).iter().filter(|s| !still(s)).count()
 }
 
 fn open_picker(app: &mut Driver, tab: &str) {
@@ -52,8 +70,11 @@ fn a_press_on_a_sticker_sends_it_and_keeps_the_text() {
     let key = place(&app, "id:stickers");
     open_picker(&mut app, "服务器");
     until(&mut app, "the server's stickers", |a| {
-        count(a, "sticker-cell") == 2
+        count(a, "sticker-cell") == 2 && files_shown(a) == 2
     });
+    for name in ["表情 1", "表情 2"] {
+        assert!(named(&app, name).is_some(), "a screen reader tells {name}");
+    }
     let popover = place(&app, "id:popover");
     assert!(popover.1 + popover.3 <= key.1, "over its key");
     let least = (
@@ -131,5 +152,104 @@ fn another_s_sticker_joins_mine_and_goes_by_its_menu() {
     app.right_click("id:sticker-cell").unwrap();
     app.choose_menu_item("删除表情").unwrap();
     until(&mut app, "it gone", |a| count(a, "sticker-cell") == 0);
-    assert!(named(&app, "表情").is_some());
+    let hers = |a: &Headless| nodes(a).iter().any(|n| n.name.ends_with("：表情"));
+    assert!(hers(&app), "her message says it");
+}
+
+/// An admin moves this user while the picker is open: it closes, as it
+/// offered the stickers to the chat before.
+#[test]
+fn the_picker_closes_with_its_conversation() {
+    let dirs = tempfile::tempdir().unwrap();
+    let (peer, mut app) = joined(dirs.path());
+    open_picker(&mut app, "服务器");
+    until(&mut app, "the stickers", |a| count(a, "sticker-cell") == 2);
+    peer.client.act(Action::Admin {
+        server: peer.server,
+        change: AdminChange::MoveUser {
+            user: peer.user("林舟").unwrap(),
+            channel: id_of(1),
+        },
+    });
+    until(&mut app, "the picker closed", |a| count(a, "popover") == 0);
+    app.wait_id("id:stickers");
+}
+
+/// A sticker whose picture did not come yet is not sent: the user did not
+/// see it. The picker stays, and once the picture is here a press sends it.
+#[test]
+fn a_sticker_goes_only_once_its_picture_shows() {
+    let dirs = tempfile::tempdir().unwrap();
+    let (_peer, mut app, pipe) = joined_with(dirs.path(), &[png(300, 200)]);
+    pipe.hold();
+    open_picker(&mut app, "服务器");
+    until(&mut app, "its place", |a| count(a, "sticker-cell") == 1);
+    app.press("id:sticker-cell").unwrap();
+    assert_eq!(files_shown(&app), 0, "no picture yet");
+    let shown = |a: &Headless| (count(a, "popover"), count(a, "sticker"));
+    assert_eq!(shown(&app), (1, 0), "nothing sent");
+
+    pipe.cut(false);
+    until(&mut app, "the picker closed with the link", |a| {
+        count(a, "popover") == 0 && a.screen().enabled("id:stickers").unwrap_or(false)
+    });
+    open_picker(&mut app, "服务器");
+    until(&mut app, "its picture", |a| files_shown(a) == 1);
+    app.press("id:sticker-cell").unwrap();
+    until(&mut app, "it sent", |a| shown(a) == (0, 1));
+}
+
+/// Only the sticker under the pointer plays: not once the grid scrolled, and
+/// not another that takes its place.
+#[test]
+fn a_sticker_plays_only_under_the_pointer() {
+    let dirs = tempfile::tempdir().unwrap();
+    let set: Vec<_> = (0..24).map(|n| moving_face(n, 40, 3)).collect();
+    let (peer, mut app, _pipe) = joined_with(dirs.path(), &set);
+    open_picker(&mut app, "服务器");
+    until(&mut app, "the first rows", |a| sources(a).len() >= 12);
+    let playing = |app: &mut Driver, n: usize, what: &str| {
+        until(app, what, |a| files_shown(a) == n);
+    };
+    playing(&mut app, 0, "none plays by itself");
+    app.hover("id:sticker-cell >> nth=1").unwrap();
+    playing(&mut app, 1, "the one under the pointer");
+    let down = Point::new(px(0.0), px(40.0));
+    app.wheel("id:sticker-grid", down).unwrap();
+    playing(&mut app, 0, "none after a scroll");
+    app.wheel("id:sticker-grid", -down).unwrap();
+
+    app.hover("id:sticker-cell >> nth=0").unwrap();
+    playing(&mut app, 1, "the first");
+    peer.client.act(Action::Admin {
+        server: peer.server,
+        change: AdminChange::RemoveSticker(peer.stickers()[0].hash),
+    });
+    playing(&mut app, 0, "not the one in its place");
+}
+
+/// A picture takes the draft's reply as it goes, so the text sent right after
+/// answers nothing.
+#[test]
+fn a_reply_goes_with_one_message_only() {
+    let dirs = tempfile::tempdir().unwrap();
+    let (peer, mut app) = joined(dirs.path());
+    peer.say("人齐了吗？");
+    until(&mut app, "the message", |a| {
+        a.screen().texts().contains(&"人齐了吗？")
+    });
+    app.right_click("text:人齐了吗？").unwrap();
+    app.choose_menu_item("回复").unwrap();
+    app.wait_id("id:reply-bar");
+    app.type_text("id:message", "跟一句").unwrap();
+    app.press("label:发送图片").unwrap();
+    until(&mut app, "the picker of photos", |a| {
+        a.pending_pick().is_some()
+    });
+    app.answer_pick(vec![picked(png(1600, 1200))]).unwrap();
+    app.submit("id:message").unwrap();
+    until(&mut app, "both", |a| {
+        count(a, "thumbnail") == 1 && a.screen().texts().contains(&"跟一句")
+    });
+    assert_eq!(count(&app, "quote"), 1);
 }

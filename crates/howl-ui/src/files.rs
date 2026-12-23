@@ -225,11 +225,8 @@ mod tests {
         assert_eq!(picked(files, AT_ONCE), chosen);
         let of = |n| picked(vec![given("a.txt", b"a"); n], AT_ONCE);
         assert_eq!(of(10).iter().filter(|c| c.is_ok()).count(), 10);
-        let (last, taken) = of(12)
-            .split_last()
-            .map(|(l, t)| (l.clone(), t.len()))
-            .unwrap();
-        assert_eq!((last, taken), (Err(FileProblem::TooMany(10)), 10));
+        let more = of(12);
+        assert_eq!(more[10..], [Err(FileProblem::TooMany(10))]);
         let line = problem_line(FileProblem::TooMany(10));
         assert_eq!(line, "一次最多 10 个，只取前 10 个");
     }

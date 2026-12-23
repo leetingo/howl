@@ -31,7 +31,8 @@ use nsh_testing::{DialogAnswer, DragOptions, Headless};
 use support::video::FakeVideo;
 use support::{
     Peer, Pipe, System, admin_bot_server, admin_server, bot_server, crowded_server,
-    extension_server, join_by_address, open_server, server, staffed_server, stoppable_server,
+    extension_server, id_of, join_by_address, open_server, server, staffed_server,
+    stoppable_server,
 };
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -3192,7 +3193,10 @@ fn stickers(os: Os) -> [&'static str; 3] {
     app.answer_pick(vec![picked(300, 200), picked(48, 40), broken()])
         .unwrap();
     until(&mut app, "two of the three, and why one is not", |a| {
-        a.count("id:sticker-tile") == 2 && shows(a, "2 / 200") && shows(a, "无法读取这张图片")
+        a.count("id:sticker-tile") == 2
+            && shows(a, "2 / 200")
+            && shows(a, "无法读取这张图片")
+            && a.count("id:stickers-left") == 0
     });
     choose(&mut app, "id:add-stickers", "photos");
     until(&mut app, "the photo picker", |a| a.pending_pick().is_some());
@@ -3214,6 +3218,9 @@ fn stickers(os: Os) -> [&'static str; 3] {
     app.tap("id:stickers");
     app.wait_id("id:sticker-picker");
     until(&mut app, "the set", |a| a.count("id:sticker-cell") == 2);
+    for name in ["表情 1", "表情 2"] {
+        assert!(nodes(&app).iter().any(|n| n.name == name), "{os:?}: {name}");
+    }
     let (_, top, _, high) = place(&app, "id:sticker-picker");
     let page = place(&app, "id:page-chat");
     assert_eq!(top + high, page.1 + page.3, "{os:?}: to the page's end");
@@ -3269,6 +3276,87 @@ fn stickers(os: Os) -> [&'static str; 3] {
         a.count("id:sticker-cell") == 0 && shows(a, "没有表情")
     });
     [flows::STICKER_SEND, flows::STICKER_KEEP, flows::STICKER_SET]
+}
+
+/// An admin moves this user while the picker is open: it closes, as it
+/// offered the stickers to the chat before.
+#[test]
+fn the_sticker_picker_closes_with_its_conversation() {
+    both_os(|os, dir| {
+        let (admin, mut links) = staffed_server(1);
+        let lan = Peer::join_by_link(&dir.join("lan"), &admin, "阿岚");
+        lan.add_sticker(howl_client::harness::face(1, 60));
+        let mut app = enter(os, &dir.join("me"), &links.pop().unwrap());
+        open_chat(&mut app);
+        app.wait_id("id:stickers");
+        app.tap("id:stickers");
+        app.wait_id("id:sticker-cell");
+        lan.client.act(howl_client::Action::Admin {
+            server: lan.server,
+            change: howl_client::AdminChange::MoveUser {
+                user: lan.user("林舟").unwrap(),
+                channel: id_of(1),
+            },
+        });
+        app.wait_gone("id:sticker-picker");
+    });
+}
+
+/// A sticker whose picture did not come yet is not sent: the user did not
+/// see it. The picker stays, and once the picture is here a tap sends it.
+#[test]
+fn a_sticker_goes_only_once_its_picture_shows() {
+    both_os(|os, dir| {
+        let (admin, mut links) = staffed_server(1);
+        let lan = Peer::join_by_link(&dir.join("lan"), &admin, "阿岚");
+        lan.add_sticker(howl_client::harness::face(1, 60));
+        let pipe = Pipe::to(&links.pop().unwrap());
+        let mut app = enter(os, &dir.join("me"), &pipe.link);
+        open_chat(&mut app);
+        app.wait_id("id:stickers");
+        pipe.hold();
+        app.tap("id:stickers");
+        app.wait_id("id:sticker-cell");
+        app.tap("id:sticker-cell");
+        let shown = |a: &Headless| (a.count("id:sticker-picker"), a.count("id:sticker"));
+        assert_eq!(shown(&app), (1, 0), "{os:?}: nothing sent");
+        pipe.cut(false);
+        app.wait_gone("id:sticker-picker");
+        until(&mut app, "the link back", |a| {
+            a.screen().enabled("id:stickers").unwrap_or(false)
+        });
+        app.tap("id:stickers");
+        app.wait_id("id:sticker-cell");
+        let deadline = std::time::Instant::now() + WAIT;
+        while shown(&app) != (0, 1) {
+            assert!(std::time::Instant::now() < deadline, "{os:?}: never sent");
+            if app.count("id:sticker-cell") == 1 {
+                app.tap("id:sticker-cell");
+            }
+            app.wait(Duration::from_millis(50)).unwrap();
+        }
+    });
+}
+
+/// The keys at the field's end take their full 44 points side by side, and
+/// leave the field room on the narrowest phone.
+#[test]
+fn the_keys_in_the_field_do_not_overlap() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let mut app = enter(os, &dir.join("me"), &link);
+        open_chat(&mut app);
+        app.wait_id("id:stickers");
+        for width in [320.0, 393.0] {
+            Phone::upright(width, 700.0, 20.0, 0.0).apply(&mut app);
+            let (smile, _, w, h) = place(&app, "id:stickers");
+            let (send, _, sw, sh) = place(&app, "id:send");
+            assert_eq!((w, h, sw, sh), (44.0, 44.0, 44.0, 44.0), "{os:?} {width}");
+            assert!(smile + w <= send, "{os:?} {width}: {smile} {send}");
+            let (field, _, room, _) = place(&app, "id:message");
+            assert!(field + room <= smile, "{os:?} {width}: under the key");
+        }
+    });
 }
 
 /// The dice bot, which says what it does and has `/roll`, on the server
