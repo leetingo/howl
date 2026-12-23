@@ -43,7 +43,6 @@ use crate::rate::within;
 use crate::wgc_rules::refused;
 use crate::{Codec, Error, Frame, annexb, obu};
 
-/// A share's frame rate, which the capture's pacer keeps to.
 /// Pictures the encoder may hold at once, and the last one kept for a
 /// keyframe. A capture that gets ahead of it drops its newest picture.
 const PICTURES: u32 = 6;
