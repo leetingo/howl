@@ -96,12 +96,17 @@ pub fn run() -> std::process::ExitCode {
     )
 }
 
-/// Updates the copy that runs, in place. In a folder this user cannot
-/// write to, such as one an administrator filled, the setup opens instead
-/// and asks for another.
+/// Updates the copy that runs, in place. The setup opens instead and asks
+/// for a folder where this user cannot write to this one, as one that an
+/// administrator filled, and where the copy has another name: the setup
+/// replaces a `Howl.exe`, and would install beside this copy, over files
+/// of other programs.
 fn install_exe(setup: PathBuf) -> Result<InstallOutcome, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let dir = exe.parent().filter(|dir| dir_writable(dir));
+    let named = exe
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("Howl.exe"));
+    let dir = exe.parent().filter(|dir| named && dir_writable(dir));
     let mut command = Command::new(&setup);
     if let Some(dir) = dir {
         command.raw_arg(setup_args(dir));

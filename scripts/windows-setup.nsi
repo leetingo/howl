@@ -6,11 +6,13 @@
 ;
 ; It installs for the current user, with no administrator prompt. The
 ; uninstaller keeps the user's data (%APPDATA%\Howl, %LOCALAPPDATA%\Howl).
-; An update from inside Howl runs it silent, over the copy that runs: the
-; one installed, or a portable one (/D=, setup_args in
-; crates/howl-ui/src/update.rs).
+; An update from inside Howl runs it silent, over the copy that runs (/D=,
+; setup_args in crates/howl-ui/src/update.rs). Of a portable copy it
+; replaces Howl.exe alone. Howl 0.1.11 and older pass no /D=: they update
+; the installed copy, or install one.
 ; Over the Howl before this one (howl.exe beside howl_app.dll, under the
-; same Uninstall key) it runs that one's uninstaller first.
+; same Uninstall key) it runs that one's uninstaller before it puts its
+; own Howl.exe in place.
 Unicode true
 ManifestDPIAware true
 RequestExecutionLevel user
@@ -26,6 +28,9 @@ RequestExecutionLevel user
 !include Win\COM.nsh
 !include Win\Propkey.nsh
 
+; The new Howl.exe until it is whole, in the same folder, so that one
+; rename puts it in place.
+!define NEW "Howl.exe.new"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\Howl"
 !define CLASS "Software\Classes\${SCHEME}"
 ; The app's AppUserModelID (apps/desktop/src/win.rs). On the shortcut, it
@@ -114,46 +119,61 @@ Function Relaunch
     ${EndIf}
 FunctionEnd
 
-Section
-    Call RemoveOld
-    SetOutPath "$INSTDIR"
-    ; Under a silent auto-update (/S), the running Howl that launched this
-    ; installer may still be exiting when we reach here: wait up to 10 s for
-    ; its executable lock to clear before extracting the new Howl.exe.
-    ${If} ${Silent}
-        StrCpy $0 0
-        ${DoWhile} $0 < 50
-            ${IfNot} ${FileExists} "$INSTDIR\Howl.exe"
-                ${ExitDo}
-            ${EndIf}
-            ClearErrors
-            Delete "$INSTDIR\Howl.exe"
-            ${IfNot} ${Errors}
-                ${ExitDo}
-            ${EndIf}
-            Sleep 200
-            IntOp $0 $0 + 1
-        ${Loop}
-    ${EndIf}
-    ; A folder that takes no file, or a Howl that still runs: the old one
-    ; stays, so nothing may say that this version is installed.
+; Puts the new Howl.exe in the place of the old one in one step: until
+; then the old one stays whole. Sets the error flag when it cannot.
+Function Replace
+    ; MOVEFILE_REPLACE_EXISTING is 1. It replaces no read-only file.
+    SetFileAttributes "$INSTDIR\Howl.exe" NORMAL
     ClearErrors
-    File "${STAGE}/Howl.exe"
-    ${If} ${Errors}
-        Call Relaunch
-        Abort
+    System::Call 'kernel32::MoveFileExW(w "$INSTDIR\${NEW}", w "$INSTDIR\Howl.exe", i 1) i.r0'
+    ${If} $0 = 0
+        SetErrors
     ${EndIf}
-    File "${STAGE}/LICENSE"
-    ; A portable copy updates itself beside an installed one: the shortcut
-    ; and the Uninstall key stay the installed one's, or nothing would name
-    ; it any more.
+FunctionEnd
+
+Var Portable
+
+Section
+    ; A portable copy may lie among files of other programs, such as in
+    ; Downloads, and beside an installed Howl that owns the shortcut and
+    ; the Uninstall key: its update touches Howl.exe alone.
+    StrCpy $Portable 0
     ReadRegStr $0 HKCU "${UNINSTALL}" InstallLocation
     ${If} ${Silent}
-    ${AndIf} $0 != ""
+    ${AndIf} ${FileExists} "$INSTDIR\Howl.exe"
     ${AndIf} $0 != "$INSTDIR"
-    ${AndIf} ${FileExists} "$0\uninstall.exe"
+        StrCpy $Portable 1
+    ${EndIf}
+    SetOutPath "$INSTDIR"
+    ; First of all, while nothing has changed yet: a folder that takes no
+    ; file and a full disk both fail here.
+    ClearErrors
+    File "/oname=${NEW}" "${STAGE}/Howl.exe"
+    ${If} ${Errors}
+        Abort
+    ${EndIf}
+    ${If} $Portable = 0
+        Call RemoveOld
+    ${EndIf}
+    ; The running Howl that launched a silent update may still be exiting:
+    ; wait up to 10 s for its executable lock to clear.
+    StrCpy $1 0
+retry:
+    Call Replace
+    ${If} ${Errors}
+        ${If} ${Silent}
+        ${AndIf} $1 < 50
+            Sleep 200
+            IntOp $1 $1 + 1
+            Goto retry
+        ${EndIf}
+        MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "请先退出 Howl，再重试。" /SD IDCANCEL IDRETRY retry
+        Abort
+    ${EndIf}
+    ${If} $Portable = 1
         Return
     ${EndIf}
+    File "${STAGE}/LICENSE"
     WriteUninstaller "$INSTDIR\uninstall.exe"
     CreateShortcut "$SMPROGRAMS\Howl.lnk" "$INSTDIR\Howl.exe"
     StrCpy $0 "$SMPROGRAMS\Howl.lnk"
@@ -176,6 +196,13 @@ Section
 SectionEnd
 
 Function .onInstSuccess
+    Call Relaunch
+FunctionEnd
+
+; Also where NSIS itself ends the section, as for a disk that fills up
+; while it extracts. The Howl there, if any, opens again.
+Function .onInstFailed
+    Delete "$INSTDIR\${NEW}"
     Call Relaunch
 FunctionEnd
 
