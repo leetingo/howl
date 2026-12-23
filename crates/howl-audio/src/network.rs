@@ -1,5 +1,7 @@
 //! Changes of the device's network that the shell does not report: on
-//! Windows, NSH's network stays unknown, so the system tells the client.
+//! Windows, NSH reports only the kind of the internet connection, so a new
+//! address on the same kind, or a network with no internet, comes from the
+//! system.
 
 /// Watches the network until dropped.
 pub struct NetworkWatch {
