@@ -52,10 +52,10 @@ const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 const BIND_TRIES: usize = 8;
 /// How long a stop waits for the server's tasks. rusqlite's busy timeout
 /// holds each statement's wait for a lock to 5 s, and once the hub has
-/// stopped the writer has three such waits left: the write it started,
-/// one for the rest of its queue, and the checkpoint. The rest is for the
-/// disk, which has no bound of its own, so this bounds the stop, not the
-/// writer.
+/// stopped, the writer meets a lock that stays at most three times: in the
+/// write it started, in one more try, and in the checkpoint. The rest is
+/// for the disk, which has no bound of its own, so this bounds the stop,
+/// not the writer.
 const STOP_WAIT: Duration = Duration::from_secs(20);
 const WRITER: &str = "database writer";
 /// A client that stops reading must not hold its task forever.
@@ -236,6 +236,13 @@ impl Server {
         made?
             .map(|(token, _)| token)
             .map_err(|denied| io::Error::other(format!("no extension link: {denied:?}")))
+    }
+
+    /// Lets the database grow by `bytes` and no more, for tests of a disk
+    /// that is nearly full: past them SQLite answers `SQLITE_FULL`.
+    #[cfg(feature = "test-support")]
+    pub fn leave_room(&mut self, bytes: u32) -> io::Result<()> {
+        store::leave_room(&self.db, bytes).map_err(io::Error::other)
     }
 
     /// Applies `change` to the book and keeps the book on the disk. When

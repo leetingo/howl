@@ -414,16 +414,19 @@ pub async fn run(
         let lost = hub.shares.lost_until();
         let dropped = hub.dropped.values().map(|d| d.due).min();
         tokio::select! {
-            msg = rx.recv() => match msg {
-                None => return,
-                Some(ToHub::Stop) => return hub.stop(),
-                Some(ToHub::Join(login)) => hub.park(login),
-                Some(ToHub::Extension(login)) => hub.join_extension(login),
-                Some(ToHub::Leave { conn, ending }) => hub.leave(conn, ending),
-                Some(ToHub::Act { id, conn, act }) => hub.act(id, conn, act),
-                Some(ToHub::Blobs { id, grant }) => hub.grant(id, grant),
-                Some(ToHub::Blob { id, conn, ask }) => hub.blob(id, conn, ask),
-            },
+            msg = rx.recv() => {
+                hub.forget_lost();
+                match msg {
+                    None => return,
+                    Some(ToHub::Stop) => return hub.stop(),
+                    Some(ToHub::Join(login)) => hub.park(login),
+                    Some(ToHub::Extension(login)) => hub.join_extension(login),
+                    Some(ToHub::Leave { conn, ending }) => hub.leave(conn, ending),
+                    Some(ToHub::Act { id, conn, act }) => hub.act(id, conn, act),
+                    Some(ToHub::Blobs { id, grant }) => hub.grant(id, grant),
+                    Some(ToHub::Blob { id, conn, ask }) => hub.blob(id, conn, ask),
+                }
+            }
             () = sleep_until(lost.unwrap_or_else(Instant::now)), if lost.is_some() => {
                 let news = hub.shares.expire(Instant::now());
                 hub.deliver(news);
@@ -1392,7 +1395,8 @@ impl Hub {
 
     fn blob(&mut self, id: UserId, conn: u64, ask: Ask) {
         // The index takes the blob and the disk queue gets it in one step,
-        // and an eviction after both: the disk ends as the index does.
+        // and an eviction after both: the disk ends as the index does, but
+        // for a blob the disk refuses, which `forget_lost` takes out.
         if let Ask::Store(put) = ask {
             let hash = put.hash;
             self.index.add(hash, put.meta);
@@ -1511,6 +1515,15 @@ impl Hub {
             // of it yet.
             let book = self.saved.borrow().book;
             self.give_held(id, book);
+        }
+    }
+
+    /// Takes the blobs the disk refused out of the index, so nothing may
+    /// name one. A put's request ends only after `Writes` holds its loss, so
+    /// before each message is soon enough.
+    fn forget_lost(&mut self) {
+        for hash in self.writes.take_lost() {
+            self.index.remove(hash);
         }
     }
 
