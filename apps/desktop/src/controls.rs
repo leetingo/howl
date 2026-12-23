@@ -9,27 +9,12 @@ use howl_ui::strings;
 use howl_ui::theme::{self, box_shadow, colors, shadows};
 use howl_ui::widgets::{a11y_checked, a11y_selected};
 use nsh_base::{SliderElement, SliderValue, slider as base_slider};
-use nsh_core::element::desktop::{MenuItem, popup_menu, popup_menu_at};
 use nsh_core::prelude::*;
 use nsh_core::{AccessibilityValue, LiveRegion};
 
 use crate::look;
-use crate::parts::{Typeset, fluent, icon};
-
-pub fn popover(width: f32) -> View {
-    popover_surface().w(px(width)).test_id("popover")
-}
-
-/// A popover's surface, for one its place sizes.
-pub fn popover_surface() -> View {
-    view()
-        .rounded(px(theme::RADIUS_POPOVER))
-        .bg(move || colors().surface_popover)
-        .border(px(theme::SPACE_HAIRLINE))
-        .border_color(move || colors().line_border)
-        .style_with(move |s| s.shadow(box_shadow(shadows().shadow_e3)))
-        .text_color(move || colors().text_primary)
-}
+use crate::parts::{Face, Typeset, avatar, fluent, icon, tip};
+use crate::popup::{ActionMenu, MenuItem, ValueMenu, action_menu, value_menu};
 
 pub fn footer() -> View {
     view()
@@ -616,114 +601,73 @@ pub fn choices<T: Copy + PartialEq + 'static, S: Into<String>>(
         .collect()
 }
 
-pub fn choice_popup<T: Copy + PartialEq + 'static, S: Into<String>>(
-    items: impl IntoIterator<Item = T>,
-    current: T,
-    label: impl Fn(T) -> S,
-    select: impl Fn(T) + Copy + 'static,
-) {
-    drop(popup_menu(choices(items, current, label, select)));
-}
-
-/// Opens `items` under the button `at`, as a pop-up button does. The menu
-/// closes with the view that opens it, so a button whose items change must
-/// stay through the change.
-fn menu_under(at: ElementRef, items: Vec<MenuItem>) {
-    let measured = at.measure();
-    howl_ui::task::owned(async move {
-        drop(match measured.await {
-            Some(m) => {
-                let below = m.frame.size.height + px(theme::SPACE_2);
-                popup_menu_at(items, point(m.page.x, m.page.y + below))
-            }
-            None => popup_menu(items),
-        });
-    });
-}
-
-/// A row's ⋯: what else can be done about `of`, in a menu under the key.
+/// A row's ⋯: what else can be done about `of`.
 pub fn more_key(
+    which: ActionMenu,
     of: impl Fn() -> String + 'static,
     items: impl Fn() -> Vec<MenuItem> + 'static,
 ) -> View {
-    let at = element_ref();
-    look::bare_key(|| "ellipsis", || strings::MORE, || false)
-        .label(move || strings::spoken(&[&of(), strings::MORE.get()]))
-        .accessibility_state(|| AccessibilityState {
-            has_popup: true,
-            ..AccessibilityState::default()
-        })
-        .element_ref(&at)
-        .on_press(move || menu_under(at, items()))
+    let key = look::bare_key(|| "ellipsis", || strings::MORE, || false)
+        .label(move || strings::spoken(&[&of(), strings::MORE.get()]));
+    action_menu(which, signal(false), key, items)
 }
 
-/// A pop-up button: the value set, whose press opens the menu of the
-/// choices under it.
-pub fn menu_button(
-    spoken: impl Fn() -> String + 'static,
-    id: &str,
-    value: impl Fn() -> String + Clone + 'static,
-    items: impl Fn() -> Vec<MenuItem> + 'static,
-) -> View {
-    let current = value.clone();
-    let at = element_ref();
-    // A combo box's one chevron on Windows, a pop-up button's two on macOS.
-    let (radius, chevron) = if fluent() {
-        (theme::RADIUS_FLUENT_ROW, "chevron-down")
-    } else {
-        (theme::RADIUS_CONTROL, "chevrons-up-down")
-    };
-    view()
-        .flex_row()
-        .flex_shrink(1.0)
-        .min_w(px(0.0))
-        .items_center()
-        .gap(px(theme::SPACE_3))
-        .h(px(theme::HIT_MIN))
-        .max_w(px(theme::MENU_BUTTON_MAX))
-        .pl(px(theme::SPACE_5))
-        .pr(px(theme::SPACE_4))
-        .rounded(px(radius))
-        .bg(move || colors().fill_key)
+/// What an image's menu says: choose another, and remove the one set.
+pub struct ImageWords {
+    pub choose: Word,
+    pub remove: Word,
+}
+
+pub const AVATAR_WORDS: ImageWords = ImageWords {
+    choose: strings::CHOOSE_AVATAR,
+    remove: strings::REMOVE_AVATAR,
+};
+
+pub const ICON_WORDS: ImageWords = ImageWords {
+    choose: strings::CHOOSE_ICON,
+    remove: strings::REMOVE_ICON,
+};
+
+/// A face that, pressed, offers to choose another image and, while one is
+/// set, to remove it.
+pub fn image_menu(
+    which: ActionMenu,
+    face: impl Fn() -> Face + Clone + 'static,
+    label: impl Fn() -> String + 'static,
+    words: ImageWords,
+    set: impl Fn() -> bool + Copy + 'static,
+    choose: impl Fn() + Copy + 'static,
+    remove: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    let key = view()
+        .rounded_full()
         .key_feedback()
         .role(AccessibilityRole::Button)
-        .label(spoken)
-        .accessibility_value(move || {
-            Some(AccessibilityValue {
-                text: Some(current().into()),
-                ..AccessibilityValue::default()
-            })
-        })
-        .accessibility_state(|| AccessibilityState {
-            has_popup: true,
-            ..AccessibilityState::default()
-        })
-        .test_id(id)
-        .element_ref(&at)
-        .on_press(move || menu_under(at, items()))
-        .child(
-            text(value)
-                .font(theme::FONT_BODY)
-                .one_line()
-                .accessibility_elements_hidden(true),
-        )
-        .child(icon(chevron, theme::ICON_XS, move || {
-            colors().text_tertiary
-        }))
+        .label(label)
+        .tooltip(tip(words.choose))
+        .child(avatar(face, theme::AVATAR_SELF, || false));
+    action_menu(which, signal(false), key, move || {
+        let mut items = vec![MenuItem::new(words.choose.get()).on_select(choose)];
+        if set() {
+            let item = MenuItem::new(words.remove.get()).destructive(true);
+            items.push(item.on_select(remove));
+        }
+        items
+    })
 }
 
-/// A side's device as a pop-up button that shows `value`: its menu has
-/// 跟随系统 first, then the devices, the one chosen checked. A pick goes to
-/// the core, which keeps it. The button stays as the devices change, so its
-/// open menu does.
+/// A side's device as a value menu that shows `value`: 跟随系统 first,
+/// then the devices, the one chosen checked. A pick goes to the core, which
+/// keeps it. The button stays as the devices change, and so does its open
+/// menu, which lists them as they are.
 pub fn device_button(
+    which: ValueMenu,
     input: bool,
-    id: &str,
     control: impl Fn() -> DeviceControl + Copy + 'static,
     value: impl Fn() -> String + Copy + 'static,
 ) -> View {
     let items = move || {
-        let DeviceControl::Picker { options, .. } = untracked(control) else {
+        let DeviceControl::Picker { options, .. } = control() else {
             return Vec::new();
         };
         (options.into_iter())
@@ -744,7 +688,7 @@ pub fn device_button(
             .collect()
     };
     let name = move || control().name().get().to_owned();
-    menu_button(name, id, value, items)
+    value_menu(which, name, value, items)
 }
 
 pub fn nav_tab(

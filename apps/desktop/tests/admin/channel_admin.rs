@@ -7,6 +7,7 @@
 
 use crate::support::drive::{WAIT, named, place, start, start_speaking, until};
 use crate::support::members_only_server;
+use howl_ui::theme;
 use nsh_core::prelude::{px, size};
 use nsh_testing::{DialogAnswer, Headless};
 
@@ -112,6 +113,7 @@ fn an_admin_creates_renames_reorders_and_deletes_channels() {
             .map(|e| e.label.as_str())
             .collect();
         assert_eq!(disabled, off, "{row}");
+        app.close_menu().unwrap();
     }
     app.press_menu(&more("电影"), "上移");
     until(&mut app, "电影 up", |a| {
@@ -229,15 +231,12 @@ fn desktop_server_settings_hides_create_at_limit_and_delete_for_one_channel() {
     one.wait_for_within("id:server-name", WAIT).unwrap();
     one.press("role:tab[频道]").unwrap();
     one.wait_for_within("id:channel-new", WAIT).unwrap();
-    one.press(&more("大厅")).unwrap();
-    let items = one.menu().expect("the only channel's menu");
-    let labels: Vec<_> = items.iter().map(|e| e.label.as_str()).collect();
-    assert_eq!(labels, ["上移", "下移"], "the last channel stays");
-    assert!(items.iter().all(|e| e.disabled));
+    // The only channel moves nowhere and stays: nothing to list.
+    assert_eq!(one.count(&more("大厅")), 0);
 }
 
-/// In a narrow window, with the longer English words, a row's name gives
-/// way and its ⋯ stays in the window.
+/// In the smallest window, with the longer English words, a row's name
+/// gives way: its ⋯ and the last row's Create share the end edge.
 #[test]
 fn a_narrow_window_keeps_each_channel_s_menu() {
     let (addr, key, admin) = members_only_server();
@@ -250,10 +249,21 @@ fn a_narrow_window_keeps_each_channel_s_menu() {
     app.wait_id("id:server-name");
     app.press("role:tab[Channels]").unwrap();
     app.wait_id("id:channel-name-2");
-    app.set_viewport(size(px(640.0), px(460.0))).unwrap();
+    let least = size(
+        px(theme::SETTINGS_MIN_WIDTH),
+        px(theme::SETTINGS_MIN_HEIGHT),
+    );
+    app.set_viewport(least).unwrap();
     app.settle();
     let (x, _, w, _) = place(&app, "role:button[游戏开黑, More]");
-    assert!(x + w <= 640.0, "⋯ ends at {}", x + w);
+    let end = x + w;
+    assert!(end < least.width.0, "⋯ ends at {end}");
+    let (x, _, w, _) = place(&app, "id:channel-create");
+    assert!(
+        (x + w - end).abs() < 0.5,
+        "Create ends at {}, not {end}",
+        x + w
+    );
     let (_, _, w, _) = place(&app, "id:channel-name-2");
     assert!(w > 40.0, "the name's field is {w} wide");
 }

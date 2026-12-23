@@ -290,6 +290,8 @@ pub struct Live {
     /// The microphone, while a page shows the meter: `Core::show_meter`.
     pub meter: Signal<MicLevel>,
     pub chats: Signal<HashMap<ServerKey, Chat>>,
+    /// Only messages already in the open chat before this batch can fade.
+    pub(crate) recalls: Stored<Vec<i64>>,
     /// Each server's member list as it last gave it, once this user asked
     /// for it: every member to an admin, those online then to anyone else.
     pub members: Signal<HashMap<ServerKey, Vec<MemberInfo>>>,
@@ -387,6 +389,7 @@ impl Default for Live {
             talk: signal(Talk::default()),
             meter: signal(MicLevel::default()),
             chats: signal(HashMap::new()),
+            recalls: stored(Vec::new()),
             members: signal(HashMap::new()),
             drafts: signal(Drafts::default()),
             inbox: signal(Inbox::default()),
@@ -638,6 +641,7 @@ pub fn start(
                 // A retry's time arrives with its block: its countdown
                 // starts from now, not from the last tick.
                 live.now.set(now_ms());
+                live.recalls.with(Vec::clear);
                 for block in blocks {
                     live.apply(shell, block);
                 }
@@ -756,7 +760,22 @@ impl Live {
                     }
                 });
             }
-            Update::Recalled { server, which } => {
+            Update::Recalled {
+                server,
+                which,
+                live,
+            } => {
+                if live && untracked(|| shell.chat_shown()) == Some(server) {
+                    self.chats.with_untracked(|chats| {
+                        if let Some(chat) = chats.get(&server) {
+                            self.recalls.with(|heard| {
+                                heard.extend(chat.messages.iter().filter_map(|m| {
+                                    which.takes(chat.channel, m.seq?).then_some(m.id)
+                                }));
+                            });
+                        }
+                    });
+                }
                 if (self.drafts).with_untracked(|d| !d.answering(server, &which).is_empty()) {
                     self.drafts.update(|d| d.recalled(server, &which));
                 }
@@ -2544,7 +2563,14 @@ mod tests {
 
             // The chat may hold its line no longer.
             let which = howl_client::Recalled::These(vec![(at.channel, 4)]);
-            live.apply(app, Update::Recalled { server: A, which });
+            live.apply(
+                app,
+                Update::Recalled {
+                    server: A,
+                    which,
+                    live: false,
+                },
+            );
             assert_eq!(answers(), None);
             live.apply(app, chat(Some(howl_client::RecalledBy::Author)));
             live.message_action(&at, 4, MessageAction::Reply);

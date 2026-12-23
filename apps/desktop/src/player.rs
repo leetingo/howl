@@ -30,6 +30,7 @@ use crate::parts::{
     Typeset, avatar, blank, face_of, live_tag, screen, seen, tip, tip_of, width_of,
 };
 use crate::picture::{chip, picture_button, picture_icon, picture_key, picture_menu, plate};
+use crate::popup::{ActionMenu, action_menu};
 use crate::state::State;
 use crate::{call, chat, volume};
 
@@ -824,16 +825,12 @@ fn going(c: Controls) -> impl IntoElement {
         .items_center()
         .justify_end()
         .gap(px(theme::SPACE_2))
-        .child(
-            bar_key(|| "ellipsis", || strings::MORE, None, "more").on_press(move || {
-                c.menu.set(true);
-                let closed = picture_menu(state, true);
-                owned(async move {
-                    let _ = closed.await;
-                    c.menu.set(false);
-                });
-            }),
-        );
+        .child(action_menu(
+            ActionMenu::Player,
+            c.menu,
+            bar_key(|| "ellipsis", || strings::MORE, None, "more"),
+            move || picture_menu(state, true),
+        ));
     let row = match c.place {
         Place::Stage => row.child(
             bar_key(|| "pop-out", || strings::POP_OUT, None, "pop-out")

@@ -10,7 +10,7 @@ use howl_ui::motion::{self, Feedback};
 use howl_ui::stickers::{self, Cell, Tab};
 use howl_ui::strings;
 use howl_ui::theme::{PHONE, SPACE_1, SPACE_2, SPACE_4, SPACE_7, colors, half, weight};
-use howl_ui::widgets::a11y_selected;
+use howl_ui::widgets::{InView, a11y_selected};
 use nsh_base::MenuButtonItem;
 use nsh_core::LiveRegion;
 use nsh_core::element::ListViewport;
@@ -30,13 +30,11 @@ pub const TILE: Tile = Tile {
 };
 
 /// A message's sticker, on the row itself, with no fill once its file is
-/// here. It plays while `on_screen`: the chat keeps every row it has.
-pub fn message(
-    get: impl Fn() -> Message + Copy + 'static,
-    on_screen: impl Fn() -> bool + 'static,
-) -> impl IntoElement {
+/// here. It plays while its row is `in_view`.
+pub fn message(get: impl Fn() -> Message + Copy + 'static, in_view: InView) -> impl IntoElement {
     let l = &PHONE;
     let shown = move || get().sticker;
+    let shows = in_view.watch();
     let size = move || shown().map_or((0.0, 0.0), |s| stickers::message_box(&s));
     let gone = move || shown().is_some_and(|s| s.state == ImgState::Gone);
     view()
@@ -55,7 +53,7 @@ pub fn message(
             }
         })
         .test_id("sticker")
-        .child(stickers::art(shown, on_screen))
+        .child(stickers::art(shown, move || shows.get()))
         .child(when(gone, || {
             label(strings::STICKER_EXPIRED, PHONE.caption)
                 .text_color(move || colors().text_secondary)

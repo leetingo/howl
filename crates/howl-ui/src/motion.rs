@@ -435,3 +435,16 @@ pub fn symbol<E: IntoElement>(
             .bind_scale(&p.interpolate(&[0.0, 0.68, 1.0], &[0.72, 1.07, 1.0]))
     })
 }
+
+pub(crate) fn recall(alpha: AnimatedValue) -> nsh_core::element::AnimationEnd {
+    // Measuring another cell can issue a ScrollBy even away from either
+    // edge. NSH compensates it only for a commit-wide layout animation.
+    animate_layout(LayoutAnimation {
+        update: Some(LayoutTransition::new(
+            LayoutCurve::EaseOut,
+            theme::DURATION_RELEASE,
+        )),
+        ..Default::default()
+    });
+    alpha.timing(0.0, theme::DURATION_RELEASE, Easing::Linear)
+}

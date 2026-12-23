@@ -41,8 +41,8 @@ pub enum ChatRow {
 }
 
 /// What tells rows apart while a list shows them: a message keeps its id
-/// from sending to sent, a person's row is the seq of its event or of the
-/// message recalled, and a fold is its name.
+/// from sending through recall. A presence event keeps its sequence
+/// number and a fold keeps its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RowKey {
     Message(i64),
@@ -54,7 +54,7 @@ impl ChatRow {
     pub fn key(&self) -> RowKey {
         match self {
             ChatRow::Message(_, m) => RowKey::Message(m.id),
-            ChatRow::Presence(p) => RowKey::Presence(p.seq),
+            ChatRow::Presence(p) => p.key,
             ChatRow::Fold(f) => RowKey::Fold(f.name),
         }
     }
@@ -77,6 +77,7 @@ impl ChatRow {
 /// a notification.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PresenceRow {
+    pub(super) key: RowKey,
     /// The day over it, where a new day starts.
     pub day: Option<String>,
     /// The seq of the event it shows, or of the message recalled.
@@ -253,6 +254,7 @@ impl<'a> Rows<'a> {
                 RecalledBy::Admin => strings::RECALLED_BY_ADMIN,
             };
             self.rows.push(ChatRow::Presence(PresenceRow {
+                key: RowKey::Message(m.id),
                 day,
                 seq,
                 mark: PresenceMark::Recalled,
@@ -460,6 +462,7 @@ fn people(here: ChannelId, run: &[&Presence], channels: &[Channel]) -> Vec<Prese
         .filter_map(|e| {
             let step = step(place(e.from, here), place(e.to, here))?;
             seen.insert(e.user).then(|| PresenceRow {
+                key: RowKey::Presence(e.seq),
                 day: None,
                 seq: e.seq,
                 mark: step.mark(),
@@ -967,7 +970,7 @@ mod tests {
         };
         assert_eq!(
             (gone.mark, gone.at_ms, rows[2].key()),
-            (PresenceMark::Recalled, EVENING + MIN, RowKey::Presence(3))
+            (PresenceMark::Recalled, EVENING + MIN, RowKey::Message(3))
         );
         let label = gone.label();
         assert!(label.starts_with("阿岚 撤回了一条消息，"), "{label}");

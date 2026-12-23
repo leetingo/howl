@@ -114,7 +114,11 @@ fn a_recall_takes_the_text_from_every_copy_and_from_the_store() {
     t.m.updates();
     t.msg(A, link, gone(5, RecalledBy::Admin, 6, 9));
     let which = Recalled::These(vec![(LOBBY, 5)]);
-    let told = Update::Recalled { server: A, which };
+    let told = Update::Recalled {
+        server: A,
+        which,
+        live: false,
+    };
     assert_eq!(t.m.updates().first(), Some(&told), "before the blocks");
     let check = |t: &mut T| {
         let quotes = [
@@ -170,6 +174,7 @@ fn a_cut_catch_up_drops_what_may_be_recalled() {
     let told = Update::Recalled {
         server: A,
         which: Recalled::Any,
+        live: false,
     };
     assert_eq!(t.m.updates().first(), Some(&told));
     assert_eq!(t.quotes(), [("mine".into(), Some(None))]);
@@ -219,6 +224,10 @@ fn a_recalled_message_leaves_nothing_unread() {
     assert_eq!(t.unread(A), [true, false]);
     // No line held says whether 11 is another one.
     t.msg(A, link, gone(12, RecalledBy::Author, 11, 13));
+    assert!(matches!(
+        t.m.updates().first(),
+        Some(Update::Recalled { live: true, .. })
+    ));
     assert_eq!(t.unread(A), [true, false]);
     t.msg(A, link, gone(11, RecalledBy::Author, 10, 14));
     assert_eq!(t.unread(A), [false, false]);

@@ -852,6 +852,8 @@ pub enum Update {
     Recalled {
         server: ServerKey,
         which: Recalled,
+        /// The server sent this after the login catch-up.
+        live: bool,
     },
     /// The platform's audio devices, what is running, and any failure.
     Audio(Audio),

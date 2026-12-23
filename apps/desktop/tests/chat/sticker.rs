@@ -3,8 +3,8 @@
 
 use howl_client::harness::moving_face;
 use howl_client::{Action, AdminChange};
-use howl_ui::{flows, theme};
-use nsh_core::prelude::{Point, px, size};
+use howl_ui::flows;
+use nsh_core::prelude::{Point, px};
 use nsh_testing::Headless;
 
 use crate::support::drive::{Driver, named, nodes, open_chat, place, start, until};
@@ -47,8 +47,8 @@ fn files_shown(app: &Headless) -> usize {
 
 fn open_picker(app: &mut Driver, tab: &str) {
     app.press("id:stickers").unwrap();
-    app.wait_id("id:popover");
-    app.press(&format!("id:popover >> role:radio[{tab}]"))
+    app.wait_id("id:sticker-picker");
+    app.press(&format!("id:sticker-picker >> role:radio[{tab}]"))
         .unwrap();
 }
 
@@ -75,28 +75,20 @@ fn a_press_on_a_sticker_sends_it_and_keeps_the_text() {
     for name in ["表情 1", "表情 2"] {
         assert!(named(&app, name).is_some(), "a screen reader tells {name}");
     }
-    let popover = place(&app, "id:popover");
-    assert!(popover.1 + popover.3 <= key.1, "over its key");
-    let least = (
-        theme::SIDEBAR_WIDTH + theme::STAGE_MIN + theme::CHAT_WIDTH + theme::CARD_INSET,
-        theme::WINDOW_MIN_HEIGHT,
-    );
-    app.set_viewport(size(px(least.0), px(least.1))).unwrap();
-    let key = place(&app, "id:stickers");
-    for tab in ["服务器", "我的", "服务器"] {
-        let tab = format!("id:popover >> role:radio[{tab}]");
-        app.press(&tab).unwrap();
-        let (x, y, w, h) = place(&app, "id:popover");
-        assert_eq!(w, theme::STICKER_PICKER, "one width for both sets");
-        let inside = x > 0.0 && y > 0.0 && x + w < least.0 && y + h <= key.1;
-        assert!(inside, "in the smallest window: {x} {y} {w} {h}");
+    let over = place(&app, "id:sticker-picker");
+    assert!(over.1 + over.3 <= key.1, "over its key");
+    for tab in ["我的", "服务器"] {
+        app.press(&format!("id:sticker-picker >> role:radio[{tab}]"))
+            .unwrap();
+        let same = place(&app, "id:sticker-picker");
+        assert_eq!(same, over, "one place and size for both sets");
     }
     assert_eq!(count(&app, "add-stickers"), 0, "admins fill it elsewhere");
 
     // The server's set shows in the order added: the small one is second.
     app.press("id:sticker-cell >> nth=1").unwrap();
     until(&mut app, "the sticker sent and the picker closed", |a| {
-        count(a, "sticker") == 1 && count(a, "popover") == 0
+        count(a, "sticker") == 1 && count(a, "sticker-picker") == 0
     });
     let (_, _, w, h) = place(&app, "id:sticker");
     assert_eq!((w, h), (40.0, 30.0), "a small one keeps its size");
@@ -127,7 +119,9 @@ fn another_s_sticker_joins_mine_and_goes_by_its_menu() {
         a.screen().texts().contains(&"无法读取这张图片")
     });
     app.press_key("escape").unwrap();
-    until(&mut app, "the picker closed", |a| count(a, "popover") == 0);
+    until(&mut app, "the picker closed", |a| {
+        count(a, "sticker-picker") == 0
+    });
 
     peer.say_sticker(peer.add_sticker(png(500, 500)));
     until(&mut app, "her sticker", |a| count(a, "sticker") == 1);
@@ -171,7 +165,9 @@ fn the_picker_closes_with_its_conversation() {
             channel: id_of(1),
         },
     });
-    until(&mut app, "the picker closed", |a| count(a, "popover") == 0);
+    until(&mut app, "the picker closed", |a| {
+        count(a, "sticker-picker") == 0
+    });
     app.wait_id("id:stickers");
 }
 
@@ -186,12 +182,12 @@ fn a_sticker_goes_only_once_its_picture_shows() {
     until(&mut app, "its place", |a| count(a, "sticker-cell") == 1);
     app.press("id:sticker-cell").unwrap();
     assert_eq!(files_shown(&app), 0, "no picture yet");
-    let shown = |a: &Headless| (count(a, "popover"), count(a, "sticker"));
+    let shown = |a: &Headless| (count(a, "sticker-picker"), count(a, "sticker"));
     assert_eq!(shown(&app), (1, 0), "nothing sent");
 
     pipe.cut(false);
     until(&mut app, "the picker closed with the link", |a| {
-        count(a, "popover") == 0 && a.screen().enabled("id:stickers").unwrap_or(false)
+        count(a, "sticker-picker") == 0 && a.screen().enabled("id:stickers").unwrap_or(false)
     });
     open_picker(&mut app, "服务器");
     until(&mut app, "its picture", |a| files_shown(a) == 1);

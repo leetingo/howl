@@ -83,7 +83,7 @@ fn recalled(id: &str, seq: u64, blocks: &[Update]) -> bool {
         return false;
     };
     blocks.iter().any(|block| {
-        matches!(block, Update::Recalled { server, which }
+        matches!(block, Update::Recalled { server, which, .. }
             if *server == place.server && which.takes(place.channel, seq))
     })
 }
@@ -852,7 +852,11 @@ mod tests {
     fn a_recalled_message_takes_its_note() {
         let mut n = Notifier::default();
         let said = |id| chat(A, vec![msg(id, 2, true, "嗨")]);
-        let gone = |server, which| Update::Recalled { server, which };
+        let gone = |server, which| Update::Recalled {
+            server,
+            which,
+            live: false,
+        };
         let these = |channel, seq| Recalled::These(vec![(ChannelId(channel), seq)]);
         let note = &notes(&mut n, &[said(3)], AWAY)[0];
         let taken = |block| recalled(&note.id, note.seq, &[block]);

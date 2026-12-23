@@ -3133,6 +3133,8 @@ fn recall(os: Os) {
     until(&mut app, "the quote without its words", |a| {
         (nodes(a).iter()).any(|n| n.name.ends_with("：原消息已撤回，啥意思"))
     });
+    assert!(!nodes(&app).iter().any(|n| n.name.contains("发错了")));
+    app.wait_gone("text:发错了");
     assert_eq!(
         app.count("text:发错了"),
         0,
@@ -7147,8 +7149,8 @@ fn a_chat_of_presence_events_pages_back_by_a_tap_under_an_open_fold() {
         });
         peer
     };
-    // 甲 and 阿岚 come first, then 阿岚 joins and leaves voice through two
-    // pages of events and more, then 乙 and 丙 come, all before this user.
+    // Keep 甲 on the oldest page. Each intermediate page adds only
+    // voice changes for 阿岚, so it cannot change the fold's label.
     let _first = join("甲");
     let lan = join("阿岚");
     let toggle = |app: &mut Headless| {
@@ -7164,8 +7166,9 @@ fn a_chat_of_presence_events_pages_back_by_a_tap_under_an_open_fold() {
             lan.sees_in_voice("阿岚") == Some(!on)
         });
     };
-    // A page holds 96 presence events, `howl_proto::PRESENCE_LINES`.
-    let toggles = 2 * 96 + 8;
+    // Opening the chat and opening the fold can each fetch a page.
+    // Leave a page for the tap after both automatic requests.
+    let toggles = 3 * 96 + 8;
     let _others = {
         drop(join);
         for _ in 0..toggles {
@@ -7214,23 +7217,32 @@ fn a_chat_of_presence_events_pages_back_by_a_tap_under_an_open_fold() {
     let role = |a: &Headless| {
         (a.screen().accessibility(Some("id:older")).ok().flatten()).map(|n| (n.name, n.role))
     };
-    for step in 0.. {
-        assert!(step < 50, "the chat never reached its start");
+    let deadline = std::time::Instant::now() + WAIT;
+    let mut tapped = false;
+    loop {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the chat never reached its start"
+        );
         match role(&app) {
             Some((name, _)) if name == "没有更早的消息" => break,
             Some((name, r)) if name == "加载更早的消息" => {
                 assert_eq!(r, Some(AccessibilityRole::Button));
-                // The list, taller once the fold opened, may ask first:
-                // the line then takes no tap.
-                drop(app.press("id:older"));
+                if let Err(error) = app.press("id:older") {
+                    // A page can land between reading the button and pressing it.
+                    assert_ne!(role(&app), Some((name, r)), "{error}");
+                } else {
+                    tapped = true;
+                }
             }
             Some((name, r)) => assert_ne!(r, Some(AccessibilityRole::Button), "{name}"),
             None => {}
         }
-        until(&mut app, "the line over the chat settled", |a| {
-            role(a).is_some_and(|(name, _)| name != "正在加载")
-        });
+        // A request can start and finish with the same button showing.
+        app.wait(Duration::from_millis(16)).unwrap();
     }
+    assert!(tapped, "at least one page requested by tapping the line");
+    assert_eq!(fold(&app), Some((button, "收起".into(), Some(true))));
     assert_eq!(people(&app)[1..], ["甲", "阿岚", "乙", "丙", "林舟"]);
     assert_eq!(app.screen().id("id:fold").unwrap(), id, "the same key");
     app.tap("id:fold");
@@ -10497,4 +10509,65 @@ fn check_update(os: Os) {
 fn check_update_downloads_verifies_and_hands_to_installer() {
     let Some(_one) = own_app() else { return };
     check_update(Os::Android);
+}
+
+#[path = "../../../tests/recall.rs"]
+mod recall;
+
+fn run_recall(position: recall::Position, lines: usize) {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let peer = Peer::join(&dir.join("peer"), &link, "阿岚", 0, false);
+        let mut app = enter(os, &dir.join("me"), &link);
+        open_chat(&mut app);
+        app.wait_id("id:message");
+        recall::check(&mut app, &peer, "id:messages", position, lines);
+    });
+}
+
+#[test]
+fn the_chat_follows_its_end_when_the_keyboard_opens_or_the_phone_turns() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let peer = Peer::join(&dir.join("lan"), &link, "阿岚", 0, false);
+        let mut app = enter(os, &dir.join("me"), &link);
+        until(&mut app, "阿岚", |a| named(a, "阿岚").is_some());
+        open_chat(&mut app);
+        app.wait_id("id:message");
+        for i in 1..=60 {
+            peer.say(&format!("第{i}条"));
+        }
+        until(&mut app, "the messages", |a| a.screen().shows("第60条"));
+        app.settle();
+        let list = "id:messages";
+        let gap = |a: &Headless| {
+            let (_, y, _, h) = place(a, list);
+            let (_, last, _, height) = place(a, "text:第60条");
+            y + h - last - height
+        };
+        let at_end = gap(&app);
+        let whole = app
+            .screen()
+            .layout("id:page-chat")
+            .unwrap()
+            .unwrap()
+            .bounds
+            .size;
+        app.scroll(list, px(-20.0)).unwrap();
+        app.settle();
+        assert_eq!(gap(&app), at_end - 20.0);
+        app.set_environment("the keyboard", |e| e.keyboard_height = px(336.0))
+            .unwrap();
+        app.settle();
+        assert_eq!(gap(&app), at_end);
+        app.set_environment("the keyboard", |e| e.keyboard_height = px(0.0))
+            .unwrap();
+        app.settle();
+        assert_eq!(gap(&app), at_end);
+        app.scroll(list, px(-20.0)).unwrap();
+        app.settle();
+        app.set_viewport(size(whole.height, whole.width)).unwrap();
+        app.settle();
+        assert_eq!(gap(&app), at_end);
+    });
 }

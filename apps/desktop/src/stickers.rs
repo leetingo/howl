@@ -10,16 +10,14 @@ use howl_ui::motion::{self, Feedback, Presence};
 use howl_ui::stickers::{self, Cell, Tab};
 use howl_ui::strings;
 use howl_ui::theme::{self, colors};
-use howl_ui::widgets::a11y_expanded;
+use howl_ui::widgets::{InView, a11y_expanded};
 use nsh_core::LiveRegion;
 use nsh_core::element::ListViewport;
-use nsh_core::element::desktop::{MenuItem, popup_menu_at};
-use nsh_core::overlay::{Align, Placement};
 use nsh_core::prelude::*;
 
-use crate::controls::{Segments, popover, segmented};
-use crate::look;
+use crate::controls::{Segments, segmented};
 use crate::parts::{Typeset, card_tertiary, fluent, icon, spinner, tip};
+use crate::popup::{self, At, MenuItem, Popover, Trigger};
 use crate::state::State;
 
 /// The columns of the picker, and of the settings page.
@@ -27,9 +25,10 @@ const PICKER_COLUMNS: u32 = 4;
 const PAGE_COLUMNS: u32 = 5;
 
 /// A message's sticker, on the row itself, with no fill once its file is
-/// here. Its row's label says it.
-pub fn message(get: impl Fn() -> Message + Copy + 'static) -> impl IntoElement {
+/// here. It plays while its row is `in_view`. The row's label says it.
+pub fn message(get: impl Fn() -> Message + Copy + 'static, in_view: InView) -> impl IntoElement {
     let shown = move || get().sticker;
+    let shows = in_view.watch();
     let size = move || shown().map_or((0.0, 0.0), |s| stickers::message_box(&s));
     let gone = move || shown().is_some_and(|s| s.state == ImgState::Gone);
     let here = move || shown().is_some_and(|s| matches!(s.state, ImgState::Ready(_)));
@@ -50,7 +49,7 @@ pub fn message(get: impl Fn() -> Message + Copy + 'static) -> impl IntoElement {
         })
         .accessibility_elements_hidden(true)
         .test_id("sticker")
-        .child(stickers::art(shown, || true))
+        .child(stickers::art(shown, move || shows.get()))
         .child(when(gone, || {
             text(strings::STICKER_EXPIRED)
                 .font(theme::FONT_META)
@@ -113,17 +112,11 @@ fn place_key(state: State, place: Place) -> impl IntoElement {
         .child(when(
             move || visible.mounted(),
             move || {
-                let layer = overlay()
-                    .anchor_content(&at)
-                    .offset(px(theme::SPACE_6))
-                    .on_press_outside(move |_: &Point<Points>| open.set(false))
-                    .on_cancel(move || open.set(false));
-                look::popup(
-                    layer,
+                popup::popover(
+                    Popover::Stickers,
                     visible,
-                    Placement::Top,
-                    Align::End,
-                    look::Trigger::Button(at),
+                    Trigger::Key(at),
+                    move || open.set(false),
                     picker(state, place.clone(), open),
                 )
             },
@@ -148,7 +141,7 @@ fn picker(state: State, place: Place, open: Signal<bool>) -> View {
             open.set(false);
         }
     });
-    popover(theme::STICKER_PICKER)
+    view()
         .p(px(theme::SPACE_5))
         .gap(px(theme::SPACE_4))
         .role(AccessibilityRole::Dialog)
@@ -164,6 +157,8 @@ fn picker(state: State, place: Place, open: Signal<bool>) -> View {
         .child(
             view()
                 .h(px(theme::STICKER_GRID))
+                .flex_shrink(1.0)
+                .min_h(px(0.0))
                 .child(
                     view()
                         .flex_1()
@@ -263,7 +258,7 @@ fn picker_cell(
             .on_context_menu(move |e: &ContextMenuEvent| {
                 let mine = untracked(|| state.sticker_tab.get()) == Tab::Mine;
                 if let Some(shown) = untracked(shown).filter(|_| mine) {
-                    remove_menu(None, shown, e.page_position);
+                    remove_menu(None, shown, At::Pointer(e.page_position));
                 }
             })
             .child(framed(shown, theme::STICKER_ART, move || {
@@ -294,11 +289,11 @@ fn framed(
         .child(stickers::art(shown, plays))
 }
 
-fn remove_menu(set: Set, shown: ShownSticker, at: Point<Points>) {
+fn remove_menu(set: Set, shown: ShownSticker, at: At) {
     let remove = MenuItem::new(strings::REMOVE_STICKER.get())
         .destructive(true)
         .on_select(move || remove(set, &shown));
-    drop(popup_menu_at(vec![remove], at));
+    popup::context_menu(vec![remove], at);
 }
 
 fn remove(set: Set, shown: &ShownSticker) {
@@ -450,7 +445,7 @@ fn page_cell(
             .bg(move || colors().fill_pressed)
             .on_context_menu(move |e: &ContextMenuEvent| {
                 if let Some(shown) = untracked(shown) {
-                    remove_menu(Some(server), shown, e.page_position);
+                    remove_menu(Some(server), shown, At::Pointer(e.page_position));
                 }
             })
             .test_id("sticker-tile")
