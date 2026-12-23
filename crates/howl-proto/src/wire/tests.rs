@@ -9,7 +9,7 @@ use crate::{
     Command, Denied, Excerpt, ExtAct, ExtEvent, ExtensionInfo, Game, Hash, InviteInfo, Invoke,
     LaneId, LaneSetup, MemberInfo, Mention, Open, Picture, Posted, Presence, Quote, Reach, Recall,
     RecalledBy, Role, SayId, Scopes, ServerInfo, ServerMsg, ShareEnd, ShareId, ShareInfo,
-    ShareKind, ShareRefusal, Spot, Token, User, UserId, VoiceId, VoiceQuality, VoiceSetup,
+    ShareKind, ShareRefusal, Spot, Sticker, Token, User, UserId, VoiceId, VoiceQuality, VoiceSetup,
     VoiceState, Wants,
 };
 
@@ -131,6 +131,7 @@ fn chat(seq: u64) -> Chat {
         command: None,
         reply: None,
         recalled: None,
+        sticker: None,
     }
 }
 
@@ -222,6 +223,7 @@ fn samples() -> Vec<(String, Sample, u16)> {
             channel: None,
             command: None,
             reply: None,
+            sticker: None,
         }),
         Client(C::Say {
             say_id: SayId([7; 6]),
@@ -232,6 +234,7 @@ fn samples() -> Vec<(String, Sample, u16)> {
             channel: Some(ChannelId(2)),
             command: None,
             reply: None,
+            sticker: None,
         }),
         Client(C::Rename("Ann Lee".into())),
         Client(C::Members),
@@ -684,6 +687,7 @@ fn samples() -> Vec<(String, Sample, u16)> {
             channel: Some(ChannelId(1)),
             command: invoke(),
             reply: None,
+            sticker: None,
         }),
         Server(S::Chat {
             channel: ChannelId(1),
@@ -841,7 +845,7 @@ fn samples() -> Vec<(String, Sample, u16)> {
             jpeg: None,
         }),
     ]);
-    // Revision 8: recalls and replies.
+    // Revision 8: recalls, replies and stickers.
     let from_8 = out.len();
     let quote = |said| Some(Quote { seq: 41, said });
     let excerpt = |picture, file: Option<&str>| Excerpt {
@@ -850,7 +854,21 @@ fn samples() -> Vec<(String, Sample, u16)> {
         color: Color::new(2).unwrap(),
         text: "几点开始".into(),
         picture,
+        sticker: false,
         file: file.map(Into::into),
+    };
+    let sticker = |n| Sticker {
+        hash: hash(n),
+        width: 320,
+        height: 240,
+    };
+    let stuck = |seq| Chat {
+        text: String::new(),
+        mentions: vec![],
+        image: None,
+        file: None,
+        sticker: Some(sticker(7)),
+        ..chat(seq)
     };
     let recalled = |by| Chat {
         text: String::new(),
@@ -878,6 +896,7 @@ fn samples() -> Vec<(String, Sample, u16)> {
             channel: Some(ChannelId(1)),
             command: None,
             reply: Some(41),
+            sticker: None,
         }),
         Client(C::Recall {
             channel: ChannelId(1),
@@ -942,6 +961,33 @@ fn samples() -> Vec<(String, Sample, u16)> {
                 ..chat(48)
             },
         }),
+        Client(C::Say {
+            say_id: SayId([10; 6]),
+            text: String::new(),
+            mentions: vec![],
+            image: None,
+            file: None,
+            channel: Some(ChannelId(1)),
+            command: None,
+            reply: Some(41),
+            sticker: Some(sticker(7)),
+        }),
+        Client(C::AddSticker(hash(7))),
+        Client(C::RemoveSticker(hash(7))),
+        Server(S::Chat {
+            channel: ChannelId(1),
+            chat: Chat {
+                reply: quote(Some(Excerpt {
+                    text: String::new(),
+                    sticker: true,
+                    ..excerpt(false, None)
+                })),
+                ..stuck(49)
+            },
+        }),
+        Server(S::Stickers(vec![sticker(7), sticker(8)])),
+        Server(S::Stickers(vec![])),
+        Server(S::Denied(D::TooManyStickers)),
     ]);
     let mut named = Vec::new();
     for (i, sample) in out.into_iter().enumerate() {
