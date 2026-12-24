@@ -350,6 +350,11 @@ impl Welcome {
                 if target == Target::Mute {
                     self.mute_seen.set(true);
                 } else {
+                    // The step shows for the refusal too: the user goes on
+                    // with the address as it is.
+                    if matches!(target, Target::Invite | Target::Key) {
+                        super::forget_refusal(self.live, self.fields);
+                    }
                     self.end_edit();
                     dismiss_keyboard();
                 }
