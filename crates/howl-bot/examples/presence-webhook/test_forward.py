@@ -129,6 +129,8 @@ class Plugin:
             cwd=self.dir,
             stdin=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            # As Python on a Chinese Windows.
+            env=dict(os.environ, PYTHONIOENCODING="gbk"),
         )
 
     def send(self, *events):
@@ -137,7 +139,7 @@ class Plugin:
         self.process.stdin.flush()
 
     def end(self):
-        """Closes stdin and returns the log."""
+        """Closes stdin and returns the log, which is UTF-8."""
         self.process.stdin.close()
         log = self.process.stderr.read().decode()
         self.process.stderr.close()
@@ -433,7 +435,7 @@ class Failures(unittest.TestCase):
         self.assertNotIn("dropped", log)
 
     def test_a_redirect_fails_and_an_error_logs_its_answer(self):
-        answers = {1: (302, b"", ("Location", "/landed")), 2: (400, b'{"description":"chat not found"}')}
+        answers = {1: (302, b"", ("Location", "/landed")), 2: (400, '{"description":"群不存在"}'.encode())}
         hook = Webhook(lambda n: answers.get(n, 204))
         self.addCleanup(hook.close)
         plugin = Plugin({"url": hook.url})
@@ -443,7 +445,7 @@ class Failures(unittest.TestCase):
         log = plugin.end()
         self.assertEqual(hook.gets, 0)
         self.assertIn("POST failed, trying again in 1 s: the webhook answered HTTP 302", log)
-        self.assertIn('the webhook answered HTTP 400 {"description":"chat not found"}', log)
+        self.assertIn('the webhook answered HTTP 400 {"description":"群不存在"}', log)
 
     def test_merge_seconds_is_10_when_left_out(self):
         folder = tempfile.mkdtemp()

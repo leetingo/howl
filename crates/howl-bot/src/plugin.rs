@@ -94,10 +94,20 @@ impl Plugin {
         let actions = out.lines.clone();
         tasks.spawn(read_lines(stdout, move |line| {
             let actions = actions.clone();
-            async move { actions.send((run, line)).await.is_ok() }
+            async move {
+                match String::from_utf8(line) {
+                    Ok(line) => actions.send((run, line)).await.is_ok(),
+                    Err(_) => {
+                        log!("howl-bot: skipped a plugin line not in UTF-8");
+                        true
+                    }
+                }
+            }
         }));
+        // Lossy, as a program may log in the encoding of its locale, and
+        // the rest of the line still says what went wrong.
         tasks.spawn(read_lines(stderr, |line| async move {
-            log!("plugin: {line}");
+            log!("plugin: {}", String::from_utf8_lossy(&line));
             true
         }));
         let (kill, killed) = oneshot::channel::<()>();
@@ -143,19 +153,18 @@ impl Plugin {
 }
 
 /// Passes each line of `from` to `each` until the stream ends or `each`
-/// says to stop. A line longer than `MAX_LINE` or not UTF-8 is logged and
-/// skipped.
+/// says to stop. A line longer than `MAX_LINE` is logged and skipped.
 async fn read_lines<R, F, Fut>(mut from: R, mut each: F)
 where
     R: AsyncBufRead + Unpin,
-    F: FnMut(String) -> Fut,
+    F: FnMut(Vec<u8>) -> Fut,
     Fut: Future<Output = bool>,
 {
     loop {
         let line = match next_line(&mut from).await {
             Ok(Some(Ok(line))) => line,
-            Ok(Some(Err(why))) => {
-                log!("howl-bot: skipped a plugin line {why}");
+            Ok(Some(Err(TooLong))) => {
+                log!("howl-bot: skipped a plugin line longer than 64 KiB");
                 continue;
             }
             Ok(None) | Err(_) => return,
@@ -166,11 +175,15 @@ where
     }
 }
 
-/// The next line without its line end, `Err` with why it is unreadable,
-/// or `None` at the end. It holds at most `MAX_LINE` bytes of it.
+/// A line longer than `MAX_LINE`.
+#[derive(Debug, PartialEq)]
+struct TooLong;
+
+/// The next line without its line end, or `None` at the end. It holds at
+/// most `MAX_LINE` bytes of it.
 async fn next_line<R: AsyncBufRead + Unpin>(
     from: &mut R,
-) -> io::Result<Option<Result<String, &'static str>>> {
+) -> io::Result<Option<Result<Vec<u8>, TooLong>>> {
     let mut buf = Vec::new();
     let n = (&mut *from)
         .take(MAX_LINE as u64 + 1)
@@ -191,7 +204,7 @@ async fn next_line<R: AsyncBufRead + Unpin>(
                 break;
             }
         }
-        return Ok(Some(Err("longer than 64 KiB")));
+        return Ok(Some(Err(TooLong)));
     }
     if ended {
         buf.pop();
@@ -199,7 +212,7 @@ async fn next_line<R: AsyncBufRead + Unpin>(
             buf.pop();
         }
     }
-    Ok(Some(String::from_utf8(buf).map_err(|_| "not in UTF-8")))
+    Ok(Some(Ok(buf)))
 }
 
 #[cfg(test)]
@@ -209,11 +222,8 @@ mod tests {
     #[tokio::test]
     async fn lines_end_at_a_newline_and_long_ones_are_skipped() {
         let long = "x".repeat(MAX_LINE + 10);
-        let text = format!("a\r\n{long}\nb\n\u{ff}\nlast");
-        let mut bytes = text.into_bytes();
-        let bad = bytes.iter().position(|b| *b == 0xc3).unwrap();
-        bytes[bad] = 0xff;
-        let mut from = &bytes[..];
+        let text = format!("a\r\n{long}\nb\nlast");
+        let mut from = text.as_bytes();
         let mut got = Vec::new();
         while let Some(line) = next_line(&mut from).await.unwrap() {
             got.push(line);
@@ -221,11 +231,10 @@ mod tests {
         assert_eq!(
             got,
             [
-                Ok("a".to_string()),
-                Err("longer than 64 KiB"),
-                Ok("b".into()),
-                Err("not in UTF-8"),
-                Ok("last".into()),
+                Ok(b"a".to_vec()),
+                Err(TooLong),
+                Ok(b"b".to_vec()),
+                Ok(b"last".to_vec()),
             ]
         );
     }

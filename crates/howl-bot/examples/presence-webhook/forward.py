@@ -445,6 +445,8 @@ def read_lines(lines):
 
 
 def main():
+    # The runner reads UTF-8, whatever the locale says.
+    sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
     try:
         target, events, channels, merge = load_config()
     except (OSError, ValueError) as e:

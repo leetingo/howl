@@ -3,7 +3,7 @@
 `howl-bot` runs a plugin as an extension of a Howl server.
 A plugin is a program in any language.
 It reads one JSON object per line on stdin and writes one JSON object per line on stdout.
-Its stderr is its log: the runner copies each line to its own stderr as `plugin: <line>`.
+Its stderr is its log: the runner copies each line to its own stderr as `plugin: <line>`, and shows bytes that are not UTF-8 as `�`.
 
 `examples/dice` is a complete plugin: it answers `/roll 2d20` with the rolls and their sum, and each message that mentions it with a roll of a die.
 `examples/presence-webhook` forwards who comes online, goes offline, joins or leaves voice and changes channel to a webhook: see [The presence-webhook example](#the-presence-webhook-example).
