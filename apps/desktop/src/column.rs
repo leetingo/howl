@@ -14,6 +14,7 @@ use howl_ui::language::Word;
 use howl_ui::live::{confirmed, core};
 use howl_ui::motion::{self, Feedback, Highlight};
 use howl_ui::scene::{self, ChannelAction, Mark, StatusLine};
+use howl_ui::task::owned;
 use howl_ui::theme::{self, colors};
 use howl_ui::update::AvailableUpdate;
 use howl_ui::{images, share, strings};
@@ -221,6 +222,13 @@ fn name_editor(
 ) -> View {
     let draft = signal(name.clone());
     let problem = signal(None::<Word>);
+    // The dock covers the column's foot, which the scroll that a field
+    // gets with the focus does not count. This box counts it.
+    let above_dock = element_ref();
+    owned(async move {
+        next_frame().await;
+        above_dock.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
+    });
     let close = move || {
         if editing.get_untracked() == Some(what) {
             editing.set(None);
@@ -249,7 +257,16 @@ fn name_editor(
         Editing::New => "new-channel".to_owned(),
     };
     view()
+        .relative()
         .gap(px(theme::SPACE_1))
+        .child(
+            view()
+                .absolute()
+                .inset_0()
+                .bottom(px(-theme::COLUMN_FOOT))
+                .pointer_events(PointerEvents::None)
+                .element_ref(&above_dock),
+        )
         .child(
             view()
                 .flex_row()

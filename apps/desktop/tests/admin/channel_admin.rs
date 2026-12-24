@@ -206,6 +206,34 @@ fn escape_in_a_channel_s_name_changes_no_channel() {
     assert_eq!(column(&app), ["临时", "游戏开黑", "自习室", "闲聊"]);
 }
 
+/// 新建频道 opens its field, and the line under it, over the dock's top,
+/// also where the channels run past the column's foot.
+#[test]
+fn a_new_channel_s_field_stands_clear_of_the_dock() {
+    let channels = (1..=40).map(|i| format!("c{i}")).collect();
+    let (addr, key, admin) = server_with_channels(channels);
+    let dirs = tempfile::tempdir().unwrap();
+    let config = crate::support::config(dirs.path().join("me"), addr, key, Some(admin));
+    let mut app = start(config);
+    until(&mut app, "the admin online", |a| {
+        named(a, "林舟（你），管理员").is_some()
+    });
+    app.right_click("id:tree >> role:button[c1]").unwrap();
+    app.choose_menu_item("新建频道").unwrap();
+    app.wait_id("id:new-channel");
+    app.type_text("id:new-channel", "长".repeat(40).as_str())
+        .unwrap();
+    app.submit("id:new-channel").unwrap();
+    app.wait_id("id:channel-name-error");
+    app.settle();
+    let (_, top, ..) = place(&app, "id:tree");
+    let (_, dock, ..) = place(&app, "id:own");
+    for part in ["id:new-channel", "id:channel-name-error"] {
+        let (_, y, _, h) = place(&app, part);
+        assert!(top <= y && y + h <= dock, "{part} at {y} to {}", y + h);
+    }
+}
+
 fn server_with_channels(
     channels: Vec<String>,
 ) -> (
