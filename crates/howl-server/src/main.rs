@@ -69,7 +69,7 @@ Options:
       --address <ADDRESS>        host:port, as people outside reach the server, for the links it prints. Without it, the address it listens on
       --admin-invite             Prints a new admin invite, for when every admin lost their key
       --open <OPEN>              on: anyone who connects with the address becomes a member, without an invite. off: only whom the server invites. The database keeps it, and admins may change it. Without it, as kept, off at first
-      --blob-quota <BLOB_QUOTA>  The MiB the images and files may take before the ones used longest ago go [default: {quota}]
+      --blob-quota <BLOB_QUOTA>  The MiB the images and files may take before the ones used longest ago go. A smaller one than before deletes those at the start, but the database file keeps its size, and new images and files fill it. To make the file smaller, copy the database with backup and restore the copy [default: {quota}]
       --blob-kbps <BLOB_KBPS>    Sends images and files to clients at most this fast, in kbit/s, at least 128, to leave room on a small uplink for the voice. Without it, as fast as they go
       --relay-mbps <RELAY_MBPS>  What the server relays for watchers that cannot reach a sharer directly may take at most, in Mbit/s. Each relayed watcher takes up to the relay rate an admin sets, {relay} by default, both ways; an admin sets at most this, up to 20 [default: {RELAY_MBPS}]
   -V, --version                  Print version
