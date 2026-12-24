@@ -2469,14 +2469,82 @@ fn entry(servers: &mut [Entry], key: ServerKey) -> Option<&mut Entry> {
 }
 
 /// The server `action` asks something of: asked in the hold of a drop,
-/// it waits for the next session.
+/// it waits for the next session. Each action is listed, so a new one
+/// decides.
 fn asks(action: &Action) -> Option<ServerKey> {
     match action {
         Action::CreateInvite { server, .. }
         | Action::RevokeInvite { server, .. }
         | Action::CreateExtensionLink { server, .. }
         | Action::Admin { server, .. } => Some(*server),
-        _ => None,
+        // They change what this device keeps or wants, or the next session
+        // asks again, or offline they go nowhere, as a recall.
+        Action::AddServer { .. }
+        | Action::AddAddress { .. }
+        | Action::TrustAgain { .. }
+        | Action::RemoveServer(_)
+        | Action::Connect(_)
+        | Action::Disconnect(_)
+        | Action::SetActive(_)
+        | Action::Join { .. }
+        | Action::LeaveVoice(_)
+        | Action::JoinVoice { .. }
+        | Action::SetAvailability(_)
+        | Action::SetNote(_)
+        | Action::SetIdle(_)
+        | Action::SetShareGame(_)
+        | Action::SetPlaying(_)
+        | Action::SetMuted(_)
+        | Action::SetSoundOff(_)
+        | Action::Discard(_)
+        | Action::Recall(_)
+        | Action::SetVolume { .. }
+        | Action::SetName(_)
+        | Action::SetServerName { .. }
+        | Action::JoinName { .. }
+        | Action::SetAvatar { .. }
+        | Action::OpenImage { .. }
+        | Action::FetchFile { .. }
+        | Action::OpenStickers(_)
+        | Action::RemoveSticker(_)
+        | Action::Older(_)
+        | Action::ViewChat { .. }
+        | Action::ReadStart { .. }
+        | Action::Read { .. }
+        | Action::NetworkChanged
+        | Action::Background(_)
+        | Action::SetInputDevice(_)
+        | Action::SetOutputDevice(_)
+        | Action::SetDenoise(_)
+        | Action::SetEchoCancel(_)
+        | Action::SetCues(_)
+        | Action::SetNotify(_)
+        | Action::RefreshAudio
+        | Action::SetTransmit(_)
+        | Action::SetThreshold(_)
+        | Action::Meter(_)
+        | Action::MicTest(_)
+        | Action::SetKey(..)
+        | Action::CaptureKey(_)
+        | Action::RequestKeyAccess
+        | Action::Talk(_)
+        | Action::ListMembers(_)
+        | Action::ListBans(_)
+        | Action::ListInvites(_)
+        | Action::ListExtensions(_)
+        | Action::Share { .. }
+        | Action::StopShare(_)
+        | Action::Watch { .. }
+        | Action::ShareQuality(_)
+        | Action::ShareFps(_)
+        | Action::ShareBitrate(_)
+        | Action::WatchLayer { .. }
+        | Action::Transport { .. }
+        | Action::ShowWatch(_)
+        | Action::ShowStats(_)
+        | Action::SetShareVolume(_)
+        | Action::SetShareSound(_)
+        | Action::Preview(_) => None,
     }
 }
 

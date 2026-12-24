@@ -882,9 +882,9 @@ pub enum Update {
     /// The microphone as the meter shows it, while `Action::Meter` is on
     /// and the level or the gate changed. Not kept.
     Meter(MicLevel),
-    /// The answer to the `CreateInvite` with this `request`: the link, or
-    /// why the server refused it, which the room's notice also shows. Not
-    /// state: it comes once.
+    /// The server's answer to the `CreateInvite` with this `request`: the
+    /// link, or why the server refused it, which the room's notice also
+    /// shows. Not state: it comes once, or never where the request says so.
     Invite {
         server: ServerKey,
         request: u64,
@@ -926,9 +926,10 @@ pub enum Update {
         server: ServerKey,
         extensions: Vec<ExtensionInfo>,
     },
-    /// The answer to the `CreateExtensionLink` with this `request`: the
-    /// link, which an extension's runner takes, or why the server refused
-    /// it, which the room's notice also shows. Not state: it comes once.
+    /// The server's answer to the `CreateExtensionLink` with this
+    /// `request`: the link, which an extension's runner takes, or why the
+    /// server refused it, which the room's notice also shows. Not state: it
+    /// comes once, or never, as for `CreateInvite`.
     ExtensionLink {
         server: ServerKey,
         request: u64,
