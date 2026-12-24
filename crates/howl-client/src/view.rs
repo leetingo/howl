@@ -1367,6 +1367,8 @@ pub enum ShareProblem {
     NoWindow,
     /// The screen to share is gone, as unplugged or with its laptop shut.
     NoScreen,
+    /// The channel shared to is gone: deleted while the link was down.
+    NoChannel,
     /// This device has no hardware to encode the share.
     Unsupported,
     /// The user stopped the capture in the system's controls.

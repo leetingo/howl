@@ -955,6 +955,9 @@ impl Model {
                 let voices = &mut self.voices;
                 let (names, fx) = (self.images.names_mut(), &mut self.fx);
                 e.welcome(self.me, users, server, version, rev, voices, now, names, fx);
+                if let Some(room) = e.room.as_mut() {
+                    self.shares.forget_gone(key, room, now);
+                }
                 if e.expire_later(now, self.next_notice) {
                     self.next_notice += 1;
                 }
@@ -1216,6 +1219,7 @@ impl Model {
             ServerMsg::Server(info) => {
                 let title = room.server(info);
                 want.forget_gone(room);
+                self.shares.forget_gone(key, room, now);
                 if saved.title != title {
                     saved.title = title;
                     self.fx.write(Write::Server(saved.clone()));

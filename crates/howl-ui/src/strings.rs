@@ -474,6 +474,7 @@ words! {
     SHARE_NO_CAMERA: "没有摄像头权限", "No camera permission";
     SHARE_NO_WINDOW: "共享的窗口已关闭", "The shared window closed";
     SHARE_NO_SCREEN: "共享的屏幕已断开", "The shared screen disconnected";
+    SHARE_NO_CHANNEL: "共享所在的频道已删除", "The shared channel was deleted";
     SHARE_UNSUPPORTED: "此设备不支持屏幕共享", "This device cannot share its screen";
     SHARE_NEEDS_WINDOWS_11: "需要 Windows 11", "Needs Windows 11";
     SHARE_STOPPED: "共享已在系统中停止", "The system stopped the share";
