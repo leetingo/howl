@@ -114,6 +114,12 @@ impl Unit {
         })
     }
 
+    /// The channels its speaker side opened with.
+    #[cfg(target_os = "ios")]
+    pub(crate) fn channels(&self) -> Channels {
+        self.io().channels
+    }
+
     /// Starts the unit that `make` sets up, `wanted` or mono.
     fn started(
         held: bool,
@@ -297,9 +303,9 @@ fn format(channels: Channels) -> AudioStreamBasicDescription {
     }
 }
 
-/// Whether the device of `unit`'s speaker side has one channel. VPIO and
-/// an output unit both take stereo there, and whether they mix it or drop a
-/// side is unverified.
+/// Whether the device of `unit`'s speaker side has one channel. Whether
+/// VPIO and an output unit take stereo there, and then mix it or drop a
+/// side, is unverified.
 ///
 /// # Safety
 ///

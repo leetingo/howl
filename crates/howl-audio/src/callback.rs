@@ -118,7 +118,7 @@ pub(crate) enum Echo {
 }
 
 /// The channels a unit's speaker plays, interleaved. The callback plays
-/// stereo on every unit, and a `Feed` mixes it down for one that is mono.
+/// two sides on every unit, alike where `Mic::mix` asks for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Channels {
     Mono = 1,
@@ -141,19 +141,14 @@ impl Channels {
     }
 
     /// Writes `played` to `output`, which has room for it in these
-    /// channels, and leaves in `played` what the speaker plays of it on
-    /// each side. With `mix`, that is the mix of both, as with one channel.
-    fn write(self, mix: bool, played: &mut [Stereo], output: &mut [f32]) {
-        if mix || self == Self::Mono {
-            played
-                .iter_mut()
-                .for_each(|sides| *sides = [mono(*sides); 2]);
-        }
+    /// channels. Where one plays, `Mic::mix` had the callback fill both
+    /// sides alike.
+    fn write(self, played: &[Stereo], output: &mut [f32]) {
         match self {
             Self::Stereo => output.copy_from_slice(played.as_flattened()),
             Self::Mono => {
-                for (&[mix, _], output) in played.iter().zip(output) {
-                    *output = mix;
+                for (&sides, output) in played.iter().zip(output) {
+                    *output = mono(sides);
                 }
             }
         }
@@ -269,17 +264,17 @@ impl Feed {
                         Echo::Platform { levels: true } | Echo::Off { levels: true }
                     ),
                     unit: *unit,
+                    mix: *channels == Channels::Mono || self.shared.mixes(*echo),
                 };
                 // As long as `input`, which holds the period.
                 let played = &mut played[..frames];
                 played.fill([0.0; 2]);
-                let mix = self.shared.mixes(*echo);
                 match canceller {
                     Some(canceller) => {
                         let own = &mut own[..frames];
                         own.fill(0.0);
                         callback(input, mic, played, Some(&mut *own));
-                        channels.write(mix, played, output);
+                        channels.write(played, output);
                         for (played, own) in played.iter_mut().zip(own) {
                             *played = played.map(|side| side - *own);
                         }
@@ -287,7 +282,7 @@ impl Feed {
                     }
                     None => {
                         callback(input, mic, played, None);
-                        channels.write(mix, played, output);
+                        channels.write(played, output);
                     }
                 }
             }));

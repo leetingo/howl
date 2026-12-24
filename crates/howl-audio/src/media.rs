@@ -14,7 +14,7 @@ use crate::gate::{LEVEL_FLOOR, MicLevel, PreRoll, Step, Threshold, level};
 use crate::loopback::Loopback;
 use crate::{
     Cue, DEFAULT_BITRATE, Decoder, Denoiser, Encoder, FRAME, Gate, MAX_PACKET, Mixer, OpusError,
-    Pace, SAMPLE_RATE, Stereo, Track, Vad,
+    Pace, SAMPLE_RATE, Stereo, Track, Vad, mono,
 };
 
 /// Longer than a Track keeps a stream without packets, so a track is never
@@ -488,6 +488,7 @@ impl Media {
             let cue = self.next_cue();
             let mine = self.heard.next();
             let sum = [left + cue + mine, right + cue + mine];
+            let sum = if mic.mix { [mono(sum); 2] } else { sum };
             *sample = self.mixer.limit(sum);
             if let Some(own) = own.as_mut().and_then(|own| own.get_mut(i)) {
                 *own += mine * self.mixer.gain();
@@ -801,7 +802,8 @@ impl Boundary {
     }
 }
 
-/// What a period's microphone samples are, as the Duplex gives them.
+/// What the Duplex says of a period: what its microphone samples are, and
+/// how its speaker plays.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Mic {
     /// The capture boundary's epoch the Duplex read for the samples.
@@ -813,6 +815,10 @@ pub struct Mic {
     /// process. A new one is a new microphone, whose level `Media` learns
     /// anew.
     pub unit: u64,
+    /// The speaker plays the mix of both sides. `Media` makes it before it
+    /// limits: a loud sound on one side alone would turn the voices down
+    /// for a peak that never plays.
+    pub mix: bool,
 }
 
 /// The network half. It may allocate and never blocks: a full queue drops,
@@ -1167,7 +1173,7 @@ mod tests {
         let mut lost = Vec::new();
         for track in &mut tracks {
             assert!(track.render_within(&mut out, &mut left));
-            assert!(level(&out.map(crate::mono)) > -30.0, "a track went quiet");
+            assert!(level(&out.map(mono)) > -30.0, "a track went quiet");
             lost.push((left, out));
         }
         let places: Vec<_> = lost.iter().map(|l| l.0).collect();

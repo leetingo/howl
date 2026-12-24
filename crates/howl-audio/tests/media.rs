@@ -1122,21 +1122,33 @@ fn share_packets(left: &[f32], right: &[f32]) -> Vec<Vec<u8>> {
     pcm.as_chunks().0.iter().map(packet).collect()
 }
 
-/// A voice on speaker 1 and on speaker 2 a share with sound on its left
-/// alone, one second, and what the listener plays of the last 0.4 s, side
-/// by side. `act` runs on the Port before each frame.
-fn voice_and_share(mut act: impl FnMut(usize, &mut Port)) -> [Vec<f32>; 2] {
+/// The level of the tone at `hz` in `heard`.
+fn tone_at(heard: &[f32], hz: f32) -> f32 {
+    let (mut re, mut im) = (0.0, 0.0);
+    for (n, s) in heard.iter().enumerate() {
+        let phase = 2.0 * std::f32::consts::PI * hz * n as f32 / SAMPLE_RATE as f32;
+        (re, im) = (re + s * phase.cos(), im + s * phase.sin());
+    }
+    2.0 * (re * re + im * im).sqrt() / heard.len() as f32
+}
+
+/// A voice on speaker 1 and on speaker 2 a share with sound at `game` on
+/// its left alone, one second, and what the listener plays of the last
+/// 0.4 s, side by side. `mix` is the speaker's, and `act` runs on the Port
+/// before each frame.
+fn voice_and_share(game: f32, mix: bool, mut act: impl FnMut(&mut Port)) -> [Vec<f32>; 2] {
     let voice = encode(&sine(440.0, 0.2, 1));
-    let game = sine(1000.0, 0.2, 1);
+    let game = sine(1000.0, game, 1);
     let share = share_packets(&game, &vec![0.0; game.len()]);
     let (mut media, mut port) = media().unwrap();
     let mut heard = Vec::new();
     for (n, (voice, share)) in voice.iter().zip(&share).enumerate() {
-        act(n, &mut port);
+        act(&mut port);
         port.deliver(1, n as u32, voice);
         port.deliver_share(2, n as u32, share, Duration::ZERO);
         let mic = Mic {
             epoch: port.boundary().epoch(),
+            mix,
             ..Mic::default()
         };
         let mut out = [[0.0; 2]; FRAME];
@@ -1152,21 +1164,13 @@ fn voice_and_share(mut act: impl FnMut(usize, &mut Port)) -> [Vec<f32>; 2] {
 /// gain its speaker has, and sound off silences it with them.
 #[test]
 fn a_shares_sound_is_mixed_with_the_voices_at_its_own_gain() {
-    let tone_at = |heard: &[f32], hz: f32| {
-        let (mut re, mut im) = (0.0, 0.0);
-        for (n, s) in heard.iter().enumerate() {
-            let phase = 2.0 * std::f32::consts::PI * hz * n as f32 / SAMPLE_RATE as f32;
-            (re, im) = (re + s * phase.cos(), im + s * phase.sin());
-        }
-        2.0 * (re * re + im * im).sqrt() / heard.len() as f32
-    };
-    let [left, right] = voice_and_share(|_, _| {});
+    let [left, right] = voice_and_share(0.2, false, |_| {});
     let (voice, game) = (tone_at(&left, 440.0), tone_at(&left, 1000.0));
     assert!(voice > 0.15 && game > 0.15, "voice {voice}, game {game}");
     let (other, leak) = (tone_at(&right, 440.0), tone_at(&right, 1000.0));
     assert!((other / voice - 1.0).abs() < 0.01, "voice {voice}, {other}");
     assert!(leak < 0.001, "the share on the right at {leak}");
-    let [halved, _] = voice_and_share(|_, port| port.set_gain(2, 0.5));
+    let [halved, _] = voice_and_share(0.2, false, |port| port.set_gain(2, 0.5));
     let ratio = tone_at(&halved, 1000.0) / game;
     assert!((0.45..0.55).contains(&ratio), "the share at {ratio}");
     let voice_ratio = tone_at(&halved, 440.0) / voice;
@@ -1174,8 +1178,22 @@ fn a_shares_sound_is_mixed_with_the_voices_at_its_own_gain() {
         (0.95..1.05).contains(&voice_ratio),
         "the voice at {voice_ratio}"
     );
-    let off = voice_and_share(|_, port| port.set_deafened(true));
+    let off = voice_and_share(0.2, false, |port| port.set_deafened(true));
     assert!(off.iter().flatten().all(|&s| s == 0.0), "sound off");
+}
+
+/// Where both sides play their mix, a share too loud for one side turns
+/// the voices down only if the mix is too loud.
+#[test]
+fn a_share_loud_on_one_side_leaves_the_voices_alone_in_a_mix() {
+    let loud = |port: &mut Port| port.set_gain(2, MAX_GAIN);
+    let [alone, _] = voice_and_share(0.0, true, |_| {});
+    let [left, right] = voice_and_share(0.4, true, loud);
+    assert!(left == right, "the sides differ");
+    let game = tone_at(&left, 1000.0);
+    assert!((0.55..0.7).contains(&game), "the share at {game}");
+    let ratio = tone_at(&left, 440.0) / tone_at(&alone, 440.0);
+    assert!((0.98..1.02).contains(&ratio), "the voice at {ratio}");
 }
 
 /// Sound off is for this listener alone: the microphone still sends.
@@ -1305,6 +1323,7 @@ fn gain_after(new_unit: bool, down: bool) -> (f32, usize) {
             epoch: port.boundary().epoch(),
             leveled: false,
             unit: if new_unit && k >= change { 2 } else { 1 },
+            ..Mic::default()
         };
         let mut out = [[0.0; 2]; FRAME];
         without_heap("process", || media.process(frame, mic, &mut out, None));

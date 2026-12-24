@@ -274,7 +274,8 @@ struct Follower {
     /// Whether `unit` was built with echo cancellation. VPIO takes its
     /// bypass before it initializes, so a change builds a new unit.
     cancel_echo: bool,
-    /// The output `unit` opened on, if that had fewer than two channels.
+    /// The output `unit` opened on in mono, as the output has one channel
+    /// or VPIO refused two.
     mono_on: Option<String>,
 }
 
@@ -365,7 +366,8 @@ impl Follower {
             self.shared.plays_on(output.playback);
             self.shared.has_one_channel(one);
             if opened {
-                self.mono_on = one.then(|| output.uid.clone());
+                let mono = (self.unit.as_ref()).is_some_and(|u| u.channels() == Channels::Mono);
+                self.mono_on = mono.then(|| output.uid.clone());
             }
         }
         if result.is_err() {
