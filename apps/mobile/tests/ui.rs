@@ -7143,6 +7143,44 @@ fn screen_readers_hear_each_thing_once() {
     });
 }
 
+/// The ring of who speaks stands off their face, and the ring of a status
+/// dot has the color under it: of the dock's bar, and of 我's page.
+#[test]
+fn an_avatar_s_rings_follow_the_shared_table_and_the_ground() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let _lan = Peer::join(&dir.join("lan"), &link, "阿岚", 0, true);
+        let mut app = enter(os, &dir.join("me"), &link);
+        let row = "role:button[阿岚，正在说话]";
+        until(&mut app, "阿岚 speaks", |a| a.count(row) == 1);
+        let size = howl_ui::theme::PHONE.avatar_tree;
+        let (gap, line) = howl_ui::theme::ring(size);
+        let ring = format!("{row} >> id:speaking-ring");
+        let (_, _, width, _) = place(&app, &ring);
+        assert_eq!(width, size + 2.0 * (gap + line), "{os:?}");
+
+        open_setting(&mut app, "me-status");
+        app.tap("role:radio[请勿打扰，不显示消息通知]");
+        app.back().unwrap();
+        let ring_of = |a: &Headless, dot: &str| {
+            let style = a.screen().view_style(dot).unwrap().unwrap();
+            style.border_colors[0]
+        };
+        let light = howl_ui::theme::Theme::Light.palette();
+        let me = "id:page-me >> id:status-dot";
+        until(&mut app, "the dot on 我", |a| a.count(me) == 1);
+        assert_eq!(ring_of(&app, me), rgba(light.surface_stage), "{os:?}");
+        to_channels(&mut app);
+        let dock = "id:dock >> id:status-dot";
+        until(&mut app, "the dot on the dock", |a| a.count(dock) == 1);
+        let bar = match os {
+            Os::Ios => light.surface_rail,
+            _ => light.surface_tonal,
+        };
+        assert_eq!(ring_of(&app, dock), rgba(bar), "{os:?}");
+    });
+}
+
 /// A sheet at its resting height shows its last row above the system's
 /// navigation bar, not under the bar's buttons.
 #[test]

@@ -12,7 +12,7 @@ use nsh_base::SliderValue;
 use nsh_core::prelude::*;
 
 use crate::admin;
-use crate::look::{avatar, ios, label, styled};
+use crate::look::{avatar_on, ios, label, styled};
 use crate::parts::{item, slider_thumb, toggle};
 use crate::state::State;
 
@@ -43,7 +43,8 @@ pub fn title(state: State, server: ServerKey, user: UserId) -> AnyElement {
         .flex_row()
         .items_center()
         .gap(px(l.volume_title_gap))
-        .child(avatar(
+        .child(avatar_on(
+            || colors().surface_stage,
             move || state.face(user),
             l.volume_avatar,
             || false,

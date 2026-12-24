@@ -6,7 +6,7 @@ use howl_ui::theme::{PHONE, SPACE_2, colors, half, ringed, weight};
 use howl_ui::{icons, images, strings};
 use nsh_core::prelude::*;
 
-use crate::look::{avatar, glass_capsule, glass_key, ios, label, styled};
+use crate::look::{avatar_on, glass_capsule, glass_key, ios, label, styled};
 use crate::state::{Page, Side, State};
 
 fn face_size() -> f32 {
@@ -269,7 +269,8 @@ pub fn dock(state: State) -> impl IntoElement {
                         .test_id("dock-me")
                         .map(state.guide.anchor(howl_ui::onboarding::Target::Dock))
                         .on_press(me)
-                        .child(avatar(
+                        .child(avatar_on(
+                            || styled(colors().surface_rail, colors().surface_tonal),
                             face,
                             face_size(),
                             || false,

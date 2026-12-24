@@ -205,11 +205,23 @@ pub fn picture(path: impl Fn() -> Option<PathBuf> + 'static) -> Image {
     .h_full()
 }
 
-/// An avatar: the picture once it is here, else the initial on the
-/// person's color, with the speaking ring around it, apart from it by a
-/// gap the background shows through, and the status dot at its bottom
-/// right while `dot` gives one.
+/// An avatar on a page of a list: the picture once it is here, else the
+/// initial on the person's color, with the speaking ring around it, apart
+/// from it by a gap the background shows through, and the status dot at
+/// its bottom right while `dot` gives one.
 pub fn avatar(
+    face: impl Fn() -> Face + 'static,
+    size: f32,
+    speaking: impl Fn() -> bool + 'static,
+    dot: impl Fn() -> Option<Dot> + 'static,
+) -> impl IntoElement {
+    avatar_on(|| colors().surface_window, face, size, speaking, dot)
+}
+
+/// As `avatar`, on `ground`, the color under it, which rings the status
+/// dot so it stands off the face.
+pub fn avatar_on(
+    ground: impl Fn() -> Rgba + Copy + 'static,
     face: impl Fn() -> Face + 'static,
     size: f32,
     speaking: impl Fn() -> bool + 'static,
@@ -220,6 +232,8 @@ pub fn avatar(
     let dot = computed(dot);
     let pictured = move || face.with(|f| f.picture.is_some());
     let (width, ring) = theme::status_dot(size);
+    let (gap, line) = theme::ring(size);
+    let out = px(-(gap + line));
     view()
         .relative()
         .flex_none()
@@ -248,13 +262,14 @@ pub fn avatar(
         .child(
             view()
                 .absolute()
-                .top(px(-PHONE.ring_gap))
-                .left(px(-PHONE.ring_gap))
-                .right(px(-PHONE.ring_gap))
-                .bottom(px(-PHONE.ring_gap))
+                .top(out)
+                .left(out)
+                .right(out)
+                .bottom(out)
                 .rounded_full()
-                .border(px(PHONE.ring_width))
+                .border(px(line))
                 .border_color(move || colors().accent)
+                .test_id("speaking-ring")
                 .opacity(move || if speaking.get() { 1.0_f32 } else { 0.0 })
                 .scale(move || {
                     if speaking.get() {
@@ -270,8 +285,6 @@ pub fn avatar(
         .child(when(
             move || dot.get().is_some(),
             move || {
-                // The ring takes the page's color: it parts the dot from
-                // the face, as the speaking ring's gap does.
                 view()
                     .absolute()
                     .right(px(-ring))
@@ -280,7 +293,7 @@ pub fn avatar(
                     .h(px(theme::ringed(width, ring)))
                     .rounded_full()
                     .border(px(ring))
-                    .border_color(move || colors().surface_window)
+                    .border_color(ground)
                     .bg(move || dot.get().map_or(colors().clear, |d| d.color(&colors())))
                     .test_id("status-dot")
             },

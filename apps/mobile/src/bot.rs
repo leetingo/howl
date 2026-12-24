@@ -12,7 +12,7 @@ use howl_ui::theme::{PHONE, SPACE_1, SPACE_2, SPACE_7, colors, weight};
 use nsh_core::element::NavPage;
 use nsh_core::prelude::*;
 
-use crate::look::{avatar, bot_tag, icon, ios, label};
+use crate::look::{avatar_on, bot_tag, icon, ios, label};
 use crate::parts::{Surface, card, footer, group, groups, item, scrolled};
 use crate::state::State;
 
@@ -60,7 +60,8 @@ fn title(state: State, server: ServerKey, id: UserId) -> AnyElement {
         .flex_row()
         .items_center()
         .gap(px(l.volume_title_gap))
-        .child(avatar(
+        .child(avatar_on(
+            || colors().surface_stage,
             move || card.with(|c| c.as_ref().map(|c| c.face.clone()).unwrap_or_default()),
             l.volume_avatar,
             || false,

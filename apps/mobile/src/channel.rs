@@ -16,7 +16,9 @@ use nsh_core::prelude::*;
 
 use nsh_core::element::{HeaderTitleAlign, ImageSrc};
 
-use crate::look::{admin_tag, avatar, dot, icon, label, signal_icon, styled, voice_mark, you_tag};
+use crate::look::{
+    admin_tag, avatar, avatar_on, dot, icon, label, signal_icon, styled, voice_mark, you_tag,
+};
 use crate::state::{Page, Sheet, Side, State};
 
 fn channel(state: State) -> Option<(ChannelId, String)> {
@@ -699,7 +701,8 @@ fn member(state: State, id: UserId, width: impl Fn() -> f32 + Copy + 'static) ->
                 state.sheet.set(Some(Sheet::Volume(server.key, id)));
             }
         })
-        .child(avatar(
+        .child(avatar_on(
+            || colors().surface_stage,
             move || state.face(id),
             l.member_avatar,
             || false,

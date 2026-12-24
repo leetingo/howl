@@ -29,7 +29,7 @@ use howl_ui::theme::{
 use howl_ui::transfer::Transfer;
 use howl_ui::update::{InstallOutcome, UpdateStatus, can_self_install};
 
-use crate::look::{avatar, label, reach};
+use crate::look::{avatar, avatar_on, label, reach};
 use crate::parts::{
     Surface, Tile, bad_image, card, choices, footer, group, item, link, menu_key, picture_menu,
     side_page, slider_thumb, text_key, toggle,
@@ -872,7 +872,8 @@ fn profile(state: State, name: impl Fn() -> String + Copy + 'static) -> impl Int
         .items_center()
         .gap(px(SPACE_4))
         .pt(px(SPACE_6))
-        .child(avatar(
+        .child(avatar_on(
+            || colors().surface_stage,
             face,
             l.card_avatar,
             || false,
