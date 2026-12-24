@@ -306,6 +306,17 @@ impl Shares {
         }
     }
 
+    /// A share whose channel `room` lacks ends: it would wait for ever for
+    /// the user to be back there. With the link up, the server moves the
+    /// user out of a channel it deletes, which ends the share before.
+    pub(super) fn forget_gone(&mut self, key: ServerKey, room: &mut RoomState, now: Instant) {
+        let gone =
+            |(k, s): &mut (ServerKey, Shared)| *k == key && room.channel(s.channel).is_none();
+        if self.mine.take_if(gone).is_some() {
+            room.shares.problem(ShareProblem::NoChannel, now);
+        }
+    }
+
     /// The device ended the capture of `source`; the server it was
     /// shared on.
     pub(super) fn hold_stopped(&mut self, source: &ShareSource) -> Option<ServerKey> {

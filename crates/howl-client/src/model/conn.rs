@@ -25,11 +25,11 @@ use crate::view::{
 /// comes back at once if the link does, and a longer outage turns the
 /// microphone, and the system's light for it, off.
 pub(super) const DEVICE_HOLD: Duration = Duration::from_secs(30);
-/// How long what the user asks of a server whose link dropped waits for
-/// the next session, from the drop: the apps' 1 s hold of a drop
-/// (`howl_ui::grace::GRACE`), then the first retry's wait, at most 0.6 s,
-/// and its dial and login on a slow link. A change that lands later
-/// could undo what others did meanwhile.
+/// How long what the user asks of a server whose link dropped, or asked
+/// before and got no answer to, waits for the next session, from the drop:
+/// the apps' 1 s hold of a drop (`howl_ui::grace::GRACE`), then the first
+/// retry's wait, at most 0.6 s, and its dial and login on a slow link. A
+/// change that lands later could undo what others did meanwhile.
 pub(super) const ASKED_HOLD: Duration = Duration::from_secs(3);
 /// The wait before each retry, by failures in a row; the last repeats.
 const BACKOFF_MS: [u64; 7] = [500, 1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
@@ -76,6 +76,7 @@ pub(super) enum Conn {
     Dialing {
         link: u64,
         tries: Tries,
+        addr: String,
         name: String,
         invite: Option<Token>,
     },
@@ -199,15 +200,20 @@ pub(super) fn out_of_window(out: OutOfWindow) -> Refusal {
 
 impl Entry {
     /// The tries to dial now with, at the user's request, unless a dial
-    /// with the token saved is on its way or the session is online, whose
-    /// voice stays unbroken.
+    /// to the address and with the token saved is on its way or the session
+    /// is online, whose voice stays unbroken.
     pub(super) fn connect(&self) -> Option<Tries> {
-        match self.conn {
+        let saved = &self.saved;
+        match &self.conn {
+            Conn::Online(_) => None,
+            Conn::Dialing { addr, invite, .. }
+                if (addr, invite) == (&saved.addr, &saved.invite) =>
+            {
+                None
+            }
             Conn::Off | Conn::Refused(_) => Some(Tries::default()),
             // A try now is still a retry: the count goes on.
-            Conn::Waiting { tries, .. } => Some(tries),
-            Conn::Dialing { invite, tries, .. } if invite != self.saved.invite => Some(tries),
-            Conn::Dialing { .. } | Conn::Online(_) => None,
+            Conn::Waiting { tries, .. } | Conn::Dialing { tries, .. } => Some(*tries),
         }
     }
 
@@ -265,6 +271,7 @@ impl Entry {
         self.conn = Conn::Dialing {
             link,
             tries,
+            addr: addr.clone(),
             name: name.clone(),
             invite,
         };
@@ -311,6 +318,7 @@ impl Entry {
             tries,
             name,
             invite: used,
+            ..
         } = &self.conn
         else {
             return;
@@ -349,7 +357,7 @@ impl Entry {
         self.saved.title = title;
         self.saved.color = Some(color);
         let asks = (self.lists).asks(admin, room.extensions(), room.commands());
-        self.messages.welcome(key, &room.channels, fx);
+        self.messages.welcome();
         fx.write(Write::Server(self.saved.clone()));
         self.messages.forget_gone(key, None, room, names, fx);
         fx.chat_changed(key);
@@ -436,12 +444,12 @@ impl Entry {
             Conn::Online(s) if now < s.since + STABLE => s.tries.failed(),
             _ => Tries::default().failed(),
         };
-        if self.conn.session().is_some() {
+        if let Some(session) = self.conn.session() {
+            let until = now + ASKED_HOLD;
+            let asked = session.pending.unanswered(self.saved.key);
+            self.later = Some(Later { until, asked });
             self.health.dropped(now_ms());
             self.device_until = Some(now + DEVICE_HOLD);
-            let until = now + ASKED_HOLD;
-            let asked = Vec::new();
-            self.later = Some(Later { until, asked });
         }
         // The voice has stopped; the room shows as it was until the retry.
         if let Some(room) = self.room.as_mut() {
@@ -457,9 +465,18 @@ impl Entry {
         self.leave(waiting, fx);
     }
 
-    /// Keeps whether the server connects at the next start.
+    /// Keeps whether the server connects at the next start. One refused for
+    /// its version, or for this build's, does: an update of either side
+    /// mends that, and this one's ends with a start.
     pub(super) fn keep_connect(&mut self, fx: &mut Fx) {
-        let connect = !matches!(self.conn, Conn::Off | Conn::Refused(_));
+        let connect = match self.conn {
+            Conn::Off => false,
+            Conn::Refused(why) => matches!(
+                why,
+                Refusal::ClientTooOld { .. } | Refusal::ServerTooOld { .. }
+            ),
+            Conn::Dialing { .. } | Conn::Online(_) | Conn::Waiting { .. } => true,
+        };
         if self.saved.connect != connect {
             self.saved.connect = connect;
             fx.write(Write::Server(self.saved.clone()));

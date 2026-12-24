@@ -122,7 +122,8 @@ fn a_share_ends_with_its_channel_and_outlives_a_dropped_link() {
 
 /// The user never chose a channel, and the server put another channel
 /// first. Back, the session goes to the channel it was in, by id, and the
-/// share waits until it is there.
+/// share waits until it is there. A channel deleted meanwhile ends it, and
+/// the user hears why.
 #[test]
 fn a_share_goes_out_again_only_in_its_own_channel() {
     let mut t = T::new();
@@ -150,13 +151,17 @@ fn a_share_goes_out_again_only_in_its_own_channel() {
     let again = t.msg(A, link, moved);
     assert!(again.contains(&share(Some(TEST), 1)), "the same share");
 
-    // After another drop into Side, explicitly sharing a new source goes out
-    // in Side rather than waiting for Lobby.
+    // Another drop, in which an admin deletes Lobby.
     t.event(A, link, LinkEvent::Lost(Failure::Dropped));
     let out = t.retry(A);
     let link = T::dialed(&out, A);
+    assert_eq!(t.m.share_goal(), Some(&TEST), "kept through the drop");
     let out = t.welcome(A, link, &["Side"]);
     assert!(!shares(&out), "Lobby is gone");
+    assert_eq!(t.m.share_goal(), None, "and the share with it");
+    let room = t.room(A);
+    let ended = (room.share, room.share_problem);
+    assert_eq!(ended, (None, Some(ShareProblem::NoChannel)));
     let window = ShareSource::Window(9);
     let in_side = Action::Share {
         server: A,
@@ -165,6 +170,36 @@ fn a_share_goes_out_again_only_in_its_own_channel() {
     };
     let out = t.act(in_side);
     assert_eq!(out, [share_as(2, Some(window), 1)], "a new share in Side");
+}
+
+/// The channel shared to may also go while the session is on its way back
+/// there.
+#[test]
+fn a_share_ends_as_its_channel_goes_before_the_user_is_back_there() {
+    let mut t = T::new();
+    let link = t.online(A, vec![]);
+    t.act(Action::Join {
+        server: A,
+        channel: SIDE,
+    });
+    t.msg(A, link, moved_by(SIDE, None));
+    t.act(Action::Share {
+        server: A,
+        channel: SIDE,
+        source: TEST,
+    });
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    let link = T::dialed(&t.retry(A), A);
+    t.welcome(A, link, &["Lobby", "Side"]);
+    assert_eq!(t.m.share_goal(), Some(&TEST), "on the way to Side");
+    let left = ServerInfo {
+        channels: vec![ChannelInfo::new(LOBBY, "Lobby")],
+        ..ServerInfo::default()
+    };
+    t.msg(A, link, ServerMsg::Server(left));
+    assert_eq!(t.m.share_goal(), None);
+    let problem = t.room(A).share_problem;
+    assert_eq!(problem, Some(ShareProblem::NoChannel));
 }
 
 /// The system stops a camera in the background, so the share pauses

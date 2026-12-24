@@ -212,6 +212,7 @@ pub fn problem_line(problem: ShareProblem) -> Word {
         ShareProblem::NoCamera => strings::SHARE_NO_CAMERA,
         ShareProblem::NoWindow => strings::SHARE_NO_WINDOW,
         ShareProblem::NoScreen => strings::SHARE_NO_SCREEN,
+        ShareProblem::NoChannel => strings::SHARE_NO_CHANNEL,
         ShareProblem::Unsupported => strings::SHARE_UNSUPPORTED,
         ShareProblem::Stopped => strings::SHARE_STOPPED,
         ShareProblem::Failed => strings::SHARE_FAILED,

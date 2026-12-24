@@ -272,11 +272,13 @@ impl Core {
     /// 重新信任 on a server refused for a changed key, once the user
     /// confirmed `scene::trust_again_confirm`: trusts the key the server
     /// has now, and forgets the server and its chat once its address
-    /// answers with that key. A failed try keeps the server. The window
-    /// waits for the answer as for `Joined::Address`.
-    pub fn trust_again(&self, server: &Server) -> AddressJoin {
+    /// answers with that key. A failed try keeps the server. The user joins
+    /// under `name`, one `typed_name` gave, or for `None` under the name
+    /// they had there. The window waits for the answer as for
+    /// `Joined::Address`.
+    pub fn trust_again(&self, server: &Server, name: Option<String>) -> AddressJoin {
         let request = REQUESTS.fetch_add(1, Ordering::Relaxed);
-        let (actions, asked) = plan::trust_again(server, request);
+        let (actions, asked) = plan::trust_again(server, name, request);
         self.run(actions);
         asked
     }
@@ -941,6 +943,21 @@ pub fn checked_name(name: &str) -> Result<String, FieldProblem> {
     }
 }
 
+/// The name the user typed on a card, checked: `Card::name`. A name the
+/// user did not edit stays as it is, on `server` or `global`; it only has to
+/// exist.
+pub fn typed_name(
+    server: Option<&Server>,
+    name: Option<&str>,
+    global: &str,
+) -> Result<Option<String>, FieldProblem> {
+    let Some(name) = name else {
+        let kept = server.and_then(|s| s.name.as_deref()).unwrap_or(global);
+        return checked_name(kept).map(|_| None);
+    };
+    checked_name(name).map(Some)
+}
+
 /// What this user's own card holds when they press 加入.
 #[derive(Clone, Copy, Debug)]
 pub struct Card<'a> {
@@ -1107,13 +1124,18 @@ mod plan {
         }
     }
 
-    pub fn trust_again(server: &Server, request: u64) -> (Vec<Action>, AddressJoin) {
+    pub fn trust_again(
+        server: &Server,
+        name: Option<String>,
+        request: u64,
+    ) -> (Vec<Action>, AddressJoin) {
         let asked = AddressJoin {
             replaces: Some(server.key),
             ..AddressJoin::new(request)
         };
         let actions = vec![Action::TrustAgain {
             server: server.key,
+            name,
             request,
         }];
         (actions, asked)
@@ -1269,20 +1291,6 @@ mod plan {
         Ok(Vec::from_iter(
             name.map(|name| Action::JoinName { server: key, name }),
         ))
-    }
-
-    /// The name the user typed, checked. A name the user did not edit
-    /// stays as it is, on the server or global; it only has to exist.
-    fn typed_name(
-        server: Option<&Server>,
-        name: Option<&str>,
-        global: &str,
-    ) -> Result<Option<String>, FieldProblem> {
-        let Some(name) = name else {
-            let kept = server.and_then(|s| s.name.as_deref()).unwrap_or(global);
-            return checked_name(kept).map(|_| None);
-        };
-        checked_name(name).map(Some)
     }
 }
 
@@ -1757,11 +1765,12 @@ mod tests {
     #[test]
     fn trusting_again_learns_the_key_at_the_address() {
         let changed = server(A, Status::Refused(Refusal::KeyChanged), false);
-        let (actions, asked) = plan::trust_again(&changed, 7);
+        let (actions, asked) = plan::trust_again(&changed, Some("老林".into()), 7);
         assert_eq!(
             actions,
             [Action::TrustAgain {
                 server: A,
+                name: Some("老林".into()),
                 request: 7
             }]
         );

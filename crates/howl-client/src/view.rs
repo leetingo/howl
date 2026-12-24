@@ -55,11 +55,13 @@ pub enum Action {
     /// 重新信任 on a saved server: learns the key at its address as
     /// `AddAddress` does. Once the handshake proves another key, the server
     /// and its chat are forgotten and the server is saved under the new
-    /// key; then it connects and takes the microphone. Until then, and
-    /// after a handshake that fails, the server stays as it was. The answer
-    /// is the `Update::Added` with the same `request`.
+    /// key, with the user's own name and avatar there, and `name` applies
+    /// as `JoinName` does; then it connects and takes the microphone. Until
+    /// then, and after a handshake that fails, the server stays as it was.
+    /// The answer is the `Update::Added` with the same `request`.
     TrustAgain {
         server: ServerKey,
+        name: Option<String>,
         request: u64,
     },
     /// Disconnects the server and forgets it and its chat.
@@ -142,11 +144,11 @@ pub enum Action {
     },
     /// The avatar for every server without one of its own, for `server`
     /// `None`, else this server's own. The core makes it from the middle
-    /// square of `image`, any image `Client::say` takes; `None` removes
-    /// it, and this server then shows the global one. A new avatar becomes
-    /// the setting once every online server it applies to stored it, the
-    /// others get it at their next connection; one not stored leaves the
-    /// setting as it was, with `ImageError::NotSaved`.
+    /// square of `image`, any picture `Client::attach` takes; `None`
+    /// removes it, and this server then shows the global one. A new avatar
+    /// becomes the setting once every online server it applies to stored
+    /// it, the others get it at their next connection; one not stored
+    /// leaves the setting as it was, with `ImageError::NotSaved`.
     SetAvatar {
         server: Option<ServerKey>,
         image: Option<Vec<u8>>,
@@ -250,11 +252,11 @@ pub enum Action {
     /// `days` days, clamped to what a server takes; the answer is the
     /// `Update::Invite` with the same `request`. A member gets their one
     /// link, open now for `days` days at least; an admin link is a new one
-    /// that lets one admin in. A server whose link dropped gets the
-    /// request once its next session starts, if it starts within the hold
-    /// of the drop, 3 s; else the room's notice says it went nowhere. One
-    /// not connected gets none, and a link that ends first leaves it
-    /// unanswered.
+    /// that lets one admin in. A server whose link dropped, also after the
+    /// request and before its answer, gets it once its next session starts,
+    /// if it starts within the hold of the drop, 3 s; else the room's
+    /// notice says it went nowhere, and no answer comes. One not connected
+    /// gets none.
     CreateInvite {
         server: ServerKey,
         days: u8,
@@ -297,9 +299,9 @@ pub enum Action {
         request: u64,
     },
     /// A change only an admin may make. A server that does not allow it
-    /// says so in a notice. Asked as the server's link dropped, it goes as
-    /// `CreateInvite` does, and so do `RevokeInvite` and
-    /// `CreateExtensionLink`.
+    /// says so in a notice. Asked after the server's link dropped, it goes
+    /// as `CreateInvite` does, and so does `RevokeInvite`; one asked
+    /// before does not go again.
     Admin {
         server: ServerKey,
         change: AdminChange,
@@ -833,8 +835,8 @@ pub enum Update {
     /// Every saved server, in the order they were added.
     Servers(Vec<Server>),
     Settings(Settings),
-    /// The chat of this user's channel on `server`; `None` once the server
-    /// has no room.
+    /// The chat of the channel `Room::viewing` names on `server`; `None`
+    /// once the server has no room.
     Chat {
         server: ServerKey,
         chat: Option<Chat>,
@@ -870,9 +872,9 @@ pub enum Update {
         invite: Result<Invite, Denied>,
     },
     /// The server's member list, refreshed after reconnect. Live events
-    /// keep names and roles current; a new member and each `seen` come
-    /// only with the server's list, which the core asks for as an admin
-    /// hears of a new member. Empty once the server is removed, if
+    /// keep names and roles current, and `seen` of one who leaves; a new
+    /// member comes only with the server's list, which the core asks for
+    /// as an admin hears of them. Empty once the server is removed, if
     /// the front end asked for this server's members.
     Members {
         server: ServerKey,
@@ -1162,11 +1164,13 @@ pub enum Refusal {
     /// `Connect` brings them back.
     Kicked,
     /// The server's key is not the one saved for it: another server
-    /// answers at the address, or the server has a new key. Only removing
-    /// the server and adding it again trusts the new key.
+    /// answers at the address, or the server has a new key. Only
+    /// `Action::TrustAgain`, or removing the server and adding it again,
+    /// trusts the new key.
     KeyChanged,
     /// The server needs a build of at least `need`. Only an update of this
-    /// app gets past it, so the client does not retry.
+    /// app gets past it, so the client connects again at its next start and
+    /// not before.
     ClientTooOld {
         need: Version,
     },
@@ -1368,6 +1372,8 @@ pub enum ShareProblem {
     NoWindow,
     /// The screen to share is gone, as unplugged or with its laptop shut.
     NoScreen,
+    /// The channel shared to is gone: deleted while the link was down.
+    NoChannel,
     /// This device has no hardware to encode the share.
     Unsupported,
     /// The user stopped the capture in the system's controls.

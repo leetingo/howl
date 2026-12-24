@@ -12,9 +12,9 @@ use howl_proto::probe;
 use tokio::time::Instant;
 
 /// How often it probes at first, while an answer is missing.
-const QUICK: Duration = Duration::from_millis(250);
+pub const QUICK: Duration = Duration::from_millis(250);
 /// How long it probes that often.
-const QUICK_FOR: Duration = Duration::from_secs(2);
+pub const QUICK_FOR: Duration = Duration::from_secs(2);
 /// How often it probes and finds its addresses after that. Many NATs drop
 /// a UDP mapping after 30 s, so a probe this often keeps the address the
 /// server saw.

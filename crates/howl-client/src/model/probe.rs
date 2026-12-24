@@ -45,10 +45,11 @@ impl Probes {
         request: u64,
         server: ServerKey,
         addr: Option<String>,
+        name: Option<String>,
         fx: &mut Fx,
     ) {
         match addr {
-            Some(addr) => self.start(request, addr, None, None, Some(server), fx),
+            Some(addr) => self.start(request, addr, None, name, Some(server), fx),
             None => fx.answer(Update::Added {
                 request,
                 server: Err(Failure::Unreachable),

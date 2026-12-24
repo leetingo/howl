@@ -311,6 +311,30 @@ fn the_servers_connected_at_the_end_connect_at_the_next_start() {
     assert_eq!(t.server(A).status, Status::Off);
 }
 
+/// A server refused for its version, or for this build's, connects again at
+/// the next start: an update of either side mends it, and this one's ends
+/// with a start. Not once the user disconnected it.
+#[test]
+fn a_server_out_of_the_window_connects_at_the_next_start() {
+    for out in out_of_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("howl.db");
+        let start = || T::with(Store::open(&path, ME).unwrap());
+        let mut t = start();
+        let link = T::dialed(&t.act(Action::Connect(A)), A);
+        t.event(A, link, LinkEvent::Window(out));
+        assert!(matches!(t.server(A).status, Status::Refused(_)));
+        drop(t);
+        let mut t = start();
+        assert_eq!(t.server(A).status, Status::Connecting { attempt: 0 });
+        let link = t.link(A);
+        t.event(A, link, LinkEvent::Window(out));
+        t.act(Action::Disconnect(A));
+        drop(t);
+        assert_eq!(start().server(A).status, Status::Off);
+    }
+}
+
 /// A change of network also restarts a dial that may hang on the old one.
 #[test]
 fn a_network_change_redials_a_server_still_dialing() {
@@ -339,6 +363,30 @@ fn only_the_users_own_end_of_a_session_says_bye() {
     t.online(A, vec![]);
     let out = t.act(Action::RemoveServer(A));
     assert!(out.contains(&Out::Bye(A)) && !out.contains(&Out::Hang(A)));
+}
+
+/// A new address for a server still dialing its old one is dialed at once,
+/// as the old one may never answer. The same one leaves the dial alone.
+#[test]
+fn a_new_address_is_dialed_at_once_while_the_old_one_hangs() {
+    let mut t = T::new();
+    let at = |addr: &str| Action::AddServer {
+        key: A,
+        addr: addr.into(),
+        invite: None,
+        channel: None,
+    };
+    t.act(at("old.example:7878"));
+    T::dialed(&t.act(Action::Connect(A)), A);
+    t.act(at("old.example:7878"));
+    assert!(!dials(&t.act(Action::Connect(A))), "the same address");
+    t.act(at("new.example:7878"));
+    let out = t.act(Action::Connect(A));
+    let to = out.iter().find_map(|o| match o {
+        Out::Dial { addr, .. } => Some(addr.as_str()),
+        _ => None,
+    });
+    assert_eq!(to, Some("new.example:7878"));
 }
 
 fn invited(token: u8) -> Action {
@@ -505,32 +553,38 @@ fn a_changed_server_key_ends_the_retries() {
     assert!(!out.iter().any(|o| matches!(o, Out::Dial { .. })));
 }
 
+fn version(minor: u16) -> Version {
+    Version {
+        major: 0,
+        minor,
+        patch: 0,
+    }
+}
+
+/// This build too old for a server, then a server too old for it.
+fn out_of_window() -> [OutOfWindow; 2] {
+    let peer = howl_proto::Hello {
+        rev: 9,
+        min_rev: 8,
+        version: version(9),
+        min_version: version(7),
+    };
+    [
+        OutOfWindow::WeAreTooOld { peer },
+        OutOfWindow::PeerTooOld { peer },
+    ]
+}
+
 /// A server that shares no wire revision with this build refuses it for
 /// good: only an update of one side gets past it. The refusal names the
 /// version that would.
 #[test]
 fn a_server_out_of_the_window_ends_the_retries_and_names_the_version() {
-    let v = |minor| howl_proto::Version {
-        major: 0,
-        minor,
-        patch: 0,
-    };
-    let peer = howl_proto::Hello {
-        rev: 9,
-        min_rev: 8,
-        version: v(9),
-        min_version: v(7),
-    };
-    for (out, refusal) in [
-        (
-            howl_proto::OutOfWindow::WeAreTooOld { peer },
-            Refusal::ClientTooOld { need: v(7) },
-        ),
-        (
-            howl_proto::OutOfWindow::PeerTooOld { peer },
-            Refusal::ServerTooOld { server: v(9) },
-        ),
-    ] {
+    let refusals = [
+        Refusal::ClientTooOld { need: version(7) },
+        Refusal::ServerTooOld { server: version(9) },
+    ];
+    for (out, refusal) in out_of_window().into_iter().zip(refusals) {
         let mut t = T::new();
         let link = t.online(A, vec![]);
         t.event(A, link, LinkEvent::Lost(Failure::Dropped));
