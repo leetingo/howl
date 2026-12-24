@@ -394,12 +394,6 @@ impl Shell for State {
             .filter(|_| !covered && self.chat_open())
     }
 
-    /// Home counts down to the retry of the server in view, the dock
-    /// to the call's.
-    fn shows_time(self) -> bool {
-        self.live.phase().is_waiting_to_retry() || self.live.call_phase().is_waiting_to_retry()
-    }
-
     fn hand_off(self, path: PathBuf) -> impl Future<Output = bool> + 'static {
         platform::hand_off(path)
     }

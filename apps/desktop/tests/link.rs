@@ -10,6 +10,8 @@ mod first_retry;
 mod grace;
 #[path = "link/network.rs"]
 mod network;
+#[path = "link/no_call.rs"]
+mod no_call;
 #[path = "link/out_of_voice.rs"]
 mod out_of_voice;
 #[path = "link/retry.rs"]

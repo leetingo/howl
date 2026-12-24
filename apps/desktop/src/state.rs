@@ -176,12 +176,10 @@ impl Shell for State {
         (self.chat_open.get() && self.live.room().is_some()).then_some(server.key)
     }
 
-    /// The call bar counts down to its retry; 已复制邀请链接 shows until
-    /// its time.
+    /// 已复制邀请链接 shows until its time.
     fn shows_time(self) -> bool {
         let copied = self.invite_copied.get();
-        self.live.call_phase().is_waiting_to_retry()
-            || copied.is_some_and(|(_, until)| self.live.now.get() < until)
+        copied.is_some_and(|(_, until)| self.live.now.get() < until)
     }
 }
 

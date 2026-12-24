@@ -26,9 +26,6 @@ impl Shell for Bare {
     fn chat_shown(self) -> Option<ServerKey> {
         None
     }
-    fn shows_time(self) -> bool {
-        false
-    }
 }
 
 /// This user.

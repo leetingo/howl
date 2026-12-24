@@ -237,9 +237,11 @@ pub trait Shell: Copy + 'static {
     /// The server whose chat is on screen, with nothing over it.
     fn chat_shown(self) -> Option<ServerKey>;
 
-    /// A line on screen shows time: a retry's countdown, or a line that
-    /// shows until a time on [`Live::now`]. The clock ticks only then.
-    fn shows_time(self) -> bool;
+    /// A line only this app has shows until a time on [`Live::now`], so
+    /// the clock must tick.
+    fn shows_time(self) -> bool {
+        false
+    }
 
     /// Hands `path`, a chat file's copy under its own name, to another
     /// app: the system opens it in its default app. False if none took it.
@@ -333,8 +335,8 @@ pub struct Live {
     /// takes the focus and the caret.
     pub fill: Signal<Option<Fill>>,
     /// Now in ms since the Unix epoch: as each change lands, and a few
-    /// times a second while [`Shell::shows_time`]. Else it stands still,
-    /// so a deadline counts from `now_ms`, not from it.
+    /// times a second while a line on screen shows time. Else it stands
+    /// still, so a deadline counts from `now_ms`, not from it.
     pub now: Signal<u64>,
     /// False until the core first lists its servers, so a returning user
     /// never sees the first launch flash by.
@@ -691,11 +693,13 @@ pub fn start(
     live.close_gone_viewer();
     live.forget_opening_elsewhere();
     let ticks = computed(move || {
+        // The server in view counts down to its retry also with no call.
+        let retries = live.phase().is_waiting_to_retry() || live.call_phase().is_waiting_to_retry();
         let lines = live.bad_image_line().is_some()
             || live.chat_problem_line().is_some()
             || (live.adding_stickers)
                 .with(|all| all.values().any(|a| a.line(live.now.get()).is_some()));
-        shell.shows_time() || lines
+        shell.shows_time() || retries || lines
     });
     effect(move || {
         if ticks.get() {
@@ -2501,9 +2505,6 @@ mod tests {
             fn opened(self, _: String) {}
             fn chat_shown(self) -> Option<ServerKey> {
                 None
-            }
-            fn shows_time(self) -> bool {
-                false
             }
         }
 
