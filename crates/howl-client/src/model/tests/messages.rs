@@ -1875,6 +1875,31 @@ fn a_channel_whose_first_line_held_came_live_pages_back_to_its_messages() {
     assert_eq!(pages(&t.act(Action::Older(A))), [(SIDE, 7)]);
 }
 
+/// A channel that got messages while the link was down holds only the ones
+/// that came live since: its chat asks for those before them as it opens,
+/// once, so none is marked read that never showed.
+#[test]
+fn a_channel_with_a_few_live_messages_asks_for_those_before_them() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    let bob = UserId([2; 32]);
+    t.msg(A, link, unread([0, 9], [0, 3], Vec::new()));
+    t.msg(A, link, heard(2, chat(bob, 10, "live")));
+    let view = |t: &mut T, channel| pages(&t.act(Action::ViewChat { server: A, channel }));
+    assert_eq!(view(&mut t, Some(SIDE)), [(SIDE, 10)]);
+    let page = ServerMsg::Page {
+        channel: SIDE,
+        before: 10,
+        chats: (4..=9).map(|n| chat(bob, n, "missed")).collect(),
+        events: Vec::new(),
+        start: false,
+    };
+    assert_eq!(pages(&t.msg(A, link, page)), []);
+    assert_eq!(t.chat(A).unwrap().messages.len(), 7);
+    view(&mut t, None);
+    assert_eq!(view(&mut t, Some(SIDE)), [], "the rest as the user asks");
+}
+
 /// The server took presence lines before this client did: the cache an
 /// older build kept holds messages with presence lines missing between
 /// them, as its link read none. The store drops that cache as it moves

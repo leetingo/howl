@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use howl_proto::{
     ChannelInfo, ChannelRead, Chat as Said, ChatFile, ClientMsg, Invoke, KEPT_MENTIONS, Mention,
-    Picture, Posted, Presence, Quote, Recall, RecalledBy, SayId, ServerMsg, Sticker, User, now_ms,
-    valid_say,
+    PAGE, Picture, Posted, Presence, Quote, Recall, RecalledBy, SayId, ServerMsg, Sticker, User,
+    now_ms, valid_say,
 };
 use tokio::time::Instant;
 
@@ -104,6 +104,8 @@ pub(super) struct Sent {
     /// This user's messages that the server answered `NotSaid` or
     /// `SayBusy` once on this link: the next such answer fails them.
     retried: HashSet<SayId>,
+    /// The channels of which a `History` or a page came on this link.
+    brought: HashSet<ChannelId>,
     /// By channel: the `before` of the last page `Messages::fill` asked
     /// for on this link, and how many it asked for.
     filled: HashMap<ChannelId, (u64, usize)>,
@@ -126,6 +128,7 @@ impl Sent {
         Self {
             paging: None,
             retried: HashSet::new(),
+            brought: HashSet::new(),
             filled: HashMap::new(),
             sent_reads: None,
             unread_news: None,
@@ -287,9 +290,12 @@ impl Messages {
     /// its lines stopped short of its newest, asks for its newest lines;
     /// one with presence lines alone, which a `History`, a page or a live
     /// line brings, pages back from them. A `History` brings only the
-    /// user's own channel. Each page goes back from the one before it, so
-    /// one the server answers with nothing is not asked for again, and at
-    /// most `FILL_PAGES` go on one link.
+    /// user's own channel. So the lines of any other may be a few that came
+    /// live after a cut: until this link brought a page of it, one with
+    /// less than a page of messages asks for what is before them, too. Each
+    /// page goes back from the one before it, so one the server answers
+    /// with nothing is not asked for again, and at most `FILL_PAGES` go on
+    /// one link.
     pub(super) fn fill(&self, key: ServerKey, channel: ChannelId, sent: &mut Sent, fx: &mut Fx) {
         let held = self.chats.oldest(channel);
         let told = match held {
@@ -297,7 +303,12 @@ impl Messages {
             Some(_) => self.last(channel) > 0,
         };
         let told = told && sent.sent_reads.is_some();
-        let whole = self.chats.newest(channel).is_some() || self.chats.start(channel);
+        let enough = match sent.brought.contains(&channel) {
+            true => 1,
+            false => PAGE,
+        };
+        let numbered = self.lines(channel).filter(|l| l.seq.is_some());
+        let whole = self.chats.start(channel) || numbered.take(enough).count() == enough;
         if !told || whole || sent.paging.is_some() {
             return;
         }
@@ -988,6 +999,7 @@ impl Entry {
                 chats,
                 events,
             } => {
+                s.messages.brought.insert(channel);
                 let tail = (messages.followed).and_then(|(c, tail)| (c == channel).then_some(tail));
                 // After a login to a server before wire revision 5, the
                 // move back to the channel shown is on its way.
@@ -1049,6 +1061,7 @@ impl Entry {
                 if !known || !adjoins || !open {
                     return false;
                 }
+                s.messages.brought.insert(channel);
                 // Newest first, of both kinds, so each line is the oldest
                 // held as it comes, and one that leaves the window goes to
                 // the older pages.
