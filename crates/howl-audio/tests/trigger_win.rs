@@ -181,6 +181,8 @@ fn raw_input_reports_sent_input() {
 
     let shield = Shield::new();
     listener.bind(talk(Trigger::Button(Button::Back)));
+    // The thread takes the mouse only after `bind` returned.
+    expect(&reports, &[], "a bind");
     send_button(Button::Back, true);
     send_button(Button::Forward, true);
     send_button(Button::Forward, false);

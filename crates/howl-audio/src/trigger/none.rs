@@ -14,6 +14,8 @@ impl Backend {
     }
 
     pub(super) fn request_access(&self) {}
+
+    pub(super) fn changed(&self) {}
 }
 
 pub(super) fn sees(_: Trigger) -> bool {
