@@ -530,6 +530,7 @@ impl Rules {
             | ServerMsg::Silenced { .. }
             | ServerMsg::InviteDenied(_)
             | ServerMsg::Denied(_)
+            | ServerMsg::Redeemed { .. }
             | ServerMsg::NotSaid(_)
             | ServerMsg::SayBusy(_)
             | ServerMsg::Pong

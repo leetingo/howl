@@ -822,8 +822,10 @@ impl Shown {
             && self.notice_id != Some(notice.id)
         {
             self.notice_id = Some(notice.id);
-            if let NoticeKind::Denied(denied) = notice.kind {
-                println!("denied: {denied:?}");
+            match notice.kind {
+                NoticeKind::Denied(denied) => println!("denied: {denied:?}"),
+                NoticeKind::InviteGone => println!("invite: no longer open"),
+                _ => {}
             }
         }
         let icon = |i: &Option<Img>| i.as_ref().map_or("none".into(), img);

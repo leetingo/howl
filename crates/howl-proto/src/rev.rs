@@ -8,7 +8,7 @@ use crate::wire::{self, Wire};
 
 /// The revision this build writes. A release that changes any layout takes
 /// the next number; between releases it stays.
-pub const WIRE_REV: u16 = 8;
+pub const WIRE_REV: u16 = 9;
 /// The oldest revision this build still speaks. The window test below
 /// bounds it by `RELEASES`.
 pub const MIN_PEER_REV: u16 = 1;
