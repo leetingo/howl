@@ -465,7 +465,8 @@ impl Goals {
         };
         let share = (self.share.take()).map(|source| Action::Share {
             server,
-            channel: here,
+            // The core takes a share only for the channel a move goes to.
+            channel: room.going.unwrap_or(here),
             source,
         });
         let sharer = (self.watch.as_ref())
@@ -1086,6 +1087,31 @@ mod tests {
         let off = goals.replace(SERVER, Goal::Share(None));
         assert_eq!(off, Some(Action::StopShare(SERVER)));
         assert_eq!(goals.due(SERVER, &room(&[])), []);
+    }
+
+    /// `/share` right after `/join` shares in the channel the move goes to.
+    #[test]
+    fn a_share_during_a_move_goes_where_the_move_does() {
+        let mut goals = Goals {
+            share: source("test"),
+            watch: None,
+            sharer: None,
+        };
+        let moving = Room {
+            going: Some(ChannelId(2)),
+            ..room(&[])
+        };
+        let due = goals.due(SERVER, &moving);
+        assert!(
+            matches!(
+                due[..],
+                [Action::Share {
+                    channel: ChannelId(2),
+                    ..
+                }]
+            ),
+            "{due:?}"
+        );
     }
 
     /// `/watch off` ends --watch for good, and `/watch NAME` takes its
