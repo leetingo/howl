@@ -103,12 +103,8 @@ fn listed(
 pub fn encodes(codec: Codec) -> bool {
     static FOUND: Found = Found::new();
     FOUND.get(codec, |codec| {
-        let probe = Output::new(codec, |_| {});
-        // SAFETY: the probe session encodes nothing, so no callback runs
-        // after it ends.
-        new_session(codec, 640, 360, 30, 1_000_000, &probe)
-            .map(|session| unsafe { session.invalidate() })
-            .is_ok()
+        let probe = Arc::new(Output::new(codec, |_| {}));
+        new_session(codec, 640, 360, 30, 1_000_000, probe).is_ok()
     })
 }
 
@@ -118,7 +114,7 @@ const ENDED: i32 = -12903;
 
 pub(crate) struct Compressor {
     /// Changed under the `last` lock alone.
-    session: Mutex<CFRetained<VTCompressionSession>>,
+    session: Mutex<Session>,
     codec: Codec,
     size: (u32, u32),
     fps: u32,
@@ -129,8 +125,6 @@ pub(crate) struct Compressor {
     /// is asked for: a window that does not change gives no new picture.
     /// Held while a frame goes in, as the session takes one at a time.
     last: Mutex<Option<(CFRetained<CVPixelBuffer>, CMTime)>>,
-    /// The callback's context: it lives past the session, which `Drop`
-    /// ends first.
     output: Arc<Output>,
     /// The bitrate the picture's size and rate are given: a share is
     /// never sent faster.
@@ -154,7 +148,7 @@ impl Compressor {
         out: impl FnMut(Result<Frame, Error>) + Send + 'static,
     ) -> Result<Arc<Self>, Error> {
         let output = Arc::new(Output::new(codec, out));
-        let session = new_session(codec, width, height, fps, most, &output)?;
+        let session = new_session(codec, width, height, fps, most, output.clone())?;
         Ok(Arc::new(Self {
             session: Mutex::new(session),
             codec,
@@ -186,20 +180,21 @@ impl Compressor {
         let bps = within(bps, self.most);
         let session = crate::lock(&self.session);
         self.bps.store(bps, Ordering::Relaxed);
-        set_rate(&session, bps)
+        set_rate(&session.raw, bps)
     }
 
     /// Puts a new session in the place of one that the system ended.
     fn renew(&self) -> Result<(), Error> {
         let (width, height) = self.size;
-        let new = new_session(self.codec, width, height, self.fps, self.most, &self.output)?;
+        let output = self.output.clone();
+        let new = new_session(self.codec, width, height, self.fps, self.most, output)?;
         let mut session = crate::lock(&self.session);
         // As in `bitrate`, a rate it does not take leaves its own.
-        let _ = set_rate(&new, self.bps.load(Ordering::Relaxed));
+        let _ = set_rate(&new.raw, self.bps.load(Ordering::Relaxed));
         let old = std::mem::replace(&mut *session, new);
+        // The old one ends without the lock.
         drop(session);
-        // SAFETY: after this returns no callback of the old one runs.
-        unsafe { old.invalidate() };
+        drop(old);
         Ok(())
     }
 
@@ -265,7 +260,7 @@ impl Compressor {
         } else {
             null_mut()
         };
-        let session = crate::lock(&self.session).clone();
+        let session = crate::lock(&self.session).raw.clone();
         // SAFETY: the session and image are alive, and VideoToolbox takes
         // the properties as a CFDictionary of CF values.
         unsafe {
@@ -284,19 +279,30 @@ impl Compressor {
     #[cfg(feature = "measure")]
     pub(crate) fn pool(&self) -> Option<CFRetained<objc2_core_video::CVPixelBufferPool>> {
         // SAFETY: the session is alive.
-        unsafe { crate::lock(&self.session).pixel_buffer_pool() }
+        unsafe { crate::lock(&self.session).raw.pixel_buffer_pool() }
     }
 }
 
 impl Drop for Compressor {
     fn drop(&mut self) {
-        // SAFETY: after these return no callback runs, so the output may
-        // go.
-        unsafe {
-            let session = crate::lock(&self.session);
-            session.complete_frames(kCMTimeInvalid);
-            session.invalidate();
-        }
+        // Every frame is out as this returns, and the session ends next.
+        // SAFETY: the session is alive.
+        unsafe { (crate::lock(&self.session).raw).complete_frames(kCMTimeInvalid) };
+    }
+}
+
+/// A session, which ends as it drops.
+struct Session {
+    raw: CFRetained<VTCompressionSession>,
+    /// The callback's context, which goes only after the session ended.
+    _output: Arc<Output>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // SAFETY: the session is alive. Its frames are out by now, or the
+        // system ended it, so no callback needs the output after this.
+        unsafe { self.raw.invalidate() };
     }
 }
 
@@ -306,8 +312,8 @@ fn new_session(
     height: u32,
     fps: u32,
     most: u32,
-    output: &Output,
-) -> Result<CFRetained<VTCompressionSession>, Error> {
+    output: Arc<Output>,
+) -> Result<Session, Error> {
     let kind = codec_type(codec).ok_or(Error::Unsupported)?;
     let spec = dict(&[
         (
@@ -334,7 +340,7 @@ fn new_session(
             Some(pixel_attributes(width, height, NV12).as_opaque()),
             None,
             Some(on_encoded),
-            (output as *const Output).cast_mut().cast(),
+            Arc::as_ptr(&output).cast_mut().cast(),
             NonNull::from(&mut session),
         )
     };
@@ -346,13 +352,13 @@ fn new_session(
             other => Error::System(other),
         })?;
     // SAFETY: create returned it retained.
-    let session = unsafe { CFRetained::from_raw(session) };
-    let set = configure(&session, codec, fps, most);
-    if set.is_err() {
-        // SAFETY: it encoded nothing, so no callback runs after it ends.
-        unsafe { session.invalidate() };
-    }
-    set.map(|()| session)
+    let raw = unsafe { CFRetained::from_raw(session) };
+    let session = Session {
+        raw,
+        _output: output,
+    };
+    configure(&session.raw, codec, fps, most)?;
+    Ok(session)
 }
 
 /// Sets each property the share relies on, and fails if one does not take.
@@ -744,7 +750,7 @@ mod tests {
             c.encode(&image, at(2 * n + 1));
             assert!(!next(&rx).keyframe);
             // SAFETY: the frames are out, so no callback runs after it.
-            unsafe { crate::lock(&c.session).invalidate() };
+            unsafe { crate::lock(&c.session).raw.invalidate() };
         }
     }
 
@@ -756,7 +762,7 @@ mod tests {
         let image = picture(&c);
         Arc::get_mut(&mut c).unwrap().size = (0, 0);
         // SAFETY: nothing encoded yet, so no callback runs after it ends.
-        unsafe { crate::lock(&c.session).invalidate() };
+        unsafe { crate::lock(&c.session).raw.invalidate() };
         c.encode(&image, at(0));
         c.keyframe();
         assert!(
@@ -845,12 +851,10 @@ mod tests {
     /// runs again; one that found one is kept.
     #[test]
     fn a_property_the_encoder_refuses_fails_the_session() {
-        let probe = Output::new(Codec::H264, |_| {});
-        let session = new_session(Codec::H264, 640, 360, 30, 1_000_000, &probe).unwrap();
+        let probe = Arc::new(Output::new(Codec::H264, |_| {}));
+        let session = new_session(Codec::H264, 640, 360, 30, 1_000_000, probe).unwrap();
         let unknown = CFString::from_static_str("HowlNoSuchProperty");
-        let refused = set_each(&session, &[(&unknown, yes())]);
-        // SAFETY: it encoded nothing.
-        unsafe { session.invalidate() };
+        let refused = set_each(&session.raw, &[(&unknown, yes())]);
         assert!(matches!(refused, Err(Error::System(_))), "{refused:?}");
     }
 }
