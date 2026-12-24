@@ -1423,9 +1423,12 @@ impl Live {
     /// call's server, and the mic key and the leave key as the call bar
     /// has them. Out of a call it shows none of them, also while another
     /// server keeps this user in its voice: the keys act on the call only.
+    /// A call that holds no audio device shows none either: a phone may
+    /// sleep then, and what it shows would stay and its keys do nothing.
     /// A failing device gives no mic key, as only the app says why.
     pub(crate) fn call_notice(&self) -> CallShown {
-        let call = self.call().map(|s| self.shown(s));
+        let held = self.audio.with(|a| a.call);
+        let call = self.call().filter(|_| held).map(|s| self.shown(s));
         let mic = match self.mic() {
             MicButton::Toggle { muted } => Some(muted),
             MicButton::Error(_) => None,
@@ -1999,6 +2002,14 @@ mod tests {
         fixture::server(key, Status::Online, Some(fixture::room(vec![member(1, 1)])))
     }
 
+    /// The audio while a call holds the device.
+    fn in_voice() -> Audio {
+        Audio {
+            call: true,
+            ..Audio::default()
+        }
+    }
+
     /// A new network, a wake, or a phone back in front redials links that
     /// wait; losing the network, or the app going to the back, does not.
     #[test]
@@ -2047,6 +2058,7 @@ mod tests {
                     ..fixture::settings()
                 }));
             };
+            live.audio.set(in_voice());
             live.settings.set(Some(fixture::settings()));
             live.servers.set(vec![online(A)]);
             assert_eq!(keys(), (None, None), "out of a call");
@@ -2060,9 +2072,53 @@ mod tests {
             assert_eq!(keys().1, leave("离开"));
             live.audio.set(Audio {
                 mic_denied: true,
-                ..Audio::default()
+                ..in_voice()
             });
             assert_eq!(keys(), (None, leave("离开")), "only the app says why");
+        });
+    }
+
+    /// A call whose link stays down until the core lets the device go
+    /// shows no notice, though the app retries on: a phone may sleep now.
+    /// The link back shows it again, from the call's own start.
+    #[test]
+    fn the_call_notice_goes_with_the_device_and_comes_back_with_the_link() {
+        with_live(|live, app| {
+            let clock = Rc::new(Cell::new(5));
+            let sent = Rc::new(RefCell::new(Vec::new()));
+            let now = Rc::clone(&clock);
+            call_notices(live, || false, move || now.get(), {
+                let sent = Rc::clone(&sent);
+                move |n| {
+                    let keys = (n.mic.is_some(), n.leave.is_some());
+                    sent.borrow_mut().push((keys, n.since));
+                }
+            });
+            let after = |updates: Vec<Update>| {
+                batch(|| updates.into_iter().for_each(|u| live.apply(app, u)));
+                sent.borrow().last().copied().unwrap()
+            };
+            let down = Server {
+                status: Status::Retrying {
+                    attempt: 9,
+                    retry_at_ms: 1,
+                    error: Failure::Dropped,
+                },
+                ..online(A)
+            };
+            live.settings.set(Some(Settings {
+                active: Some(A),
+                ..fixture::settings()
+            }));
+            let shown = ((true, true), Some(5));
+            let joined = vec![Update::Servers(vec![online(A)]), Update::Audio(in_voice())];
+            assert_eq!(after(joined), shown);
+            clock.set(40_000);
+            assert_eq!(after(vec![Update::Servers(vec![down])]), shown, "held");
+            let let_go = vec![Update::Audio(Audio::default())];
+            assert_eq!(after(let_go), ((false, false), None));
+            let back = vec![Update::Servers(vec![online(A)]), Update::Audio(in_voice())];
+            assert_eq!(after(back), shown);
         });
     }
 
@@ -2778,12 +2834,13 @@ mod tests {
                 },
             );
             // The call's server and start as last sent, after `change` at `at`.
+            live.audio.set(in_voice());
             let at = |at: u64, change: &dyn Fn()| {
                 clock.set(at);
                 batch(change);
                 sent.borrow().last().cloned().unwrap()
             };
-            let in_voice = |key, channel, status| {
+            let voice_in = |key, channel, status| {
                 fixture::server(key, status, Some(fixture::room(vec![member(1, channel)])))
             };
             let mut out_of_voice = online(A);
@@ -2803,8 +2860,8 @@ mod tests {
                 retry_at_ms: 1,
                 error: Failure::Dropped,
             };
-            let a_in = || in_voice(A, 1, Status::Online);
-            let b_in = || in_voice(B, 1, Status::Online);
+            let a_in = || voice_in(A, 1, Status::Online);
+            let b_in = || voice_in(B, 1, Status::Online);
 
             assert_eq!(
                 at(1, &|| set(None, false, vec![a_in()])),
@@ -2816,9 +2873,9 @@ mod tests {
             );
             let kept = (a.clone(), Some(5));
             assert_eq!(at(6, &|| set(Some(A), true, vec![a_in()])), kept, "a mute");
-            let moved = || set(Some(A), true, vec![in_voice(A, 2, Status::Online)]);
+            let moved = || set(Some(A), true, vec![voice_in(A, 2, Status::Online)]);
             assert_eq!(at(7, &moved), kept, "a channel");
-            let dropped = || set(Some(A), true, vec![in_voice(A, 2, retrying.clone())]);
+            let dropped = || set(Some(A), true, vec![voice_in(A, 2, retrying.clone())]);
             assert_eq!(at(8, &dropped), kept, "a reconnect");
 
             assert_eq!(
@@ -2873,6 +2930,7 @@ mod tests {
                 ..fixture::settings()
             }));
             live.servers.set(vec![online(A)]);
+            live.audio.set(in_voice());
             let call = (online(A).label, Some(5));
             assert_eq!(sent.borrow().last(), Some(&call));
             let before = sent.borrow().len();
@@ -2888,6 +2946,7 @@ mod tests {
     #[test]
     fn the_notification_names_this_users_channel_in_the_call() {
         with_live(|live, _app| {
+            live.audio.set(in_voice());
             let notice = |active, servers| {
                 let settings = Settings {
                     active,
