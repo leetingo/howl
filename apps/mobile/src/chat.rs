@@ -791,6 +791,7 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
         // A name two bots declare goes nowhere until the user picks one
         // in the / list, which shows it: Return picks there on a desktop.
         if commands.holds() {
+            picker.close();
             return;
         }
         if let Some(at) = untracked(|| state.chat_place().filter(|_| online())) {
@@ -928,7 +929,7 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
         .px(px(l.room_x))
         .child(unsent(state))
         .child(mention_list(state, picker, fit))
-        .child(command_list(state, commands, fit))
+        .child(command_list(state, commands, picker, fit))
         .child(
             view()
                 .min_h(px(l.touch))
@@ -1124,10 +1125,17 @@ fn mention_row(picker: Picker, row: ReadSignal<mention::Row>) -> View {
 /// `/` and the name typed so far, over the composer's row as the mention
 /// list floats: `picker::SHOWN` rows, then it scrolls. A tap writes the
 /// command and records its bot, and the keyboard stays up.
-fn command_list(state: State, picker: slash::Picker, fit: Fit) -> impl IntoElement {
+fn command_list(
+    state: State,
+    picker: slash::Picker,
+    mentions: Picker,
+    fit: Fit,
+) -> impl IntoElement {
     let l = &PHONE;
     when(
-        move || picker.shows(),
+        // An `@` in the arguments of a command that waits for a pick opens
+        // the other list: one at a time.
+        move || picker.shows() && !mentions.shows(),
         move || {
             floating(
                 view()

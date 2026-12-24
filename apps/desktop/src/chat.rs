@@ -1001,6 +1001,7 @@ fn composer(state: State) -> impl IntoElement {
         // A name two bots declare goes nowhere until the user picks one:
         // the / list shows again, after Escape too.
         if commands.holds() {
+            picker.close();
             return;
         }
         if let Some(at) = untracked(|| state.conversation().filter(|_| state.live.online())) {
@@ -1139,7 +1140,7 @@ fn composer(state: State) -> impl IntoElement {
             },
         ))
         .child(mention_list(state, picker))
-        .child(command_list(state, commands))
+        .child(command_list(state, commands, picker))
 }
 
 /// The message the draft of the chat in view answers.
@@ -1277,9 +1278,11 @@ fn list_surface(state: State) -> View {
 /// draft starts with `/` and a name the caret is in, or names a command
 /// two bots declare and no pick was made: `picker::SHOWN` rows, then it
 /// scrolls. Keys and clicks as in the mention list.
-fn command_list(state: State, picker: slash::Picker) -> impl IntoElement {
+fn command_list(state: State, picker: slash::Picker, mentions: Picker) -> impl IntoElement {
     when(
-        move || picker.shows(),
+        // An `@` in the arguments of a command that waits for a pick opens
+        // the other list: one at a time.
+        move || picker.shows() && !mentions.shows(),
         move || {
             list_keys(
                 move |by| picker.step(by),

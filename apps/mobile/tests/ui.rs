@@ -2923,8 +2923,8 @@ fn mention_list(os: Os) {
     assert_eq!(app.count("id:mentions"), 0, "{os:?}: the list goes");
     app.type_text("id:message", "八点见").unwrap();
     app.submit("id:message").unwrap();
-    until(&mut app, "阿岚 mentioned", |_| {
-        lan.mentioned().iter().any(|t| t == "@阿岚 八点见")
+    until(&mut app, "阿岚 mentioned, the draft gone", |a| {
+        lan.mentioned().iter().any(|t| t == "@阿岚 八点见") && field(a).is_empty()
     });
 
     app.type_text("id:message", "@D").unwrap();
@@ -2978,7 +2978,9 @@ fn command_list(os: Os) {
         let text = a.screen().input_text("id:message").unwrap();
         text.unwrap_or_default().to_owned()
     };
+    let sent = |a: &mut Headless| until(a, "the draft gone", |a| field(a).is_empty());
     let roll = |a: &mut Headless, bot: usize, args: &str| {
+        sent(a);
         a.type_text("id:message", "/ro").unwrap();
         until(a, "each bot's /roll", |a| {
             listed(a, "id:commands") == ["/roll [NdM]，掷骰子，Dice", "/roll [NdM]，掷骰子，Toss"]
@@ -3002,6 +3004,7 @@ fn command_list(os: Os) {
 
     // A name two bots declare, typed whole, waits for a pick: send sends
     // nothing, and the list stays.
+    sent(&mut app);
     app.type_text("id:message", "/roll 3d6").unwrap();
     app.submit("id:message").unwrap();
     until(&mut app, "the pick waits", |a| {
@@ -3019,6 +3022,18 @@ fn command_list(os: Os) {
     roll(&mut app, 0, "1d6");
     let heard = Some(("roll".to_owned(), "/roll 1d6".to_owned()));
     assert_eq!(dice.command(), heard, "{os:?}: Dice heard its own");
+
+    // An `@` in the arguments of a command that waits for a pick: the @
+    // list takes the place of the / list, until send asks for the pick.
+    sent(&mut app);
+    app.type_text("id:message", "/roll @").unwrap();
+    until(&mut app, "the @ list", |a| a.count("id:mentions") == 1);
+    assert_eq!(app.count("id:commands"), 0, "{os:?}: one list at a time");
+    app.submit("id:message").unwrap();
+    until(&mut app, "the pick asked for", |a| {
+        listed(a, "id:commands").len() == 2 && a.count("id:mentions") == 0
+    });
+    assert_eq!(field(&app), "/roll @", "{os:?}: the draft stays");
 }
 
 /// The selector of the message that says `text`, if it shows.
