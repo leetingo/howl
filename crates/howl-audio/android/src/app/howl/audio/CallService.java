@@ -93,12 +93,25 @@ public final class CallService extends Service {
             since = System.currentTimeMillis();
         }
         notice = next;
-        if (running && context != null) {
-            NotificationManager nm = context.getSystemService(NotificationManager.class);
-            if (nm != null) {
-                ensureChannel(nm);
-                nm.notify(NOTIFICATION_ID, buildNotification(context));
-            }
+        if (context != null) {
+            show(context);
+        }
+    }
+
+    /**
+     * Shows the newest notice while the service runs. Both Rust's thread
+     * and the main thread call it, one at a time, so an older notice never
+     * lands on a newer one, nor any on a service that stopped.
+     */
+    private static synchronized void show(Context context) {
+        if (!running) {
+            return;
+        }
+        NotificationManager nm = context.getSystemService(NotificationManager.class);
+        if (nm != null) {
+            Notice n = notice;
+            ensureChannel(nm, n);
+            nm.notify(NOTIFICATION_ID, buildNotification(context, n));
         }
     }
 
@@ -180,11 +193,12 @@ public final class CallService extends Service {
         if (!running) {
             since = System.currentTimeMillis();
         }
+        Notice shown = notice;
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm != null) {
-            ensureChannel(nm);
+            ensureChannel(nm, shown);
         }
-        Notification notification = buildNotification(this);
+        Notification notification = buildNotification(this, shown);
         boolean mic = micAllowed(this);
         try {
             if (Build.VERSION.SDK_INT >= 30) {
@@ -199,6 +213,11 @@ public final class CallService extends Service {
             }
             records = mic;
             running = true;
+            // One that came since found no running service, or this one
+            // went over it.
+            if (notice != shown) {
+                show(this);
+            }
         } catch (RuntimeException ignored) {
             // A running service keeps the type it has.
         }
@@ -219,18 +238,17 @@ public final class CallService extends Service {
         super.onDestroy();
     }
 
-    private static void ensureChannel(NotificationManager nm) {
+    private static void ensureChannel(NotificationManager nm, Notice n) {
         nm.deleteNotificationChannel(SILENT_CHANNEL_ID);
         NotificationChannel ch = new NotificationChannel(
-                CHANNEL_ID, notice.category, NotificationManager.IMPORTANCE_DEFAULT);
+                CHANNEL_ID, n.category, NotificationManager.IMPORTANCE_DEFAULT);
         ch.setSound(null, null);
         ch.enableVibration(false);
         ch.setShowBadge(false);
         nm.createNotificationChannel(ch);
     }
 
-    private static Notification buildNotification(Context context) {
-        Notice n = notice;
+    private static Notification buildNotification(Context context, Notice n) {
         Notification.Builder builder = new Notification.Builder(context, CHANNEL_ID)
                 .setContentTitle(n.title)
                 .setOngoing(true)
