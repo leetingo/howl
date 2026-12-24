@@ -538,6 +538,17 @@ enum Relay {
     Relayed,
 }
 
+impl Relay {
+    /// The sharer's lane `id` goes straight, or asks no more: it gives back
+    /// a relay it was granted, and may ask again.
+    fn leave(&mut self, id: LaneId, msgs: &mut Vec<ClientMsg>) {
+        if *self == Relay::Relayed {
+            msgs.push(ClientMsg::Unrelay(id));
+        }
+        *self = Relay::Direct;
+    }
+}
+
 enum End {
     Sharer(Box<ToWatcher>),
     Watcher(Box<Watch>),
@@ -1686,9 +1697,8 @@ impl Plane {
                     if via == Via::Relay && was.is_some() {
                         (lane.probe_until, lane.upgrade_at, lane.retry_at) = (None, None, None);
                     }
-                    if via != Via::Relay && lane.relay == Relay::Relayed {
-                        self.msgs.push(ClientMsg::Unrelay(id));
-                        lane.relay = Relay::Direct;
+                    if via != Via::Relay {
+                        lane.relay.leave(id, &mut self.msgs);
                     }
                 }
             },
@@ -2080,12 +2090,7 @@ impl Plane {
                             self.msgs.push(ClientMsg::Relay(id));
                             lane.relay = Relay::Asked(now + RELAY_WAIT);
                         }
-                        Some(Act::Unask) => {
-                            if lane.relay == Relay::Relayed {
-                                self.msgs.push(ClientMsg::Unrelay(id));
-                            }
-                            lane.relay = Relay::Direct;
-                        }
+                        Some(Act::Unask) => lane.relay.leave(id, &mut self.msgs),
                         Some(Act::Keep(until)) => lane.retry_at = Some(until),
                         // The straight path gets its own time to carry
                         // the share.
@@ -2106,9 +2111,8 @@ impl Plane {
                         if let Some(path) = path {
                             self.wire.send(&mut lane.seal, Packet::TooSlow, path);
                         }
-                        if lane.relay == Relay::Relayed && !lane.through_relay() {
-                            self.msgs.push(ClientMsg::Unrelay(id));
-                            lane.relay = Relay::Direct;
+                        if !lane.through_relay() {
+                            lane.relay.leave(id, &mut self.msgs);
                         }
                     }
                 }

@@ -1276,6 +1276,28 @@ fn a_slow_path_outlives_outages_of_seconds() {
     }
 }
 
+/// The relay is full as a slow lane asks for it. The lane's path dies and
+/// comes back faster. Later, with room at the relay, it dies for good: the
+/// lane asks again, and the watch goes on there.
+#[test]
+fn a_lane_asks_the_relay_again_after_a_full_one() {
+    let mut sim = two_paths(Uplink { bps: 2e6, ..FAST }, FAST, 3);
+    sim.relay_room = 0;
+    sim.run(8.0);
+    sim.cut = true;
+    sim.run(6.5);
+    sim.cut = false;
+    for h in &mut sim.hosts {
+        h.straight = None;
+    }
+    sim.run(30.0);
+    assert_eq!((sim.ended(), sim.via(1)), (None, LAN));
+    sim.relay_room = 1;
+    sim.cut = true;
+    sim.run(20.0);
+    assert_eq!((sim.ended(), sim.via(1)), (None, RELAY));
+}
+
 /// A keyframe as large as Howl's H.264 encoder makes, with the share's
 /// sound, goes under the relay's budget: the relay drops nothing, the
 /// encoder pays the keyframe back from the frames after it, and the
