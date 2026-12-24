@@ -3793,6 +3793,89 @@ mod tests {
         assert_eq!(mentions, [3]);
     }
 
+    /// Every field of a message comes back from the disk, and a recall leaves
+    /// its row what `Chat::recall` leaves, and nothing in any column but the
+    /// ones schema 5 names.
+    #[test]
+    fn a_message_reads_back_whole_and_a_recall_empties_every_other_column() {
+        let (ann, bot) = (UserId([1; 32]), UserId([2; 32]));
+        let picture = Picture {
+            full: Hash([3; 32]),
+            thumb: Hash([4; 32]),
+            width: 5,
+            height: 6,
+        };
+        let sticker = Sticker {
+            hash: Hash([7; 32]),
+            width: 8,
+            height: 9,
+        };
+        // No `..`: a new field needs its value here.
+        let full = |image, sticker| Chat {
+            seq: 2,
+            from: ann,
+            say_id: SayId([10; 6]),
+            name: "Ann".into(),
+            color: Color::of(&ann.0),
+            at: 11,
+            text: "/roll @Ann".into(),
+            mentions: vec![Mention {
+                user: ann,
+                start: 6,
+                end: 10,
+            }],
+            image,
+            file: Some(ChatFile {
+                hash: Hash([12; 32]),
+                name: "a.txt".into(),
+                size: 13,
+            }),
+            bot: true,
+            command: Some(Invoke {
+                bot,
+                name: "roll".into(),
+            }),
+            reply: Some(Quote {
+                seq: 1,
+                said: chat(1, "original").excerpt(),
+            }),
+            recalled: None,
+            sticker,
+        };
+        for mut said in [full(Some(picture), None), full(None, Some(sticker))] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut db, _lock) = open(&dir.path().join("server.db")).unwrap();
+            let read = |db: &Connection| older(db, LOBBY, u64::MAX, 1, WIRE_REV).unwrap().0;
+            let mut batch = Batch::default();
+            batch
+                .lines
+                .push_back(Line::Chat(LOBBY, chat(1, "original")));
+            batch.lines.push_back(Line::Chat(LOBBY, said.clone()));
+            write_batch(&mut db, &mut batch).unwrap();
+            assert_eq!(read(&db), [said.clone()]);
+
+            batch.lines.push_back(Line::Recall(recall_of(3, 2)));
+            let ends = write_batch(&mut db, &mut batch).unwrap().ends;
+            let [(3, LineEnd::Recall(RecallEnd::Done(done)))] = &ends[..] else {
+                panic!("{ends:?}")
+            };
+            assert_eq!(done.unnamed, said.blobs().collect::<Vec<_>>());
+            said.recall(RecalledBy::Author);
+            assert_eq!(read(&db), [said]);
+            let kept = "id channel sender name color at say_id bot recalled recalled_by";
+            let columns: Vec<String> =
+                query_all(&db, "SELECT name FROM pragma_table_info('chat')", |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            for column in columns.iter().filter(|c| !kept.split(' ').any(|k| k == *c)) {
+                let holds = format!("SELECT coalesce({column}, '') != '' FROM chat WHERE id = 2");
+                let holds: bool = db.query_row(&holds, [], |row| row.get(0)).unwrap();
+                assert!(!holds, "chat.{column} outlives the recall");
+            }
+        }
+    }
+
     /// `create` and each step make what `schema.lock` holds, so a database an
     /// older release left on a disk is as the ones the tests here make.
     /// `SCHEMA_LOCK=update` adds a new schema, under the newest release of
