@@ -46,6 +46,22 @@ fn back_keeps_the_call(state: State) {
     });
 }
 
+/// What the app holds of the system on every page: the screen that stays
+/// on, and Android's volume keys while a call holds the audio device, on
+/// any server. Each hold lasts while its view is mounted.
+pub fn holds(state: State) -> impl IntoElement {
+    let awake = move || state.live.servers.with(|all| share::keeps_screen_on(all));
+    let in_call = move || !ios() && state.live.audio.with(|a| a.call);
+    view()
+        .absolute()
+        .child(when(awake, || {
+            native(crate::SCREEN_KEPT_ON).test_id("screen-kept-on")
+        }))
+        .child(when(in_call, || {
+            native(crate::CALL_VOLUME_KEYS).test_id("call-volume-keys")
+        }))
+}
+
 pub fn page(state: State) -> impl IntoElement {
     let l = &PHONE;
     back_keeps_the_call(state);
@@ -91,7 +107,8 @@ pub fn page(state: State) -> impl IntoElement {
 /// while the server offers one, which copies a member's link.
 fn card_bar(state: State) -> impl IntoElement {
     let l = &PHONE;
-    let can_invite = move || scene::server_menu(state.live.server().as_ref()).copy_invite;
+    // It stays through a drop the app hides, and does nothing meanwhile.
+    let can_invite = move || state.live.kept_open().copy_invite;
     view()
         .h(px(styled(l.card_header, l.material_card_header)))
         .pt(px(styled(l.card_header_top, 0.0)))
@@ -446,11 +463,10 @@ pub fn notice(state: State) -> impl IntoElement {
     let info = move || state.live.phase().notice(state.live.now.get());
     let reconnecting = move || info().is_some_and(|n| n.reconnecting);
     let retry_left = move || info().and_then(|n| n.retry_left);
+    let card = move || state.live.server().map(|s| s.key);
     // Why 重新信任 did not reach the server, until the user tries again.
-    let unreached = move || {
-        let card = state.live.server().map(|s| s.key);
-        state.live.address.get().and_then(|a| a.line_on(card))
-    };
+    let unreached = move || state.live.address.get().and_then(|a| a.line_on(card()));
+    let dials = move || (state.live.address.get()).is_some_and(|a| a.waits_on(card()));
     let line = move || {
         (problem.get().or_else(unreached).map(|w| w.get().to_owned()))
             .or_else(|| info().and_then(|n| n.line))
@@ -530,10 +546,18 @@ pub fn notice(state: State) -> impl IntoElement {
         .child(when(
             move || action().is_some(),
             move || {
-                let what = move || action().map(PhaseAction::label).unwrap_or_default();
+                let what = move || {
+                    if dials() {
+                        strings::CONNECTING
+                    } else {
+                        action().map(PhaseAction::label).unwrap_or_default()
+                    }
+                };
                 crate::parts::primary(what)
                     .mt(px(l.stage_actions_top))
                     .self_stretch()
+                    .disabled(dials)
+                    .opacity(move || if dials() { l.disabled } else { 1.0 })
                     .on_press(move || {
                         let Some(s) = state.live.server() else { return };
                         match untracked(action) {
@@ -545,10 +569,16 @@ pub fn notice(state: State) -> impl IntoElement {
                                     scene::trust_again_confirm(&s),
                                     admin::ask,
                                     move || {
-                                        let asked = core(|c| c.trust_again(&s));
+                                        let asked = core(|c| c.trust_again(&s, None));
                                         state.live.address.set(asked);
                                     },
                                 );
+                            }
+                            // The same join would meet the same refusal.
+                            Some(PhaseAction::Join)
+                                if scene::needs_invite(&Phase::of(Some(&s))) =>
+                            {
+                                state.sheet.set(Some(Sheet::Join));
                             }
                             Some(PhaseAction::Join) => {
                                 if let Some(Err(why)) = state.join_card(

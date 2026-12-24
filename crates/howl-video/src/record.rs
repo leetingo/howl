@@ -20,7 +20,7 @@ use ndk_sys::ANativeWindow_toSurface;
 
 use crate::mediacodec::Compressor;
 use crate::pace::admit_nanos;
-use crate::place::place;
+use crate::place::{blocks, place, quarter};
 use crate::rate::ceiling;
 use crate::sink::Sink;
 use crate::size::fit;
@@ -126,6 +126,7 @@ impl Bridge {
                 &[
                     ("failed", "(JI)V", on_failed as *mut c_void),
                     ("reshape", "(J)V", on_reshape as *mut c_void),
+                    ("quarter", "(II)I", on_quarter as *mut c_void),
                 ],
             )?;
             let playback = load(
@@ -544,8 +545,8 @@ enum Feed {
         relay: GlobalRef,
         input: GlobalRef,
     },
-    /// The camera, and the lens's hold on the sink, which it gives back
-    /// with `failed`.
+    /// The camera, and the lens's hold on the sink, which it passes to
+    /// `failed` and `reshape`.
     Lens {
         lens: GlobalRef,
         handle: *mut Weak<Sink<Frame>>,
@@ -660,7 +661,12 @@ impl Encoder {
         out: Out,
     ) -> Result<Self, Error> {
         let recorded = running(pick)?;
-        let size = fit(f64::from(recorded.0), f64::from(recorded.1), largest, codec);
+        let size = blocks(fit(
+            f64::from(recorded.0),
+            f64::from(recorded.1),
+            largest,
+            codec,
+        ));
         let sink = Self::sink(size, out);
         let most = ceiling(size, size, layout.fps, layout.bitrate);
         let compressor = Compressor::new(codec, size, layout.fps, most, sink.clone())?;
@@ -829,7 +835,8 @@ fn end(env: &mut JNIEnv<'_>, object: &JObject<'_>, method: &str) -> bool {
     env.call_method(object, method, "()V", &[]).is_ok()
 }
 
-/// The relay's pacer: `Pacer::admit` for the state the relay keeps.
+/// The relay's pacer: `admit_nanos` for the state the relay keeps, with a
+/// wait as a negative number.
 extern "system" fn on_pace(
     _: JNIEnv<'_>,
     _: JClass<'_>,
@@ -837,7 +844,7 @@ extern "system" fn on_pace(
     due: jlong,
     time: jlong,
 ) -> jlong {
-    admit_nanos(fps.max(1) as u32, due, time).unwrap_or(-1)
+    admit_nanos(fps.max(1) as u32, due, time).unwrap_or_else(|wait| -wait)
 }
 
 /// The relay's placement of a picture: `place`, into `mvp`.
@@ -865,6 +872,12 @@ extern "system" fn on_place(
         degrees.rem_euclid(360) as u32,
     );
     let _ = env.set_float_array_region(&mvp, 0, &placed);
+}
+
+/// The lens's rule of how the phone is held: `quarter`.
+extern "system" fn on_quarter(_: JNIEnv<'_>, _: JClass<'_>, degrees: jint, turned: jint) -> jint {
+    let [degrees, turned] = [degrees, turned].map(|d| d.rem_euclid(360) as u32);
+    quarter(degrees, turned) as jint
 }
 
 /// The phone turned between portrait and landscape: the share's shape no

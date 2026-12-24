@@ -469,6 +469,81 @@ fn the_phone_makes_menu_keys_with_parts_menu_key() {
     );
 }
 
+/// What takes the style of a state, or of a part of a component, from a
+/// closure that runs once, as the view is made.
+fn styles_once(method: &str) -> bool {
+    const STATES: &[&str] = &[
+        "hover",
+        "active",
+        "focus",
+        "focus_within",
+        "focus_visible",
+        "group_hover",
+        "group_active",
+        "group_focus_visible",
+    ];
+    STATES.contains(&method) || method.ends_with("_style")
+}
+
+/// Finds a color read once in such a closure. An inner closure is bound:
+/// it runs again as the theme changes.
+#[derive(Default)]
+struct StaleColors {
+    once: bool,
+    found: Vec<usize>,
+}
+
+impl<'ast> Visit<'ast> for StaleColors {
+    fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
+        self.visit_expr(&call.receiver);
+        for arg in &call.args {
+            match arg {
+                Expr::Closure(c) if styles_once(&unraw(&call.method)) => {
+                    let outer = std::mem::replace(&mut self.once, true);
+                    self.visit_expr(&c.body);
+                    self.once = outer;
+                }
+                _ => self.visit_expr(arg),
+            }
+        }
+    }
+
+    fn visit_expr_closure(&mut self, c: &'ast syn::ExprClosure) {
+        let outer = std::mem::replace(&mut self.once, false);
+        visit::visit_expr_closure(self, c);
+        self.once = outer;
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast ExprCall) {
+        if self.once
+            && let Expr::Path(p) = &*call.func
+            && let Some(last) = p.path.segments.last()
+            && last.ident == "colors"
+        {
+            self.found.push(span_line(last.ident.span()));
+        }
+        visit::visit_expr_call(self, call);
+    }
+}
+
+#[test]
+fn a_state_style_follows_the_theme() {
+    let mut found = BTreeSet::new();
+    for m in ui_modules() {
+        let mut v = StaleColors::default();
+        m.items.iter().for_each(|i| v.visit_item(i));
+        for at in v.found {
+            found.insert(format!("{}:{at} colors()", m.file.display()));
+        }
+    }
+    report(
+        "5f",
+        "UI theme: the color of a state or of a component's part follows the theme",
+        "Fix: bind it, `.hover(|s| s.bg(|| colors().x))`: the outer closure runs once.",
+        found,
+    );
+}
+
 /// The desktop's popup module, which alone places a popup or sizes one.
 const POPUPS: &str = "apps/desktop/src/popup.rs";
 /// What places a popup by hand: only an overlay has these.

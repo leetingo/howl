@@ -1,8 +1,9 @@
 //! The Android entry: the device's video, whose decoders draw into the
 //! surface of the newest native view of their screen: the watch's or the
 //! preview's; the system's switch, which only draws; the navigation bar
-//! hidden while the watch fills the screen; the watch's progress line kept
-//! from the back swipe; and the app's move to the background.
+//! hidden while the watch fills the screen; the screen kept on; the volume
+//! keys in a call; the watch's progress line kept from the back swipe; and
+//! the app's move to the background.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -17,7 +18,9 @@ use nsh_core::prelude::{native_components, run_on_main_thread};
 
 use howl_ui::theme::PHONE;
 
-use crate::{EDGE_SWIPES_KEPT, NAV_BAR_HIDDEN, REWIND, SWITCH_VIEW};
+use crate::{
+    CALL_VOLUME_KEYS, EDGE_SWIPES_KEPT, NAV_BAR_HIDDEN, REWIND, SCREEN_KEPT_ON, SWITCH_VIEW,
+};
 
 /// The device's video, which shows on the newest view of each screen.
 pub fn video() -> Option<Arc<dyn Video>> {
@@ -76,24 +79,40 @@ fn components(components: &Components) {
             }) as Box<dyn NativeComponent>
         }),
     );
+    // Without either the watch plays and the call goes on, so a failure
+    // only leaves the bar shown or the keys as they were.
+    for (name, set) in [
+        (NAV_BAR_HIDDEN, hide_nav_bar as SetActivity),
+        (CALL_VOLUME_KEYS, call_volume_keys),
+    ] {
+        components.register(
+            name,
+            Rc::new(move |cx: ComponentContext| {
+                let context = cx.android_context().clone();
+                let view = cx
+                    .with_env(|env| {
+                        let _ = set(env, context.as_obj(), true);
+                        let view = empty_view(env, context.as_obj())?;
+                        env.new_global_ref(view)
+                    })
+                    .expect("Android has its views");
+                Box::new(ActivitySet { view, context, set }) as Box<dyn NativeComponent>
+            }),
+        );
+    }
     components.register(
-        NAV_BAR_HIDDEN,
+        SCREEN_KEPT_ON,
         Rc::new(|cx: ComponentContext| {
-            let context = cx.android_context().clone();
             let view = cx
                 .with_env(|env| {
-                    // Without the bar the watch still plays, so a failure
-                    // only leaves it shown.
-                    let _ = nav_bar(env, context.as_obj(), false);
-                    let view = env.new_object(
-                        "android/view/View",
-                        "(Landroid/content/Context;)V",
-                        &[JValue::Object(context.as_obj())],
-                    )?;
+                    let view = empty_view(env, cx.android_context().as_obj())?;
+                    // It counts while the view is in a window that shows.
+                    let on = JValue::from(true);
+                    env.call_method(&view, "setKeepScreenOn", "(Z)V", &[on])?;
                     env.new_global_ref(view)
                 })
                 .expect("Android has its views");
-            Box::new(NavBarHidden { view, context }) as Box<dyn NativeComponent>
+            Box::new(Shown(view)) as Box<dyn NativeComponent>
         }),
     );
     components.register(
@@ -102,11 +121,7 @@ fn components(components: &Components) {
             let view = cx
                 .with_env(|env| {
                     let context = cx.android_context().as_obj();
-                    let view = env.new_object(
-                        "android/view/View",
-                        "(Landroid/content/Context;)V",
-                        &[JValue::Object(context)],
-                    )?;
+                    let view = empty_view(env, context)?;
                     // Without it the line still works away from the edges.
                     let _ = keep_edge_swipes(env, context, &view);
                     env.new_global_ref(view)
@@ -117,13 +132,28 @@ fn components(components: &Components) {
     );
 }
 
-/// The navigation bar hidden while it is mounted.
-struct NavBarHidden {
-    view: GlobalRef,
-    context: GlobalRef,
+fn empty_view<'a>(
+    env: &mut JNIEnv<'a>,
+    context: &JObject<'_>,
+) -> nsh::jni::errors::Result<JObject<'a>> {
+    env.new_object(
+        "android/view/View",
+        "(Landroid/content/Context;)V",
+        &[JValue::Object(context)],
+    )
 }
 
-impl NativeComponent for NavBarHidden {
+/// Sets something of a context's activity, or sets it back.
+type SetActivity = fn(&mut JNIEnv<'_>, &JObject<'_>, bool) -> nsh::jni::errors::Result<()>;
+
+/// What `set` does to the activity, while it is mounted.
+struct ActivitySet {
+    view: GlobalRef,
+    context: GlobalRef,
+    set: SetActivity,
+}
+
+impl NativeComponent for ActivitySet {
     fn view(&self) -> &GlobalRef {
         &self.view
     }
@@ -131,17 +161,49 @@ impl NativeComponent for NavBarHidden {
     fn set_prop(&mut self, _: &mut JNIEnv<'_>, _: &str, _: Option<&JsonValue>) {}
 
     fn destroy(&mut self, env: &mut JNIEnv<'_>) {
-        let _ = nav_bar(env, self.context.as_obj(), true);
+        let _ = (self.set)(env, self.context.as_obj(), false);
     }
 }
 
-/// Shows or hides the navigation bar of `context`'s activity; hidden, a
-/// swipe in from an edge shows it for a while. Android 11 and later: on
-/// older ones the bar stays.
-fn nav_bar(
+fn activity<'a>(
+    env: &mut JNIEnv<'a>,
+    context: &JObject<'_>,
+) -> nsh::jni::errors::Result<Option<JObject<'a>>> {
+    let mut context = env.new_local_ref(context)?;
+    while !env.is_instance_of(&context, "android/app/Activity")? {
+        if context.is_null() || !env.is_instance_of(&context, "android/content/ContextWrapper")? {
+            return Ok(None);
+        }
+        let base = "()Landroid/content/Context;";
+        context = env
+            .call_method(&context, "getBaseContext", base, &[])?
+            .l()?;
+    }
+    Ok(Some(context))
+}
+
+/// Gives the volume keys the call's volume while its activity is in front,
+/// or the system's own choice back.
+fn call_volume_keys(
     env: &mut JNIEnv<'_>,
     context: &JObject<'_>,
-    shown: bool,
+    on: bool,
+) -> nsh::jni::errors::Result<()> {
+    // AudioManager.STREAM_VOICE_CALL and USE_DEFAULT_STREAM_TYPE.
+    let stream = JValue::Int(if on { 0 } else { i32::MIN });
+    if let Some(activity) = activity(env, context)? {
+        env.call_method(&activity, "setVolumeControlStream", "(I)V", &[stream])?;
+    }
+    Ok(())
+}
+
+/// Hides or shows the navigation bar of `context`'s activity; hidden, a
+/// swipe in from an edge shows it for a while. Android 11 and later: on
+/// older ones the bar stays.
+fn hide_nav_bar(
+    env: &mut JNIEnv<'_>,
+    context: &JObject<'_>,
+    hidden: bool,
 ) -> nsh::jni::errors::Result<()> {
     // WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE.
     const BY_SWIPE: i32 = 2;
@@ -149,17 +211,10 @@ fn nav_bar(
     if sdk < 30 {
         return Ok(());
     }
-    let mut context = env.new_local_ref(context)?;
-    while !env.is_instance_of(&context, "android/app/Activity")? {
-        if context.is_null() || !env.is_instance_of(&context, "android/content/ContextWrapper")? {
-            return Ok(());
-        }
-        let base = "()Landroid/content/Context;";
-        context = env
-            .call_method(&context, "getBaseContext", base, &[])?
-            .l()?;
-    }
-    let window = (env.call_method(&context, "getWindow", "()Landroid/view/Window;", &[])?).l()?;
+    let Some(activity) = activity(env, context)? else {
+        return Ok(());
+    };
+    let window = (env.call_method(&activity, "getWindow", "()Landroid/view/Window;", &[])?).l()?;
     let controller = "()Landroid/view/WindowInsetsController;";
     let controller = env
         .call_method(&window, "getInsetsController", controller, &[])?
@@ -174,9 +229,7 @@ fn nav_bar(
         &[],
     )?;
     let bars = JValue::Int(bars.i()?);
-    if shown {
-        env.call_method(&controller, "show", "(I)V", &[bars])?;
-    } else {
+    if hidden {
         env.call_method(
             &controller,
             "setSystemBarsBehavior",
@@ -184,6 +237,8 @@ fn nav_bar(
             &[JValue::Int(BY_SWIPE)],
         )?;
         env.call_method(&controller, "hide", "(I)V", &[bars])?;
+    } else {
+        env.call_method(&controller, "show", "(I)V", &[bars])?;
     }
     Ok(())
 }

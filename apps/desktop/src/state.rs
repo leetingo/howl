@@ -176,12 +176,9 @@ impl Shell for State {
         (self.chat_open.get() && self.live.room().is_some()).then_some(server.key)
     }
 
-    /// The call bar counts down to its retry; 已复制邀请链接 shows until
-    /// its time.
     fn shows_time(self) -> bool {
         let copied = self.invite_copied.get();
-        self.live.call_phase().is_waiting_to_retry()
-            || copied.is_some_and(|(_, until)| self.live.now.get() < until)
+        copied.is_some_and(|(_, until)| self.live.now.get() < until)
     }
 }
 
@@ -255,7 +252,6 @@ impl State {
         })
     }
 
-    /// The line under this user's name in a call, in the key mode.
     pub fn talk_line(&self) -> Option<TalkLine> {
         self.live.talk.with(|talk| {
             self.live
@@ -493,12 +489,12 @@ impl State {
         self.card_edited();
     }
 
-    /// The card changed: why the last 加入 did nothing, and why an address
-    /// was not reached, no longer hold. An address still on its way stays,
-    /// so its answer still lands.
+    /// The card changed: why the last 加入 did nothing, and the address it
+    /// asked for, no longer hold. The user cannot type while that address
+    /// is dialed; a link opened then, or another card, takes its place.
     pub fn card_edited(&self) {
         self.lobby.problem.set(None);
-        self.live.clear_failed_address();
+        self.live.address.set(None);
     }
 
     /// Shows `server`, or none while one is added. What the card and the

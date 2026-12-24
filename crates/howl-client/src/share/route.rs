@@ -4,8 +4,7 @@
 //! if it carries more, or the straight path carried less than the share's
 //! floor. A lane on a relay it kept tries the straight path again after a
 //! wait. The wait doubles each time a trial fails: the relay never opened,
-//! as to a v0.2.0 watcher that punches no relay while it has a path, it
-//! carried no more, or the straight path did not hold. So a path that
+//! it carried no more, or the straight path did not hold. So a path that
 //! stays bad does not swing the picture back and forth.
 
 use std::time::Duration;
@@ -96,9 +95,9 @@ impl Route {
     }
 
     /// Takes in the lane's `estimate` at `now`, on a straight path or the
-    /// relay. `carry` is what the relay may carry and the floor of the
-    /// smallest layer, or `None` while no layer encodes or the server
-    /// relays none.
+    /// relay. `carry` is what the relay would carry of the share and the
+    /// floor of the smallest layer, or `None` while no layer encodes or
+    /// the server relays none.
     pub fn tick(
         &mut self,
         now: Instant,
@@ -338,8 +337,8 @@ mod tests {
         assert_eq!(acts, [Act::Keep(t + RETRY)]);
     }
 
-    /// As with a v0.2.0 watcher, which punches no relay while it has a
-    /// path: each trial fails, and the next waits twice as long.
+    /// The relay never opens to the watcher: each trial fails, and the
+    /// next waits twice as long.
     #[test]
     fn no_path_through_the_relay_gives_it_back_and_asks_again_ever_more_rarely() {
         let mut t = Instant::now();

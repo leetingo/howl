@@ -29,6 +29,12 @@
 ))]
 #[cfg_attr(not(test), allow(dead_code))]
 mod annexb;
+#[cfg(any(target_vendor = "apple", target_os = "windows", test))]
+#[cfg_attr(
+    not(any(target_vendor = "apple", target_os = "windows")),
+    allow(dead_code, reason = "only its tests run here")
+)]
+mod found;
 #[cfg(any(
     target_vendor = "apple",
     target_os = "android",
@@ -340,7 +346,7 @@ pub struct Layout {
     pub boxes: Vec<Option<(u32, u32)>>,
 }
 
-pub use rate::ceiling;
+pub use rate::{LEAST_BITRATE, ceiling};
 
 /// The rate of a share's sound, in frames per second.
 pub const SOUND_RATE: u32 = 48_000;
@@ -454,11 +460,11 @@ pub enum Error {
     /// The decoder needs a keyframe before it can go on.
     #[error("the frame does not decode")]
     BadFrame,
-    /// The source changed so that its share starts again, and an encoder
-    /// started again takes its new size: a phone turned between portrait
-    /// and landscape, a shared window was resized, or the displays changed
-    /// under a monitor's capture.
-    #[error("the source changed")]
+    /// The share starts again, and an encoder started again takes the
+    /// source's new size: a phone turned between portrait and landscape, a
+    /// shared window was resized, the displays changed under a monitor's
+    /// capture, or a PC's GPU was reset.
+    #[error("the source or the GPU changed")]
     Turned,
 }
 

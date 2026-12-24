@@ -86,7 +86,7 @@ pub fn choose(state: State, id: &str) {
     match choice {
         Choice::AdminInvite => copy_invite(state, server.key, true),
         Choice::Invites => {
-            core(|c| c.list_invites(server.key));
+            state.live.invites_open(server.key);
             state.sheet.set(Some(Sheet::Invites(server.key)));
         }
         Choice::Settings => {
@@ -196,12 +196,10 @@ pub fn ask_name(
 
 /// What this user may do to `user` on `server` as an admin, while both
 /// are there.
-pub fn admin_actions(state: State, server: ServerKey, user: UserId) -> Vec<PersonAction> {
-    let shown = state.live.server().filter(|s| s.key == server);
-    match (shown, state.member_on(server, user)) {
-        (Some(s), Some(m)) => scene::person_menu(&s, user, m.admin, m.silenced),
-        _ => Vec::new(),
-    }
+pub fn admin_actions(state: State, server: &Server, user: UserId) -> Vec<PersonAction> {
+    (state.member_on(server.key, user))
+        .map(|m| scene::person_menu(server, user, m.admin, m.silenced))
+        .unwrap_or_default()
 }
 
 /// What a long press on `user` offers this user as an admin of the shown
@@ -218,7 +216,7 @@ fn held_items(state: State, user: UserId) -> Vec<MenuButtonItem> {
             .map(|c| MenuButtonItem::new(move_id(c.id), c.name));
         MenuButtonItem::submenu(strings::MOVE_TO.get(), to)
     });
-    let actions = admin_actions(state, server.key, user)
+    let actions = admin_actions(state, &server, user)
         .into_iter()
         .map(|a| MenuButtonItem::new(action_id(a), a.label().get()).destructive(a.is_danger()));
     moves.into_iter().chain(actions).collect()
@@ -255,7 +253,7 @@ fn held_chosen(state: State, user: UserId, id: &str) {
         core(|c| c.move_user(server.key, user, to.id));
         return;
     }
-    let actions = untracked(|| admin_actions(state, server.key, user));
+    let actions = untracked(|| admin_actions(state, &server, user));
     let Some(action) = actions.into_iter().find(|a| action_id(*a) == id) else {
         return;
     };

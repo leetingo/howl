@@ -13,7 +13,6 @@ use std::cell::Cell;
 
 use howl_ui::core::Member;
 use howl_ui::live::{Shell, core};
-use howl_ui::media::Shows;
 use howl_ui::motion::{self, Feedback};
 use howl_ui::scene::{self, Mark};
 use howl_ui::strings;
@@ -23,7 +22,7 @@ use nsh_core::prelude::*;
 
 use crate::look::{self, header_key};
 use crate::parts::{
-    Typeset, bot_badge, face_of, fluent, mark_slot, name_line, screen, sized_avatar, stage_you_tag,
+    Typeset, bot_badge, face_of, fluent, mark_slot, name_line, sized_avatar, stage_you_tag,
 };
 use crate::popup::At;
 use crate::state::State;
@@ -238,10 +237,15 @@ fn card(
 ) -> impl IntoElement {
     let at = element_ref();
     let source = element_ref();
-    let mark = move || state.mark(&m.get());
+    // Each read of the room or the server copies it, and the card has many
+    // properties, so what they ask is asked once for each change.
+    let mark = computed(move || state.mark(&m.get()));
+    let mark = move || mark.get();
     let speaking = move || mark() == Mark::Speaking;
-    let mine = move || state.live.room().is_some_and(|r| r.me == m.with(|m| m.id));
-    let preview = move || mine() && share::previews(state) && !state.preview_big.get();
+    let mine = computed(move || state.live.room().is_some_and(|r| r.me == m.with(|m| m.id)));
+    let mine = move || mine.get();
+    let preview = computed(move || mine() && share::previews(state) && !state.preview_big.get());
+    let preview = move || preview.get();
     let label = move || {
         let label = scene::spoken_person(&m.get(), mine(), mark());
         if preview() {
@@ -329,7 +333,7 @@ fn card(
                 .bg(move || colors().surface_media)
                 .test_id("preview")
                 .map(|v| motion::enter(v, 0.0, 0.96))
-                .child(screen(state.live, Shows::Preview))
+                .child(share::preview(state))
         }))
         .on_context_menu(move |e: &ContextMenuEvent| {
             volume::context_menu(state, &m.get(), e.page_position);

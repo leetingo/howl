@@ -244,13 +244,20 @@ pub fn banner(line: impl IntoReactive<SharedString> + Clone, error: bool) -> Vie
 }
 
 /// `input` with the text of `edit`, which `commit` commits on Return and
-/// as the field loses the focus.
+/// as the field loses the focus. Escape leaves the value as it was.
 pub fn edited(input: Input, edit: Edit, commit: fn(&Edit)) -> Input {
     let (shown, typed, submit) = (edit.clone(), edit.clone(), edit.clone());
+    let dropped = edit.clone();
     input
         .value(move || shown.text())
         .on_change(move |v: &str| typed.write(v))
         .on_submit(move |_: &str| commit(&submit))
+        // The window closes next, which sends what is not sent yet.
+        .on_key_press(move |key: &str| {
+            if key == "Escape" {
+                dropped.clear();
+            }
+        })
         .on_blur(move || commit(&edit))
 }
 
@@ -543,8 +550,8 @@ pub fn slider(
         .w_full()
         // No class sheet is loaded, so every part is styled here.
         .track_style(|s| s.h(px(theme::SLIDER)).justify_center())
-        .indicator_style(move |s| s.h(px(theme::TRACK)).rounded_full().bg((rail.rest)()))
-        .range_style(move |s| s.rounded_full().bg((rail.run)()))
+        .indicator_style(move |s| s.h(px(theme::TRACK)).rounded_full().bg(rail.rest))
+        .range_style(move |s| s.rounded_full().bg(rail.run))
         .thumb_style(|s| s.size(px(theme::THUMB)))
         .render_thumb(|_: &nsh_base::SliderThumbContext| {
             motion::slider_thumb()

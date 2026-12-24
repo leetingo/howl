@@ -4,11 +4,10 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub use howl_client::{AvailableUpdate, UpdateTarget};
+pub use howl_client::{AvailableUpdate, RELEASES_URL, UpdateTarget};
 use howl_client::{
     MANIFEST_URL, UpdateError, VERSION, Version, download_verified, fetch_manifest,
     update_public_key,
@@ -21,6 +20,16 @@ use crate::strings;
 use crate::task::outlive;
 
 const UPDATES_DIR: &str = "updates";
+
+/// The first silent check lets the app start.
+const FIRST_CHECK: Duration = Duration::from_secs(3);
+/// An app may run for weeks: this finds a release the same day.
+const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// The wait after a silent check that failed, as without a network. Each
+/// further failure doubles it, up to `LAST_RETRY`: a network that is up
+/// may still not reach the release's host.
+const RETRY: Duration = Duration::from_secs(60);
+const LAST_RETRY: Duration = Duration::from_secs(60 * 60);
 
 /// What the UI thread must do once a platform installer has prepared an update.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +52,18 @@ pub struct PlatformUpdater {
     pub can_install: bool,
     pub proxy: fn() -> Option<String>,
     pub install: Arc<dyn Fn(PathBuf) -> Result<InstallOutcome, String> + Send + Sync>,
+}
+
+/// The folder of `exe`, the Howl that runs, if the Windows setup can
+/// replace it there with no questions. The setup writes a `Howl.exe`: it
+/// would put one beside a copy of another name, over files of other
+/// programs. In a drive's root it writes nothing, as NSIS refuses that
+/// folder unless a script allows it.
+pub fn replaceable(exe: &Path) -> Option<&Path> {
+    let named = exe
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("Howl.exe"));
+    exe.parent().filter(|dir| named && dir.parent().is_some())
 }
 
 /// The rest of the command line that makes the Windows setup replace the
@@ -79,7 +100,6 @@ pub struct TestSource {
 
 static PLATFORM: Mutex<Option<PlatformUpdater>> = Mutex::new(None);
 static TEST_SOURCE: Mutex<Option<TestSource>> = Mutex::new(None);
-static SILENT_STARTED: AtomicBool = AtomicBool::new(false);
 
 /// Registers the platform's updater implementation.
 pub fn set_platform_updater(updater: PlatformUpdater) {
@@ -95,7 +115,6 @@ pub fn platform_updater() -> Option<PlatformUpdater> {
 #[doc(hidden)]
 pub fn clear_platform_updater() {
     *PLATFORM.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    SILENT_STARTED.store(false, Ordering::Relaxed);
 }
 
 /// Overrides manifest URL and verification key for integration tests.
@@ -181,8 +200,9 @@ impl Updater {
         }
     }
 
-    /// Runs one silent check shortly after launch when enabled and supported.
-    /// Silent errors or up-to-date responses leave [`UpdateStatus::Idle`] alone.
+    /// Checks shortly after launch and again while the app runs, when
+    /// enabled and supported. Only a found update shows: a failure or no
+    /// newer release leaves the status alone.
     pub fn start_silent_check(self, enabled: bool) {
         if !enabled || std::env::var_os("HOWL_NO_UPDATE_CHECK").is_some() {
             return;
@@ -190,33 +210,41 @@ impl Updater {
         let Some(platform) = platform_updater() else {
             return;
         };
-        if platform.target.is_none() || SILENT_STARTED.swap(true, Ordering::Relaxed) {
+        if platform.target.is_none() {
             return;
         }
-        let source = current_source();
-        let (tx, rx) = oneshot::channel();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(3));
-            let res = check_blocking(&platform, &source);
-            let _ = tx.send(res);
-        });
         outlive(async move {
-            if let Ok(Ok(Some(avail))) = rx.await
-                && matches!(self.status.get_untracked(), UpdateStatus::Idle)
-            {
-                self.status.set(UpdateStatus::Available(avail));
+            let (mut wait, mut retry) = (FIRST_CHECK, RETRY);
+            loop {
+                timer(wait).await;
+                let Ok(found) = check(platform.clone()).await else {
+                    wait = retry;
+                    retry = LAST_RETRY.min(retry * 2);
+                    continue;
+                };
+                (wait, retry) = (CHECK_EVERY, RETRY);
+                if let Some(avail) = found
+                    && !self.busy()
+                {
+                    self.status.set(UpdateStatus::Available(avail));
+                }
             }
         });
     }
 
-    /// Checks immediately and surfaces the result (`UpToDate`, `Available`, or `Failed`).
-    pub fn check_now(self) {
-        if matches!(
+    /// Whether a check that the user asked for, or an install, runs.
+    fn busy(self) -> bool {
+        matches!(
             self.status.get_untracked(),
             UpdateStatus::Checking
                 | UpdateStatus::Downloading { .. }
                 | UpdateStatus::Installing { .. }
-        ) {
+        )
+    }
+
+    /// Checks immediately and surfaces the result (`UpToDate`, `Available`, or `Failed`).
+    pub fn check_now(self) {
+        if self.busy() {
             return;
         }
         let Some(platform) = platform_updater() else {
@@ -231,24 +259,15 @@ impl Updater {
             return;
         }
         self.status.set(UpdateStatus::Checking);
-        let source = current_source();
-        let (tx, rx) = oneshot::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(check_blocking(&platform, &source));
-        });
         outlive(async move {
-            match rx.await {
-                Ok(Ok(Some(avail))) => {
+            match check(platform).await {
+                Ok(Some(avail)) => {
                     self.dismissed.set(None);
                     self.status.set(UpdateStatus::Available(avail));
                 }
-                Ok(Ok(None)) => self.status.set(UpdateStatus::UpToDate),
-                Ok(Err(kind)) => self.status.set(UpdateStatus::Failed {
+                Ok(None) => self.status.set(UpdateStatus::UpToDate),
+                Err(kind) => self.status.set(UpdateStatus::Failed {
                     kind,
-                    notes_url: None,
-                }),
-                Err(_) => self.status.set(UpdateStatus::Failed {
-                    kind: UpdateFailure::Network,
                     notes_url: None,
                 }),
             }
@@ -418,6 +437,15 @@ fn current_source() -> TestSource {
     }
 }
 
+async fn check(platform: PlatformUpdater) -> Result<Option<AvailableUpdate>, UpdateFailure> {
+    let source = current_source();
+    let (tx, rx) = oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(check_blocking(&platform, &source));
+    });
+    rx.await.unwrap_or(Err(UpdateFailure::Network))
+}
+
 fn check_blocking(
     platform: &PlatformUpdater,
     source: &TestSource,
@@ -466,6 +494,17 @@ mod tests {
     fn the_setup_takes_the_folder_last_and_unquoted() {
         let args = setup_args(Path::new(r"D:\林舟 的工具\My Howl"));
         assert_eq!(args, r"/S /RELAUNCH /D=D:\林舟 的工具\My Howl");
+    }
+
+    /// The setup asks for a folder in place of a copy in a drive's root,
+    /// or of one with another name.
+    #[test]
+    fn the_setup_replaces_a_howl_in_a_folder_of_its_own_name_only() {
+        let root = Path::new("/");
+        assert_eq!(replaceable(&root.join("Howl.exe")), None);
+        let dir = root.join("tools");
+        assert_eq!(replaceable(&dir.join("howl.EXE")), Some(&*dir));
+        assert_eq!(replaceable(&dir.join("Howl 0.1.12.exe")), None);
     }
 
     #[test]

@@ -18,7 +18,7 @@ use howl_proto::{
     Format, HISTORY, Hash, Image, Invoke, KEPT_MENTIONS, KEPT_RECALLS, Mention, PAGE, PART,
     PRESENCE_LINES, PRESENCE_REV, Picture, Posted, Presence, Quote, RECALL_REV, RELAY_BITRATES,
     RecalledBy, STICKERS_REV, SayId, Scopes, ServerInfo, Spot, Sticker, Token, UserId,
-    VoiceQuality, WIRE_REV, now_ms,
+    VoiceQuality, WIRE_REV, log, now_ms,
 };
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
@@ -36,10 +36,9 @@ pub(crate) const RETRY: Duration = Duration::from_secs(1);
 const VERSION: i32 = 5;
 /// The oldest schema `open` brings up to `VERSION`.
 const OLDEST: i32 = 1;
-/// `STEPS[i]` brings schema `OLDEST + i` to the next. Each takes the seed
-/// channels that `open` takes. A new database takes schema `OLDEST` and
-/// every step, so it ends as a migrated one does.
-type Step = fn(&Transaction, &[String]) -> io::Result<()>;
+/// `STEPS[i]` brings schema `OLDEST + i` to the next. A new database takes
+/// schema `OLDEST` and every step, so it ends as a migrated one does.
+type Step = fn(&Transaction) -> io::Result<()>;
 const STEPS: [Step; (VERSION - OLDEST) as usize] =
     [extensions, commands, presence, replies_recalls_and_stickers];
 /// How many copies from before a migration stay beside the database.
@@ -524,12 +523,17 @@ fn lock_path(db: &Path) -> io::Result<PathBuf> {
     Ok(os.into())
 }
 
+/// Whether `db` names a database that SQLite keeps in memory, with no file.
+fn in_memory(db: &Path) -> bool {
+    db == Path::new(":memory:") || db.as_os_str().is_empty()
+}
+
 /// Where a `Put`'s bytes wait while they come: beside the database, on
 /// its disk, as a temporary directory may live in memory. A database
 /// kept in memory has no disk, so the system's temporary directory
 /// serves.
 pub fn incoming(db: &Path) -> io::Result<PathBuf> {
-    if db == Path::new(":memory:") || db.as_os_str().is_empty() {
+    if in_memory(db) {
         return Ok(std::env::temp_dir());
     }
     let file = fs::canonicalize(db)?;
@@ -537,7 +541,7 @@ pub fn incoming(db: &Path) -> io::Result<PathBuf> {
 }
 
 fn acquire_lock(path: &Path) -> io::Result<DbLock> {
-    if path == Path::new(":memory:") || path.as_os_str().is_empty() {
+    if in_memory(path) {
         return Ok(DbLock { _file: None });
     }
     let lock = lock_path(path)?;
@@ -568,6 +572,17 @@ fn acquire_lock(path: &Path) -> io::Result<DbLock> {
     }
 }
 
+/// Makes the empty file of a new database, which this account alone may
+/// read: SQLite would make one the umask opens to every account. The -wal
+/// and -shm files take its mode.
+fn create_private(path: &Path) -> io::Result<()> {
+    let mut file = OpenOptions::new();
+    file.append(true).create(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
+    file.open(path).map(drop)
+}
+
 /// Opens the database exclusively and refuses one of another schema
 /// untouched. It creates the schema in an empty one, or brings one from
 /// `OLDEST` on up to date, in one transaction, so a step that fails leaves
@@ -576,6 +591,9 @@ fn acquire_lock(path: &Path) -> io::Result<DbLock> {
 /// order, of a new database; an existing database keeps its own.
 pub fn open(path: &Path, seed: &[String]) -> io::Result<(Connection, DbLock)> {
     let lock = acquire_lock(path)?;
+    if !in_memory(path) && !path.exists() {
+        create_private(path)?;
+    }
     let mut db = Connection::open(path).map_err(io::Error::other)?;
     // The lock keeps every other server off the file, so the version
     // stays as read until the transaction below.
@@ -627,7 +645,7 @@ pub fn open(path: &Path, seed: &[String]) -> io::Result<(Connection, DbLock)> {
         version
     };
     for step in &STEPS[(from - OLDEST) as usize..] {
-        step(&schema, seed)?;
+        step(&schema)?;
     }
     schema
         .pragma_update(None, "user_version", VERSION)
@@ -636,12 +654,13 @@ pub fn open(path: &Path, seed: &[String]) -> io::Result<(Connection, DbLock)> {
     Ok((db, lock))
 }
 
-/// Copies the database at `path`, of schema `version`, to
+/// Copies the database that `path` leads to, of schema `version`, to
 /// `<name>.schema-<version>.<unix ms>.bak` beside it, and deletes all but
 /// the newest `KEPT_COPIES` such copies. A migration may lose what a later
 /// release finds it needed; the copy keeps it, and the copy's name says
 /// which build reads it. A copy that fails refuses the migration.
 fn copy_before_migration(path: &Path, version: i32) -> io::Result<()> {
+    let path = &fs::canonicalize(path)?;
     let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -652,11 +671,11 @@ fn copy_before_migration(path: &Path, version: i32) -> io::Result<()> {
     let prefix = format!("{name}.schema-");
     let to = dir.join(format!("{prefix}{version}.{}.bak", now_ms()));
     backup(path, &to)?;
-    eprintln!(
+    log(format_args!(
         "howl-server: copied {} (schema {version}) to {} before the migration to schema {VERSION}",
         path.display(),
         to.display()
-    );
+    ));
     let copy_time = |file: &str| {
         let rest = file.strip_prefix(&prefix)?.strip_suffix(".bak")?;
         let (schema, at) = rest.split_once('.')?;
@@ -674,7 +693,10 @@ fn copy_before_migration(path: &Path, version: i32) -> io::Result<()> {
     for (_, copy) in &copies[..old] {
         // The new copy is made; an old one left behind only takes space.
         if let Err(e) = fs::remove_file(copy) {
-            eprintln!("howl-server: cannot delete {}: {e}", copy.display());
+            log(format_args!(
+                "howl-server: cannot delete {}: {e}",
+                copy.display()
+            ));
         }
     }
     Ok(())
@@ -859,7 +881,7 @@ fn create(db: &Transaction, seed: &[String]) -> rusqlite::Result<()> {
 }
 
 /// Schema 2: the extensions, their links, and the bot mark of a message.
-fn extensions(db: &Transaction, _: &[String]) -> io::Result<()> {
+fn extensions(db: &Transaction) -> io::Result<()> {
     db.execute_batch(
         "-- wants, granted and decided hold Scopes bits. approver is NULL
          -- until an admin sets the grant; at is when one did, or when it
@@ -890,7 +912,7 @@ fn extensions(db: &Transaction, _: &[String]) -> io::Result<()> {
 
 /// Schema 3: what each extension says it does, its commands, and the
 /// command a message invokes.
-fn commands(db: &Transaction, _: &[String]) -> io::Result<()> {
+fn commands(db: &Transaction) -> io::Result<()> {
     db.execute_batch(
         "ALTER TABLE extension ADD COLUMN about TEXT NOT NULL DEFAULT '';
          -- Each extension's commands, in their order from 0.
@@ -910,7 +932,7 @@ fn commands(db: &Transaction, _: &[String]) -> io::Result<()> {
 }
 
 /// Schema 4: the presence lines of each channel.
-fn presence(db: &Transaction, _: &[String]) -> io::Result<()> {
+fn presence(db: &Transaction) -> io::Result<()> {
     db.execute_batch(
         "-- id is the line's seq, from the numbers of chat messages. A change
          -- of channel is a row in each channel, each with a seq of its own.
@@ -937,7 +959,7 @@ fn presence(db: &Transaction, _: &[String]) -> io::Result<()> {
 
 /// Schema 5: the message each message replies to, the recalls, and the
 /// stickers.
-fn replies_recalls_and_stickers(db: &Transaction, _: &[String]) -> io::Result<()> {
+fn replies_recalls_and_stickers(db: &Transaction) -> io::Result<()> {
     db.execute_batch(
         "-- reply is the id of the message it replies to, in the same
          -- channel. recalled is the recall's number, from the numbers of
@@ -1597,7 +1619,9 @@ pub fn writer(mut db: Connection, lock: DbLock) -> (Writes, thread::JoinHandle<i
                 if q.closed && !settled {
                     break Err(io::Error::other(format!("{waiting} were not saved: {e}")));
                 }
-                eprintln!("{waiting} wait for the disk: {e}");
+                // Not with the queue held, or a log that blocks holds the hub.
+                drop(q);
+                log(format_args!("{waiting} wait for the disk: {e}"));
             }
         };
         let mut q = queue.lock().unwrap();
@@ -1614,11 +1638,13 @@ pub fn writer(mut db: Connection, lock: DbLock) -> (Writes, thread::JoinHandle<i
         });
         match busy {
             Ok(0) => {}
-            Ok(_) => eprintln!(
+            Ok(_) => log(format_args!(
                 "the server database was not checkpointed: another connection reads it, \
                  so the newest changes may be only in its -wal file"
-            ),
-            Err(e) => eprintln!("the server database was not checkpointed: {e}"),
+            )),
+            Err(e) => log(format_args!(
+                "the server database was not checkpointed: {e}"
+            )),
         }
         drop(db);
         drop(lock);
@@ -1654,7 +1680,7 @@ pub fn write_batch(db: &mut Connection, batch: &mut Batch) -> rusqlite::Result<L
                 sp.commit()
             });
             if let Err(e) = saved {
-                eprintln!("a chat message was not saved: {e}");
+                log(format_args!("a chat message was not saved: {e}"));
                 ends.dropped.push(chat.seq);
             }
         }
@@ -1664,7 +1690,7 @@ pub fn write_batch(db: &mut Connection, batch: &mut Batch) -> rusqlite::Result<L
                 sp.commit()
             });
             if let Err(e) = saved {
-                eprintln!("a presence line was not saved: {e}");
+                log(format_args!("a presence line was not saved: {e}"));
                 ends.dropped.push(event.seq);
             }
         }
@@ -1679,7 +1705,7 @@ pub fn write_batch(db: &mut Connection, batch: &mut Batch) -> rusqlite::Result<L
             match saved {
                 Ok(end) => ends.recalls.push((recall.number, end)),
                 Err(e) => {
-                    eprintln!("a recall was not saved: {e}");
+                    log(format_args!("a recall was not saved: {e}"));
                     ends.dropped.push(recall.number);
                 }
             }
@@ -1688,7 +1714,7 @@ pub fn write_batch(db: &mut Connection, batch: &mut Batch) -> rusqlite::Result<L
         for (_, chat) in &batch.chats {
             if chat.reply.is_some() {
                 let quote = quote_of(&tx, chat.seq).unwrap_or_else(|e| {
-                    eprintln!("the original of a reply was not read: {e}");
+                    log(format_args!("the original of a reply was not read: {e}"));
                     None
                 });
                 ends.quotes.push((chat.seq, quote));
@@ -1756,7 +1782,7 @@ fn write_next_blob(db: &mut Connection, queue: &Mutex<Queue>) -> rusqlite::Resul
                 return Err(e);
             }
             (BlobWrite::Put(put, _), Err(e)) => {
-                eprintln!("a blob was not saved: {e}");
+                log(format_args!("a blob was not saved: {e}"));
                 if has_blob(db, put.hash).unwrap_or(false) {
                     queue.lock().unwrap().end_put(PutEnd::Kept);
                     let _ = put.done.send(());
@@ -1815,7 +1841,7 @@ fn has_blob(db: &Connection, hash: Hash) -> rusqlite::Result<bool> {
 pub fn read_batch(db: &Connection, batch: &mut Batch, waits: impl Fn(Hash) -> bool) {
     for read in batch.mentions.drain(..) {
         let found = unread_mentions(db, &read).unwrap_or_else(|e| {
-            eprintln!("the mentions of a login were not read: {e}");
+            log(format_args!("the mentions of a login were not read: {e}"));
             Vec::new()
         });
         let _ = read.found.send(found);
@@ -1827,7 +1853,7 @@ pub fn read_batch(db: &Connection, batch: &mut Batch, waits: impl Fn(Hash) -> bo
                 batch.gets.push(get);
                 continue;
             }
-            Err(e) => eprintln!("a blob was not read: {e}"),
+            Err(e) => log(format_args!("a blob was not read: {e}")),
             Ok(_) => {}
         }
         let _ = get.found.send(bytes);
@@ -1841,7 +1867,7 @@ pub fn read_batch(db: &Connection, batch: &mut Batch, waits: impl Fn(Hash) -> bo
     {
         let page = page(db, channel, before, (PAGE, PRESENCE_LINES), rev);
         if let Err(e) = &page {
-            eprintln!("a page of chat was not read: {e}");
+            log(format_args!("a page of chat was not read: {e}"));
         }
         let _ = found.send(page);
     }
@@ -2713,6 +2739,30 @@ mod tests {
         );
     }
 
+    /// The copy goes where the database is, whose disk held it so far, and
+    /// not beside a symbolic link that leads there.
+    #[cfg(unix)]
+    #[test]
+    fn a_migration_copies_the_database_beside_the_file_a_link_leads_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let (link, data) = (dir.path().join("server.db"), dir.path().join("data"));
+        fs::create_dir(&data).unwrap();
+        std::os::unix::fs::symlink(data.join("real.db"), &link).unwrap();
+        drop(open(&link).unwrap());
+        super::copy_before_migration(&link, VERSION).unwrap();
+        let copies = |dir: &Path| {
+            let names =
+                (fs::read_dir(dir).unwrap()).map(|e| e.unwrap().file_name().into_string().unwrap());
+            names.filter(|n| n.ends_with(".bak")).collect::<Vec<_>>()
+        };
+        assert_eq!(copies(dir.path()), [""; 0]);
+        let beside = copies(&data);
+        assert!(
+            matches!(&beside[..], [name] if name.starts_with("real.db.schema-")),
+            "{beside:?}"
+        );
+    }
+
     /// A blob on the disk reads back a `PART` at a time, and it is gone once
     /// dropped.
     #[test]
@@ -3101,7 +3151,7 @@ mod tests {
             let mut db = Connection::open(&path).unwrap();
             let tx = db.transaction().unwrap();
             create(&tx, &["Lobby".into()]).unwrap();
-            extensions(&tx, &[]).unwrap();
+            extensions(&tx).unwrap();
             tx.pragma_update(None, "user_version", 2).unwrap();
             tx.commit().unwrap();
             // As a schema 2 server wrote them.
@@ -3153,8 +3203,8 @@ mod tests {
             let mut db = Connection::open(&path).unwrap();
             let tx = db.transaction().unwrap();
             create(&tx, &["Lobby".into()]).unwrap();
-            extensions(&tx, &[]).unwrap();
-            commands(&tx, &[]).unwrap();
+            extensions(&tx).unwrap();
+            commands(&tx).unwrap();
             tx.pragma_update(None, "user_version", 3).unwrap();
             tx.commit().unwrap();
             // As a schema 3 server wrote it.
@@ -3192,7 +3242,7 @@ mod tests {
             let tx = db.transaction().unwrap();
             create(&tx, &["Lobby".into()]).unwrap();
             for step in &STEPS[..3] {
-                step(&tx, &[]).unwrap();
+                step(&tx).unwrap();
             }
             tx.pragma_update(None, "user_version", 4).unwrap();
             tx.commit().unwrap();

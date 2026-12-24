@@ -49,7 +49,8 @@ pub fn a11y_expanded(expanded: bool) -> AccessibilityState {
 /// `weight` on its own fill, rounded by `radius` and padded by `pad_x`;
 /// each link underlined in the accent text color, opening its URL in the
 /// browser when pressed. `whose` gives the command's span the app's way to
-/// say whose it is.
+/// say whose it is. The spans stay while the runs are the same: what
+/// `runs` reads changes far more often, as the server with each speaker.
 pub fn text_spans(
     runs: impl Fn() -> Vec<scene::TextRun> + Copy + 'static,
     weight: FontWeight,
@@ -64,8 +65,9 @@ pub fn text_spans(
             .rounded(px(radius))
             .px(px(pad_x))
     };
+    let runs = computed(runs);
     text("").child(dynamic(move || {
-        runs()
+        runs.get()
             .into_iter()
             .map(|run| {
                 let span = text(run.text);

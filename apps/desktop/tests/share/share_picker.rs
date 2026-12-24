@@ -96,7 +96,7 @@ fn a_pick_in_the_picker_of_screens_and_windows_shares_it() {
     app.press("id:quality").unwrap();
     let items = app.menu().expect("the quality menu");
     let items: Vec<_> = items.iter().map(|e| e.label.as_str()).collect();
-    assert_eq!(items, ["原始", "720p"]);
+    assert_eq!(items, ["原始", "1080p", "720p"], "the window can grow");
 }
 
 /// The picker goes, with its stills, once the user leaves the call it

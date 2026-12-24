@@ -29,7 +29,7 @@ use crate::model::LinkEvent;
 use crate::share::{Plane, SoundPacket, ToPlane, any_socket, captured};
 use crate::video::Video;
 use crate::view::{Failure, ServerKey};
-use gather::Gather;
+use gather::{Gather, QUICK, QUICK_FOR};
 
 /// Covers the TCP connect, the handshake and the `Welcome`.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -198,6 +198,33 @@ struct Queues {
     check: Arc<Notify>,
 }
 
+/// When the next keepalive is due, which tells the server where to send
+/// this link's voice, as voice sent does too. No answer says that one came,
+/// so they go as often as the probes at first.
+struct Keepalive {
+    next: Instant,
+    quick_until: Instant,
+}
+
+impl Keepalive {
+    /// The server does not know the address yet, as after a login, or may
+    /// know an old one, as after a change of the network.
+    fn afresh(now: Instant) -> Self {
+        Self {
+            next: now,
+            quick_until: now + QUICK_FOR,
+        }
+    }
+
+    fn sent(&mut self, now: Instant) {
+        self.next = now
+            + match now < self.quick_until {
+                true => QUICK,
+                false => KEEPALIVE_INTERVAL,
+            };
+    }
+}
+
 /// A check of the link on its way: the first ping sent since `asked`
 /// answers it, by `until`.
 struct Check {
@@ -262,7 +289,7 @@ async fn run(dial: Dial, queues: Queues, video: Arc<dyn Video>, tell: impl Fn(Fr
 /// without logging in.
 pub async fn probe(addr: &str) -> Result<ServerKey, Failure> {
     let learn = async {
-        let stream = TcpStream::connect(addr).await?;
+        let stream = howl_proto::dial(addr).await?;
         Ok::<_, LinkFailure>(howl_proto::server_key(stream).await?)
     };
     match timeout(CONNECT_TIMEOUT, learn).await {
@@ -280,7 +307,7 @@ struct Welcome {
     from: IpAddr,
     /// The media sockets' own addresses.
     own: Vec<SocketAddr>,
-    /// The server's UDP port, which relays a lane on which no path opens.
+    /// The server's UDP port, which relays a lane the sharer asks it to.
     relay: SocketAddr,
     users: Vec<User>,
     server: ServerInfo,
@@ -292,7 +319,7 @@ struct Welcome {
 pub async fn connect(
     dial: &Dial,
 ) -> Result<(Link<TcpStream>, SocketAddr, SocketAddr), LinkFailure> {
-    let stream = TcpStream::connect(&dial.addr).await?;
+    let stream = howl_proto::dial(&dial.addr).await?;
     stream.set_nodelay(true)?;
     let peer = stream.peer_addr()?;
     let from = stream.local_addr()?;
@@ -337,7 +364,7 @@ async fn login(dial: &Dial) -> Result<Welcome, LinkFailure> {
             }
             let udp = any_socket(peer).await?;
             udp.connect(peer).await?;
-            let mut media = Media::bind()?;
+            let mut media = Media::bind(from.ip())?;
             let own = media.own(from.ip(), |v6| route_for(from.ip(), v6));
             Ok(Welcome {
                 link,
@@ -405,7 +432,6 @@ impl Rules {
         self.allow_channel(channel) && Self::allow_said(chat)
     }
 
-    /// At most `max` presence lines, in seq order, each before `before`.
     fn allow_events(events: &[Presence], before: u64) -> bool {
         events.len() <= PRESENCE_LINES
             && events.is_sorted_by_key(|e| e.seq)
@@ -552,9 +578,9 @@ impl Online {
         let mut media6 = vec![0u8; MAX_DATAGRAM + 1];
         let now = Instant::now();
         let mut idle = now + IDLE_TIMEOUT;
-        // The first ping measures the latency at once; the first keepalive
-        // tells the server this session's address.
-        let (mut next_ping, mut next_keepalive) = (now, now);
+        // The first ping measures the latency at once.
+        let mut next_ping = now;
+        let mut keepalive = Keepalive::afresh(now);
         // A Pong answers the oldest ping unanswered, so a late one does not
         // read as the round trip of a newer ping.
         let mut pings = VecDeque::new();
@@ -608,7 +634,9 @@ impl Online {
                         Ok(msg) => tell(FromLink::Event(Box::new(LinkEvent::Msg(msg)))),
                         // A server sends no message this client's revision
                         // lacks; one that does loses that message, not the link.
-                        Err(LinkError::Unknown(e)) => eprintln!("howl: dropped a message: {e}"),
+                        Err(LinkError::Unknown(e)) => {
+                            howl_proto::log(format_args!("howl: dropped a message: {e}"));
+                        }
                         Err(e) => return Some(e.into()),
                     }
                 }
@@ -658,7 +686,7 @@ impl Online {
                     if (1..=MAX_VOICE).contains(&packet.len())
                         && self.udp.try_send(&seal.seal(&uplink(frame, &packet))).is_ok()
                     {
-                        next_keepalive = Instant::now() + KEEPALIVE_INTERVAL;
+                        keepalive.sent(Instant::now());
                     }
                 }
                 got = self.udp.recv(&mut buf) => {
@@ -672,14 +700,14 @@ impl Online {
                         tell(FromLink::Voice { seq, speaker, frame, packet });
                     }
                 }
-                ready = writable_after(&self.udp, next_keepalive) => {
+                ready = writable_after(&self.udp, keepalive.next) => {
                     // WouldBlock withdraws the reactor's writable report, so
                     // keeping the deadline waits for the next report. Any
                     // other error leaves the report standing, so moving the
                     // deadline avoids a busy loop.
                     match ready.and_then(|()| self.udp.try_send(&seal.seal(&[]))) {
                         Err(e) if e.kind() == ErrorKind::WouldBlock => {}
-                        _ => next_keepalive = Instant::now() + KEEPALIVE_INTERVAL,
+                        _ => keepalive.sent(Instant::now()),
                     }
                 }
                 () = sleep_until(next_ping) => {
@@ -704,7 +732,7 @@ impl Online {
                     // The answer says nothing of the voice's way: a NAT may
                     // give it a new port now, which the server learns from
                     // the next datagram.
-                    next_keepalive = now;
+                    keepalive = Keepalive::afresh(now);
                 }
                 () = sleep_until(silent) => return Some(LinkFailure::Timeout),
             }
@@ -756,9 +784,16 @@ struct Media {
 }
 
 impl Media {
-    fn bind() -> std::io::Result<Self> {
-        let v4 = bind_media(false);
-        let v6 = bind_media(true);
+    /// The sockets of a link whose own IP is `link`. The server relays a
+    /// lane only from that IP. On any address, the system picks the source
+    /// anew for each datagram, and from IPv6's temporary ones it picks the
+    /// newest, which changes about once a day while the link stays: so on
+    /// an IPv6 link the socket takes the link's own.
+    fn bind(link: IpAddr) -> std::io::Result<Self> {
+        let v4 = bind_media(Ipv4Addr::UNSPECIFIED.into());
+        let own = Some(link.to_canonical()).filter(|ip| global_v6(*ip));
+        let v6 = (own.and_then(|ip| bind_media(ip).ok()))
+            .map_or_else(|| bind_media(Ipv6Addr::UNSPECIFIED.into()), Ok);
         match (v4, v6) {
             (Err(e), Err(_)) => Err(e),
             (v4, v6) => Ok(Self {
@@ -840,21 +875,17 @@ impl Media {
     }
 }
 
-/// A socket of the family on any local address, IPv6 alone on an IPv6
+/// A socket on the local address `ip`, any port: IPv6 alone on an IPv6
 /// one, as Windows has it by default and others do not.
-fn bind_media(v6: bool) -> std::io::Result<UdpSocket> {
+fn bind_media(ip: IpAddr) -> std::io::Result<UdpSocket> {
     use socket2::{Domain, Protocol, Socket, Type};
-    let (domain, any): (_, IpAddr) = if v6 {
-        (Domain::IPV6, Ipv6Addr::UNSPECIFIED.into())
-    } else {
-        (Domain::IPV4, Ipv4Addr::UNSPECIFIED.into())
-    };
-    let socket = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
-    if v6 {
+    let at = SocketAddr::new(ip, 0);
+    let socket = Socket::new(Domain::for_address(at), Type::DGRAM, Some(Protocol::UDP))?;
+    if ip.is_ipv6() {
         socket.set_only_v6(true)?;
     }
     socket.set_nonblocking(true)?;
-    socket.bind(&SocketAddr::new(any, 0).into())?;
+    socket.bind(&at.into())?;
     UdpSocket::from_std(socket.into())
 }
 

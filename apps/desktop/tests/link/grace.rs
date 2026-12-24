@@ -10,7 +10,7 @@ use crate::support::drive::{
     Driver, named, nodes, opacity, open_chat, sends, start, start_on, until,
 };
 use crate::support::video::FakeVideo;
-use crate::support::{Pipe, invite, server};
+use crate::support::{Peer, Pipe, invite, members_only_server_with, server};
 use howl_client::{ShareSource, Shareable};
 use howl_ui::core::ServerKey;
 use nsh_core::platform::Os;
@@ -67,6 +67,76 @@ fn a_link_back_within_the_grace_never_shows_down() {
     let back = back.expect("the link came back");
     assert!(back < GRACE, "the link came back {back:?} after the cut");
     assert!(down.is_empty(), "the window showed the drop at {down:?}");
+}
+
+/// The invite key, the look of the message field and an open sticker picker
+/// stay through a drop the window hides.
+#[test]
+fn a_link_back_within_the_grace_keeps_the_sticker_picker() {
+    let dirs = tempfile::tempdir().unwrap();
+    let (mut app, pipe, _peer) = beside_a_peer(dirs.path());
+    app.press("id:stickers").unwrap();
+    app.wait_id("id:sticker-picker");
+    stays_through_a_drop(&mut app, &pipe, "id:sticker-picker", "id:stickers");
+}
+
+/// So do an admin's actions in a person's popover.
+#[test]
+fn a_link_back_within_the_grace_keeps_an_admin_s_actions() {
+    let dirs = tempfile::tempdir().unwrap();
+    let (mut app, pipe, _peer) = beside_a_peer(dirs.path());
+    app.press("id:tree >> role:button[阿岚]").unwrap();
+    let silence = "role:button[禁麦]";
+    app.wait_id(silence);
+    stays_through_a_drop(&mut app, &pipe, silence, silence);
+}
+
+/// This user, an admin, online with the chat open, and 阿岚 beside them.
+fn beside_a_peer(dir: &std::path::Path) -> (Driver, Pipe, Peer) {
+    let (addr, key, admin, mut invites) = members_only_server_with(1);
+    let pipe = Pipe::to(addr);
+    let mut app = start(crate::support::config(
+        dir.join("me"),
+        pipe.addr,
+        key,
+        Some(admin),
+    ));
+    let peer = dir.join("peer");
+    let peer = Peer::join_with_invite(&peer, addr, key, "阿岚", 0, false, invites.pop());
+    open_chat(&mut app);
+    until(&mut app, "online as admin", |a| {
+        named(a, "林舟（你），管理员").is_some() && named(a, "阿岚").is_some() && sends(a)
+    });
+    (app, pipe, peer)
+}
+
+/// `open` shows at every frame of a drop back within the grace, beside the
+/// invite key and the message field with its usual look, and the invite key
+/// and `acts` take no press until the link is back.
+fn stays_through_a_drop(app: &mut Driver, pipe: &Pipe, open: &str, acts: &str) {
+    let cut = Instant::now();
+    pipe.cut(false);
+    let (mut gone, mut lost) = (false, Vec::new());
+    while cut.elapsed() < GRACE + Duration::from_millis(500) {
+        app.wait(Duration::from_millis(10)).unwrap();
+        let (up, at) = (sends(app), cut.elapsed());
+        gone |= !up;
+        for id in ["id:invite", open] {
+            if app.count(id) != 1 {
+                lost.push((id, at));
+            }
+        }
+        if opacity(app, "id:composer") < 1.0 {
+            lost.push(("the composer's look", at));
+        }
+        for id in ["id:invite", acts] {
+            let takes = app.screen().enabled(id).unwrap_or(up);
+            assert_eq!(takes, up, "{id} at {at:?}");
+        }
+    }
+    assert!(gone, "the link never dropped");
+    assert!(sends(app), "the link came back");
+    assert!(lost.is_empty(), "gone from sight: {lost:?}");
 }
 
 /// An admin's 服务器设置 and the name typed there stay through a drop
@@ -219,7 +289,7 @@ fn a_link_back_within_the_grace_keeps_the_share_picker_in_any_channel() {
 /// link is back within the grace; the window stays through the drop.
 #[test]
 fn a_link_back_within_the_grace_fills_the_invite_links_asked_on_the_dead_link() {
-    let (addr, key, admin, _) = crate::support::members_only_server_with(1);
+    let (addr, key, admin, _) = members_only_server_with(1);
     let pipe = Pipe::to(addr);
     let dirs = tempfile::tempdir().unwrap();
     let mut app = start(crate::support::config(

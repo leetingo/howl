@@ -131,22 +131,21 @@ fn scheme_at(text: &str, from: usize) -> Option<usize> {
 /// `address` without the punctuation that ends the sentence around it. A
 /// closing bracket stays while the address holds the one it closes, as in
 /// `http://[::1]` or `/wiki/Rust_(programming_language)`.
-fn trimmed(mut address: &str) -> &str {
-    let unpaired = |a: &str, open, close| a.matches(close).count() > a.matches(open).count();
-    while let Some(last) = address.chars().last() {
-        let ends_sentence = match last {
-            ')' => unpaired(address, '(', ')'),
-            ']' => unpaired(address, '[', ']'),
-            '}' => unpaired(address, '{', '}'),
-            '.' | ',' | ';' | ':' | '!' | '?' | '>' | '\'' | '"' => true,
-            _ => false,
-        };
-        if !ends_sentence {
-            break;
+fn trimmed(address: &str) -> &str {
+    // Counted once: a long run of brackets would else count them all again
+    // for each one dropped.
+    let unpaired = |open: char, close: char| {
+        let count = |c: char| address.matches(c).count();
+        (close, count(close).saturating_sub(count(open)))
+    };
+    let mut unpaired = [unpaired('(', ')'), unpaired('[', ']'), unpaired('{', '}')];
+    address.trim_end_matches(|c| match c {
+        '.' | ',' | ';' | ':' | '!' | '?' | '>' | '\'' | '"' => true,
+        _ => {
+            let extra = (unpaired.iter_mut()).find(|(close, left)| *close == c && *left > 0);
+            extra.map(|(_, left)| *left -= 1).is_some()
         }
-        address = &address[..address.len() - 1];
-    }
-    address
+    })
 }
 
 /// The URL `address` opens, when it is a web address with a host.
@@ -354,6 +353,18 @@ mod tests {
         assert_eq!(
             runs(&format!("{wiki}.")),
             vec![link(wiki, wiki), plain(".")]
+        );
+    }
+
+    #[test]
+    fn each_kind_of_bracket_pairs_by_itself() {
+        assert_eq!(
+            runs("https://x.cn/(a))]."),
+            vec![link("https://x.cn/(a)", "https://x.cn/(a)"), plain(")].")]
+        );
+        assert_eq!(
+            runs("https://x.cn/[a)])"),
+            vec![link("https://x.cn/[a)]", "https://x.cn/[a)]"), plain(")")]
         );
     }
 

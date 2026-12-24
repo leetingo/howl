@@ -26,7 +26,7 @@ use objc2_screen_capture_kit::{
 };
 
 use crate::encode::Layers;
-use crate::screen::{Found, answer, filter_of, refused, size_of};
+use crate::screen::{Found, Stream, filter_of, refused, size_of};
 use crate::size::fit;
 use crate::sound::{Ear, listen};
 use crate::upright::{self, Turn, Upright};
@@ -44,7 +44,7 @@ type Stopped = Box<dyn FnOnce(Error) + Send>;
 enum Phase {
     Starting,
     /// The stream, held for its drop, which stops it.
-    Running(#[allow(dead_code)] Stream),
+    Running(#[allow(dead_code)] Stream<Tap>),
     Ended(Error),
 }
 
@@ -54,7 +54,9 @@ struct Shot {
     /// Each capture's own, as a stream may tell of itself after the next
     /// one took its place.
     number: u64,
+    /// The size of a picture that stands upright, as last found.
     size: (u32, u32),
+    turner: Upright,
     phase: Phase,
     /// Told once if the capture ends by itself.
     stopped: Option<Stopped>,
@@ -67,20 +69,44 @@ struct Shot {
     ear: Weak<Mutex<Ear>>,
 }
 
-struct Shown(CFRetained<CVPixelBuffer>, CMTime);
+struct Shown {
+    image: CFRetained<CVPixelBuffer>,
+    /// How it still has to turn to stand upright.
+    turn: Option<Turn>,
+    at: CMTime,
+}
 // SAFETY: a captured picture is not changed once it came, and any thread
 // may release it.
 unsafe impl Send for Shown {}
 
 impl Shot {
-    /// Keeps the newest picture, whose size is the capture's from now on.
-    /// The running encoder's layers, and whether they take it: not one of
-    /// another size, as once the phone turned.
-    fn picture(&mut self, shown: Shown) -> Option<(Arc<Layers>, bool)> {
-        let size = upright::size_of(&shown.0);
-        let same = std::mem::replace(&mut self.size, size) == size;
+    /// Keeps the newest picture. The running encoder's layers, and the
+    /// picture they take, upright: none of another size, as once the phone
+    /// turned.
+    fn picture(
+        &mut self,
+        shown: Shown,
+    ) -> Option<(Arc<Layers>, Option<CFRetained<CVPixelBuffer>>)> {
         self.last = Some(shown);
-        self.layers.upgrade().map(|layers| (layers, same))
+        // A turn costs the battery, so a picture that no one sees stays as
+        // it came.
+        let layers = self.layers.upgrade()?;
+        let size = self.size;
+        let image = self.upright().map(|(image, _)| image);
+        Some((layers, image.filter(|_| self.size == size)))
+    }
+
+    /// The newest picture, upright, and its time. Its size is the capture's
+    /// from now on.
+    fn upright(&mut self) -> Option<(CFRetained<CVPixelBuffer>, CMTime)> {
+        let last = self.last.as_mut()?;
+        // One the system does not turn shows as it came.
+        let turned = (last.turn.take()).and_then(|turn| self.turner.turn(&last.image, turn));
+        if let Some(turned) = turned {
+            last.image = turned;
+        }
+        self.size = upright::size_of(&last.image);
+        Some((last.image.clone(), last.at))
     }
 }
 
@@ -135,6 +161,7 @@ pub fn hold(goal: Option<&Source>, stopped: impl FnOnce(Error) + Send + 'static)
         source: source.clone(),
         number,
         size: (0, 0),
+        turner: Upright::default(),
         phase: Phase::Starting,
         stopped: Some(Box::new(stopped)),
         last: None,
@@ -149,7 +176,7 @@ pub fn hold(goal: Option<&Source>, stopped: impl FnOnce(Error) + Send + 'static)
         if !is_held(number) {
             return;
         }
-        let started = filter_of(&source).and_then(|filter| Stream::start(&filter, number));
+        let started = filter_of(&source).and_then(|filter| start(&filter, number));
         let mut shot = lock(&SHOT);
         let Some(s) = shot.as_mut().filter(|s| s.number == number) else {
             // The share ended meanwhile; the stream goes outside the lock,
@@ -210,12 +237,15 @@ pub(crate) fn show(
     let waits = |shot: &mut Option<Shot>| {
         (shot.as_ref()).is_some_and(|s| s.source == *source && matches!(s.phase, Phase::Starting))
     };
-    let (shot, _) = CHANGED
+    let (mut shot, _) = CHANGED
         .wait_timeout_while(lock(&SHOT), START, waits)
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let size = match shot.as_ref().filter(|s| s.source == *source) {
+    let size = match shot.as_mut().filter(|s| s.source == *source) {
         Some(s) => match s.phase {
-            Phase::Running(_) => s.size,
+            Phase::Running(_) => {
+                s.upright();
+                s.size
+            }
             Phase::Ended(e) => return Err(e),
             Phase::Starting => return Err(Error::System(-1)),
         },
@@ -227,6 +257,7 @@ pub(crate) fn show(
     let running = |s: &&mut Shot| s.source == *source && matches!(s.phase, Phase::Running(_));
     let s = shot.as_mut().filter(running).ok_or(Error::Stopped)?;
     s.layers = Arc::downgrade(&layers);
+    let last = s.upright();
     if s.size != size {
         // The phone turned while they were made.
         drop(shot);
@@ -234,8 +265,8 @@ pub(crate) fn show(
         return Ok(layers);
     }
     // Under the lock, so that the next picture comes after it.
-    if let Some(Shown(image, at)) = &s.last {
-        layers.encode(image, *at);
+    if let Some((image, at)) = last {
+        layers.encode(&image, at);
     }
     Ok(layers)
 }
@@ -255,17 +286,13 @@ pub fn hear(source: &Source, out: impl FnMut(&[f32]) + Send + 'static) -> Result
     Ok(Hearing { _ear: ear })
 }
 
-struct TapIvars {
-    number: u64,
-    upright: Mutex<Upright>,
-}
-
 define_class!(
     // SAFETY: NSObject has no subclassing rules, and the ivars do not
     // implement Drop.
     #[unsafe(super(NSObject))]
     #[name = "HowlHeldTap"]
-    #[ivars = TapIvars]
+    // The number of its capture.
+    #[ivars = u64]
     struct Tap;
 
     unsafe impl NSObjectProtocol for Tap {}
@@ -273,7 +300,7 @@ define_class!(
     unsafe impl SCStreamOutput for Tap {
         #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
         fn output(&self, _stream: &SCStream, sample: &CMSampleBuffer, kind: SCStreamOutputType) {
-            let TapIvars { number, upright } = self.ivars();
+            let number = self.ivars();
             if kind == SCStreamOutputType::Audio {
                 let shot = lock(&SHOT);
                 let ours = shot.as_ref().filter(|s| s.number == *number);
@@ -294,17 +321,14 @@ define_class!(
             let Some(image) = image else {
                 return;
             };
-            // One the system does not turn shows as it came.
-            let turned =
-                Turn::of(orientation(sample)).and_then(|turn| lock(upright).turn(&image, turn));
-            let image = turned.unwrap_or(image);
+            let turn = Turn::of(orientation(sample));
             let mut shot = lock(&SHOT);
             let ours = shot.as_mut().filter(|s| s.number == *number);
-            let layers = ours.and_then(|s| s.picture(Shown(image.clone(), at)));
+            let shows = ours.and_then(|s| s.picture(Shown { image, turn, at }));
             drop(shot);
-            match layers {
-                Some((layers, true)) => layers.encode(&image, at),
-                Some((layers, false)) => layers.fail(Error::Turned),
+            match shows {
+                Some((layers, Some(image))) => layers.encode(&image, at),
+                Some((layers, None)) => layers.fail(Error::Turned),
                 None => {}
             }
         }
@@ -313,7 +337,7 @@ define_class!(
     unsafe impl SCStreamDelegate for Tap {
         #[unsafe(method(stream:didStopWithError:))]
         fn stopped(&self, _stream: &SCStream, error: &NSError) {
-            ended(self.ivars().number, refused(Some(error)));
+            ended(*self.ivars(), refused(Some(error)));
         }
     }
 );
@@ -341,73 +365,46 @@ fn orientation(_: &CMSampleBuffer) -> i32 {
     1
 }
 
-struct Stream {
-    stream: Retained<SCStream>,
-    /// The stream does not retain its output.
-    _tap: Retained<Tap>,
-}
-
-// SAFETY: a stream may be stopped from any thread.
-unsafe impl Send for Stream {}
-
-impl Stream {
-    /// Captures what `filter` shows, and its sound, at the largest size
-    /// any encoder takes, which each scales down from. A share whose
-    /// sound the system refuses goes on without it.
-    fn start(filter: &Found, number: u64) -> Result<(Self, (u32, u32)), Error> {
-        match Self::run(filter, number, true) {
-            Err(Error::System(NO_SOUND)) => Self::run(filter, number, false),
-            started => started,
-        }
-    }
-
-    fn run(filter: &Found, number: u64, sound: bool) -> Result<(Self, (u32, u32)), Error> {
-        let (width, height) = size_of(&filter.0);
-        // H.264 takes the least of every codec.
-        let size = fit(f64::from(width), f64::from(height), None, Codec::H264);
-        // SAFETY: each object is alive and used as ScreenCaptureKit says.
-        unsafe {
-            let config = SCStreamConfiguration::new();
-            config.setWidth(size.0 as usize);
-            config.setHeight(size.1 as usize);
-            if sound {
-                crate::sound::ask(&config);
-            }
-            let tap = Tap::alloc().set_ivars(TapIvars {
-                number,
-                upright: Mutex::default(),
-            });
-            let tap: Retained<Tap> = msg_send![super(tap), init];
-            let stream = SCStream::initWithFilter_configuration_delegate(
-                SCStream::alloc(),
-                &filter.0,
-                &config,
-                Some(ProtocolObject::from_ref(&*tap)),
-            );
-            for kind in [SCStreamOutputType::Screen, SCStreamOutputType::Audio] {
-                stream
-                    .addStreamOutput_type_sampleHandlerQueue_error(
-                        ProtocolObject::from_ref(&*tap),
-                        kind,
-                        None,
-                    )
-                    .map_err(|e| Error::System(e.code() as i32))?;
-            }
-            // Made first, so that its drop stops a start with no answer in
-            // time, which the system may still carry out.
-            let this = Self { stream, _tap: tap };
-            answer(|done| {
-                this.stream.startCaptureWithCompletionHandler(Some(done));
-            })??;
-            Ok((this, size))
-        }
+/// Captures what `filter` shows, and its sound, at the largest size any
+/// encoder takes, which each scales down from. A share whose sound the
+/// system refuses goes on without it.
+fn start(filter: &Found, number: u64) -> Result<(Stream<Tap>, (u32, u32)), Error> {
+    match run(filter, number, true) {
+        Err(Error::System(NO_SOUND)) => run(filter, number, false),
+        started => started,
     }
 }
 
-impl Drop for Stream {
-    fn drop(&mut self) {
-        // SAFETY: the stream is alive.
-        let _ = answer(|done| unsafe { self.stream.stopCaptureWithCompletionHandler(Some(done)) });
+fn run(filter: &Found, number: u64, sound: bool) -> Result<(Stream<Tap>, (u32, u32)), Error> {
+    let (width, height) = size_of(&filter.0);
+    // H.264 takes the least of every codec.
+    let size = fit(f64::from(width), f64::from(height), None, Codec::H264);
+    // SAFETY: each object is alive and used as ScreenCaptureKit says.
+    unsafe {
+        let config = SCStreamConfiguration::new();
+        config.setWidth(size.0 as usize);
+        config.setHeight(size.1 as usize);
+        if sound {
+            crate::sound::ask(&config);
+        }
+        let tap = Tap::alloc().set_ivars(number);
+        let tap: Retained<Tap> = msg_send![super(tap), init];
+        let stream = SCStream::initWithFilter_configuration_delegate(
+            SCStream::alloc(),
+            &filter.0,
+            &config,
+            Some(ProtocolObject::from_ref(&*tap)),
+        );
+        for kind in [SCStreamOutputType::Screen, SCStreamOutputType::Audio] {
+            stream
+                .addStreamOutput_type_sampleHandlerQueue_error(
+                    ProtocolObject::from_ref(&*tap),
+                    kind,
+                    None,
+                )
+                .map_err(|e| Error::System(e.code() as i32))?;
+        }
+        Ok((Stream::start(stream, tap)?, size))
     }
 }
 
@@ -441,8 +438,10 @@ mod tests {
             boxes: vec![None],
         };
         let layers = |size| Compressor::layers(size, Codec::H264, &layout, |_| {}).unwrap();
-        let picture = |size| {
-            let image = layers(size).pool().unwrap();
+        let (portrait, side) = ((360, 640), (640, 360));
+        // As the capture gives each, the phone turned or not.
+        let picture = |turn| {
+            let image = layers(portrait).pool().unwrap();
             let mut made = std::ptr::null_mut();
             // SAFETY: the pool is alive, and a new buffer comes retained.
             let image = unsafe {
@@ -451,29 +450,40 @@ mod tests {
                 CFRetained::from_raw(NonNull::new(made).unwrap())
             };
             // SAFETY: a plain value.
-            Shown(image, unsafe { CMTime::new(0, 60) })
+            let at = unsafe { CMTime::new(0, 60) };
+            Shown { image, turn, at }
         };
-        let (portrait, side) = ((360, 640), (640, 360));
         let running = layers(portrait);
         let mut shot = Shot {
             source: Source::Screen(1),
             number: 0,
             size: portrait,
+            turner: Upright::default(),
             phase: Phase::Starting,
             stopped: None,
             last: None,
             layers: Arc::downgrade(&running),
             ear: Weak::new(),
         };
-        let takes = |shot: &mut Shot, size| shot.picture(picture(size)).map(|(_, takes)| takes);
-        assert_eq!(takes(&mut shot, portrait), Some(true));
-        assert_eq!(takes(&mut shot, side), Some(false));
-        assert_eq!(shot.size, side);
-        let kept = shot.last.as_ref().map(|s| upright::size_of(&s.0));
-        assert_eq!(kept, Some(side));
+        let turned = Some(Turn::Clockwise);
+        // The size of what the encoder takes.
+        let takes = |shot: &mut Shot, turn| {
+            let (_, image) = shot.picture(picture(turn))?;
+            Some(image.map(|image| upright::size_of(&image)))
+        };
+        let kept = |shot: &Shot| shot.last.as_ref().map(|s| upright::size_of(&s.image));
+        assert_eq!(takes(&mut shot, None), Some(Some(portrait)));
+        assert_eq!(takes(&mut shot, turned), Some(None));
+        assert_eq!((shot.size, kept(&shot)), (side, Some(side)));
         let next = layers(side);
         shot.layers = Arc::downgrade(&next);
-        assert_eq!(takes(&mut shot, side), Some(true));
+        assert_eq!(takes(&mut shot, turned), Some(Some(side)));
+        // No one watches, so nothing turns until the next encoder comes.
+        drop(next);
+        assert_eq!(takes(&mut shot, turned), None);
+        assert_eq!(kept(&shot), Some(portrait), "as it came");
+        let (image, _) = shot.upright().unwrap();
+        assert_eq!((shot.size, upright::size_of(&image)), (side, side));
     }
 
     fn number() -> Option<u64> {

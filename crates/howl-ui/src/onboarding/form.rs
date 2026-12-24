@@ -434,7 +434,7 @@ fn field(layout: Layout, symbol: &'static str, invalid: impl Fn() -> bool + 'sta
                 colors().clear
             }
         })
-        .focus_within(|s| s.border_color(colors().welcome_focus))
+        .focus_within(|s| s.border_color(|| colors().welcome_focus))
         .transition_colors()
         .duration(|| motion::duration(theme::DURATION_FAST))
         .child(glyph(symbol))
@@ -468,7 +468,7 @@ fn text_button(word: Word, layout: Layout) -> View {
         })
         .items_center()
         .justify_center()
-        .hover(move |s| s.bg(colors().fill_key))
+        .hover(|s| s.bg(|| colors().fill_key))
         .key_feedback()
         .role(AccessibilityRole::Button)
         .label(word)

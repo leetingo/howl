@@ -37,6 +37,12 @@ const MIN_INPUT: usize = 4096;
 /// never started.
 const LINGER: Duration = Duration::from_secs(2);
 
+/// A unit with no period for this long is opened again. Longer than any
+/// start should take to its first period: a shorter limit than that would
+/// open units without end. A switch to an iPhone's microphone took up to
+/// 1.6 s in all.
+const STALL: Duration = Duration::from_secs(5);
+
 const SYSTEM: AudioObjectID = kAudioObjectSystemObject as AudioObjectID;
 
 /// The microphone is chosen apart from the output.
@@ -75,7 +81,8 @@ impl Platform for Mac {
     type Look = Look;
     type Pick = Picked;
     type Unit = Unit;
-    /// macOS announces no change of the user's answer on the microphone.
+    /// macOS announces neither a change of the user's answer on the
+    /// microphone nor a unit whose periods stop.
     const POLL: Option<Duration> = Some(Duration::from_secs(1));
 
     fn look(&self) -> Result<Look, DeviceError> {
@@ -97,7 +104,8 @@ impl Platform for Mac {
         choice: &Choice,
         unit: Option<&Unit>,
     ) -> Result<Plan<Picked>, DeviceError> {
-        look.plan(choice, unit.map(|unit| (unit.input, unit.output)))
+        let working = unit.filter(|unit| Instant::now() < unit.audio.stalls_at(STALL));
+        look.plan(choice, working.map(|unit| (unit.input, unit.output)))
     }
 
     fn open(
@@ -307,7 +315,8 @@ impl Look {
         serving.map(|info| info.device(default)).collect()
     }
 
-    /// `running` is the microphone, if any, and the speaker of the unit.
+    /// `running` is the microphone, if any, and the speaker of a working
+    /// unit.
     fn plan(
         &self,
         choice: &Choice,
@@ -875,6 +884,25 @@ mod tests {
         let plan = look().plan(&Choice::default(), None);
         let expected = Plan::Open(Some((1, device("mic", true))), (2, device("speaker", true)));
         assert_eq!(plan, Ok(expected));
+    }
+
+    #[test]
+    fn a_unit_whose_periods_stopped_gives_way_to_a_new_one() {
+        let shared = Arc::new(Shared::new(Boundary::default(), |_, _, _, _| {}));
+        let plan = |input, silent| {
+            let unit = Unit {
+                audio: vpio::tests::silent_for(&shared, silent),
+                input,
+                output: 2,
+            };
+            Mac::plan(&look(), &Choice::default(), Some(&unit))
+        };
+        assert!(matches!(plan(Some(1), STALL / 2), Ok(Plan::Keep(..))));
+        assert!(matches!(plan(None, STALL / 2), Ok(Plan::AddMic(..))));
+        for input in [Some(1), None] {
+            let plan = plan(input, STALL);
+            assert!(matches!(plan, Ok(Plan::Open(Some(_), _))), "{plan:?}");
+        }
     }
 
     #[test]

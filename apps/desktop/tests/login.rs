@@ -15,7 +15,7 @@ use nsh_core::Checked;
 use nsh_core::desktop::{LoginItemBackend, LoginItemStatus};
 use nsh_core::platform::Os;
 use nsh_testing::Headless;
-use support::drive::{Driver, WAIT, engine, named, until, until_step};
+use support::drive::{Driver, WAIT, engine, named, to_front, until, until_step};
 use support::tray::Icon;
 use support::{Peer, server};
 
@@ -111,7 +111,8 @@ fn marked() -> usize {
 }
 
 /// A login item waiting for approval is written and marked as a launch
-/// at login, so once the user approves it, it starts with no window.
+/// at login, so once the user approves it, it starts with no window. Back
+/// in front after that, the page shows it on and asks for nothing.
 #[test]
 fn a_login_item_waiting_for_approval_opens_the_system_settings() {
     let _one = TURNING_ON.lock().unwrap_or_else(|e| e.into_inner());
@@ -130,7 +131,7 @@ fn a_login_item_waiting_for_approval_opens_the_system_settings() {
             approval: true,
             ..Fake::default()
         });
-        let mut app = open(os, config(dirs.path()), Some(fake));
+        let mut app = open(os, config(dirs.path()), Some(fake.clone()));
         general(&mut app);
         until(&mut app, "off", |a| switch(a) == Some(Checked::False));
         let before = marked();
@@ -147,6 +148,14 @@ fn a_login_item_waiting_for_approval_opens_the_system_settings() {
         app.press("id:login-items").unwrap();
         until(&mut app, "the system's settings", |a| {
             a.screen().opened_urls().iter().any(|u| u == url)
+        });
+
+        to_front(&mut app, false);
+        *fake.status.lock().unwrap() = Some(LoginItemStatus::Enabled);
+        to_front(&mut app, true);
+        until(&mut app, "on, with no line", |a| {
+            switch(a) == Some(Checked::True)
+                && named(a, "请在系统设置中允许 Howl 开机时启动").is_none()
         });
     }
 }

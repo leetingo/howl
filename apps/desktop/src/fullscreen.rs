@@ -50,12 +50,18 @@ impl FullScreen {
         }
     }
 
+    /// Also called as the picture leaves its window: one that closes on
+    /// its way out of full screen never says that it left.
     pub fn leave(self) {
-        let Mode::On { window, before } = self.0.get_untracked() else {
-            return;
+        let (window, stays) = match self.0.get_untracked() {
+            Mode::Off => return,
+            Mode::On { window, before } => {
+                window.set_mode(before);
+                (window, before == WindowMode::FullScreen)
+            }
+            Mode::Leaving { window } => (window, false),
         };
-        window.set_mode(before);
-        let leaves = before != WindowMode::FullScreen && untracked(|| in_full_screen(&window));
+        let leaves = !stays && untracked(|| in_full_screen(&window));
         self.0.set(if leaves {
             Mode::Leaving { window }
         } else {

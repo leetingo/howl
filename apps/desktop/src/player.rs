@@ -192,7 +192,6 @@ impl Controls {
     /// where it is. Live it is as while behind, so no key moves as the
     /// watch goes back.
     fn room(self) -> Room {
-        let keys = |n: u8| f32::from(n) * (theme::WATCH_KEY + theme::SPACE_2) - theme::SPACE_2;
         let row = self.size.with(|s| s.width.0) - 2.0 * theme::SPACE_7;
         let room = if self.has_call() {
             // The call's keys stay in the middle.
@@ -200,8 +199,8 @@ impl Controls {
             theme::half(row - call) - theme::SPACE_4
         } else {
             let going = match self.place {
-                Place::Stage | Place::Full => keys(3),
-                Place::Window => keys(4),
+                Place::Stage | Place::Full => keys_wide(3),
+                Place::Window => keys_wide(4),
             };
             let stop = if self.stop_on_bar() {
                 theme::SPACE_2 + theme::HEADER_KEY
@@ -210,13 +209,13 @@ impl Controls {
             };
             row - theme::SPACE_4 - going - stop
         };
-        let time = 2.0 * theme::SPACE_6 + width_of(theme::FONT_CONTROL, &scrub::label(0));
+        let time = time();
         let words = theme::SPACE_4 + width_of(theme::FONT_CONTROL, strings::BACK_TO_LIVE.get());
-        let steps = keys(4) + theme::SPACE_2 + time + words;
+        let steps = keys_wide(4) + theme::SPACE_2 + time + words;
         [
             (steps + LEVEL_WIDTH, Room::Level),
             (steps, Room::Steps),
-            (keys(2) + theme::SPACE_2 + time, Room::Mute),
+            (keys_wide(2) + theme::SPACE_2 + time, Room::Mute),
         ]
         .into_iter()
         .find_map(|(least, has)| (least <= room).then_some(has))
@@ -238,6 +237,23 @@ impl Controls {
     fn low(self) -> bool {
         self.size.with(|s| s.height.0 < theme::WATCH_LOW)
     }
+}
+
+fn keys_wide(n: u8) -> f32 {
+    f32::from(n) * (theme::WATCH_KEY + theme::SPACE_2) - theme::SPACE_2
+}
+
+/// The width of the time on the key that goes back to live.
+fn time() -> f32 {
+    2.0 * theme::SPACE_6 + width_of(theme::FONT_CONTROL, &scrub::label(0))
+}
+
+/// The least size of the share's own window: as wide as the bar with
+/// `Room::Least`, and 16:9, which is not `low`.
+pub fn least_window() -> Size<Points> {
+    let playing = keys_wide(1) + theme::SPACE_2 + time();
+    let width = 2.0 * theme::SPACE_7 + playing + theme::SPACE_4 + keys_wide(4);
+    size(px(width), px(theme::widescreen_height(width)))
 }
 
 /// The picture at `place`, with its controls and keys. It fills the view
@@ -423,7 +439,7 @@ fn picture(c: Controls, window: WindowRef) -> View {
                         state.full_screen.toggle(&window);
                     }
                 })
-                .child(screen(state.live, Shows::Watch)),
+                .child(screen(Shows::Watch)),
         )
         .child(dynamic(move || {
             line().map(|line| {
@@ -761,7 +777,6 @@ fn sound(c: Controls) -> View {
                                 || strings::SHARE_VOLUME.get().to_owned(),
                                 theme::WATCH_LEVEL,
                                 ON_PICTURE,
-                                // Silent while muted, so the level says so.
                                 now,
                                 // Moving it asks to hear the share.
                                 move |v| set(Volume { muted: false, ..v }),

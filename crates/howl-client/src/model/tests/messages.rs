@@ -1,5 +1,5 @@
 use super::*;
-use howl_proto::{Presence, Spot};
+use howl_proto::{PRESENCE_REV, Presence, Spot};
 
 /// A message names whom it mentions by id as it goes: the `@` and the
 /// name of someone online. Another's message that names this user says
@@ -293,6 +293,44 @@ fn the_chat_shown_goes_with_its_channel_and_the_send_target_with_it() {
         .collect();
     assert_eq!(chats.last(), Some(&Some(LOBBY)), "{chats:?}");
     assert_eq!(t.room(A).viewing, None);
+}
+
+/// On a device whose clock is slow, this user's message shows after the
+/// lines that are here as they send it, and again as they resend it; what
+/// comes later goes below it.
+#[test]
+fn an_own_message_goes_last_on_a_device_with_a_slow_clock() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    let ahead = now_ms() + 120_000;
+    let bob = |seq, text| howl_proto::Chat {
+        at: ahead + seq,
+        ..chat(UserId([2; 32]), seq, text)
+    };
+    let texts = |t: &mut T| {
+        t.said(A)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect::<Vec<_>>()
+    };
+    t.msg(A, link, heard(1, bob(1, "one")));
+    t.say("mine");
+    assert_eq!(texts(&mut t), ["one", "mine"]);
+    t.msg(A, link, heard(1, bob(2, "two")));
+    assert_eq!(texts(&mut t), ["one", "mine", "two"]);
+
+    let id = t.chat(A).unwrap().messages[1].id;
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    let link = T::dialed(&t.retry(A), A);
+    t.welcome(A, link, &["Lobby", "Side"]);
+    t.msg(A, link, came_at(1, 3, ahead + 3));
+    t.resend(id);
+    assert_eq!(texts(&mut t), ["one", "two", "mine"]);
+    let shown = t.chat(A).unwrap();
+    assert!(
+        shown.messages[2].at_ms >= shown.events[0].at,
+        "and after them"
+    );
 }
 
 /// Each message has its own `SayId`, and the server's copy names it, so
@@ -923,13 +961,14 @@ fn a_message_still_sending_when_the_client_stopped_shows_as_failed() {
     assert_eq!(t.said(A), [s("late", Delivery::Failed)]);
 }
 
-/// A message still sending stays beside the last 500 sent, even when the
-/// server's clock runs ahead of this device's, so its echo finds it.
+/// A message still sending stays beside the 500 that came since, so its
+/// echo finds it.
 #[test]
 fn trimming_keeps_a_message_still_sending() {
     let mut t = T::new();
     let link = t.online(A, vec![]);
     let ahead = now_ms() + 3_600_000;
+    let mine = echo(&t.say("mine").1, ahead + 500);
     for n in 0..500 {
         t.msg(
             A,
@@ -937,7 +976,6 @@ fn trimming_keeps_a_message_still_sending() {
             heard(1, chat(UserId([2; 32]), ahead + n, "theirs")),
         );
     }
-    let mine = echo(&t.say("mine").1, ahead + 500);
     let said = t.said(A);
     assert_eq!((said.len(), &said[0]), (501, &s("mine", Delivery::Sending)));
     t.msg(A, link, heard(1, mine));
@@ -1604,6 +1642,17 @@ fn came(channel: u32, seq: u64) -> ServerMsg {
     }
 }
 
+/// As `came`, at a time.
+fn came_at(channel: u32, seq: u64, at: u64) -> ServerMsg {
+    ServerMsg::Presence {
+        channel: ChannelId(channel),
+        presence: Presence {
+            at,
+            ..presence(channel, seq)
+        },
+    }
+}
+
 /// Bob, online in `channel` as the line `seq`.
 fn presence(channel: u32, seq: u64) -> Presence {
     Presence {
@@ -1824,6 +1873,104 @@ fn a_channel_whose_first_line_held_came_live_pages_back_to_its_messages() {
     assert_eq!(shown.messages.len(), 3);
     assert_eq!(shown.events.len(), 4);
     assert_eq!(pages(&t.act(Action::Older(A))), [(SIDE, 7)]);
+}
+
+/// A channel that got messages while the link was down holds only the ones
+/// that came live since: its chat asks for those before them as it opens,
+/// once, so none is marked read that never showed.
+#[test]
+fn a_channel_with_a_few_live_messages_asks_for_those_before_them() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    let bob = UserId([2; 32]);
+    t.msg(A, link, unread([0, 9], [0, 3], Vec::new()));
+    t.msg(A, link, heard(2, chat(bob, 10, "live")));
+    let view = |t: &mut T, channel| pages(&t.act(Action::ViewChat { server: A, channel }));
+    assert_eq!(view(&mut t, Some(SIDE)), [(SIDE, 10)]);
+    let page = ServerMsg::Page {
+        channel: SIDE,
+        before: 10,
+        chats: (4..=9).map(|n| chat(bob, n, "missed")).collect(),
+        events: Vec::new(),
+        start: false,
+    };
+    assert_eq!(pages(&t.msg(A, link, page)), []);
+    assert_eq!(t.chat(A).unwrap().messages.len(), 7);
+    view(&mut t, None);
+    assert_eq!(view(&mut t, Some(SIDE)), [], "the rest as the user asks");
+}
+
+/// A page that brings no line to the chat, as the user left it or a line
+/// came live since the ask, does not count as the answer: the chat asks
+/// again as it shows.
+#[test]
+fn a_channel_whose_first_page_was_dropped_asks_again() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    let bob = UserId([2; 32]);
+    let view = |t: &mut T, channel| pages(&t.act(Action::ViewChat { server: A, channel }));
+    let page = |before| ServerMsg::Page {
+        channel: SIDE,
+        before,
+        chats: (7..=9).map(|n| chat(bob, n, "side")).collect(),
+        events: Vec::new(),
+        start: false,
+    };
+    t.msg(A, link, unread([0, 9], [0, 9], Vec::new()));
+    assert_eq!(view(&mut t, Some(SIDE)), [(SIDE, u64::MAX)]);
+    assert_eq!(view(&mut t, None), []);
+    assert_eq!(pages(&t.msg(A, link, page(u64::MAX))), [], "no one looks");
+    assert_eq!(view(&mut t, Some(SIDE)), [(SIDE, u64::MAX)]);
+    let live = t.msg(A, link, heard(2, chat(bob, 10, "live")));
+    assert_eq!(pages(&live), [], "one at a time");
+    let out = t.msg(A, link, page(u64::MAX));
+    assert_eq!(pages(&out), [(SIDE, 10)]);
+    assert_eq!(pages(&t.msg(A, link, page(10))), []);
+    assert_eq!(t.chat(A).unwrap().messages.len(), 4);
+}
+
+/// A channel this user saw empty, which got messages while the link was
+/// down, asks for them as it opens. A server before wire revision 5 tells
+/// no presence line, so nothing was held there.
+#[test]
+fn a_channel_seen_empty_asks_for_the_messages_it_got_since() {
+    let mut t = T::new();
+    let rev = PRESENCE_REV - 1;
+    let link = t.online_at(A, vec![user(2, 1)], rev);
+    t.msg(A, link, history(1, 0..0));
+    t.msg(A, link, unread_to([0, 0], [0, 0]));
+    t.join(link, 2);
+    t.msg(A, link, history(2, 0..0));
+    t.join(link, 1);
+    t.msg(A, link, history(1, 0..0));
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    let link = T::dialed(&t.retry(A), A);
+    t.welcome_at(A, link, &["Lobby", "Side"], rev);
+    t.msg(A, link, history(1, 0..0));
+    t.msg(A, link, unread_to([0, 9], [0, 0]));
+    let out = t.act(Action::ViewChat {
+        server: A,
+        channel: Some(SIDE),
+    });
+    assert_eq!(pages(&out), [(SIDE, u64::MAX)]);
+}
+
+/// The server sends the newest lines of a channel as this user enters it,
+/// so the chat does not ask for them too.
+#[test]
+fn a_channel_entered_does_not_ask_for_the_lines_on_their_way() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    t.msg(A, link, history(1, 0..0));
+    t.msg(A, link, unread_to([0, 9], [0, 9]));
+    let asked = pages(&t.act(Action::Join {
+        server: A,
+        channel: SIDE,
+    }));
+    assert_eq!(asked, []);
+    assert_eq!(pages(&t.msg(A, link, moved_by(SIDE, None))), []);
+    assert_eq!(pages(&t.msg(A, link, history(2, 7..10))), []);
+    assert_eq!(t.said(A).len(), 3);
 }
 
 /// The server took presence lines before this client did: the cache an

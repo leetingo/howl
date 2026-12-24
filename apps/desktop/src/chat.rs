@@ -5,7 +5,7 @@
 //! recalled. Scrolled near its top, it asks for older messages. Over the
 //! field, the room's notice strip, then the message a draft answers.
 
-use howl_ui::core::{Delivery, Message, Older};
+use howl_ui::core::{Delivery, Message, Older, ServerKey};
 use howl_ui::files::{self, Chosen};
 use howl_ui::images::{self, Shown};
 use howl_ui::jump::Jump;
@@ -15,8 +15,8 @@ use howl_ui::mention::{Picker, Row};
 use howl_ui::motion::{self, Feedback};
 use howl_ui::picker::{self, Field};
 use howl_ui::scene::{
-    ChatPowers, FoldRow, Head, MessageAction, MessageItem, NoticeLine, Original, PresenceRow,
-    Quoted,
+    ChatPowers, FoldRow, Head, MessageAction, MessageItem, NoticeLine, Original, Phase,
+    PresenceRow, Quoted,
 };
 use howl_ui::theme::{self, box_shadow, colors, shadows};
 use howl_ui::widgets::{InView, Timeline, a11y_expanded, a11y_selected, presence_did};
@@ -122,6 +122,7 @@ fn body(state: State) -> impl IntoElement {
     let timeline = Timeline::new(state.live, move || state.live.server().map(|s| s.key));
     let chat = Around {
         state,
+        shown: computed(move || Shell::chat_shown(state)),
         powers: computed(move || ChatPowers::of(state.live.server().as_ref())),
         jump: timeline.jump,
     };
@@ -206,6 +207,7 @@ fn older_line(state: State) -> impl IntoElement {
 #[derive(Clone, Copy)]
 struct Around {
     state: State,
+    shown: Memo<Option<ServerKey>>,
     powers: Memo<ChatPowers>,
     jump: Jump,
 }
@@ -462,7 +464,7 @@ fn said(
                                 })
                                 .child(
                                     said_text(move || {
-                                        state.live.text_runs(Shell::chat_shown(state), &get())
+                                        state.live.text_runs(chat.shown.get(), &get())
                                     })
                                     .font(theme::FONT_MESSAGE_BODY)
                                     .text_color(move || {
@@ -717,7 +719,7 @@ fn tools(chat: Around, get: impl Fn() -> Message + Copy + 'static) -> impl IntoE
             .opacity(theme::dimmed(!item.enabled))
             .disabled(!item.enabled)
             .key_feedback()
-            .hover(move |s| s.bg(colors().fill_pressed))
+            .hover(|s| s.bg(|| colors().fill_pressed))
             .role(AccessibilityRole::Button)
             .label(action.label())
             .tooltip(tip(action.label()))
@@ -918,9 +920,9 @@ fn file(
             if untracked(failed) {
                 return menu();
             }
-            let server = untracked(|| saves().then(|| state.live.server()).flatten());
-            if let Some(server) = server {
-                state.live.save_file(server.key, &untracked(get));
+            let at = untracked(|| saves().then(|| state.conversation()).flatten());
+            if let Some(at) = at {
+                state.live.save_file(&at, &untracked(get));
             }
         })
         .child(
@@ -1017,7 +1019,19 @@ fn composer(state: State) -> impl IntoElement {
             state.live.pick_photos(at);
         }
     };
-    let online = move || state.live.online() && Shell::chat_shown(state).is_some();
+    let open = move || Shell::chat_shown(state).is_some();
+    let online = move || state.live.online() && open();
+    let dims = move || state.live.phase() != Phase::Online || !open();
+    // Files go to the chat or text goes in the field, never both, so the
+    // field itself inserts nothing.
+    let paste = move |e: &PasteEvent| {
+        let files = files::pasted(e);
+        if files.is_empty() {
+            input.paste(&e.text);
+        } else {
+            send_chosen(state, || files);
+        }
+    };
     let original = move || replies_to(state);
     let drop_reply = move || {
         if let Some(at) = untracked(|| state.conversation()) {
@@ -1065,7 +1079,8 @@ fn composer(state: State) -> impl IntoElement {
                         .on_submit(move |_: &str| send())
                         .auto_correct(corrects)
                         .paste_max_size(files::READ_MAX)
-                        .on_paste(move |e: &PasteEvent| send_chosen(state, || files::pasted(e)))
+                        .paste_behavior(PasteBehavior::Report)
+                        .on_paste(paste)
                         .disabled(move || !online())
                         .placeholder(move || strings::write_to(&state.chat_channel_name()))
                         .label(strings::WRITE)
@@ -1101,7 +1116,7 @@ fn composer(state: State) -> impl IntoElement {
         })
         .pb(px(theme::SPACE_8))
         .gap(px(theme::SPACE_2))
-        .opacity(move || theme::dimmed(!online()))
+        .opacity(move || theme::dimmed(dims()))
         .test_id("composer")
         .child(when(
             move || original().is_some(),
@@ -1170,7 +1185,7 @@ fn reply_bar(
             .justify_center()
             .rounded(px(theme::RADIUS_CONTROL))
             .key_feedback()
-            .hover(move |s| s.bg(colors().fill_pressed))
+            .hover(|s| s.bg(|| colors().fill_pressed))
             // The field keeps the focus; Escape does the same there.
             .focusable(false)
             .role(AccessibilityRole::Button)
@@ -1497,9 +1512,10 @@ fn notice_strip(state: State) -> impl IntoElement {
         .child(each(lines, NoticeLine::key, move |line, _| {
             motion::enter(notice(line, card_tertiary), theme::SPACE_2, 1.0)
         }))
-        .child(dynamic(move || {
-            why().map(|_| motion::enter(problem(why), theme::SPACE_2, 1.0))
-        }))
+        .child(when(
+            move || why().is_some(),
+            move || motion::enter(problem(why), theme::SPACE_2, 1.0),
+        ))
 }
 
 /// The room's notices while the chat is closed, which would hold them:

@@ -33,7 +33,8 @@ use std::sync::{Arc, OnceLock};
 
 use howl_ui::media::{DeviceVideo, Mount, Place, Screen, Shows, screen_view};
 use howl_ui::update::{
-    InstallOutcome, PlatformUpdater, UpdateTarget, dir_writable, set_platform_updater, setup_args,
+    InstallOutcome, PlatformUpdater, UpdateTarget, dir_writable, replaceable, set_platform_updater,
+    setup_args,
 };
 use nsh_core::JsonValue;
 use nsh_platform_windows::windows::Win32::Graphics::DirectComposition::{
@@ -97,16 +98,12 @@ pub fn run() -> std::process::ExitCode {
 }
 
 /// Updates the copy that runs, in place. The setup opens instead and asks
-/// for a folder where this user cannot write to this one, as one that an
-/// administrator filled, and where the copy has another name: the setup
-/// replaces a `Howl.exe`, and would install beside this copy, over files
-/// of other programs.
+/// for a folder where it cannot replace this copy (`replaceable`), and
+/// where this user cannot write, as in a folder that an administrator
+/// filled.
 fn install_exe(setup: PathBuf) -> Result<InstallOutcome, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let named = exe
-        .file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case("Howl.exe"));
-    let dir = exe.parent().filter(|dir| named && dir_writable(dir));
+    let dir = replaceable(&exe).filter(|dir| dir_writable(dir));
     let mut command = Command::new(&setup);
     if let Some(dir) = dir {
         command.raw_arg(setup_args(dir));

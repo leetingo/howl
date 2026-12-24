@@ -183,7 +183,8 @@ pub fn page(state: State) -> impl IntoElement {
         }))
 }
 
-/// The sheet that adds a server, with 加入 in its header.
+/// The sheet that adds a server, with 加入 in its header. While an address
+/// alone is dialed it says 正在连接 and takes no second press.
 pub fn sheet(state: State, host: parts::SheetHost) -> impl IntoElement {
     let l = &PHONE;
     let link = signal(String::new());
@@ -194,6 +195,7 @@ pub fn sheet(state: State, host: parts::SheetHost) -> impl IntoElement {
         error.set(None);
         untracked(|| state.address_edited());
     });
+    let dials = move || (state.live.address.get()).is_some_and(|a| a.waits_on(None));
     let check = move || {
         link.with(|l| {
             state.check_join(
@@ -210,11 +212,12 @@ pub fn sheet(state: State, host: parts::SheetHost) -> impl IntoElement {
         .flex_1()
         .gap(px(SPACE_10))
         .pt(px(SPACE_2))
-        .child(card(address_row(link)))
+        .child(card(address_row(link, dials)))
         .child(problem_line(move || {
             let line = check().err().and_then(|p| p.link_form_line(true));
             line.or_else(|| error.get())
                 .or_else(|| state.address_line())
+                .or_else(|| dials().then_some(strings::CONNECTING))
         }));
     present_confirm(
         host,
@@ -224,7 +227,7 @@ pub fn sheet(state: State, host: parts::SheetHost) -> impl IntoElement {
         Confirm {
             word: strings::JOIN,
             id: "join",
-            ready: move || check().is_ok(),
+            ready: move || check().is_ok() && !dials(),
             press: move || {
                 let l = link.get_untracked();
                 if let Some(Err(why)) = state.join_card(
@@ -267,7 +270,8 @@ fn problem_line(problem: impl Fn() -> Option<Word> + Copy + 'static) -> impl Int
 }
 
 /// The address with a paste key: a link is meant to be pasted, not typed.
-fn address_row(link: Signal<String>) -> View {
+/// Both stay as they are while the address `dials`.
+fn address_row(link: Signal<String>, dials: impl Fn() -> bool + Copy + 'static) -> View {
     let l = &PHONE;
     let input = Field::new();
     input.follow(move || link.get());
@@ -283,6 +287,7 @@ fn address_row(link: Signal<String>) -> View {
                 .auto_correct(false)
                 .keyboard_type(KeyboardType::Url)
                 .placeholder(strings::address_example)
+                .readonly(dials)
                 .role(AccessibilityRole::Textbox)
                 .label(strings::ADDRESS)
                 .test_id("invite")
@@ -292,13 +297,17 @@ fn address_row(link: Signal<String>) -> View {
                     link.set(t.to_owned());
                 }),
         )
-        .child(text_key(|| strings::PASTE).on_press(move || {
-            owned(async move {
-                let pasted = clipboard_text().await;
-                // Also when the user refuses the system's paste prompt.
-                if !pasted.trim().is_empty() {
-                    link.set(pasted.trim().to_owned());
-                }
-            });
-        }))
+        .child(
+            text_key(|| strings::PASTE)
+                .disabled(dials)
+                .on_press(move || {
+                    owned(async move {
+                        let pasted = clipboard_text().await;
+                        // Also when the user refuses the system's paste prompt.
+                        if !pasted.trim().is_empty() {
+                            link.set(pasted.trim().to_owned());
+                        }
+                    });
+                }),
+        )
 }

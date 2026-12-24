@@ -7,6 +7,7 @@ use howl_ui::core::{Hash, ImgState, MAX_STICKERS, Message, ServerKey, Set, Shown
 use howl_ui::drafts::Place;
 use howl_ui::live::{Shell, core};
 use howl_ui::motion::{self, Feedback, Presence};
+use howl_ui::scene::Phase;
 use howl_ui::stickers::{self, Cell, Tab};
 use howl_ui::strings;
 use howl_ui::theme::{self, colors};
@@ -59,7 +60,8 @@ pub fn message(get: impl Fn() -> Message + Copy + 'static, in_view: InView) -> i
 
 /// The key at the end of the field that opens the picker over it, while
 /// the server in view takes stickers. It stays, disabled, when the link
-/// drops, so that the field keeps its width.
+/// drops, so that the field keeps its width; an open picker stays while the
+/// apps show the server online.
 pub fn key(state: State) -> impl IntoElement {
     let place = computed(move || {
         let shown = Shell::chat_shown(state).filter(|_| state.live.sends_stickers());
@@ -82,7 +84,7 @@ fn place_key(state: State, place: Place) -> impl IntoElement {
         }
     };
     effect(move || {
-        if !state.live.online() {
+        if state.live.phase() != Phase::Online {
             open.set(false);
         }
     });
@@ -106,7 +108,7 @@ fn place_key(state: State, place: Place) -> impl IntoElement {
             }
         })
         .key_feedback()
-        .hover(move |s| s.bg(colors().fill_pressed))
+        .hover(|s| s.bg(|| colors().fill_pressed))
         .role(AccessibilityRole::Button)
         .label(strings::STICKERS)
         .tooltip(tip(strings::STICKERS))
@@ -133,7 +135,7 @@ fn place_key(state: State, place: Place) -> impl IntoElement {
 
 /// The server's stickers and this user's own, one tab each. A press on one
 /// sends it to `place`, whose chat it is, and closes the picker; on one whose
-/// picture is not here yet it does nothing.
+/// picture is not here yet, or while the link is down, it does nothing.
 fn picker(state: State, place: Place, open: Signal<bool>) -> View {
     let tab = state.sticker_tab;
     let server = place.server;
@@ -143,9 +145,9 @@ fn picker(state: State, place: Place, open: Signal<bool>) -> View {
         computed(move || stickers::cells(tab.get() == Tab::Mine, state.live.stickers_in(set())));
     let pointed = Pointed::new();
     let send: Rc<dyn Fn(ShownSticker)> = Rc::new(move |shown| {
-        let here =
-            untracked(|| state.live.online() && state.conversation().as_ref() == Some(&place));
-        if !here || state.live.send_sticker(&place, &shown) {
+        let here = untracked(|| state.conversation()).as_ref() == Some(&place);
+        let online = untracked(|| state.live.online());
+        if !here || (online && state.live.send_sticker(&place, &shown)) {
             open.set(false);
         }
     });
@@ -252,7 +254,7 @@ fn picker_cell(
             .justify_center()
             .rounded(px(theme::RADIUS_WINDOW))
             .tile_feedback()
-            .hover(move |s| s.bg(colors().fill_pressed))
+            .hover(|s| s.bg(|| colors().fill_pressed))
             .role(AccessibilityRole::Button)
             .label(move || cell.with(|c| Cell::label(c, strings::sticker_at)))
             .test_id("sticker-cell")
@@ -319,7 +321,7 @@ fn add_key(state: State, set: impl Fn() -> Set + 'static, named: bool) -> View {
         .border_dashed()
         .border_color(move || colors().line_strong)
         .tile_feedback()
-        .hover(move |s| s.bg(colors().fill_pressed))
+        .hover(|s| s.bg(|| colors().fill_pressed))
         .role(AccessibilityRole::Button)
         .label(strings::ADD_STICKERS)
         .test_id("add-stickers")

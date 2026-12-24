@@ -13,11 +13,11 @@ use crate::support::video::{FakeVideo, config};
 use crate::support::{Peer, server};
 use howl_client::{ServerKey, ShareSource};
 use howl_ui::core::Media;
-use nsh_core::desktop::WindowMode;
+use nsh_core::desktop::{DesktopCommand, WindowMode};
 use nsh_core::platform::Os;
-use nsh_core::prelude::{px, size};
+use nsh_core::prelude::{Size, px, size};
 use nsh_core::time::Clock;
-use nsh_core::{Point, Points};
+use nsh_core::{Command, Point, Points};
 use nsh_testing::{DragOptions, Headless};
 
 fn count(app: &Headless, id: &str) -> usize {
@@ -556,7 +556,38 @@ fn the_bar_gives_way_to_the_pictures_width() {
         until(&mut app, "its own window", |a| count(a, "popped") == 1);
         app.settle();
         fits(&app);
+        let least = least_window(&app);
+        app.set_viewport(least).unwrap();
+        app.settle();
+        assert_eq!(
+            app.window_state("share")
+                .unwrap()
+                .unwrap()
+                .content_bounds
+                .size,
+            least
+        );
+        assert_eq!(fits(&app), [false; 4], "the least window");
     }
+}
+
+fn least_window(app: &Headless) -> Size<Points> {
+    let asked = app
+        .screen()
+        .commands()
+        .iter()
+        .rev()
+        .find_map(|(_, c)| match c {
+            Command::Desktop(d) => match &**d {
+                DesktopCommand::OpenWindow(o) if o.options.id == "share" => {
+                    Some(o.options.attributes.min_size)
+                }
+                _ => None,
+            },
+            _ => None,
+        });
+    let least = asked.expect("the share's own window").flatten();
+    least.expect("a least size")
 }
 
 /// In 全屏 the call's keys are in the middle of the bar, where nothing

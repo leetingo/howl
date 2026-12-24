@@ -221,14 +221,20 @@ fn pages(state: State, page: Signal<Page>) -> impl IntoElement {
         ))
 }
 
-/// 通用: 开机时启动, as the system has it each time the page shows, and
-/// 关闭窗口后继续在后台运行; 语言; 软件更新. A change to 开机时启动 the
-/// system takes but does not turn on waits for the user's approval in its
-/// settings, which a button opens.
+/// 通用: 开机时启动, as the system has it each time the page shows and the
+/// app comes to the front, and 关闭窗口后继续在后台运行; 语言; 软件更新. A
+/// change to 开机时启动 the system takes but does not turn on waits for the
+/// user's approval in its settings, which a button opens.
 fn general(state: State) -> impl IntoElement {
     let login = signal(false);
     let problem = signal(None::<Word>);
-    task::owned(async move { login.set(launch_at_login().await) });
+    task::each_front(move || async move {
+        let on = launch_at_login().await;
+        login.set(on);
+        if on {
+            problem.set(None);
+        }
+    });
     let change = move |on: bool| {
         login.set(on);
         problem.set(None);
@@ -649,8 +655,8 @@ fn threshold(state: State) -> impl IntoElement {
                         .w_full()
                         .test_id("threshold")
                         .track_style(|s| s.h(px(theme::SLIDER)).justify_center())
-                        .indicator_style(|s| s.h(px(theme::METER)).bg(colors().clear))
-                        .range_style(|s| s.bg(colors().clear))
+                        .indicator_style(|s| s.h(px(theme::METER)).bg(|| colors().clear))
+                        .range_style(|s| s.bg(|| colors().clear))
                         .thumb_style(|s| s.w(px(theme::METER_MARK)).h(px(theme::SLIDER)))
                         .render_thumb(|_: &nsh_base::SliderThumbContext| {
                             motion::slider_thumb().bg(|| colors().text_primary)
@@ -731,9 +737,13 @@ fn under_row(line: impl IntoElement) -> View {
         .child(line)
 }
 
-/// A hotkey's row, and under it why its key does not act now.
+/// A hotkey's row, and under it why its key does not act now, which comes
+/// into view as the user binds a key. It also changes with no press here,
+/// as another app turns secure input on, and then the page stays where it
+/// is.
 fn key_row(state: State, hotkey: Hotkey) -> View {
     let problem = move || state.talk_settings().row(hotkey)?.problem;
+    let bound = move || Some(state.talk_settings().row(hotkey)?.value.clone());
     let row = view()
         .child(form_row(
             text(scene::key_label(hotkey)).font(theme::FONT_BODY),
@@ -742,7 +752,7 @@ fn key_row(state: State, hotkey: Hotkey) -> View {
         .child(dynamic(move || {
             problem().map(|line| under_row(banner(line, true)))
         }));
-    kept_in_view(row, problem)
+    kept_in_view(row, bound)
 }
 
 /// Names the row's key in test ids.
@@ -1169,6 +1179,7 @@ fn identity_file(state: State) -> impl IntoElement {
     let export =
         move || live.export_identity(state, &first.get_untracked(), &second.get_untracked());
     let import = move || live.import_identity(&first.get_untracked(), crate::volume::ask);
+    cleanup(move || live.leave_transfer());
     let forms = group()
         .child(form_row(
             text(strings::IDENTITY_FILE).font(theme::FONT_BODY),
@@ -1324,10 +1335,12 @@ fn status_field(state: State) -> impl IntoElement {
     let at = element_ref();
     effect(move || {
         if state.note_asked.get() {
-            state.note_asked.set(false);
             task::owned(async move {
                 next_frame().await;
                 at.focus();
+                // Last: the write runs the effect again, which ends the
+                // task of the run before.
+                state.note_asked.set(false);
             });
         }
     });

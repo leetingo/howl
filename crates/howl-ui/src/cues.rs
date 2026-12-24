@@ -314,6 +314,7 @@ mod tests {
             for m in &mut s.room.as_mut().unwrap().members {
                 m.in_voice = if m.id == fixture::ME { me } else { bob };
             }
+            s.voice = me;
             vec![s]
         };
         assert_eq!(
@@ -367,7 +368,7 @@ mod tests {
     fn a_drop_out_of_voice_plays_nothing() {
         let out = |status| {
             let mut s = server(A, status, 1, &[(2, 1)]);
-            s.room.as_mut().unwrap().members[0].in_voice = false;
+            fixture::leave_voice(&mut s);
             s
         };
         let call = server(B, Status::Online, 1, &[]);

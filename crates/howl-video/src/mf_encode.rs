@@ -38,6 +38,7 @@ use windows::Win32::Media::MediaFoundation::{
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{GUID, Interface};
 
+use crate::layers::Make;
 use crate::mf::{Blitter, Gpu, gpu, kind, made};
 use crate::output::Output;
 use crate::rate::within;
@@ -200,9 +201,9 @@ impl Compressor {
         }
     }
 
-    /// Keeps a new picture without encoding it, for the keyframe of a
-    /// layer that takes pictures again. The capture reuses its texture,
-    /// so the picture is drawn at this layer's size now.
+    /// Keeps a new picture without encoding it, for `again`. The capture
+    /// reuses its texture, so the picture is drawn at this layer's size
+    /// now.
     pub(crate) fn keep(&self, texture: &ID3D11Texture2D, width: u32, height: u32, time: Duration) {
         let s = &self.shared;
         s.feed().keep(s, texture, (width, height), time);
@@ -215,6 +216,12 @@ impl Compressor {
         s.output
             .force_key
             .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.again();
+    }
+
+    /// Encodes the last picture, one only kept or once more.
+    fn again(&self) {
+        let s = &self.shared;
         let mut feed = s.feed();
         let Some((picture, time)) = feed.last.as_mut() else {
             return;
@@ -222,8 +229,8 @@ impl Compressor {
         // Each picture's time must pass the one before. A capture gives
         // its next picture a frame later, far more than 1 ms.
         *time += 10_000;
-        // SAFETY: a plain call; the encoder reads the time as it takes
-        // the picture, which it took long before a keyframe is asked for.
+        // SAFETY: a plain call; an encoder that took the picture before
+        // read its time then, long ago.
         if unsafe { picture.SetSampleTime(*time) }.is_ok() {
             feed.pending = Some(picture.clone());
             s.give(&mut feed);
@@ -645,14 +652,14 @@ impl Layers {
         layout: &crate::Layout,
         out: impl FnMut(Result<crate::Encoded, Error>) + Send + 'static,
     ) -> Result<Arc<Self>, Error> {
-        let layers = crate::layers::Layers::new(source, codec, layout, out, |make, out| {
-            Compressor::new(codec, make.size, make.fps, make.most, out)
-        })?;
+        let make = |make: Make, out| Compressor::new(codec, make.size, make.fps, make.most, out);
+        let again = |c: &Arc<Compressor>| c.again();
+        let layers = crate::layers::Layers::new(source, codec, layout, out, make, again)?;
         Ok(Arc::new(Self(layers)))
     }
 
-    /// Encodes the top left `width` x `height` pixels of `texture` in
-    /// each layer that takes pictures, and keeps them in the others.
+    /// Encodes the top left `width` x `height` pixels of `texture` in each
+    /// layer, or only keeps them there, as `layers::Layers::picture` says.
     pub(crate) fn encode(
         &self,
         texture: &ID3D11Texture2D,
@@ -660,7 +667,7 @@ impl Layers {
         height: u32,
         time: Duration,
     ) {
-        self.0.each(|c, on| {
+        self.0.picture(Some(time), |c, on| {
             if on {
                 c.encode(texture, width, height, time);
             } else {

@@ -4,6 +4,9 @@
 //! blocks of state back as `Update`s in a closure, which forwards them to
 //! the app's UI thread, through a channel for example.
 
+// It panics when the line cannot be written; `howl_proto::log` does not.
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
+
 mod audio;
 mod blobs;
 mod cache;
@@ -40,8 +43,8 @@ pub use howl_proto::update::{
     download_verified, fetch_manifest, update_public_key,
 };
 pub use howl_proto::{
-    Codec, DEFAULT_PORT, VERSION, Version, dial_addr, fingerprint, hex, host_of, now_ms, parse_key,
-    valid_name,
+    Codec, DEFAULT_PORT, VERSION, Version, dial_addr, fingerprint, hex, host_of, log, now_ms,
+    parse_key, valid_name,
 };
 // The still picture of a moving sticker, for where it does not play.
 pub use howl_proto::webp_still;

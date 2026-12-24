@@ -6,6 +6,7 @@
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use howl_audio::trigger::{Bindings, Button, Hotkey, Key, Trigger};
 use howl_proto::{
@@ -54,6 +55,9 @@ impl std::error::Error for NewerStore {}
 const VERSION: i32 = 7;
 /// The oldest schema `Store::open` brings up to `VERSION`.
 const OLDEST: i32 = 1;
+/// How long the copy a migration made stays: the way back to the build
+/// before, which holds what was recalled since.
+const COPY_KEPT: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// The newest message each identity of this device has read in each
 /// channel of each server. An import changes the identity, and a mark
 /// of another identity is never this one's.
@@ -194,8 +198,8 @@ pub struct Saved {
     /// The name the server gave itself, as it last told it.
     pub title: Option<String>,
     pub name: Option<String>,
-    /// The core keeps the server connected, so it connects again at the
-    /// next start.
+    /// The server connects at the next start: the core keeps it connected,
+    /// or it refused for its version or this build's.
     pub connect: bool,
     /// Brought to each login until one that carried it lets the user in,
     /// or the server makes this user an admin.
@@ -233,6 +237,7 @@ impl Saved {
 
 pub struct Store {
     db: Connection,
+    path: PathBuf,
 }
 
 /// The user's settings as kept: one row.
@@ -398,8 +403,8 @@ impl Store {
     /// Opens the file, or memory for `:memory:`, and creates the schema in
     /// an empty one. A store from `OLDEST` on moves up to this schema as
     /// `MIGRATIONS` says, after a copy as `copy_before_migration` says; its
-    /// read marks become `me`'s. Any other file is refused and left as
-    /// it was.
+    /// read marks become `me`'s. A copy older than `COPY_KEPT` goes. Any
+    /// other file is refused and left as it was.
     pub fn open(path: &Path, me: UserId) -> io::Result<Self> {
         let db = Connection::open(path).map_err(io::Error::other)?;
         let version: i32 = db
@@ -542,7 +547,14 @@ impl Store {
             ))
             .map_err(io::Error::other)?;
         }
-        Ok(Self { db })
+        drop_copies(path, |copy| {
+            let made = std::fs::metadata(copy).and_then(|m| m.modified());
+            made.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > COPY_KEPT))
+        });
+        Ok(Self {
+            db,
+            path: path.to_owned(),
+        })
     }
 
     /// What the store holds, with the read marks of `me` only.
@@ -740,8 +752,10 @@ impl Store {
 
     /// Writes the steps that wait in one transaction, as a commit costs far
     /// more than a row. Should that fail, each step goes in one of its own,
-    /// so a step that fails loses no other. A transient lock error keeps that
-    /// step and those after it in order for a later try.
+    /// so a step that fails loses no other. While the store is locked or the
+    /// disk full, that step and those after it are returned in order for a
+    /// later try: a later step may build on it, as a server's `recalled`
+    /// does on the lines blanked.
     pub fn save_or_defer(&mut self, steps: Vec<Vec<Write>>) -> Vec<Vec<Write>> {
         if steps.len() > 1 {
             match self.write(steps.iter().flatten()) {
@@ -760,27 +774,30 @@ impl Store {
                     return deferred;
                 }
                 Err(e) => {
-                    eprintln!("howl: {} changes were not saved: {e}", step.len());
+                    howl_proto::log(format_args!(
+                        "howl: {} changes were not saved: {e}",
+                        step.len()
+                    ));
                 }
             }
         }
         Vec::new()
     }
 
-    pub(crate) fn set_busy_timeout(
-        &mut self,
-        timeout: std::time::Duration,
-    ) -> rusqlite::Result<()> {
+    pub(crate) fn set_busy_timeout(&mut self, timeout: Duration) -> rusqlite::Result<()> {
         self.db.busy_timeout(timeout)
     }
 
-    /// Writes all of `batch` or none of it.
+    /// Writes all of `batch` or none of it. With a server's chat go the
+    /// copies older schemas left, which hold it too.
     pub fn write<'a>(
         &mut self,
         batch: impl IntoIterator<Item = &'a Write>,
     ) -> rusqlite::Result<()> {
         let tx = self.db.transaction()?;
+        let mut forgets = false;
         for write in batch {
+            forgets |= matches!(write, Write::RemoveServer(_) | Write::Rekey { .. });
             match write {
                 Write::Server(s) => tx.execute(
                     "INSERT INTO server (key, addr, label, name, connect, invite, avatar, color, voice,
@@ -986,7 +1003,11 @@ impl Store {
                 }
             };
         }
-        tx.commit()
+        tx.commit()?;
+        if forgets {
+            drop_copies(&self.path, |_| true);
+        }
+        Ok(())
     }
 }
 
@@ -1153,16 +1174,32 @@ fn migrate(db: &Connection, version: i32, me: UserId) -> rusqlite::Result<()> {
     tx.commit()
 }
 
-/// Copies the store at `path`, of schema `version`, to
-/// `<name>.schema-<version>.bak` beside it, in place of an older copy of
-/// that schema. A migration may lose what a later release finds it
-/// needed, and a build that reads only the old schema refuses the new
-/// one; the copy keeps the old data, and its name says which build reads
-/// it. A copy that fails refuses the migration.
-fn copy_before_migration(db: &Connection, path: &Path, version: i32) -> io::Result<()> {
+/// Where the copy of the store at `path` of schema `version` goes. Its name
+/// says which build reads it.
+fn copy_of(path: &Path, version: i32) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_owned();
     name.push(format!(".schema-{version}.bak"));
-    let to = path.with_file_name(name);
+    path.with_file_name(name)
+}
+
+fn drop_copies(path: &Path, which: impl Fn(&Path) -> bool) {
+    let copies = (OLDEST..VERSION).map(|version| copy_of(path, version));
+    for copy in copies.filter(|copy| which(copy)) {
+        if let Err(e) = std::fs::remove_file(&copy)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            howl_proto::log(format_args!("howl: cannot delete {}: {e}", copy.display()));
+        }
+    }
+}
+
+/// Copies the store at `path`, of schema `version`, to `copy_of` it, in
+/// place of an older copy of that schema. A migration may lose what a later
+/// release finds it needed, and a build that reads only the old schema
+/// refuses the new one; the copy keeps the old data for `COPY_KEPT`. A copy
+/// that fails refuses the migration.
+fn copy_before_migration(db: &Connection, path: &Path, version: i32) -> io::Result<()> {
+    let to = copy_of(path, version);
     let dir = to.parent().filter(|d| !d.as_os_str().is_empty());
     let part = tempfile::Builder::new()
         .prefix("howl-store-")
@@ -1319,14 +1356,14 @@ code_enum!(
     => Delivery::Failed
 );
 
+/// Whether the same step may be saved later. A failed read or write of the
+/// disk is not one of these: a damaged page fails each try, and would hold
+/// back every later step.
 fn is_transient(err: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked, DiskFull};
     matches!(
-        err,
-        rusqlite::Error::SqliteFailure(e, _)
-            if matches!(
-                e.code,
-                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
-            )
+        err.sqlite_error_code(),
+        Some(DatabaseBusy | DatabaseLocked | DiskFull)
     )
 }
 
@@ -2301,6 +2338,38 @@ mod tests {
         }
     }
 
+    /// The copy a migration made holds a server's chat and what was recalled
+    /// since: it goes with the server, with its chat as the server is
+    /// trusted again, and on its own after `COPY_KEPT`.
+    #[test]
+    fn a_copy_goes_with_a_servers_chat_and_in_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STORE_FILE);
+        let copy = |days: u64| {
+            let bak = dir.path().join(format!("{STORE_FILE}.schema-6.bak"));
+            let file = std::fs::File::create(&bak).unwrap();
+            let age = Duration::from_secs(days * 24 * 60 * 60);
+            file.set_modified(std::time::SystemTime::now() - age)
+                .unwrap();
+            bak
+        };
+        let bak = copy(13);
+        let mut store = Store::open(&path, ME).unwrap();
+        assert!(bak.exists());
+        let (a, b) = (ServerKey([1; 32]), ServerKey([2; 32]));
+        store.write(&[Write::Server(saved(1))]).unwrap();
+        assert!(bak.exists(), "nothing went");
+        store.write(&[Write::Rekey { old: a, new: b }]).unwrap();
+        assert!(!bak.exists());
+        copy(0);
+        store.write(&[Write::RemoveServer(b)]).unwrap();
+        assert!(!bak.exists());
+        drop(store);
+        copy(15);
+        drop(Store::open(&path, ME).unwrap());
+        assert!(!bak.exists());
+    }
+
     /// One step's changes land together or not at all: a server is never
     /// gone while its chat stays.
     #[test]
@@ -2471,12 +2540,83 @@ mod tests {
         assert_eq!(keys.get(Hotkey::Talk), None);
     }
 
+    /// Nothing of what came while the disk was full is lost once it has
+    /// room: a recall takes the text it recalled, and the number that tells
+    /// the server so never goes to the disk without it.
+    #[test]
+    fn a_full_disk_holds_the_steps_until_it_has_room() {
+        let mut store = Store::open(":memory:".as_ref(), ME).unwrap();
+        let server = ServerKey([1; 32]);
+        let line = |id: i64, text: String, recalled| Write::Line {
+            server,
+            channel: ChannelId(1),
+            line: Line {
+                id,
+                seq: Some(id as u64),
+                say_id: SayId([id as u8; 6]),
+                author: UserId([2; 32]),
+                name: "Bob".into(),
+                color: Color::default(),
+                at: id as u64,
+                text,
+                mentions: Vec::new(),
+                image: None,
+                file: None,
+                delivery: Delivery::Sent,
+                bot: false,
+                command: None,
+                reply: None,
+                recalled,
+                live: false,
+                sticker: None,
+            },
+        };
+        let at = |recalled, connect| {
+            Write::Server(Saved {
+                recalled,
+                connect,
+                ..saved(1)
+            })
+        };
+        store
+            .write(&[at(0, false), line(1, "secret".into(), None)])
+            .unwrap();
+        let limit = |store: &Store, pages: i64| {
+            let set = format!("PRAGMA max_page_count = {pages}");
+            (store.db)
+                .query_row(&set, [], |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        let full = limit(&store, 1);
+        let recall = vec![
+            line(2, "x".repeat(20_000), None),
+            line(1, String::new(), Some(RecalledBy::Author)),
+            at(7, false),
+        ];
+        let held = store.save_or_defer(vec![recall]);
+        assert_eq!(held.len(), 1);
+        let steps = held.into_iter().chain([vec![at(7, true)]]).collect();
+        let held = store.save_or_defer(steps);
+        assert_eq!(held.len(), 2);
+
+        limit(&store, full + 100);
+        assert!(store.save_or_defer(held).is_empty());
+        let kept = store.load(ME).unwrap();
+        assert_eq!(kept.servers.len(), 1);
+        assert_eq!(
+            (kept.servers[0].recalled, kept.servers[0].connect),
+            (7, true)
+        );
+        let texts: Vec<_> = kept.lines.iter().map(|(_, _, l)| l.text.len()).collect();
+        assert_eq!(texts, [0, 20_000]);
+    }
+
     #[test]
     fn transient_lock_defers_remaining_steps_in_order() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("howl.db");
         let mut store = Store::open(&db_path, ME).unwrap();
-        store.set_busy_timeout(std::time::Duration::ZERO).unwrap();
+        store.set_busy_timeout(Duration::ZERO).unwrap();
 
         let lock = Connection::open(&db_path).unwrap();
         lock.execute_batch("BEGIN EXCLUSIVE").unwrap();

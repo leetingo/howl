@@ -2,7 +2,7 @@
 //! time: each host's uplink delays, loses and caps what it sends, a NAT
 //! maps and filters as one of the common kinds does, an IPv6 firewall lets
 //! in only what answers what went out, and the server's own relay carries
-//! a lane on which no path opened.
+//! a lane that the sharer asks it to.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use howl_server::testing::LaneRelay;
 
 use super::plane_tests::{lan, top_layer};
+use super::receive::FRAME_DEADLINE;
 use super::*;
 
 const MS: Duration = Duration::from_millis(1);
@@ -244,11 +245,25 @@ impl Ord for Datagram {
     }
 }
 
-/// Decodes into a list of frame numbers; encodes nothing itself, as the
-/// simulation makes the frames.
+/// Decodes a watch into a list of frame numbers; encodes nothing itself,
+/// as the simulation makes the frames.
 struct Device {
     decoded: Arc<Mutex<Vec<u32>>>,
     layers: usize,
+}
+
+struct Takes(Arc<Mutex<Vec<u32>>>);
+
+impl Decoding for Takes {
+    fn decode(&mut self, frame: VideoFrame) {
+        let number = u32::from_be_bytes(frame.data[..4].try_into().unwrap());
+        self.0.lock().unwrap().push(number);
+    }
+
+    fn skim(&mut self, frame: VideoFrame) -> bool {
+        self.decode(frame);
+        true
+    }
 }
 
 impl Video for Device {
@@ -279,19 +294,11 @@ impl Video for Device {
     }
 
     fn watch(&self, _: UserId, _: crate::video::Failed) -> Box<dyn Decoding> {
-        struct Takes(Arc<Mutex<Vec<u32>>>);
-        impl Decoding for Takes {
-            fn decode(&mut self, frame: VideoFrame) {
-                let number = u32::from_be_bytes(frame.data[..4].try_into().unwrap());
-                self.0.lock().unwrap().push(number);
-            }
-
-            fn skim(&mut self, frame: VideoFrame) -> bool {
-                self.decode(frame);
-                true
-            }
-        }
         Box::new(Takes(self.decoded.clone()))
+    }
+
+    fn preview(&self, _: crate::video::Failed) -> Box<dyn Decoding> {
+        Box::new(Takes(Default::default()))
     }
 }
 
@@ -325,8 +332,8 @@ struct Sim {
     relay: LaneRelay,
     /// How many lanes the relay may still take.
     relay_room: usize,
-    /// The watcher runs v0.2.0, which takes no relay while it has a path.
-    old_watcher: bool,
+    /// The relay opens no path to a watcher that has a straight one.
+    relay_shut: bool,
     setup: LaneSetup,
     flight: BinaryHeap<Reverse<Datagram>>,
     /// How many datagrams went.
@@ -337,8 +344,6 @@ struct Sim {
     /// When the share's next 20 ms of sound goes, if it carries sound.
     next_sound: Option<Instant>,
     number: u32,
-    /// When the sharer last asked each layer for a keyframe.
-    keyed: [Option<Instant>; MAX_LAYERS],
     /// The plane's timers wake on the first multiple of this from the
     /// start at or after their deadline, as an OS's coarse timer does.
     timer: Option<Duration>,
@@ -430,7 +435,7 @@ impl Sim {
             server,
             relay: LaneRelay::default(),
             relay_room: 1,
-            old_watcher: false,
+            relay_shut: false,
             setup: LaneSetup::generate(LANE, howl_proto::WIRE_REV),
             flight: BinaryHeap::new(),
             sent: 0,
@@ -439,7 +444,6 @@ impl Sim {
             next_frame: now,
             next_sound: None,
             number: 0,
-            keyed: [None; MAX_LAYERS],
             timer: None,
             start: now,
             keyframe: None,
@@ -529,7 +533,7 @@ impl Sim {
                     self.relay.open(&self.setup, ips);
                     for (n, h) in self.hosts.iter_mut().enumerate() {
                         let has_path = h.plane.lanes.get(&LANE).is_some_and(|l| l.path.is_some());
-                        if !(n == 1 && self.old_watcher && has_path) {
+                        if !(n == 1 && self.relay_shut && has_path) {
                             h.plane.relayed(LANE, self.now);
                         }
                     }
@@ -635,8 +639,8 @@ impl Sim {
         }
     }
 
-    /// The sharer's next frame of each layer that runs: a keyframe when
-    /// its encoder was asked for one, about six frames' worth, else a
+    /// The sharer's next frame of each layer that runs: a keyframe first and
+    /// when its encoder was asked for one, about six frames' worth, else a
     /// frame at the layer's bitrate. A still picture gives only the
     /// keyframes asked for, as the encoders make them of the last picture.
     fn frame(&mut self) {
@@ -644,7 +648,7 @@ impl Sim {
             return;
         };
         let runs: Vec<_> = (e.layers.iter())
-            .map(|l| (l.running, l.keys.next, l.bitrate))
+            .map(|l| (l.running, l.keys.pending || l.size.is_none(), l.bitrate))
             .collect();
         // The picture fits the box the encoder was started with.
         let top = e.look.top.largest().unwrap_or((3840, 2160));
@@ -652,14 +656,12 @@ impl Sim {
             .into_iter()
             .chain(LOWER.into_iter().filter(|&(w, h)| w < top.0 && h < top.1));
         let mut made = false;
-        for (n, ((running, asked, bitrate), size)) in runs.into_iter().zip(sizes).enumerate() {
-            let keyframe = self.keyed[n] != Some(asked);
+        for (n, ((running, keyframe, bitrate), size)) in runs.into_iter().zip(sizes).enumerate() {
             if !running || self.still && !keyframe {
                 continue;
             }
             made = true;
             if keyframe {
-                self.keyed[n] = Some(asked);
                 self.keys.push(self.now);
             }
             let frame = bitrate.unwrap_or(8_000_000) as usize / 8 / 60;
@@ -1168,17 +1170,18 @@ fn a_watcher_too_slow_for_the_floor_is_dropped() {
     assert!(s.dropped);
 }
 
-/// A keyframe as large as Howl's H.264 encoder makes at the quality the
-/// relay's bitrate allows, with the share's sound, goes under the relay's
-/// budget: the relay drops nothing, the encoder pays the keyframe back from
-/// the frames after it, and the picture goes on, also when a watcher asks
-/// for another keyframe now and then. At 2.5 Mbit/s the keyframe goes
-/// past the relay's burst, and what passes it some 0.4 s more; at
-/// 8 Mbit/s it is the largest measured at 1440p, which fits the burst.
+/// A keyframe as large as Howl's H.264 encoder makes, with the share's
+/// sound, goes under the relay's budget: the relay drops nothing, the
+/// encoder pays the keyframe back from the frames after it, and the
+/// picture goes on, also when a watcher asks for another keyframe now and
+/// then. At 2.5 Mbit/s it is the largest measured at 1080p, one quality
+/// above what `relay_quality` allows there: it goes past the relay's
+/// burst, and what passes it some 0.3 s more. At 8 Mbit/s it is the
+/// largest measured at 1440p, which fits the burst.
 #[test]
 fn a_large_keyframe_and_sound_through_the_relay_show() {
     for (bitrate, keyframe, longest_gap) in [
-        (2_500_000, 251_246, 750 * MS),
+        (2_500_000, 220_000, 750 * MS),
         (8_000_000, 358_000, 250 * MS),
     ] {
         let mut sim = Sim::new(FAST, true);
@@ -1280,6 +1283,62 @@ fn a_still_picture_after_congestion_keeps_the_watch() {
     assert!(s.target() >= FLOOR, "{}", s.target());
 }
 
+/// The path stalls for some seconds as a still picture's last update
+/// goes, too short a time to lose it. That one update says little of the
+/// path: the watch goes on, and at no less than half the estimate.
+#[test]
+fn a_still_picture_keeps_the_watch_and_its_estimate_over_a_stall() {
+    let mut sim = Sim::new(FAST, false);
+    sim.run(3.0);
+    sim.still = true;
+    sim.run(0.2);
+    let before = sim.sample().expect("a lane").estimate;
+    sim.cut = true;
+    let last = sim.frame_of(100);
+    sim.run(4.5);
+    sim.cut = false;
+    sim.run(40.0);
+    let ended = |e: &PlaneEvent| matches!(e, PlaneEvent::WatchEnded { .. });
+    let events = &sim.hosts[1].plane.events;
+    assert!(!events.iter().any(ended), "{events:?}");
+    let after = sim.sample().expect("a lane").estimate;
+    assert!(after >= before / 2, "{before} to {after}");
+    assert!(sim.last_shown() >= Some(last));
+}
+
+/// A moving picture sends all the time, so each second with no report
+/// halves the estimate while the path is dead.
+#[test]
+fn a_moving_picture_halves_its_estimate_each_second_of_a_stall() {
+    let mut sim = Sim::new(FAST, false);
+    sim.run(3.0);
+    let before = sim.sample().expect("a lane").estimate;
+    sim.cut = true;
+    sim.run(3.5);
+    let after = sim.sample().expect("a lane").estimate;
+    assert!(after <= before / 8, "{before} to {after}");
+}
+
+/// The path dies as a still picture's last update goes, while the user's
+/// own preview keeps the encoder running. The lane that finds a path again
+/// shows the update, for one keyframe.
+#[test]
+fn a_still_picture_shows_its_last_update_on_the_next_path() {
+    let mut sim = Sim::new(FAST, false);
+    sim.hosts[0].plane.command(ToPlane::Preview(true));
+    sim.run(3.0);
+    sim.still = true;
+    sim.run(0.2);
+    sim.cut = true;
+    let last = sim.frame_of(100);
+    let keys = sim.keys.len();
+    sim.run(15.0);
+    assert_eq!(sim.via(1), RELAY);
+    let shown = sim.last_shown();
+    assert!(shown >= Some(last), "{shown:?} of {last}");
+    assert_eq!(sim.keys.len() - keys, 1);
+}
+
 /// A still picture's last update goes in one datagram, which is lost.
 /// Only the next keepalive shows the watcher the gap, after the sharer's
 /// resend history would have let the datagram go; the watcher shows the
@@ -1329,6 +1388,36 @@ fn a_still_picture_shows_its_last_update_though_the_sharer_dropped_it() {
     sim.run(30.0);
     let shown = sim.last_shown();
     assert!(shown >= Some(last), "{shown:?}");
+}
+
+/// Over a round trip too long for a resend, a lost packet of the share's
+/// sound costs no keyframe: no picture misses it, nor a punch.
+#[test]
+fn a_lost_sound_packet_on_a_long_round_trip_makes_no_keyframe() {
+    let far = Uplink {
+        delay: 125 * MS,
+        ..FAST
+    };
+    let mut sim = Sim::new(far, false);
+    sim.hosts[1].up = far;
+    sim.run(5.0);
+    sim.still = true;
+    sim.run(1.0);
+    let End::Sharer(s) = &sim.hosts[0].plane.lanes[&LANE].end else {
+        panic!("the sharer's lane")
+    };
+    assert!(s.rtt() >= Some(FRAME_DEADLINE), "{:?}", s.rtt());
+    let keys = sim.keys.len();
+    for n in 0..8 {
+        let sound = |n| Ok(Item::Sound(n, vec![0x33; 320]));
+        let now = sim.now;
+        sim.hosts[0].plane.captured(sound(2 * n), now);
+        let lost = sim.hosts[0].plane.sent().count();
+        assert_eq!(lost, 1, "one datagram");
+        sim.hosts[0].plane.captured(sound(2 * n + 1), now);
+        sim.run(1.0);
+    }
+    assert_eq!(sim.keys.len(), keys);
 }
 
 /// The straight path dies while the share runs: the lane finds a path
@@ -1509,12 +1598,12 @@ fn a_slow_straight_path_tries_no_relay_the_server_does_not_run() {
     assert!(!sim.hosts[1].plane.events.iter().any(ended));
 }
 
-/// A v0.2.0 watcher with a path takes no relay, so each trial fails: the
-/// sharer stays straight, tries ever more rarely, and the watch goes on.
+/// The relay opens no path to the watcher, so each trial fails: the sharer
+/// stays straight, tries ever more rarely, and the watch goes on.
 #[test]
-fn a_trial_a_v0_2_0_watcher_never_takes_backs_off() {
+fn a_relay_that_never_opens_is_tried_ever_more_rarely() {
     let mut sim = two_paths(link(1.2, 20, 0.01, 5), FAST, 3);
-    sim.old_watcher = true;
+    sim.relay_shut = true;
     sim.run(300.0);
     let start = sim.start;
     let at = |t: &Instant| (*t - start).as_secs_f64().round();
@@ -1546,6 +1635,33 @@ fn a_straight_path_as_fast_as_the_relay_never_asks_for_it() {
             sim.run(120.0);
             assert_eq!(sim.asked, [], "{layers} {mbps}");
             assert_eq!(sim.via(0), LAN, "{layers} {mbps}");
+        }
+    }
+}
+
+/// A straight path with room shows no more than the share fills, and a
+/// picture that stands still fills none: whatever the relay may carry, no
+/// lane asks for it over a good path.
+#[test]
+fn a_still_share_on_a_good_path_never_asks_for_a_fast_relay() {
+    use crate::view::ShareQuality::{Original, P1080};
+    for (bitrate, quality) in [(10_000_000, P1080), (15_000_000, Original)] {
+        for layers in [3, 1] {
+            let mut sim = two_paths(FAST, FAST, layers);
+            sim.set_relay_bitrate(bitrate);
+            sim.hosts[0].plane.command(ToPlane::Share {
+                share: Some((ShareId(1), ShareSource::Window(7))),
+                shape: Shape {
+                    quality,
+                    ..Shape::default()
+                },
+                paused: false,
+                request: 2,
+            });
+            sim.still = true;
+            sim.run(60.0);
+            assert_eq!(sim.asked, [], "{bitrate} {layers}");
+            assert_eq!(sim.via(0), LAN, "{bitrate} {layers}");
         }
     }
 }

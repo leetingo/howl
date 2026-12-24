@@ -21,8 +21,9 @@ const SETTLE: Duration = Duration::from_millis(500);
 const SLIGHT: u32 = 8;
 /// The long and the short side of the smallest picture a share starts
 /// again at. A hardware encoder may refuse a smaller one, which would end
-/// the share.
-const LEAST: Size = (192, 128);
+/// the share: FFmpeg's ticket 9251 reports one of NVIDIA's for H.264 that
+/// takes no side under 145.
+const LEAST: Size = (192, 160);
 
 /// What an encoder of a source is made for.
 pub(crate) struct Made<'a> {
@@ -102,8 +103,12 @@ fn anew(made: Size, now: Size, codec: Codec, layout: &Layout) -> bool {
     let (Some(was), Some(now)) = (top(made), top(now)) else {
         return false;
     };
-    let small = now.0.max(now.1) < LEAST.0 || now.0.min(now.1) < LEAST.1;
-    !small && (was.0.abs_diff(now.0) > SLIGHT || was.1.abs_diff(now.1) > SLIGHT)
+    !too_small(now) && (was.0.abs_diff(now.0) > SLIGHT || was.1.abs_diff(now.1) > SLIGHT)
+}
+
+/// Whether an encoder may refuse pictures of `size`.
+pub(crate) fn too_small(size: Size) -> bool {
+    size.0.max(size.1) < LEAST.0 || size.0.min(size.1) < LEAST.1
 }
 
 /// Takes the size of the source from each of its pictures, until dropped.
@@ -114,8 +119,7 @@ pub(crate) struct Resize {
 }
 
 impl Resize {
-    /// A picture shows the source at `size`. An empty one, as of a window
-    /// being minimized, tells nothing.
+    /// A picture shows the source at `size`. An empty one tells nothing.
     pub(crate) fn shown(&self, size: Size) {
         let mut last = lock(&self.last);
         if *last != size && size.0 > 0 && size.1 > 0 {
@@ -147,6 +151,7 @@ mod tests {
     use std::sync::mpsc::Receiver;
 
     use super::*;
+    use crate::wgc_rules::startable;
 
     const LAYOUT: Layout = Layout {
         fps: 60,
@@ -216,10 +221,24 @@ mod tests {
         let _one = lock(&ONE);
         assert!(goes_on(3, (3840, 2160)), "still 1080p");
         assert!(goes_on(4, (2566, 1444)), "a few pixels");
-        assert!(goes_on(5, (0, 0)), "minimized");
+        assert!(goes_on(5, (0, 0)), "empty");
         assert!(goes_on(6, (300, 40)), "too small to encode");
         assert!(!goes_on(7, (1280, 720)), "smaller");
         assert!(!goes_on(8, (1440, 2560)), "upright");
+    }
+
+    #[test]
+    fn a_share_of_a_minimized_window_starts_at_a_size_that_encodes_until_it_is_back() {
+        let _one = lock(&ONE);
+        let button = startable((160, 28));
+        let (size, resize, turned) = share(10, button);
+        assert!(size.0 >= 145 && size.1 >= 145, "{size:?}");
+        resize.shown((160, 28));
+        assert!(turned.recv_timeout(3 * SHORT).is_err(), "still minimized");
+        resize.shown((1920, 1080));
+        turned.recv_timeout(LONG).expect("back");
+        assert_eq!(share(10, button).0, (1920, 1080), "minimized again");
+        assert_eq!(startable((800, 600)), (800, 600), "a window in view");
     }
 
     #[test]

@@ -45,9 +45,18 @@ public final class Relay {
     private SurfaceTexture texture;
     private Surface input;
     private boolean drawn;
-    private long last;
+    /** The last drawn picture's time, by the source's clock, and when it was drawn, by `nanoTime`. */
+    private long last, lastAt;
     /** When the next picture is due, for `pace`; negative before the first. */
     private long due = -1;
+    /** When the picture that came too early goes out, by the source's clock. */
+    private long goes;
+    /**
+     * Draws that picture, which `texture` still holds. A newer one takes
+     * its place; after a source's last one, such as of a screen that now
+     * stands still, none comes.
+     */
+    private final Runnable owed = () -> paced(goes);
     private EGLDisplay egl = EGL14.EGL_NO_DISPLAY;
     private EGLContext gl = EGL14.EGL_NO_CONTEXT;
     private EGLSurface target = EGL14.EGL_NO_SURFACE;
@@ -108,8 +117,11 @@ public final class Relay {
 
     /** From any thread: draws the last picture again, as a keyframe's. */
     public void redraw() {
+        // Its time goes on by the source's clock: a camera's pictures carry
+        // the time their exposure began, so by `nanoTime` the next ones
+        // would come before it.
         handler.post(() -> {
-            if (drawn) draw(Math.max(System.nanoTime(), last + 1_000_000));
+            if (drawn) draw(last + System.nanoTime() - lastAt);
         });
     }
 
@@ -195,20 +207,30 @@ public final class Relay {
 
     private void fresh() {
         if (texture == null) return;
-        // An early picture is still taken, so a keyframe's redraw shows it.
         texture.updateTexImage();
         texture.getTransformMatrix(st);
         drawn = true;
-        long time = texture.getTimestamp();
+        paced(texture.getTimestamp());
+    }
+
+    /** Draws the picture that `texture` holds, from `time`, now or once its wait is over. */
+    private void paced(long time) {
         long next = pace(fps, due, time);
-        if (next < 0) return;
+        handler.removeCallbacks(owed);
+        if (next < 0) {
+            goes = time - next;
+            handler.postDelayed(owed, -next / 1_000_000);
+            return;
+        }
         due = next;
-        // Each picture's time must pass the one before, a redrawn one's too.
-        draw(Math.max(time, last + 1));
+        draw(time);
     }
 
     private void draw(long time) {
         if (texture == null) return;
+        // The encoder counts in microseconds, and drops a picture whose
+        // time does not pass the one before.
+        time = Math.max(time, last + 1_000);
         place(st, inWidth, inHeight, width, height, turn.degrees(), mvp);
         GLES20.glViewport(0, 0, width, height);
         GLES20.glClearColor(0, 0, 0, 1);
@@ -228,12 +250,13 @@ public final class Relay {
         EGLExt.eglPresentationTimeANDROID(egl, target, time);
         EGL14.eglSwapBuffers(egl, target);
         last = time;
+        lastAt = System.nanoTime();
     }
 
     /**
      * The native pacer, which every platform's share keeps to: when the
-     * picture after the one from `time` is due, or negative when this one
-     * comes too early and is not drawn.
+     * picture after the one from `time` is due, or, when this one comes too
+     * early, how long it waits for a newer one, as a negative number.
      */
     private static native long pace(int fps, long due, long time);
 

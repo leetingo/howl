@@ -2,6 +2,9 @@
 //! list of users online and their channels, relays voice, passes on and
 //! keeps chat, and keeps the images and files its users share.
 
+// They panic when the line cannot be written; `howl_proto::log` does not.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 mod blobs;
 mod conn;
 mod extension;
@@ -103,9 +106,7 @@ impl Server {
     /// `db` holds the channels, the chat, the members, the images and the
     /// files, and is created when missing; `:memory:` keeps them only while
     /// the server runs. A new one lets in only whom it invites, and has the
-    /// channels `seed` names, in order: users land in the first. A
-    /// database from before channels had ids takes them too, and keeps
-    /// its other channels after them.
+    /// channels `seed` names, in order: users land in the first.
     pub async fn bind(
         addr: impl ToSocketAddrs,
         key: Keypair,

@@ -1,8 +1,11 @@
 //! A member who is no admin opens 成员 from the server menu: the window
-//! shows the members online, with no other page and no admin action.
+//! shows the members online and how many they are, with no other page and
+//! no admin action.
 
 use crate::support::Peer;
 use crate::support::drive::{join_server, named, nodes, until};
+use crate::support::pictures::png;
+use howl_client::Action;
 use nsh_testing::Headless;
 
 /// Drives `flows::MEMBER_LIST`.
@@ -28,9 +31,20 @@ fn a_member_sees_only_the_members_online() {
         named(a, "林舟（你），在线").is_some() && named(a, "阿青，在线").is_some()
     });
     assert!(!listed(&app, "小丁，"), "no one offline");
+    let count = |a: &Headless| a.screen().match_texts("id:pane-count").unwrap();
+    assert_eq!(count(&app), ["2"]);
+    qing.client.act(Action::SetAvatar {
+        server: None,
+        image: Some(png(64, 64)),
+    });
+    until(&mut app, "阿青's picture", |a| {
+        let picture = "label:阿青，在线 >> id:face-picture";
+        a.screen().count(picture).unwrap() == 1
+    });
     // One who goes offline leaves the list, and does not stay as 最后在线.
     drop(qing);
     until(&mut app, "阿青 gone", |a| !listed(a, "阿青，"));
+    assert_eq!(count(&app), ["1"], "as many as the rows");
     assert!(
         named(&app, "概览").is_none() && named(&app, "禁麦").is_none(),
         "no settings page and no admin action"

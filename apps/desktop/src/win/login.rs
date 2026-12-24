@@ -5,7 +5,7 @@
 //! and removes it when the user turns the item off.
 
 use nsh_platform_windows::windows::Win32::System::Registry::{
-    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegGetValueW, RegSetKeyValueW,
+    HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW,
 };
 use nsh_platform_windows::windows::core::HSTRING;
 
@@ -25,7 +25,9 @@ pub fn at_login() -> bool {
 /// Adds the mark to the value of `app_id` that NSH wrote, unless it has
 /// it, or the command would grow past what the key starts.
 pub fn mark(app_id: &str) {
-    let Some(command) = read(app_id) else { return };
+    let Some(command) = read_sz(RUN, app_id) else {
+        return;
+    };
     if command.split_whitespace().any(|a| a == ARG) {
         return;
     }
@@ -33,31 +35,6 @@ pub fn mark(app_id: &str) {
     if marked.encode_utf16().count() <= MAX_COMMAND {
         write(app_id, &marked);
     }
-}
-
-fn read(name: &str) -> Option<String> {
-    let (key, name) = (HSTRING::from(RUN), HSTRING::from(name));
-    let mut units = vec![0u16; MAX_COMMAND + 1];
-    let mut size = (units.len() * 2) as u32;
-    // SAFETY: valid strings, and `units` holds `size` bytes.
-    let code = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            &key,
-            &name,
-            RRF_RT_REG_SZ,
-            None,
-            Some(units.as_mut_ptr().cast()),
-            Some(&mut size),
-        )
-    };
-    // Missing, or longer than a `Run` command can be: none of NSH's.
-    if code.is_err() {
-        return None;
-    }
-    units.truncate(size as usize / 2);
-    let end = units.iter().position(|&u| u == 0).unwrap_or(units.len());
-    String::from_utf16(&units[..end]).ok()
 }
 
 /// Reads the current user's WinINet HTTP/HTTPS proxy from the registry when

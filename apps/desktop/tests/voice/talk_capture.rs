@@ -2,12 +2,15 @@
 //! key, so the press that binds does nothing else there. The binding waits
 //! only while its row shows, and under secure input the window ends it.
 
-use crate::support::drive::{WAIT, named, picked, until};
-use crate::support::keys::{Fake, in_room};
+use crate::support::drive::{WAIT, named, picked, place, until};
+use crate::support::keys::{Fake, bind, in_room};
 use howl_client::trigger::{Access, Key, Report, Trigger};
-use howl_ui::strings;
+use howl_ui::{strings, theme};
 use nsh_core::platform::Os;
+use nsh_core::prelude::{px, size};
 use nsh_testing::Headless;
+
+const SPACE: u16 = 0x2C;
 
 /// The row asks for a key: the window's own state, which comes from the
 /// core after the listener is told.
@@ -58,7 +61,7 @@ fn howl_keeps_its_own_keys_while_a_binding_waits() {
     assert!(named(&app, "说话按键").is_some(), "settings stay open");
     fake.report(Report::Captured {
         request,
-        trigger: Trigger::Key(Key::from_usage(0x2C).unwrap()),
+        trigger: Trigger::Key(Key::from_usage(SPACE).unwrap()),
     });
     until(&mut app, "Space bound", |a| {
         picked(a, "说话按键").as_deref() == Some("Space")
@@ -72,7 +75,7 @@ fn howl_keeps_its_own_keys_while_a_binding_waits() {
     let request = capture(&mut app, &fake);
     fake.report(Report::Captured {
         request,
-        trigger: Trigger::Key(Key::from_usage(0x2C).unwrap()),
+        trigger: Trigger::Key(Key::from_usage(SPACE).unwrap()),
     });
     until(&mut app, "Space bound again", |a| {
         picked(a, "说话按键").as_deref() == Some("Space")
@@ -84,6 +87,54 @@ fn howl_keeps_its_own_keys_while_a_binding_waits() {
 
     leaving_the_voice_tab_or_the_window_ends_a_binding(&mut app, &fake);
     under_secure_input_esc_or_the_row_ends_a_binding(&mut app, &fake);
+}
+
+/// Another app that turns secure input on puts a line under a key's row with
+/// no press here, and the page stays where the user has it. The same line
+/// after a press that binds a key comes into view.
+#[test]
+fn only_a_press_brings_a_keys_problem_into_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let mut app = in_room(Os::Linux, dir.path(), &fake);
+    open_voice_settings(&mut app);
+    let key = strings::MUTE_KEY.get();
+    let row = format!("role:button[{key}]");
+    bind(&mut app, &fake, key, SPACE);
+    until(&mut app, "Space bound", |a| {
+        picked(a, key).as_deref() == Some("Space")
+    });
+
+    // The window ends just under the row, with no room for a line there, as
+    // the least window does with a list of devices above.
+    let (_, y, _, h) = place(&app, &row);
+    let height = y + h + theme::SPACE_4;
+    app.set_viewport(size(px(theme::SETTINGS_MIN_WIDTH), px(height)))
+        .unwrap();
+    app.settle();
+    let before = place(&app, &row);
+    let line = format!("text:{}", strings::KEYS_HIDDEN.get());
+    fake.report(Report::Access(Access::KeysHidden));
+    until(&mut app, "keys hidden", |a| {
+        a.screen().count(&line).unwrap() == 1
+    });
+    app.settle();
+    assert_eq!(place(&app, &row), before, "the page moved");
+
+    app.press(&row).unwrap();
+    until(&mut app, "the capture", |a| {
+        picked(a, key).as_deref() == Some(strings::PRESS_A_MODIFIER.get())
+    });
+    fake.report(Report::Captured {
+        request: fake.capturing().unwrap(),
+        trigger: Trigger::Key(Key::from_usage(SPACE).unwrap()),
+    });
+    until(&mut app, "Space bound again", |a| {
+        a.screen().count(&line).unwrap() == 1
+    });
+    app.settle();
+    let (_, y, _, h) = place(&app, &line);
+    assert!(y + h <= height, "the line at {y}, {h} high");
 }
 
 /// A binding waits only while its row shows: leaving 语音 or closing the

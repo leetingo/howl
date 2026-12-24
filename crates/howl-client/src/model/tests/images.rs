@@ -52,6 +52,24 @@ fn images_are_made_one_at_a_time_and_a_later_change_wins() {
     assert_eq!(t.settings().avatar.map(|i| i.hash), Some(hash(5)));
 }
 
+/// The picture a server already has as this user's becomes the one of that
+/// server at once: nothing goes to it, so no answer would settle that.
+#[test]
+fn a_picture_the_server_already_has_becomes_its_own() {
+    let mut t = T::new();
+    online_with_avatar(&mut t);
+    let own = |t: &T| {
+        let servers = t.store.load(ME).unwrap().servers;
+        servers.iter().find(|s| s.key == A).unwrap().avatar
+    };
+    let out = t.act(set_avatar(Some(A)));
+    assert_eq!(t.made(&out, Ok(face(1))).1, []);
+    assert_eq!(own(&t), Some(hash(1)), "kept for the next start");
+    let out = t.act(set_avatar(None));
+    assert_eq!(t.made(&out, Ok(face(2))).1, [], "it has its own");
+    assert_eq!(t.settings().avatar.map(|i| i.hash), Some(hash(2)));
+}
+
 /// An avatar or icon that no server stored changes nothing, and the user
 /// learns it was not saved.
 #[test]
@@ -195,13 +213,17 @@ fn an_attachment_answers_with_what_went_or_why_not() {
         t.m.attach(A, ChannelId(9), "a".into(), Source::Bytes(vec![1]), None);
     assert_eq!(gone, Answer::Now(Err(NotSent::NotHere)), "no such channel");
     let out = t.ask();
-    let large = t.made(&out, Err(ImageError::TooLarge)).0;
+    let large = t.made(&out, Err(ImageError::FileTooLarge)).0;
     assert_eq!(
         large,
         Some(Err(NotSent::TooLarge {
             max: MAX_FILE as u64
         }))
     );
+    attach(&mut t, "photo", vec![1]);
+    let out = t.step();
+    let photo = t.made(&out, Err(ImageError::TooLarge)).0;
+    assert_eq!(photo, Some(Err(NotSent::ImageTooLarge)));
     attach(&mut t, "gone", vec![1]);
     let out = t.step();
     let gone = t.made(&out, Err(ImageError::Unreadable)).0;
@@ -373,6 +395,33 @@ fn their_file(n: u8, size: u32) -> ServerMsg {
         ..chat(UserId([2; 32]), n.into(), "")
     };
     heard(1, chat)
+}
+
+/// An older peer, or one that means harm, sends a file under a name that
+/// Windows refuses or that text turned around makes read as another type:
+/// each place that names the file shows it under a safe one.
+#[test]
+fn a_file_from_a_peer_shows_under_a_name_any_device_saves_under() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    let name = "why?\u{202E}fdp.exe";
+    let ServerMsg::Chat { channel, mut chat } = their_file(1, 100) else {
+        unreachable!();
+    };
+    chat.file.as_mut().unwrap().name = name.into();
+    let excerpt = chat.excerpt();
+    assert_eq!(excerpt.as_ref().unwrap().file.as_deref(), Some(name));
+    chat.reply = Some(howl_proto::Quote {
+        seq: 1,
+        said: excerpt.map(|said| howl_proto::Excerpt { from: ME, ..said }),
+    });
+    t.msg(A, link, ServerMsg::Chat { channel, chat });
+    let m = t.chat(A).unwrap().messages[0].clone();
+    assert_eq!(m.file.unwrap().name, "why__fdp.exe");
+    let quoted = m.reply.unwrap().said.unwrap();
+    assert_eq!(quoted.file.as_deref(), Some("why__fdp.exe"));
+    let noted = t.room(A).mentions;
+    assert_eq!(noted[0].file.as_deref(), Some("why__fdp.exe"));
 }
 
 /// Each file asked for is answered once by its hash, whatever channel

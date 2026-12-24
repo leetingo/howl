@@ -172,7 +172,7 @@ impl Bindings {
 /// Whether the listener sees input now, and if not, why.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
-    /// Every key and button reaches the listener.
+    /// Every key and button the listener needs reaches it.
     Ready,
     /// Another app holds secure input, as a password field or a terminal's
     /// secure keyboard entry does: keys other than modifiers stay hidden
@@ -262,6 +262,16 @@ impl Rules {
     /// secure input, another session or a stalled tap hides it.
     fn watching(&self) -> bool {
         !self.pressed.is_empty()
+    }
+
+    /// Whether a mouse button counts now: one is bound or still down, or
+    /// the capture takes any. Where the platform gives buttons only along
+    /// with every move, it reads the mouse only then.
+    fn needs_mouse(&self) -> bool {
+        let button = |t: &Trigger| matches!(t, Trigger::Button(_));
+        self.capturing.is_some()
+            || self.bound.0.iter().flatten().any(button)
+            || self.pressed.keys().any(button)
     }
 
     /// The platform looked at each pressed trigger; `up` tells whether it
@@ -374,6 +384,10 @@ impl Shared {
         self.apply(|rules| (Vec::new(), rules.watching()))
     }
 
+    fn needs_mouse(&self) -> bool {
+        self.apply(|rules| (Vec::new(), rules.needs_mouse()))
+    }
+
     /// The platform stopped listening: every hotkey held comes up.
     fn stopped(&self) {
         self.apply(|rules| (rules.release(), ()));
@@ -442,6 +456,7 @@ impl Listener {
     /// reports `Up` when its binding changes.
     pub fn bind(&self, bound: Bindings) {
         self.shared.apply(|rules| (rules.bind(bound), ()));
+        self.backend.changed();
     }
 
     /// While `Some`, the next trigger to go down is reported as
@@ -450,6 +465,7 @@ impl Listener {
     pub fn capture(&self, request: Option<u64>) {
         self.shared
             .apply(|rules| (Vec::new(), rules.capture(request)));
+        self.backend.changed();
     }
 
     /// Asks the user for access if they have not answered yet. It returns
@@ -597,6 +613,29 @@ mod tests {
         lift(&s, A);
         lift(&s, LEFT_SHIFT);
         assert_eq!(taken(&seen), [Report::Down(Talk), Report::Up(Talk)]);
+    }
+
+    /// A mouse that Windows reports a thousand times a second beside a game
+    /// is read only while a button counts.
+    #[test]
+    fn the_mouse_is_needed_only_while_a_button_counts() {
+        let (s, _) = bound(F13);
+        press(&s, F13);
+        assert!(!s.needs_mouse(), "a key alone");
+        bind_all(&s, &[(Talk, F13), (Mute, BACK)]);
+        assert!(s.needs_mouse(), "a bound button");
+        bind(&s, Some(F13));
+        assert!(!s.needs_mouse());
+
+        capture(&s, true);
+        assert!(s.needs_mouse(), "a capture");
+        press(&s, BACK);
+        assert!(s.needs_mouse(), "until the captured button is up");
+        lift(&s, BACK);
+        assert!(!s.needs_mouse());
+        capture(&s, true);
+        capture(&s, false);
+        assert!(!s.needs_mouse(), "a cancelled capture");
     }
 
     #[test]

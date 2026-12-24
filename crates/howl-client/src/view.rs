@@ -55,11 +55,13 @@ pub enum Action {
     /// 重新信任 on a saved server: learns the key at its address as
     /// `AddAddress` does. Once the handshake proves another key, the server
     /// and its chat are forgotten and the server is saved under the new
-    /// key; then it connects and takes the microphone. Until then, and
-    /// after a handshake that fails, the server stays as it was. The answer
-    /// is the `Update::Added` with the same `request`.
+    /// key, with the user's own name and avatar there, and `name` applies
+    /// as `JoinName` does; then it connects and takes the microphone. Until
+    /// then, and after a handshake that fails, the server stays as it was.
+    /// The answer is the `Update::Added` with the same `request`.
     TrustAgain {
         server: ServerKey,
+        name: Option<String>,
         request: u64,
     },
     /// Disconnects the server and forgets it and its chat.
@@ -142,11 +144,11 @@ pub enum Action {
     },
     /// The avatar for every server without one of its own, for `server`
     /// `None`, else this server's own. The core makes it from the middle
-    /// square of `image`, any image `Client::say` takes; `None` removes
-    /// it, and this server then shows the global one. A new avatar becomes
-    /// the setting once every online server it applies to stored it, the
-    /// others get it at their next connection; one not stored leaves the
-    /// setting as it was, with `ImageError::NotSaved`.
+    /// square of `image`, any picture `Client::attach` takes; `None`
+    /// removes it, and this server then shows the global one. A new avatar
+    /// becomes the setting once every online server it applies to stored
+    /// it, the others get it at their next connection; one not stored
+    /// leaves the setting as it was, with `ImageError::NotSaved`.
     SetAvatar {
         server: Option<ServerKey>,
         image: Option<Vec<u8>>,
@@ -250,11 +252,11 @@ pub enum Action {
     /// `days` days, clamped to what a server takes; the answer is the
     /// `Update::Invite` with the same `request`. A member gets their one
     /// link, open now for `days` days at least; an admin link is a new one
-    /// that lets one admin in. A server whose link dropped gets the
-    /// request once its next session starts, if it starts within the hold
-    /// of the drop, 3 s; else the room's notice says it went nowhere. One
-    /// not connected gets none, and a link that ends first leaves it
-    /// unanswered.
+    /// that lets one admin in. A server whose link dropped, also after the
+    /// request and before its answer, gets it once its next session starts,
+    /// if it starts within the hold of the drop, 3 s; else the room's
+    /// notice says it went nowhere, and no answer comes. One not connected
+    /// gets none.
     CreateInvite {
         server: ServerKey,
         days: u8,
@@ -297,9 +299,9 @@ pub enum Action {
         request: u64,
     },
     /// A change only an admin may make. A server that does not allow it
-    /// says so in a notice. Asked as the server's link dropped, it goes as
-    /// `CreateInvite` does, and so do `RevokeInvite` and
-    /// `CreateExtensionLink`.
+    /// says so in a notice. Asked after the server's link dropped, it goes
+    /// as `CreateInvite` does, and so does `RevokeInvite`; one asked
+    /// before does not go again.
     Admin {
         server: ServerKey,
         change: AdminChange,
@@ -342,7 +344,8 @@ pub enum Action {
     ShareBitrate(ShareBitrate),
     /// The layer of the watched share on `server` this user sees, by its
     /// place in `WatchLayers::offered`; `None` is the largest the path
-    /// carries. A new watch starts at `None`.
+    /// carries. The choice is that layer's size, also as the sharer
+    /// offers others. A new watch starts at `None`.
     WatchLayer {
         server: ServerKey,
         layer: Option<u8>,
@@ -473,8 +476,14 @@ impl ShareQuality {
     /// Whether a share of a `width` x `height` source comes out smaller at
     /// this quality: one that would not is the same as `Original`.
     pub fn shrinks(self, width: u32, height: u32) -> bool {
-        self.largest().is_some_and(|(w, h)| width > w || height > h)
+        (self.largest()).is_some_and(|most| !fits((width, height), most))
     }
+}
+
+/// Whether a picture of `size` fits within the box `most`, either way up.
+pub(crate) fn fits(size: (u32, u32), most: (u32, u32)) -> bool {
+    let (long, short) = (size.0.max(size.1), size.0.min(size.1));
+    long <= most.0.max(most.1) && short <= most.0.min(most.1)
 }
 
 /// The pictures a second this user's shares send.
@@ -557,7 +566,9 @@ pub struct WatchLayers {
     pub offered: Vec<ShareLayer>,
     /// The one this user sees now, by its place in `offered`.
     pub getting: Option<u8>,
-    /// What this user chose; `None` is the largest the path carries.
+    /// The one this user chose, by its place in `offered`, or where the
+    /// sharer no longer offers that size, the one that comes in its place;
+    /// `None` is the largest the path carries.
     pub chosen: Option<u8>,
 }
 
@@ -833,8 +844,8 @@ pub enum Update {
     /// Every saved server, in the order they were added.
     Servers(Vec<Server>),
     Settings(Settings),
-    /// The chat of this user's channel on `server`; `None` once the server
-    /// has no room.
+    /// The chat of the channel `Room::viewing` names on `server`; `None`
+    /// once the server has no room.
     Chat {
         server: ServerKey,
         chat: Option<Chat>,
@@ -870,9 +881,9 @@ pub enum Update {
         invite: Result<Invite, Denied>,
     },
     /// The server's member list, refreshed after reconnect. Live events
-    /// keep names and roles current; a new member and each `seen` come
-    /// only with the server's list, which the core asks for as an admin
-    /// hears of a new member. Empty once the server is removed, if
+    /// keep names and roles current, and `seen` of one who leaves; a new
+    /// member comes only with the server's list, which the core asks for
+    /// as an admin hears of them. Empty once the server is removed, if
     /// the front end asked for this server's members.
     Members {
         server: ServerKey,
@@ -1056,6 +1067,10 @@ pub struct Audio {
     /// The output chosen carries the microphone too, and `inputs` stays
     /// empty: one choice routes the whole call.
     pub output_carries_mic: bool,
+    /// A call holds the device: this user is in voice on a server, or its
+    /// link dropped less than 30 s ago. Without it a phone may put the app
+    /// in the background to sleep, so nothing runs a call there.
+    pub call: bool,
     pub mic_test: MicTest,
 }
 
@@ -1102,6 +1117,10 @@ pub struct Server {
     /// none before the first.
     pub color: Option<Color>,
     pub status: Status,
+    /// This user is in its voice while they are on it: false from 离开语音
+    /// until they join a voice there or the session ends. Kept across
+    /// runs, and known before the room comes.
+    pub voice: bool,
     /// The room as last seen online; it stays while the link retries.
     pub room: Option<Room>,
 }
@@ -1158,11 +1177,13 @@ pub enum Refusal {
     /// `Connect` brings them back.
     Kicked,
     /// The server's key is not the one saved for it: another server
-    /// answers at the address, or the server has a new key. Only removing
-    /// the server and adding it again trusts the new key.
+    /// answers at the address, or the server has a new key. Only
+    /// `Action::TrustAgain`, or removing the server and adding it again,
+    /// trusts the new key.
     KeyChanged,
     /// The server needs a build of at least `need`. Only an update of this
-    /// app gets past it, so the client does not retry.
+    /// app gets past it, so the client connects again by itself only at its
+    /// next start.
     ClientTooOld {
         need: Version,
     },
@@ -1364,6 +1385,8 @@ pub enum ShareProblem {
     NoWindow,
     /// The screen to share is gone, as unplugged or with its laptop shut.
     NoScreen,
+    /// The channel shared to is gone: deleted while the link was down.
+    NoChannel,
     /// This device has no hardware to encode the share.
     Unsupported,
     /// The user stopped the capture in the system's controls.
@@ -1571,8 +1594,8 @@ pub struct Message {
     pub color: Color,
     /// As for a member, while another person present has the name.
     pub suffix: Option<String>,
-    /// Milliseconds since the Unix epoch: the server's stamp once sent, this
-    /// device's clock before.
+    /// Milliseconds since the Unix epoch: the server's stamp once sent;
+    /// before, this device's clock, but no earlier than the lines above it.
     pub at_ms: u64,
     /// Empty for a picture, a file or a sticker alone.
     pub text: String,
@@ -1696,6 +1719,8 @@ pub enum NotSent {
     /// Over `max` bytes, the most the server takes, and no picture the
     /// core can make.
     TooLarge { max: u64 },
+    /// An image over `MAX_PIXELS` whose metadata would go with it as a file.
+    ImageTooLarge,
     /// A file name of dots and spaces alone, which no device saves under.
     BadName,
     /// The file at the path the system gave could not be read, or the
@@ -1760,6 +1785,8 @@ pub enum ImageError {
     /// Over `MAX_PIXELS` or `MAX_IMAGE_BYTES`, or too detailed to fit a
     /// server's bound.
     TooLarge,
+    /// A chat file over `MAX_FILE`, of which no picture is made.
+    FileTooLarge,
     /// This device could not save what the core made of it, or the server
     /// would not keep it. An avatar, an icon or a set of stickers stays as
     /// it was.

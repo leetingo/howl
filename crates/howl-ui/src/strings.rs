@@ -474,6 +474,7 @@ words! {
     SHARE_NO_CAMERA: "没有摄像头权限", "No camera permission";
     SHARE_NO_WINDOW: "共享的窗口已关闭", "The shared window closed";
     SHARE_NO_SCREEN: "共享的屏幕已断开", "The shared screen disconnected";
+    SHARE_NO_CHANNEL: "共享所在的频道已删除", "The shared channel was deleted";
     SHARE_UNSUPPORTED: "此设备不支持屏幕共享", "This device cannot share its screen";
     SHARE_NEEDS_WINDOWS_11: "需要 Windows 11", "Needs Windows 11";
     SHARE_STOPPED: "共享已在系统中停止", "The system stopped the share";
@@ -735,7 +736,6 @@ words! {
     ALLOW: "允许", "Allow";
     /// The phone's button in a call.
     HOLD_TO_TALK: "按住说话", "Hold to talk";
-    TALKING: "说话中", "Talking";
     NEED_TALK_KEY: "请设置说话按键", "Set a talk key";
     KEYS_UNSUPPORTED: "此系统不支持全局按键", "This system does not support global keys";
     KEYS_BUSY: "按键监听已被占用", "Another app holds the key listener";
@@ -757,9 +757,14 @@ words! {
     /// The tag after this user's name in the channel tree.
     YOU_TAG: "你", "You";
 
-    /// A later build wrote this device's data, which this one leaves as it is.
+    // The app's one page where this device's data keeps it from starting.
+    /// A later build wrote the data, which this one leaves as it is.
     NEWER_DATA: "数据来自更新版本的 Howl", "A newer version of Howl wrote this data";
     UPDATE_HOWL: "请更新 Howl", "Update Howl";
+    /// The data does not open, as with a full disk or a damaged file.
+    UNREADABLE_DATA: "无法打开 Howl 的数据", "Howl can't open its data";
+    CHECK_STORAGE: "请检查存储空间，然后重新启动 Howl",
+        "Check your storage space, then restart Howl";
 
     // The inbox and its notes.
     TODAY: "今天", "Today";
@@ -818,8 +823,8 @@ words! {
     // Where an extension stands.
     /// No admin approved it yet.
     PENDING_APPROVAL: "待批准", "Pending approval";
-    /// Its program asks for more than an admin granted; it runs on the
-    /// grant.
+    /// Its program asks for more than it did when an admin last decided;
+    /// it runs on the grant.
     WANTS_NEW_SCOPES: "请求新权限", "Requests new permissions";
     /// Its program brings a name an admin has not approved.
     WANTS_NEW_NAME: "请求改名", "Requests a new name";

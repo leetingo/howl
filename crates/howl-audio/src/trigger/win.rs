@@ -14,9 +14,8 @@ use std::thread::{self, JoinHandle};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::Input::{
-    GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTDEVICE_FLAGS, RAWINPUTHEADER,
-    RID_INPUT, RIDEV_INPUTSINK, RIDEV_REMOVE, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
-    RegisterRawInputDevices,
+    GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT,
+    RIDEV_INPUTSINK, RIDEV_REMOVE, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE, RegisterRawInputDevices,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, HWND_MESSAGE, KillTimer, MSG,
@@ -29,6 +28,10 @@ use crate::lock;
 
 /// Posted to the window to end the thread's message loop.
 const STOP: u32 = WM_APP + 1;
+
+/// Posted to the window when the rules changed, so that the thread looks
+/// whether it needs the mouse.
+const CHANGED: u32 = WM_APP + 2;
 
 /// How often, in milliseconds, the thread reads the state of what is
 /// pressed, as a release may come as no record: while the secure desktop,
@@ -67,6 +70,15 @@ impl Backend {
 
     /// Raw Input needs no permission.
     pub(super) fn request_access(&self) {}
+
+    /// The bindings or the capture changed. A thread without its window yet
+    /// reads them as its loop starts.
+    pub(super) fn changed(&self) {
+        if let Some(handle) = lock(&self.window).handle {
+            // SAFETY: posting to a window that may be gone is harmless.
+            let _ = unsafe { PostMessageW(Some(HWND(handle as _)), CHANGED, WPARAM(0), LPARAM(0)) };
+        }
+    }
 }
 
 impl Drop for Backend {
@@ -90,18 +102,21 @@ impl Drop for Backend {
     }
 }
 
-fn devices(flags: RAWINPUTDEVICE_FLAGS, target: HWND) -> [RAWINPUTDEVICE; 2] {
-    [KEYBOARD, MOUSE].map(|usage| RAWINPUTDEVICE {
+/// Sends the raw input of the devices of `usage` to `target`, or to no one
+/// if that is `None`; whether Windows took it.
+fn register(usage: u16, target: Option<HWND>) -> bool {
+    let device = RAWINPUTDEVICE {
         usUsagePage: 1,
         usUsage: usage,
-        dwFlags: flags,
-        hwndTarget: target,
-    })
-}
-
-fn register(devices: &[RAWINPUTDEVICE]) -> bool {
-    // SAFETY: the slice and the size describe valid RAWINPUTDEVICEs.
-    unsafe { RegisterRawInputDevices(devices, size_of::<RAWINPUTDEVICE>() as u32) }.is_ok()
+        dwFlags: match target {
+            // Also while another app is in front.
+            Some(_) => RIDEV_INPUTSINK,
+            None => RIDEV_REMOVE,
+        },
+        hwndTarget: target.unwrap_or_default(),
+    };
+    // SAFETY: the slice and the size describe a valid RAWINPUTDEVICE.
+    unsafe { RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32) }.is_ok()
 }
 
 fn run(shared: &Shared, window: &Mutex<Window>) {
@@ -127,8 +142,7 @@ fn run(shared: &Shared, window: &Mutex<Window>) {
         shared.access(Access::Failed);
         return;
     };
-    // INPUTSINK: also while another app is in front.
-    let registered = register(&devices(RIDEV_INPUTSINK, hwnd));
+    let registered = register(KEYBOARD, Some(hwnd));
     let stopped = {
         let mut window = lock(window);
         window.handle = Some(hwnd.0 as isize);
@@ -136,26 +150,35 @@ fn run(shared: &Shared, window: &Mutex<Window>) {
     };
     if registered && !stopped {
         shared.access(Access::Ready);
-        pump(shared);
+        pump(shared, hwnd);
     }
     // After a stop the listener reports nothing; otherwise Windows failed
     // the registration or the loop.
     shared.stopped();
     shared.access(Access::Failed);
     if registered {
-        register(&devices(RIDEV_REMOVE, HWND::default()));
+        register(KEYBOARD, None);
     }
     // SAFETY: the window belongs to this thread.
     let _ = unsafe { DestroyWindow(hwnd) };
 }
 
-fn pump(shared: &Shared) {
+fn pump(shared: &Shared, hwnd: HWND) {
     // The virtual key of each key's last press record: the one Windows
     // keeps the key's state under, by the layout in front.
     let mut seen = HashMap::new();
     let mut timer = 0;
+    // Raw Input reports every move of a mouse along with its buttons, so
+    // it is registered only while a button counts.
+    let mut mouse = false;
     let mut msg = MSG::default();
     loop {
+        timer = looks(timer, shared.watching());
+        let needs = shared.needs_mouse();
+        if needs != mouse && !register(MOUSE, needs.then_some(hwnd)) && needs {
+            break;
+        }
+        mouse = needs;
         // SAFETY: `msg` is valid for writes.
         let got = unsafe { GetMessageW(&mut msg, None, 0, 0) };
         // 0 is WM_QUIT and -1 an error.
@@ -173,9 +196,11 @@ fn pump(shared: &Shared) {
         // the static control's procedure passes it on.
         // SAFETY: `msg` came from GetMessageW.
         unsafe { DispatchMessageW(&msg) };
-        timer = looks(timer, shared.watching());
     }
     looks(timer, false);
+    if mouse {
+        register(MOUSE, None);
+    }
 }
 
 /// Runs the thread's timer for the looks while `on`; the timer's id, or 0.

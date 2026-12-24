@@ -6,7 +6,7 @@ use howl_ui::theme::{PHONE, SPACE_2, colors, half, ringed, weight};
 use howl_ui::{icons, images, strings};
 use nsh_core::prelude::*;
 
-use crate::look::{avatar, glass_capsule, glass_key, ios, label, styled};
+use crate::look::{avatar_on, glass_capsule, glass_key, ios, label, styled};
 use crate::state::{Page, Side, State};
 
 fn face_size() -> f32 {
@@ -95,11 +95,14 @@ pub fn page_end(state: State) -> f32 {
 }
 
 /// Where floating notes stand: over the bars, and on a page with a chat
-/// over its field too, so a note never covers what the user types.
+/// over its field and the reply's bar too, so a note never covers what the
+/// user types.
 pub fn notes_end(state: State) -> f32 {
     let l = &PHONE;
     if state.route.get().shows_chat() {
-        page_end(state) + l.hit + l.bar_stack_gap
+        // One gap under the composer, one over it.
+        let composer = l.hit + state.reply_height();
+        page_end(state) + composer + 2.0 * l.bar_stack_gap
     } else {
         room(state, state.top())
     }
@@ -269,7 +272,8 @@ pub fn dock(state: State) -> impl IntoElement {
                         .test_id("dock-me")
                         .map(state.guide.anchor(howl_ui::onboarding::Target::Dock))
                         .on_press(me)
-                        .child(avatar(
+                        .child(avatar_on(
+                            || styled(colors().surface_rail, colors().surface_tonal),
                             face,
                             face_size(),
                             || false,

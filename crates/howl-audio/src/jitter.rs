@@ -134,6 +134,9 @@ pub struct JitterBuffer {
     /// The newest frame held with its own packet.
     newest: i64,
     pace: Pace,
+    /// The picture's delay that a share's sound waits for, in samples: the
+    /// longest told, until one is a frame or more under it.
+    picture: i64,
 }
 
 impl Default for JitterBuffer {
@@ -156,6 +159,7 @@ impl Default for JitterBuffer {
             next: None,
             newest: 0,
             pace: Pace::Voice,
+            picture: 0,
         }
     }
 }
@@ -190,6 +194,7 @@ impl JitterBuffer {
         self.concealed = 0;
         self.next = None;
         self.newest = 0;
+        self.picture = 0;
     }
 
     /// Holds from the next packet on, as the target follows each arrival.
@@ -362,7 +367,13 @@ impl JitterBuffer {
                 Pace::Voice => q.min(MAX_DELAY - F + 1),
                 Pace::Share { picture } => {
                     let picture = picture.as_micros() as i64 * i64::from(SAMPLE_RATE) / 1_000_000;
-                    share_hold(q, picture)
+                    // It moves a little with each picture. A target that
+                    // followed it over the edge of a frame and back would
+                    // stretch playout by a frame and then delete one.
+                    if picture > self.picture || self.picture - picture >= F {
+                        self.picture = picture;
+                    }
+                    share_hold(q, self.picture)
                 }
             };
             self.target = self.floor + q;
@@ -421,6 +432,7 @@ impl JitterBuffer {
         }
         self.over.clear();
         self.route = 0;
+        self.picture = 0;
         self.floor = now - first * F;
         // Nothing has played, so there is nothing to conceal with: until
         // the first frame is due the track is silent, and a late first frame
@@ -494,5 +506,31 @@ mod tests {
             picture: Duration::from_millis(500),
         });
         assert_eq!(late, 4, "no more than 80 ms");
+    }
+
+    /// How many frames a minute of a share's sound conceals and deletes. It
+    /// comes on time, and its picture's delay is each of `pictures`, in ms,
+    /// for half a second in turn.
+    fn glitches(pictures: [u64; 2]) -> (usize, usize) {
+        let mut jitter = JitterBuffer::default();
+        let (mut concealed, mut deleted) = (0, 0);
+        for k in 0..3000 {
+            let picture = Duration::from_millis(pictures[k / 25 % 2]);
+            jitter.set_pace(Pace::Share { picture });
+            jitter.push((k * FRAME) as u64, k as u32, &[1], false);
+            concealed += usize::from(jitter.pop() == Some(Playout::Conceal));
+            deleted += usize::from(jitter.skip().is_some());
+        }
+        (concealed, deleted)
+    }
+
+    #[test]
+    fn a_shares_sound_plays_on_while_its_pictures_delay_wobbles() {
+        assert_eq!(glitches([21, 21]), (0, 0), "a steady delay");
+        // The first rise alone moves the sound.
+        assert_eq!(glitches([19, 21]), (1, 0), "around a frame");
+        assert_eq!(glitches([39, 41]), (1, 0), "around two frames");
+        let (concealed, deleted) = glitches([20, 60]);
+        assert!(concealed > 50 && deleted > 50, "a real change is followed");
     }
 }

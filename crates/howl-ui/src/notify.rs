@@ -1,6 +1,6 @@
 //! When a new message shows a system notification, and what it says: a
 //! live message from someone else in the channel whose chat shows, or one
-//! that mentions this user in another channel, in a conversation this user
+//! that mentions this user in any channel, in a conversation this user
 //! does not see, as the app is in the back, another of its windows has
 //! the focus, or its main window shows another conversation or something
 //! over it. What came while the link was down counts as live once it is
@@ -19,12 +19,11 @@
 //! until then.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use howl_client::{
-    ChannelId, Mentioned, Message, Server, ServerKey, Settings, Status, Update, UserId, hex,
-    parse_key,
+    ChannelId, Message, Server, ServerKey, Settings, Status, Update, UserId, hex, parse_key,
 };
 use nsh_core::notifications::Notification;
 pub use nsh_core::notifications::NotificationPermission as Permission;
@@ -33,7 +32,7 @@ use nsh_core::prelude::*;
 
 use crate::drafts::Place;
 use crate::language::Word;
-use crate::task::owned;
+use crate::task::{each_front, owned};
 use crate::{scene, strings};
 
 /// Where this user can read a conversation as the blocks come.
@@ -88,12 +87,11 @@ fn recalled(id: &str, seq: u64, blocks: &[Update]) -> bool {
     })
 }
 
-/// The newest message each conversation had, and the newest mention on
-/// each server, so no message notifies twice.
+/// The newest live message each conversation had, by the server's number,
+/// so none notifies twice: a mention comes in its chat and on its own.
 #[derive(Default)]
 pub(crate) struct Notifier {
-    newest: HashMap<Place, i64>,
-    mentioned: HashMap<ServerKey, u64>,
+    newest: HashMap<Place, u64>,
 }
 
 impl Notifier {
@@ -115,13 +113,7 @@ impl Notifier {
                 Update::Recalled { .. } => {
                     notes.retain(|n: &Note| !recalled(&n.id, n.seq, &blocks[at..=at]));
                 }
-                Update::Servers(all) => {
-                    servers = all;
-                    let mentions = self.mentions(servers, looking);
-                    if on {
-                        notes.extend(mentions);
-                    }
-                }
+                Update::Servers(all) => servers = all,
                 Update::Settings(settings) => on = scene::notifies(settings),
                 Update::Chat {
                     server,
@@ -135,14 +127,14 @@ impl Notifier {
                     };
                     let newest = self.newest.entry(place.clone()).or_default();
                     let Some((last, seq)) = (chat.messages.iter())
-                        .filter(|m| m.live && m.author != me && m.id > *newest)
-                        .filter(|m| m.recalled.is_none())
+                        .filter(|m| m.live && m.author != me && m.recalled.is_none())
                         .filter_map(|m| Some((m, m.seq?)))
-                        .max_by_key(|(m, _)| m.id)
+                        .filter(|(_, seq)| seq > newest)
+                        .max_by_key(|(_, seq)| *seq)
                     else {
                         continue;
                     };
-                    *newest = last.id;
+                    *newest = seq;
                     if on && looking.reads() != Some(*server) {
                         let name = scene::full_name(&last.name, last.suffix.as_deref(), false);
                         let name = marked(name, last.bot);
@@ -160,42 +152,31 @@ impl Notifier {
                 _ => {}
             }
         }
+        // After the chats, whose messages tell more than a mention holds.
+        let mentions = self.mentions(servers, looking);
+        if on {
+            notes.extend(mentions);
+        }
         notes
     }
-}
 
-impl Notifier {
     /// The notes for the live mentions of this user on `servers` not seen
-    /// before and not read, outside the channel whose chat shows, whose
-    /// messages notify of their own.
+    /// before and not read: one per conversation, with its newest.
     fn mentions(&mut self, servers: &[Server], looking: Looking) -> Vec<Note> {
         let mut notes = Vec::new();
         for s in servers {
-            let Some(room) = s.room.as_ref() else {
-                continue;
-            };
-            let Some(newest) = room.mentions.first().map(|m| m.seq) else {
-                continue;
-            };
-            let seen = self.mentioned.insert(s.key, newest).unwrap_or(0);
-            let here = scene::viewed(room);
-            let fresh = (room.mentions.iter()).take_while(|m| m.seq > seen);
-            let notify = |m: &&Mentioned| m.live && !m.read && Some(m.channel) != here;
-            // One note per conversation: its newest mention.
-            let mut by_channel = Vec::new();
-            for m in fresh.filter(notify) {
-                if !by_channel
-                    .iter()
-                    .any(|c: &&Mentioned| c.channel == m.channel)
-                {
-                    by_channel.push(m);
-                }
-            }
-            for m in by_channel {
+            // Newest first, so the first of a channel leaves out the rest.
+            let mentions = s.room.iter().flat_map(|r| &r.mentions);
+            for m in mentions.filter(|m| m.live && !m.read) {
                 let place = Place {
                     server: s.key,
                     channel: m.channel,
                 };
+                let newest = self.newest.entry(place.clone()).or_default();
+                if m.seq <= *newest {
+                    continue;
+                }
+                *newest = m.seq;
                 if looking.reads() == Some(s.key) && seen_here(s, &place) {
                     continue;
                 }
@@ -281,8 +262,11 @@ struct Shown {
     front: bool,
     /// Notes the system has not let show yet: one per conversation.
     waiting: Vec<Note>,
-    /// The message each note on screen tells of, by the note's id.
+    /// The message each note this run shows tells of, by the note's id.
     shown: HashMap<String, u64>,
+    /// The conversations this run saw, by their notes' ids: no note an
+    /// earlier run left of them stays.
+    seen: HashSet<String>,
     /// A request for the system's permission is out.
     asking: bool,
     /// The system's answer to the last request. `Default`: the system
@@ -315,6 +299,7 @@ impl Notes {
             front: false,
             waiting: Vec::new(),
             shown: HashMap::new(),
+            seen: HashSet::new(),
             asking: false,
             answer: signal(None),
         })));
@@ -325,16 +310,11 @@ impl Notes {
             untracked(|| this.look(front, looking));
         });
         if os() == Os::Android {
-            // The room, not the call alone: at launch the call holds the
-            // server the core reconnects until its room comes, also when
-            // this user left its voice.
+            // The room, not the call alone: a first try may reach no server.
             let calling = computed(move || {
                 settings.with(|st| {
-                    servers.with(|all| {
-                        scene::call(all, st.as_ref())
-                            .and_then(|s| s.room.as_ref())
-                            .is_some_and(scene::in_voice)
-                    })
+                    servers
+                        .with(|all| scene::call(all, st.as_ref()).is_some_and(|s| s.room.is_some()))
                 })
             });
             let this = notes.clone();
@@ -392,9 +372,9 @@ impl Notes {
 
     /// While 消息通知 is off, drops the notes waiting to show; those shown
     /// stay. Drops the note of the conversation this user sees, and closes
-    /// it if it showed. Then asks the system to let the waiting notes
-    /// show: at once, or as the app comes to the front, `came`, after the
-    /// system could not ask the user.
+    /// it if it showed, or may since an earlier run. Then asks the system
+    /// to let the waiting notes show: at once, or as the app comes to the
+    /// front, `came`, after the system could not ask the user.
     pub(crate) fn settle(&self, came: bool) {
         let mut s = self.0.borrow_mut();
         if !s.on() {
@@ -403,7 +383,8 @@ impl Notes {
         let looking = s.looking;
         if let Some(id) = s.servers.with_untracked(|all| seen(all, looking)) {
             s.waiting.retain(|n| n.id != id);
-            if s.shown.remove(&id).is_some() {
+            let first = s.seen.insert(id.clone());
+            if s.shown.remove(&id).is_some() || first {
                 close_notification(id);
             }
         }
@@ -515,10 +496,10 @@ pub fn set(core: &crate::core::Core, on: bool, permission: Signal<Permission>) {
     }
 }
 
-/// Sets `permission` to what the system lets the app do, without asking:
-/// settings check as they show.
+/// While the calling view is mounted, keeps `permission` at what the
+/// system lets the app do, without asking the user.
 pub fn check(permission: Signal<Permission>) {
-    owned(async move {
+    each_front(move || async move {
         permission.set(notification_permission().await);
     });
 }
@@ -545,7 +526,7 @@ pub fn permission_line(on: bool, permission: Permission) -> Option<Word> {
 
 #[cfg(test)]
 mod tests {
-    use howl_client::{ChannelId, Chat, Message, Recalled, Status};
+    use howl_client::{ChannelId, Chat, Mentioned, Message, Recalled, Status};
 
     use super::*;
     use crate::fixture;
@@ -630,11 +611,11 @@ mod tests {
         assert_eq!(pressed("杭州/游戏"), None);
     }
 
-    /// A live mention in another channel notifies once, by its channel;
-    /// one this user read, one a login told of, and one in this user's
-    /// own channel, whose messages notify of their own, do not.
+    /// A live mention notifies once, by its channel, the one viewed too: a
+    /// mention missed there while the link was down comes with no live
+    /// message. One this user read and one a login told of do not.
     #[test]
-    fn a_mention_in_another_channel_notifies_once() {
+    fn a_mention_notifies_once_in_its_channel() {
         let mut n = Notifier::default();
         let mention = |channel, seq, read, live| Mentioned {
             channel: ChannelId(channel),
@@ -665,14 +646,39 @@ mod tests {
             mention(1, 5, false, true),
             mention(1, 3, false, false),
         ]);
-        let note = Note {
+        let viewed = Note {
+            id: format!("{}/2", hex(&A.0)),
+            title: "游戏 / 杭州".into(),
+            body: "m2：@m1 7".into(),
+            seq: 7,
+        };
+        let other = Note {
             id: format!("{}/1", hex(&A.0)),
             title: "大厅 / 杭州".into(),
             body: "m2：@m1 6".into(),
             seq: 6,
         };
-        assert_eq!(notes(&mut n, std::slice::from_ref(&new), AWAY), [note]);
+        assert_eq!(
+            notes(&mut n, std::slice::from_ref(&new), AWAY),
+            [viewed, other]
+        );
         assert_eq!(notes(&mut n, &[new], AWAY), [], "the same again");
+
+        // Its message in the chat shown notifies once with it, as the chat
+        // has it, also as the two come apart.
+        let said = |id| chat(A, vec![msg(id, 2, true, "嗨 @m1")]);
+        assert_eq!(notes(&mut n, &[said(7)], AWAY), [], "the mention first");
+        let both = [with(vec![mention(2, 8, false, true)]), said(8)];
+        let bodies = |notes: Vec<Note>| notes.into_iter().map(|n| n.body).collect::<Vec<_>>();
+        assert_eq!(bodies(notes(&mut n, &both, AWAY)), ["m2：嗨 @m1"]);
+        assert_eq!(notes(&mut n, &both[..1], AWAY), [], "the chat first");
+
+        let shown = Looking {
+            focused: true,
+            ..AWAY
+        };
+        let seen = with(vec![mention(2, 9, false, true)]);
+        assert_eq!(notes(&mut n, &[seen], shown), [], "on screen");
     }
 
     /// A bot's message and a bot's mention say it is a bot: a bot may

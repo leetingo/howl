@@ -1,7 +1,8 @@
 //! A server's blob links: one uploads, one downloads images/avatars, and
 //! one downloads files so a large file never blocks a picture or thumbnail.
 //! Each connects when it first has work, takes its requests one at a time,
-//! in order, and lets the link go once idle, before the server would.
+//! as `Way::rank` orders those that wait, and lets the link go once idle,
+//! before the server would.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -86,6 +87,19 @@ enum Way {
     Get(Hash, Purpose),
 }
 
+impl Way {
+    /// Of the requests that wait, one of the lowest rank goes first: the
+    /// picture the user opened, then what the chat and the members show. A
+    /// set of stickers, asked for whole as its picker opens, may be 100 MB.
+    fn rank(&self) -> u8 {
+        match self {
+            Way::Put(_) | Way::Get(_, Purpose::Full | Purpose::File) => 0,
+            Way::Get(_, Purpose::Thumb | Purpose::Avatar) => 1,
+            Way::Get(_, Purpose::Sticker) => 2,
+        }
+    }
+}
+
 /// What a request did, and whether the link is still good.
 struct Done {
     event: BlobEvent,
@@ -99,19 +113,26 @@ async fn run(
     tell: impl Fn(BlobEvent),
 ) {
     let mut link = None;
+    let mut waiting = Vec::new();
     loop {
-        let next = match link {
-            Some(_) => timeout(IDLE, requests.recv()).await,
-            None => Ok(requests.recv().await),
-        };
-        let way = match next {
-            Ok(Some(way)) => way,
-            Ok(None) => return,
-            Err(_) => {
-                link = None;
-                continue;
+        if waiting.is_empty() {
+            let next = match link {
+                Some(_) => timeout(IDLE, requests.recv()).await,
+                None => Ok(requests.recv().await),
+            };
+            match next {
+                Ok(Some(way)) => waiting.push(way),
+                Ok(None) => return,
+                Err(_) => {
+                    link = None;
+                    continue;
+                }
             }
-        };
+        }
+        waiting.extend(std::iter::from_fn(|| requests.try_recv().ok()));
+        // The first of its rank, so equal ones keep their order.
+        let next = (0..waiting.len()).min_by_key(|&i| Way::rank(&waiting[i]));
+        let way = waiting.remove(next.unwrap());
         if link.is_none() {
             link = open(&dial).await;
         }
@@ -563,6 +584,52 @@ mod tests {
             server.await.unwrap();
         })
         .await;
+    }
+
+    /// The picture the user opens goes before the stickers that wait, and so
+    /// does what the chat shows: a set of stickers comes whole, over many
+    /// seconds. Those of one kind come in the order asked.
+    #[tokio::test]
+    async fn an_opened_picture_goes_before_the_stickers_that_wait() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let key = Keypair::generate();
+        let dial = Dial {
+            channel: None,
+            recalled: 0,
+            addr: listener.local_addr().unwrap().to_string(),
+            me: Keypair::generate(),
+            server: *key.public(),
+            name: "Ann".into(),
+            avatar: None,
+            invite: None,
+            off: false,
+        };
+        let (asked, mut asks) = mpsc::unbounded_channel();
+        let (go, mut answer) = mpsc::unbounded_channel::<()>();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (mut link, _) = accept(stream, &key).await.unwrap();
+            assert_eq!(link.recv::<Open>().await.unwrap(), Open::Blobs);
+            while let Ok(BlobReq::Get(hash)) = link.recv().await {
+                asked.send(hash.0[0]).unwrap();
+                answer.recv().await;
+                link.send(&BlobReply::Missing).await.unwrap();
+            }
+        });
+        let blobs = Blobs::spawn(dial, PathBuf::new(), |_| {});
+        let get = |n, purpose| blobs.get(Hash([n; 32]), purpose);
+        let mut next = async || timeout(Duration::from_secs(5), asks.recv()).await.unwrap();
+        get(1, Purpose::Sticker);
+        assert_eq!(next().await, Some(1));
+        get(2, Purpose::Sticker);
+        get(3, Purpose::Sticker);
+        get(4, Purpose::Thumb);
+        get(5, Purpose::Avatar);
+        get(6, Purpose::Full);
+        for expected in [6, 4, 5, 2, 3] {
+            go.send(()).unwrap();
+            assert_eq!(next().await, Some(expected));
+        }
     }
 
     /// The client lets an idle link go before the server's `IDLE_TIMEOUT`

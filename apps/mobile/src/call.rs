@@ -19,7 +19,7 @@ use howl_ui::theme::{self, PHONE, colors, half};
 use nsh_base::MenuButtonItem;
 use nsh_core::platform::Lifecycle;
 use nsh_core::prelude::*;
-use nsh_core::{Checked, LayoutCurve, LayoutTransition};
+use nsh_core::{Checked, LayoutCurve, LayoutTransition, TouchEvent, TouchPhase};
 
 use crate::gesture;
 use crate::look::{floating, icon, ios, reach, styled};
@@ -531,13 +531,18 @@ pub fn mic_key(state: State, key: View) -> View {
     let press = Rc::new(Cell::new(0u64));
     let holding = Rc::new(Cell::new(false));
     let talked = Rc::new(Cell::new(false));
+    // What says that the finger is on the key. The system ends the press
+    // once the finger drifts, and the claimed touch once another finger
+    // scrolls, so the talk lasts until both ended.
+    let down_by = Rc::new(Cell::new(Down::default()));
     // The app leaving the front or the key going ends the press, and its
     // timer with it, so nothing talks without a finger on the key.
     let release = {
-        let (press, holding) = (press.clone(), holding.clone());
+        let (press, holding, down_by) = (press.clone(), holding.clone(), down_by.clone());
         move || {
             press.set(press.get() + 1);
             holding.set(false);
+            down_by.set(Down::default());
             hold(false);
         }
     };
@@ -587,6 +592,18 @@ pub fn mic_key(state: State, key: View) -> View {
             }
         }
     };
+    let finger = Finger(Rc::new(move |change| {
+        let was = down_by.get();
+        let mut now = was;
+        change(&mut now);
+        down_by.set(now);
+        match (was.any(), now.any()) {
+            (false, true) => down(),
+            (true, false) => up(),
+            _ => {}
+        }
+    }));
+    let lifted = finger.on(|d| d.touch = false);
     let pressed = move || {
         if !talked.replace(false) {
             tap();
@@ -617,9 +634,51 @@ pub fn mic_key(state: State, key: View) -> View {
             },
             ..AccessibilityState::default()
         })
-        .on_press_down(down)
-        .on_press_up(up)
+        .on_press_down(finger.on::<PressEvent>(|d| d.press = true))
+        .on_press_up(finger.on::<PressEvent>(|d| d.press = false))
+        // Else a drift of the finger pulls the call bar, whose pan ends
+        // the press.
+        .claim_touches(TouchClaim::on_start().ask(move |r: &ClaimRequest| {
+            if untracked(talks) {
+                r.claim();
+            }
+        }))
+        .keep_touches(true)
+        .on_responder_grant(finger.on(|d| d.touch = true))
+        // The responder hears its release only as the last finger on the
+        // screen lifts.
+        .on_touch(move |e: &TouchEvent| {
+            if e.phase == TouchPhase::End {
+                lifted(e);
+            }
+        })
+        .on_responder_release(finger.on(|d| d.touch = false))
+        .on_responder_terminate(finger.on(|d| d.touch = false))
         .on_press(pressed)
+}
+
+#[derive(Clone, Copy, Default)]
+struct Down {
+    press: bool,
+    touch: bool,
+}
+
+impl Down {
+    fn any(self) -> bool {
+        self.press || self.touch
+    }
+}
+
+type Change = fn(&mut Down);
+
+/// Changes the mic key's `Down`, and starts or ends the talk with it.
+struct Finger(Rc<dyn Fn(Change)>);
+
+impl Finger {
+    fn on<E>(&self, change: Change) -> impl Fn(&E) + 'static {
+        let finger = self.0.clone();
+        move |_| finger(change)
+    }
 }
 
 /// 关闭声音 and 打开声音: sound off also mutes, and sound on brings the

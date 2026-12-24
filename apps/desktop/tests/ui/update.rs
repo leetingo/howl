@@ -6,18 +6,32 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::{Duration, SystemTime};
 
-use crate::support::drive::{named, start, until};
+use crate::support::drive::{Driver, engine, named, start, until, until_step};
 use crate::support::{config, invite, server};
 use howl_client::signed_manifest_bytes;
 use howl_ui::update::{
     InstallOutcome, PlatformUpdater, TestSource, UpdateTarget, clear_platform_updater,
     set_platform_updater, set_test_source,
 };
+use nsh_core::platform::Os;
+use nsh_core::time::Clock;
+use nsh_testing::Headless;
 
-struct Guard;
+/// The updater of one test at a time: its platform and source are the
+/// process's.
+struct Guard(#[expect(dead_code)] MutexGuard<'static, ()>);
+
+impl Guard {
+    fn new() -> Self {
+        static ONE: Mutex<()> = Mutex::new(());
+        Self(ONE.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
 
 impl Drop for Guard {
     fn drop(&mut self) {
@@ -26,10 +40,35 @@ impl Drop for Guard {
     }
 }
 
+fn serve(listener: TcpListener, answer: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync + 'static) {
+    let answer = Arc::new(answer);
+    thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let answer = Arc::clone(&answer);
+            thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req.split_whitespace().nth(1).unwrap_or("");
+                let (status, body) = match answer(path) {
+                    Some(body) => ("200 OK", body),
+                    None => ("404 Not Found", Vec::new()),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
+            });
+        }
+    });
+}
+
 #[test]
 fn check_update_downloads_verifies_and_hands_to_installer() {
     crate::support::drives(&[howl_ui::flows::CHECK_UPDATE]);
-    let _guard = Guard;
+    let _guard = Guard::new();
 
     let seed = [0x17u8; 32];
     let target = UpdateTarget::MacosArm64;
@@ -43,38 +82,10 @@ fn check_update_downloads_verifies_and_hands_to_installer() {
         signed_manifest_bytes(&seed, "9.9.9", target, &base, &payload, true);
 
     let asset_path = format!("/{asset_name}");
-    let manifest_arc = Arc::new(manifest_json);
-    let payload_arc = Arc::new(payload.clone());
-    thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let manifest = Arc::clone(&manifest_arc);
-            let asset = Arc::clone(&payload_arc);
-            let asset_path = asset_path.clone();
-            thread::spawn(move || {
-                let mut stream = stream;
-                let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
-                let path = req
-                    .lines()
-                    .next()
-                    .and_then(|l| l.split_whitespace().nth(1))
-                    .unwrap_or("");
-                let (status, body): (&str, &[u8]) = if path == "/latest.json" {
-                    ("200 OK", &manifest)
-                } else if path == asset_path {
-                    ("200 OK", &asset)
-                } else {
-                    ("404 Not Found", b"not found")
-                };
-                let head = format!(
-                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = stream.write_all(head.as_bytes());
-                let _ = stream.write_all(body);
-            });
-        }
+    let asset = payload.clone();
+    serve(listener, move |path| match path {
+        "/latest.json" => Some(manifest_json.clone()),
+        _ => (path == asset_path).then(|| asset.clone()),
     });
 
     let installed: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
@@ -123,4 +134,64 @@ fn check_update_downloads_verifies_and_hands_to_installer() {
 
     let path = installed.lock().unwrap().clone().unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), payload);
+}
+
+/// Howl finds a release while it runs: after a check that failed, and
+/// again when a newer one comes hours later.
+#[test]
+fn a_silent_check_comes_again() {
+    let _guard = Guard::new();
+    let target = UpdateTarget::MacosArm64;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let release = |version| signed_manifest_bytes(&[0x17; 32], version, target, &base, b"x", true);
+    let (first, pubkey) = release("9.9.8");
+    let (second, _) = release("9.9.9");
+
+    let latest = Arc::new(Mutex::new(None));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (answer, count) = (Arc::clone(&latest), Arc::clone(&asked));
+    serve(listener, move |_| {
+        count.fetch_add(1, Ordering::Relaxed);
+        answer.lock().unwrap().clone()
+    });
+    set_test_source(Some(TestSource {
+        url: format!("{base}/latest.json"),
+        pubkey,
+        allow_local_http: true,
+    }));
+    set_platform_updater(PlatformUpdater {
+        target: Some(target),
+        can_install: true,
+        proxy: || None,
+        install: Arc::new(|_| unreachable!("nobody installs")),
+    });
+
+    let (addr, key) = server();
+    let dirs = tempfile::tempdir().unwrap();
+    let mut me = config(dirs.path().join("me"), addr, key, Some(invite(addr)));
+    me.check_updates = true;
+    let mut engine = engine(Os::MacOs, me);
+    engine.clock = Clock::manual(SystemTime::now());
+    let mut app = Driver::launch(engine);
+    let banner = |a: &Headless| a.screen().count("id:update-banner").unwrap() == 1;
+
+    app.fast_forward(Duration::from_secs(3)).unwrap();
+    until(&mut app, "the first check", |_| {
+        asked.load(Ordering::Relaxed) == 1
+    });
+    assert!(!banner(&app), "a failure shows nothing");
+    *latest.lock().unwrap() = Some(first);
+    until_step(&mut app, "a check after the failure", |a| {
+        a.fast_forward(Duration::from_secs(1)).unwrap();
+        banner(a)
+    });
+
+    app.press("id:banner-update-later").unwrap();
+    until(&mut app, "no banner", |a| !banner(a));
+    *latest.lock().unwrap() = Some(second);
+    until_step(&mut app, "a check hours later", |a| {
+        a.fast_forward(Duration::from_secs(60 * 60)).unwrap();
+        banner(a)
+    });
 }

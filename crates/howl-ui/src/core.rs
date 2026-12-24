@@ -27,7 +27,7 @@ pub use howl_client::{
     ServerKey, Settings, ShareBitrate, ShareFps, ShareId, ShareKind, ShareLayer, ShareProblem,
     ShareQuality, ShareSource, ShareStats, Sharing, ShownSticker, Source, Status, Sticker, Still,
     Talk, Threshold, Token, Transmit, Transport, Unfetched, Update, UserId, VERSION, Version,
-    Video, VoiceQuality, Volume, WatchLayers, WatchStats, WatcherStats, config_dir, now_ms,
+    Video, VoiceQuality, Volume, WatchLayers, WatchStats, WatcherStats, config_dir, log, now_ms,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -272,11 +272,13 @@ impl Core {
     /// 重新信任 on a server refused for a changed key, once the user
     /// confirmed `scene::trust_again_confirm`: trusts the key the server
     /// has now, and forgets the server and its chat once its address
-    /// answers with that key. A failed try keeps the server. The window
-    /// waits for the answer as for `Joined::Address`.
-    pub fn trust_again(&self, server: &Server) -> AddressJoin {
+    /// answers with that key. A failed try keeps the server. The user joins
+    /// under `name`, one `typed_name` gave, or for `None` under the name
+    /// they had there. The window waits for the answer as for
+    /// `Joined::Address`.
+    pub fn trust_again(&self, server: &Server, name: Option<String>) -> AddressJoin {
         let request = REQUESTS.fetch_add(1, Ordering::Relaxed);
-        let (actions, asked) = plan::trust_again(server, request);
+        let (actions, asked) = plan::trust_again(server, name, request);
         self.run(actions);
         asked
     }
@@ -407,7 +409,7 @@ impl Core {
         pub fn set_notify(on: bool) => Action::SetNotify(on);
         /// Requests the invite links still open that this user sees: their
         /// own, and an admin's every one. `Update::Invites` carries them.
-        pub fn list_invites(server: ServerKey) => Action::ListInvites(server);
+        pub(crate) fn list_invites(server: ServerKey) => Action::ListInvites(server);
         /// Ends an invite link still open; `Update::Invites` carries the ones
         /// left.
         pub fn revoke_invite(server: ServerKey, token: Token) => Action::RevokeInvite { server, token };
@@ -893,6 +895,12 @@ impl AddressJoin {
         }
     }
 
+    /// The address is being dialed for `card`, as in `line_on`: the card
+    /// takes no second press until the answer.
+    pub fn waits_on(self, card: Option<ServerKey>) -> bool {
+        self.replaces == card && self.failed.is_none()
+    }
+
     /// The line on the card that asked, once the server was not reached:
     /// the saved server's `card`, or `None` for the add form.
     pub fn line_on(self, card: Option<ServerKey>) -> Option<Word> {
@@ -939,6 +947,21 @@ pub fn checked_name(name: &str) -> Result<String, FieldProblem> {
         n if valid_name(n) => Ok(n.to_owned()),
         _ => Err(FieldProblem::BadName),
     }
+}
+
+/// The name the user typed on a card, checked: `Card::name`. A name the
+/// user did not edit stays as it is, on `server` or `global`; it only has to
+/// exist.
+pub fn typed_name(
+    server: Option<&Server>,
+    name: Option<&str>,
+    global: &str,
+) -> Result<Option<String>, FieldProblem> {
+    let Some(name) = name else {
+        let kept = server.and_then(|s| s.name.as_deref()).unwrap_or(global);
+        return checked_name(kept).map(|_| None);
+    };
+    checked_name(name).map(Some)
 }
 
 /// What this user's own card holds when they press 加入.
@@ -1101,19 +1124,33 @@ mod plan {
         if known && !shown {
             join_channel(server, place.channel)
         } else if scene::in_voice(room) {
-            take_call(server)
+            let mut out = take_call(server);
+            // A chat read with 查看消息 ends as its page goes, which the
+            // press may have done just now: `room` does not say so yet.
+            if room.viewing == Some(place.channel) {
+                out.push(Action::ViewChat {
+                    server: server.key,
+                    channel: room.viewing,
+                });
+            }
+            out
         } else {
             Vec::new()
         }
     }
 
-    pub fn trust_again(server: &Server, request: u64) -> (Vec<Action>, AddressJoin) {
+    pub fn trust_again(
+        server: &Server,
+        name: Option<String>,
+        request: u64,
+    ) -> (Vec<Action>, AddressJoin) {
         let asked = AddressJoin {
             replaces: Some(server.key),
             ..AddressJoin::new(request)
         };
         let actions = vec![Action::TrustAgain {
             server: server.key,
+            name,
             request,
         }];
         (actions, asked)
@@ -1269,20 +1306,6 @@ mod plan {
         Ok(Vec::from_iter(
             name.map(|name| Action::JoinName { server: key, name }),
         ))
-    }
-
-    /// The name the user typed, checked. A name the user did not edit
-    /// stays as it is, on the server or global; it only has to exist.
-    fn typed_name(
-        server: Option<&Server>,
-        name: Option<&str>,
-        global: &str,
-    ) -> Result<Option<String>, FieldProblem> {
-        let Some(name) = name else {
-            let kept = server.and_then(|s| s.name.as_deref()).unwrap_or(global);
-            return checked_name(kept).map(|_| None);
-        };
-        checked_name(name).map(Some)
     }
 }
 
@@ -1440,15 +1463,22 @@ mod tests {
             [Action::SetActive(A)],
             "already there"
         );
+        // A note of the chat read with 查看消息 keeps it, and moves no one.
+        let mut reads = server(A, Status::Online, true);
+        reads.room.as_mut().unwrap().viewing = Some(ChannelId(2));
+        let view = |channel| Action::ViewChat {
+            server: A,
+            channel: Some(ChannelId(channel)),
+        };
+        assert_eq!(
+            plan::open_note(&[reads], &place(2)),
+            [Action::SetActive(A), view(2)]
+        );
         let on_its_way = [server(A, Status::Connecting { attempt: 1 }, true)];
         assert_eq!(plan::open_note(&on_its_way, &place(2)), []);
         assert_eq!(plan::open_note(&[], &place(2)), []);
         // Out of voice the note's chat shows, and the call stays.
         let out = [out_of_voice(A)];
-        let view = |channel| Action::ViewChat {
-            server: A,
-            channel: Some(ChannelId(channel)),
-        };
         assert_eq!(plan::open_note(&out, &place(2)), [view(2)]);
         assert_eq!(plan::open_note(&out, &place(1)), [], "it shows");
     }
@@ -1456,7 +1486,7 @@ mod tests {
     /// `server(.., true)` with this user out of voice.
     fn out_of_voice(key: ServerKey) -> Server {
         let mut s = server(key, Status::Online, true);
-        s.room.as_mut().unwrap().members[0].in_voice = false;
+        fixture::leave_voice(&mut s);
         s
     }
 
@@ -1757,11 +1787,12 @@ mod tests {
     #[test]
     fn trusting_again_learns_the_key_at_the_address() {
         let changed = server(A, Status::Refused(Refusal::KeyChanged), false);
-        let (actions, asked) = plan::trust_again(&changed, 7);
+        let (actions, asked) = plan::trust_again(&changed, Some("老林".into()), 7);
         assert_eq!(
             actions,
             [Action::TrustAgain {
                 server: A,
+                name: Some("老林".into()),
                 request: 7
             }]
         );

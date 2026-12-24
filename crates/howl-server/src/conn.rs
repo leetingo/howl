@@ -12,8 +12,8 @@ use howl_proto::{
     MAX_CANDIDATES, MIN_PEER_REV, MOVE_BURST, MOVE_REFILL, Open, OutOfWindow, PAGE_BURST,
     PAGE_WINDOW, PLAYING_BURST, PLAYING_REFILL, RATE_BURST, RATE_WINDOW, RENAME_BURST,
     RENAME_REFILL, Reach, STATUS_BURST, STATUS_REFILL, STILL_BURST, STILL_REFILL, ServerMsg,
-    ShareId, UserId, VERSION, WATCH_BURST, WATCH_REFILL, benchmarking_v4, global_v6, private_ip,
-    valid_mentions, valid_name, valid_say, valid_still,
+    ShareId, UserId, VERSION, WATCH_BURST, WATCH_REFILL, benchmarking_v4, global_v6, log,
+    private_ip, valid_mentions, valid_name, valid_say, valid_still,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -302,7 +302,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     // A later revision's message, from a client that skipped
                     // its own check: it costs the read budget and nothing more.
                     Err(LinkError::Unknown(e)) => {
-                        eprintln!("dropped a message from {id}: {e}");
+                        log(format_args!("dropped a message from {id}: {e}"));
                         continue;
                     }
                     Err(LinkError::Decode(_)) => {
@@ -455,14 +455,14 @@ fn reach(at: SocketAddr, link: IpAddr) -> Option<Reach> {
 /// here.
 fn log_window(out: OutOfWindow) {
     match out {
-        OutOfWindow::PeerTooOld { peer } => eprintln!(
+        OutOfWindow::PeerTooOld { peer } => log(format_args!(
             "refused a client of Howl {}: it speaks wire revision {}, and this server needs {MIN_PEER_REV} or later",
             peer.version, peer.rev
-        ),
-        OutOfWindow::WeAreTooOld { peer } => eprintln!(
+        )),
+        OutOfWindow::WeAreTooOld { peer } => log(format_args!(
             "refused a client of Howl {}: it needs a server of Howl {} or later, and this one is {VERSION}",
             peer.version, peer.min_version
-        ),
+        )),
     }
 }
 

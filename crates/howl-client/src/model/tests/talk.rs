@@ -239,8 +239,8 @@ fn the_key_or_the_button_holds_the_talk_until_a_reset() {
     assert!(out.contains(&Out::Talk(Some(false))), "{out:?}");
 }
 
-/// A press with the microphone muted, or with nowhere to send, shows
-/// no 说话中 and tells the media nothing; the key still held when the
+/// A press with the microphone muted, or with nowhere to send, shows no
+/// talk and tells the media nothing; the key still held when the
 /// microphone sends again talks.
 #[test]
 fn a_press_talks_only_while_the_microphone_sends() {

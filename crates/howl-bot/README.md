@@ -3,7 +3,7 @@
 `howl-bot` runs a plugin as an extension of a Howl server.
 A plugin is a program in any language.
 It reads one JSON object per line on stdin and writes one JSON object per line on stdout.
-Its stderr is its log: the runner copies each line to its own stderr as `plugin: <line>`.
+Its stderr is its log: the runner copies each line to its own stderr as `plugin: <line>`, and shows bytes that are not UTF-8 as `�`.
 
 `examples/dice` is a complete plugin: it answers `/roll 2d20` with the rolls and their sum, and each message that mentions it with a roll of a die.
 `examples/presence-webhook` forwards who comes online, goes offline, joins or leaves voice and changes channel to a webhook: see [The presence-webhook example](#the-presence-webhook-example).
@@ -54,6 +54,7 @@ It works with `run` and `dev`.
   A name changed after an admin approved the bot waits for an admin: until then the bot keeps the approved name.
 - `version`: the plugin's own version, as admins see it.
 - `run`: the program and its arguments. The runner starts it in the plugin directory.
+  A program with a slash in it, such as `./bot`, is a path from that directory. One without is looked up in `PATH`.
   On Windows, `python3` is often only the Microsoft Store shortcut, which prints "Python was not found" and exits. The runner then restarts the plugin again and again, and the bot never answers. Install Python from the Microsoft Store, or set `run` to `["py", "dice.py"]` for the python.org installer.
 - `about`: optional. What the bot does, at most 60 characters, on one line. Members see it.
 - `commands`: optional. At most 16 commands that members type as `/name`, such as `/roll 2d20`.
@@ -94,6 +95,7 @@ Rules for both directions:
 
 `hello` comes first, and again after each reconnect, each restart of the plugin, and each `granted`.
 It holds the whole state: drop what you kept before it.
+`me.name` is the bot's name in `users`. A bot without `presence` is not in `users`: it gets the `name` of its `plugin.json`, even while a changed one waits for an admin.
 `scopes` are the scopes granted now.
 
 ```json
@@ -131,6 +133,7 @@ The online list and the server:
 4. A user whose link drops, goes silent, or is closed by the server as too slow or for a bad message stays online to the bot for 30 s, in `hello` too. If the user connects again within that time, the bot gets no `left` and no `joined`. If not, `left` comes after 30 s, and its `at` is the time the link dropped. A bot's own link counts as dropped when its runner stops.
 5. A user who disconnects on purpose makes `left` at once. So does a user the server refuses: kicked, removed, banned, or a bot an admin disabled.
 6. A server of Howl 0.1.6 or older has no 30 s wait: `left` comes as soon as the link ends.
+7. A server that restarts forgets who was online. Its `hello` holds only the users who are back already, and each other one makes `joined` as they connect again, often with no `left` before it.
 
 `voice`: a user joined (`on` true) or left the voice of `channel`, and stays in the channel. Only with `presence.read`.
 With `presence.read`, each user in `hello` and `joined` also has `voice`: true when the user is in the voice of their channel. A bot is never in voice.
@@ -198,6 +201,7 @@ It has no `presence` scope, so it never shows in a channel or the online list. I
 - `url`: the webhook, `http://` or `https://`. Required.
 - `format`: the body each POST has, as in [Formats](#formats). Left out: `json`.
 - `events`: which changes to send. `online`, `offline`, `voice_on`, `voice_off` and `moved`. Empty or left out: all of them.
+  Coming online into voice is one change, `online`, and quitting from voice is `offline`. Where `events` leaves that one out, the change is `voice_on` or `voice_off`.
 - `channels`: channel names or ids. A change is sent when its channel is one of them; a move also when the channel it left is. Empty or left out: all channels.
 - `merge_seconds`: changes within this many seconds of the first one go out together. Left out: `10`. `0` sends each change at once.
 
@@ -265,6 +269,7 @@ Within one window each user shows once, by their net change: their state before 
 
 A user whose link drops shows offline only after 30 s, and not at all if they connect again within that time: the server holds `left` back.
 Events while the bot's link is down are lost: the next `hello` holds the new state, and the plugin sends no change for it.
+A server that restarts says `hello` before its members are back. The plugin keeps the state of each user the `hello` lacks for 60 s: one who connects again within that time shows only what changed, and nothing when nothing did.
 
 A try of a POST ends after 5 s, from looking up the host to the last byte of the answer. A failed POST is tried again after 1, 2 and 4 s, and then dropped with a line in the log. Of a window in several messages, only the failed one goes again.
 At most 64 windows wait for the webhook. Later ones are dropped and logged, so a slow webhook never stops the plugin from reading events.

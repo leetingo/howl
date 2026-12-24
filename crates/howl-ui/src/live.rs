@@ -6,6 +6,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -29,7 +30,8 @@ use crate::core::{
 use crate::cues::{self, Heard};
 use crate::drafts::{self, Drafts, Fill, Place};
 use crate::extensions::{
-    self, ExtensionButton, ExtensionInfo, ExtensionLinkAsk, ExtensionPage, ExtensionSheet, Scopes,
+    self, ExtensionButton, ExtensionInfo, ExtensionLinkAsk, ExtensionPage, ExtensionSheet,
+    ExtensionSwitches, Scopes,
 };
 use crate::feeds::{Feed, Feeds};
 use crate::files::{self, FileProblem};
@@ -90,7 +92,7 @@ impl ChatProblem {
     }
 }
 
-fn active_notice<T: Copy + 'static>(now: Signal<u64>, sig: Signal<Option<(T, u64)>>) -> Option<T> {
+fn active_notice<T: Clone + 'static>(now: Signal<u64>, sig: Signal<Option<(T, u64)>>) -> Option<T> {
     let (val, until) = sig.get()?;
     (now.get() < until).then_some(val)
 }
@@ -237,9 +239,11 @@ pub trait Shell: Copy + 'static {
     /// The server whose chat is on screen, with nothing over it.
     fn chat_shown(self) -> Option<ServerKey>;
 
-    /// A line on screen shows time: a retry's countdown, or a line that
-    /// shows until a time on [`Live::now`]. The clock ticks only then.
-    fn shows_time(self) -> bool;
+    /// A line only this app has shows until a time on [`Live::now`], so
+    /// the clock must tick.
+    fn shows_time(self) -> bool {
+        false
+    }
 
     /// Hands `path`, a chat file's copy under its own name, to another
     /// app: the system opens it in its default app. False if none took it.
@@ -248,23 +252,38 @@ pub trait Shell: Copy + 'static {
         async move { opening.await.is_ok() }
     }
 
-    /// Lets the user keep `path`, a file Howl made, where they choose:
-    /// the desktop's save dialog, which offers the file's name, then a
-    /// copy there. A phone shows the share sheet instead. After
-    /// `Kept::Shared` the app the user chose still reads `path`.
+    /// Lets the user keep `path`, the identity file Howl made, where they
+    /// choose: the desktop's save dialog, which offers the file's name and
+    /// adds its type to a name typed without one, then a copy there. A
+    /// phone shows the share sheet instead. After `Kept::Shared` the app
+    /// the user chose still reads `path`.
     fn keep_file(self, path: PathBuf) -> impl Future<Output = Kept> + 'static {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let words = |part: Option<&OsStr>| part.map(|p| p.to_string_lossy().into_owned());
+        let kind = FileFilter::new(strings::IDENTITY_FILE.get(), words(path.extension()));
         let asking = file_dialog()
-            .file_name(name.unwrap_or_default())
+            .file_name(words(path.file_name()).unwrap_or_default())
+            .filter(kind)
             .save_file();
         async move {
-            match asking.await {
-                Ok(Some(to)) if std::fs::copy(&path, &to).is_ok() => Kept::Kept,
-                Ok(None) => Kept::Cancelled,
-                _ => Kept::Failed,
+            let to = match asking.await {
+                Ok(Some(to)) => to,
+                Ok(None) => return Kept::Cancelled,
+                Err(_) => return Kept::Failed,
+            };
+            match copied(move || std::fs::copy(path, to)).await {
+                Some(_) => Kept::Kept,
+                None => Kept::Failed,
             }
         }
     }
+}
+
+/// What `copy` gives, `None` if it failed. It runs off the app's thread,
+/// which a large file or a slow disk would hold for as long.
+async fn copied<T: Send + 'static>(
+    copy: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> Option<T> {
+    blocking(copy).await.ok()?.ok()
 }
 
 /// How `Shell::keep_file` ended.
@@ -333,8 +352,8 @@ pub struct Live {
     /// takes the focus and the caret.
     pub fill: Signal<Option<Fill>>,
     /// Now in ms since the Unix epoch: as each change lands, and a few
-    /// times a second while [`Shell::shows_time`]. Else it stands still,
-    /// so a deadline counts from `now_ms`, not from it.
+    /// times a second while a line on screen shows time. Else it stands
+    /// still, so a deadline counts from `now_ms`, not from it.
     pub now: Signal<u64>,
     /// False until the core first lists its servers, so a returning user
     /// never sees the first launch flash by.
@@ -353,7 +372,8 @@ pub struct Live {
     /// since the Unix epoch.
     pub pick_problem: Signal<Option<(ShareProblem, u64)>>,
     /// The size in pixels of what this user picked to share last, which
-    /// the quality menu's choices follow; `None` before the first pick.
+    /// the quality menu's choices follow; `None` before the first pick,
+    /// and for a window, which the user can resize while it is shared.
     pub picked_size: Signal<Option<(u32, u32)>>,
     /// Why an image the user chose was of no use, until the time in ms
     /// since the Unix epoch.
@@ -361,8 +381,9 @@ pub struct Live {
     /// The picture opened whole: its server and its message.
     pub viewing: Signal<Option<(ServerKey, i64)>>,
     /// Why the last message, picture or file the user sent, or file they
-    /// asked for, went nowhere, until the time in ms since the Unix epoch.
-    pub chat_problem: Signal<Option<(ChatProblem, u64)>>,
+    /// asked for, went nowhere, and in which chat, until the time in ms
+    /// since the Unix epoch.
+    chat_problem: Signal<Option<((Place, ChatProblem), u64)>>,
     /// The files the user asked to save or open, until they are here.
     handing: Signal<Vec<Handing>>,
     /// Where 导出身份 or 导入身份 stands.
@@ -374,7 +395,8 @@ pub struct Live {
 /// A file the user asked for, which goes on once the core has it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Handing {
-    server: ServerKey,
+    /// The chat they pressed it in.
+    at: Place,
     file: Hash,
     name: String,
     /// The path a desktop's save dialog gave; `None` on a phone, which
@@ -528,23 +550,41 @@ impl Reach {
 
     /// Whether links waiting to retry may dial now, and those online must
     /// show they still work: a new network, a wake from sleep, or a phone
-    /// back in front (phones sleep into the background). Losing the network
-    /// gives nothing to dial. The core lets one such dial in per wait.
+    /// back in front (phones sleep into the background). With no network
+    /// there is nothing to dial, and the core lets one such dial in per
+    /// wait: the network's return takes it.
     fn redials(self, now: Reach) -> bool {
-        now.wakes != self.wakes
-            || (now.front && !self.front)
-            || (now.kind != self.kind && now.kind != NetworkKind::None)
+        now.kind != NetworkKind::None
+            && (now.wakes != self.wakes || (now.front && !self.front) || now.kind != self.kind)
     }
 }
 
-/// Why `start` started no core.
-#[derive(Debug)]
+/// Why `start` started no core. The app then shows one page, which says
+/// `lines`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotStarted {
     /// A later build of Howl wrote the client's data. The core reads none
-    /// of it and leaves it as it is; the app says so, and only an update
-    /// gets past it.
+    /// of it and leaves it as it is; only an update gets past it.
     NewerData,
-    Io(io::Error),
+    /// The client's data does not open: a full disk is enough, as is a
+    /// damaged file, which the core never replaces.
+    Unreadable,
+}
+
+impl NotStarted {
+    /// What is wrong with the data, then what to do about it.
+    pub fn lines(self) -> (Word, Word) {
+        match self {
+            NotStarted::NewerData => (strings::NEWER_DATA, strings::UPDATE_HOWL),
+            NotStarted::Unreadable => (strings::UNREADABLE_DATA, strings::CHECK_STORAGE),
+        }
+    }
+
+    /// An update gets past it, so the page has 打开发布页: the updater in
+    /// the settings is out of reach.
+    pub fn needs_update(self) -> bool {
+        self == NotStarted::NewerData
+    }
 }
 
 /// Starts the core on `dir` with the voice `media` and the share and
@@ -562,7 +602,10 @@ pub fn start(
     let (started, mut updates) =
         Core::start(dir, media, video).map_err(|e| match NewerStore::of(&e) {
             Some(_) => NotStarted::NewerData,
-            None => NotStarted::Io(e),
+            None => {
+                howl_client::log(format_args!("howl: the data does not open: {e}"));
+                NotStarted::Unreadable
+            }
         })?;
     CORE.set(Some(started));
     #[cfg(feature = "testing")]
@@ -668,11 +711,13 @@ pub fn start(
     live.close_gone_viewer();
     live.forget_opening_elsewhere();
     let ticks = computed(move || {
+        // The server in view counts down to its retry also with no call.
+        let retries = live.phase().is_waiting_to_retry() || live.call_phase().is_waiting_to_retry();
         let lines = live.bad_image_line().is_some()
-            || live.chat_problem_line().is_some()
+            || active_notice(live.now, live.chat_problem).is_some()
             || (live.adding_stickers)
                 .with(|all| all.values().any(|a| a.line(live.now.get()).is_some()));
-        shell.shows_time() || lines
+        shell.shows_time() || retries || lines
     });
     effect(move || {
         if ticks.get() {
@@ -841,13 +886,13 @@ impl Live {
                 let mut asked = self.handing.get_untracked();
                 let (done, left) = asked
                     .drain(..)
-                    .partition(|h: &Handing| (h.server, h.file) == (server, file));
+                    .partition(|h: &Handing| (h.at.server, h.file) == (server, file));
                 self.handing.set(left);
                 for h in done {
                     match &got {
-                        Ok(path) => self.hand(shell, &h, path),
-                        Err(Unfetched::Gone) => self.refuse_file(FileProblem::Expired),
-                        Err(Unfetched::Failed) => self.refuse_file(FileProblem::NotSaved),
+                        Ok(path) => self.hand(shell, h, path.clone()),
+                        Err(Unfetched::Gone) => self.refuse_file(&h.at, FileProblem::Expired),
+                        Err(Unfetched::Failed) => self.refuse_file(&h.at, FileProblem::NotSaved),
                     }
                 }
             }
@@ -893,16 +938,22 @@ impl Live {
         });
     }
 
+    /// Shows for a while, under the chat at `at` alone, why what the user
+    /// asked for there went nowhere.
+    fn refuse(self, at: &Place, why: ChatProblem) {
+        (self.chat_problem).set(Some(((at.clone(), why), notice_until())));
+    }
+
     /// Shows why a file the user chose or asked for went nowhere.
-    fn refuse_file(self, why: FileProblem) {
-        (self.chat_problem).set(Some((ChatProblem::File(why), notice_until())));
+    fn refuse_file(self, at: &Place, why: FileProblem) {
+        self.refuse(at, ChatProblem::File(why));
     }
 
     /// The core's answer to a draft sent: the draft goes, or stays and a
     /// line says why.
     fn answer(self, answer: drafts::Answer) {
         if let Err(why) = answer.kept {
-            self.refuse_send(why);
+            self.refuse(&answer.sent.at, ChatProblem::Unsent(why));
         }
         self.drafts.update(|d| d.answer(answer));
     }
@@ -933,13 +984,13 @@ impl Live {
             MessageAction::Copy => drop(set_clipboard_text(m.text)),
             MessageAction::KeepSticker => {
                 if let Some(shown) = m.sticker {
-                    self.keep_sticker(shown.sticker);
+                    self.keep_sticker(at, shown.sticker);
                 }
             }
             MessageAction::Recall(_) => {
                 core(|c| c.recall(id));
             }
-            MessageAction::Resend => self.resend(server.as_ref(), &m),
+            MessageAction::Resend => self.resend(at, server.as_ref(), &m),
             MessageAction::Discard => {
                 core(|c| c.discard(id));
             }
@@ -972,28 +1023,18 @@ impl Live {
         }
     }
 
-    /// Sends a failed message of the chat of `server` again; the line
-    /// says why it stays failed, as for a new message.
-    fn resend(self, server: Option<&Server>, m: &Message) {
+    /// Sends a failed message of the chat at `at`, on `server`, again; the
+    /// line says why it stays failed, as for a new message.
+    fn resend(self, at: &Place, server: Option<&Server>, m: &Message) {
         let Some(sent) = core(|c| c.resend(server, m)).flatten() else {
             return;
         };
+        let at = at.clone();
         outlive(async move {
             if let Err(why) = sent.await {
-                self.refuse_send(why);
+                self.refuse(&at, ChatProblem::Unsent(why));
             }
         });
-    }
-
-    /// Shows why the core kept no message the user sent.
-    fn refuse_send(self, why: NotSent) {
-        (self.chat_problem).set(Some((ChatProblem::Unsent(why), notice_until())));
-    }
-
-    /// The line that says why the last message or file went nowhere, while
-    /// it shows.
-    pub fn chat_problem_line(&self) -> Option<String> {
-        active_notice(self.now, self.chat_problem).map(ChatProblem::line)
     }
 
     /// The runs of message `m` in the chat of `server`, as
@@ -1006,12 +1047,14 @@ impl Live {
     }
 
     /// The line under the chat's field at `at`: why the last message or
-    /// file went nowhere, while it shows, else why the draft cannot go.
+    /// file there went nowhere, while it shows, else why the draft cannot
+    /// go.
     pub fn composer_line(&self, at: Option<&Place>) -> Option<String> {
-        self.chat_problem_line().or_else(|| {
-            let at = at?;
-            self.drafts.with(|d| drafts::draft_line(d.get(at)))
-        })
+        let at = at?;
+        match active_notice(self.now, self.chat_problem) {
+            Some((place, why)) if place == *at => Some(why.line()),
+            _ => self.drafts.with(|d| drafts::draft_line(d.get(at))),
+        }
     }
 
     /// Has the core send a picture, a file or a sticker to `at` as `send`
@@ -1033,7 +1076,7 @@ impl Live {
         let at = at.clone();
         outlive(async move {
             if let Err(why) = sent.await {
-                self.refuse_send(why);
+                self.refuse(&at, ChatProblem::Unsent(why));
                 self.drafts.update(|d| d.give_back(&at, reply));
             }
         });
@@ -1050,14 +1093,14 @@ impl Live {
         here
     }
 
-    /// Adds a sticker of the chat to 我的表情.
-    fn keep_sticker(self, sticker: Sticker) {
+    fn keep_sticker(self, at: &Place, sticker: Sticker) {
         let Some(added) = core(|c| c.keep_sticker(sticker)) else {
             return;
         };
+        let at = at.clone();
         outlive(async move {
             if let Err(why) = added.await {
-                (self.chat_problem).set(Some((ChatProblem::NotKept(why), notice_until())));
+                self.refuse(&at, ChatProblem::NotKept(why));
             }
         });
     }
@@ -1165,7 +1208,7 @@ impl Live {
                 Ok((name, source)) => {
                     self.send_alone(at, |c, reply| c.attach(at, name, source, reply));
                 }
-                Err(why) => self.refuse_file(why),
+                Err(why) => self.refuse_file(at, why),
             }
         }
     }
@@ -1193,41 +1236,43 @@ impl Live {
         self.pick_attach(at, pick_images(files::photos()));
     }
 
-    /// On a phone: fetches `m`'s file, then opens it in another app under
-    /// its own name.
-    pub fn open_file(self, server: ServerKey, m: &Message) {
+    /// On a phone: fetches the file of `m`, in the chat at `at`, then opens
+    /// it in another app under its own name.
+    pub fn open_file(self, at: &Place, m: &Message) {
         if let Some(file) = &m.file {
-            self.fetch_file(server, file, None);
+            self.fetch_file(at, file, None);
         }
     }
 
-    /// On the desktop: asks where to save `m`'s file with the system's save
-    /// dialog, which offers its name, and saves it there once fetched. The
-    /// fetch starts at once, while the dialog shows.
-    pub fn save_file(self, server: ServerKey, m: &Message) {
+    /// On the desktop: asks where to save the file of `m`, in the chat at
+    /// `at`, with the system's save dialog, which offers its name, and saves
+    /// it there once fetched. The fetch starts at once, while the dialog
+    /// shows.
+    pub fn save_file(self, at: &Place, m: &Message) {
         let Some(file) = m.file.clone() else { return };
         if !files::reachable(&file) {
-            return self.refuse_file(FileProblem::Expired);
+            return self.refuse_file(at, FileProblem::Expired);
         }
-        core(|c| c.fetch_file(server, &file));
+        core(|c| c.fetch_file(at.server, &file));
         let asking = file_dialog().file_name(&file.name).save_file();
+        let at = at.clone();
         outlive(async move {
             match asking.await {
-                Ok(Some(to)) => self.fetch_file(server, &file, Some(to)),
+                Ok(Some(to)) => self.fetch_file(&at, &file, Some(to)),
                 Ok(None) => {}
-                Err(_) => self.refuse_file(FileProblem::NotSaved),
+                Err(_) => self.refuse_file(&at, FileProblem::NotSaved),
             }
         });
     }
 
     /// Fetches the file and waits for it, to hand it on as `to` says.
-    fn fetch_file(self, server: ServerKey, file: &MessageFile, to: Option<PathBuf>) {
+    fn fetch_file(self, at: &Place, file: &MessageFile, to: Option<PathBuf>) {
         if !files::reachable(file) {
-            return self.refuse_file(FileProblem::Expired);
+            return self.refuse_file(at, FileProblem::Expired);
         }
-        core(|c| c.fetch_file(server, file));
+        core(|c| c.fetch_file(at.server, file));
         let handing = Handing {
-            server,
+            at: at.clone(),
             file: file.hash,
             name: file.name.clone(),
             to,
@@ -1240,23 +1285,25 @@ impl Live {
 
     /// Hands a file asked for on, once the core has it: to the path the
     /// user chose, or to another app.
-    fn hand(self, shell: impl Shell, h: &Handing, path: &Path) {
-        if let Some(to) = &h.to {
-            if std::fs::copy(path, to).is_err() {
-                self.refuse_file(FileProblem::NotSaved);
-            }
-            return;
-        }
-        let Some(dir) = core(|c| c.handed_dir().to_owned()) else {
-            return;
-        };
-        let Ok(copy) = files::named_copy(path, &dir, &h.name) else {
-            return self.refuse_file(FileProblem::NotSaved);
-        };
-        let handing = shell.hand_off(copy);
+    fn hand(self, shell: impl Shell, h: Handing, path: PathBuf) {
+        let Handing { at, name, to, .. } = h;
         outlive(async move {
-            if !handing.await {
-                self.refuse_file(FileProblem::NotOpened);
+            if let Some(to) = to {
+                if copied(move || std::fs::copy(path, to)).await.is_none() {
+                    self.refuse_file(&at, FileProblem::NotSaved);
+                }
+                return;
+            }
+            let Some(dir) = core(|c| c.handed_dir().to_owned()) else {
+                return;
+            };
+            match copied(move || files::named_copy(&path, &dir, &name)).await {
+                None => self.refuse_file(&at, FileProblem::NotSaved),
+                Some(copy) => {
+                    if !shell.hand_off(copy).await {
+                        self.refuse_file(&at, FileProblem::NotOpened);
+                    }
+                }
             }
         });
     }
@@ -1423,9 +1470,12 @@ impl Live {
     /// call's server, and the mic key and the leave key as the call bar
     /// has them. Out of a call it shows none of them, also while another
     /// server keeps this user in its voice: the keys act on the call only.
+    /// A call that holds no audio device shows none either: a phone may
+    /// sleep then, and what it shows would stay and its keys do nothing.
     /// A failing device gives no mic key, as only the app says why.
     pub(crate) fn call_notice(&self) -> CallShown {
-        let call = self.call().map(|s| self.shown(s));
+        let held = self.audio.with(|a| a.call);
+        let call = self.call().filter(|_| held).map(|s| self.shown(s));
         let mic = match self.mic() {
             MicButton::Toggle { muted } => Some(muted),
             MicButton::Error(_) => None,
@@ -1579,6 +1629,19 @@ impl Live {
         self.extension_link.set(core(|c| c.add_extension(server)));
     }
 
+    pub fn extension_switch(
+        self,
+        server: ServerKey,
+        switches: ExtensionSwitches,
+        scope: Scopes,
+        on: bool,
+    ) {
+        let (chosen, sheet) = switches.turn(scope, on);
+        if let Some(sheet) = sheet {
+            core(|c| c.extension_switched(server, &sheet, chosen));
+        }
+    }
+
     /// `button` of `sheet` on `server`, with `chosen` the scopes switched
     /// on, as the user answered what `ExtensionButton::confirm` asks;
     /// `ask` shows it and resolves to the button the user pressed.
@@ -1600,6 +1663,15 @@ impl Live {
             None => run(),
             Some(question) => confirmed(question, ask, run),
         }
+    }
+
+    /// 邀请链接 of `server` opens: it asks for the links, and for the
+    /// members, which name to an admin a maker who is offline.
+    pub fn invites_open(self, server: ServerKey) {
+        core(|c| {
+            c.list_invites(server);
+            c.list_members(server);
+        });
     }
 
     pub fn invite_rows(&self, server: ServerKey) -> Option<Vec<crate::invite::InviteRow>> {
@@ -1750,16 +1822,16 @@ impl Live {
 
     /// 统计信息 over the share this user watches on `server`.
     pub fn watch_overlay(&self, server: ServerKey) -> stats::Overlay {
-        let (layers, shows) = self
+        let (layers, comes) = self
             .with_room(server, |r| {
-                (r.watch_layers.clone(), share::watch(r).map(|w| w.shows))
+                (r.watch_layers.clone(), r.watching.map(|f| f.sharer))
             })
             .unwrap_or_default();
-        // The stats of the share whose pictures show, not of one shown
-        // before on the server.
+        // The stats of the share whose pictures come now: the last ones of
+        // a share that ended, or of a lost link, stay in `stats`.
         (self.stats).with(|all| {
             let watched = all.get(&server).and_then(|s| s.watch.as_ref());
-            stats::watched(watched.filter(|w| Some(w.sharer) == shows), &layers)
+            stats::watched(watched.filter(|w| Some(w.sharer) == comes), &layers)
         })
     }
 
@@ -1769,8 +1841,11 @@ impl Live {
         (self.servers).with(|servers| {
             let shared = servers.iter().find(|s| Some(s.key) == server);
             let room = shared.and_then(|s| s.room.as_ref());
+            // Nothing goes out while the link is lost, and `stats` keeps
+            // the last numbers.
+            let sends = shared.filter(|s| Phase::of(Some(s)) == Phase::Online);
             (self.stats).with(|all| {
-                let sent = server.and_then(|k| all.get(&k)?.send.as_ref());
+                let sent = sends.and_then(|s| all.get(&s.key)?.send.as_ref());
                 stats::sent(sent, room)
             })
         })
@@ -1851,7 +1926,8 @@ impl Live {
     pub fn share_pick(self, asked: Asked, pick: Pick) {
         let all = self.servers.get_untracked();
         if asked.holds(&all) {
-            self.picked_size.set(Some((pick.width, pick.height)));
+            let keeps = !matches!(pick.source, ShareSource::Window(_));
+            (self.picked_size).set(keeps.then_some((pick.width, pick.height)));
         }
         core(|c| c.share(asked, pick.source));
     }
@@ -1883,9 +1959,12 @@ impl Live {
             .with(|s| Mark::in_server(server, m, s.as_ref()))
     }
 
-    /// This user's voice goes out now: the talk key is down, or the call's
-    /// server hears them speak, unmuted.
+    /// This user's voice goes out now: the microphone is on and works, and
+    /// the talk key is down, or the call's server hears them speak.
     pub fn sending(&self) -> bool {
+        if self.mic() != (MicButton::Toggle { muted: false }) {
+            return false;
+        }
         if self.talk.with(|t| t.held) {
             return true;
         }
@@ -1999,8 +2078,17 @@ mod tests {
         fixture::server(key, Status::Online, Some(fixture::room(vec![member(1, 1)])))
     }
 
+    fn in_voice() -> Audio {
+        Audio {
+            call: true,
+            ..Audio::default()
+        }
+    }
+
     /// A new network, a wake, or a phone back in front redials links that
     /// wait; losing the network, or the app going to the back, does not.
+    /// Nor does a wake or the front with no network: the redial goes with
+    /// the network, once it is back.
     #[test]
     fn a_new_network_a_wake_or_the_front_redials() {
         let at = Reach {
@@ -2020,6 +2108,14 @@ mod tests {
         assert!(at.redials(with(|r| r.wakes = 1)));
         assert!(!at.redials(with(|r| r.front = false)));
         assert!(with(|r| r.front = false).redials(at));
+        let off = with(|r| {
+            r.kind = NetworkKind::None;
+            r.front = false;
+        });
+        let looks = Reach { front: true, ..off };
+        assert!(!off.redials(looks), "a look with no network");
+        assert!(!off.redials(Reach { wakes: 1, ..off }), "a wake with none");
+        assert!(looks.redials(at), "the network is back");
     }
 
     /// The call notification has the call bar's keys, in a call only: the
@@ -2047,10 +2143,17 @@ mod tests {
                     ..fixture::settings()
                 }));
             };
+            live.audio.set(in_voice());
             live.settings.set(Some(fixture::settings()));
             live.servers.set(vec![online(A)]);
             assert_eq!(keys(), (None, None), "out of a call");
             in_call(false);
+            // A start after 离开语音: the server is on its way, or down.
+            let mut left = fixture::server(A, Status::Connecting { attempt: 3 }, None);
+            fixture::leave_voice(&mut left);
+            live.servers.set(vec![left]);
+            assert_eq!(keys(), (None, None), "out of voice, no room yet");
+            live.servers.set(vec![online(A)]);
             assert_eq!(keys(), (mic(false, "闭麦"), leave("离开语音")));
             in_call(true);
             assert_eq!(keys(), (mic(true, "取消闭麦"), leave("离开语音")));
@@ -2060,9 +2163,53 @@ mod tests {
             assert_eq!(keys().1, leave("离开"));
             live.audio.set(Audio {
                 mic_denied: true,
-                ..Audio::default()
+                ..in_voice()
             });
             assert_eq!(keys(), (None, leave("离开")), "only the app says why");
+        });
+    }
+
+    /// A call whose link stays down until the core lets the device go
+    /// shows no notice, though the app retries on: a phone may sleep now.
+    /// The link back shows it again, from the call's own start.
+    #[test]
+    fn the_call_notice_goes_with_the_device_and_comes_back_with_the_link() {
+        with_live(|live, app| {
+            let clock = Rc::new(Cell::new(5));
+            let sent = Rc::new(RefCell::new(Vec::new()));
+            let now = Rc::clone(&clock);
+            call_notices(live, || false, move || now.get(), {
+                let sent = Rc::clone(&sent);
+                move |n| {
+                    let keys = (n.mic.is_some(), n.leave.is_some());
+                    sent.borrow_mut().push((keys, n.since));
+                }
+            });
+            let after = |updates: Vec<Update>| {
+                batch(|| updates.into_iter().for_each(|u| live.apply(app, u)));
+                sent.borrow().last().copied().unwrap()
+            };
+            let down = Server {
+                status: Status::Retrying {
+                    attempt: 9,
+                    retry_at_ms: 1,
+                    error: Failure::Dropped,
+                },
+                ..online(A)
+            };
+            live.settings.set(Some(Settings {
+                active: Some(A),
+                ..fixture::settings()
+            }));
+            let shown = ((true, true), Some(5));
+            let joined = vec![Update::Servers(vec![online(A)]), Update::Audio(in_voice())];
+            assert_eq!(after(joined), shown);
+            clock.set(40_000);
+            assert_eq!(after(vec![Update::Servers(vec![down])]), shown, "held");
+            let let_go = vec![Update::Audio(Audio::default())];
+            assert_eq!(after(let_go), ((false, false), None));
+            let back = vec![Update::Servers(vec![online(A)]), Update::Audio(in_voice())];
+            assert_eq!(after(back), shown);
         });
     }
 
@@ -2090,6 +2237,35 @@ mod tests {
             assert_eq!(draft(&at_a), "");
             assert_eq!(draft(&at_b), "给B的草稿");
             assert_eq!(live.picked.get_untracked(), None);
+        });
+    }
+
+    /// The talk key held sends only through a microphone that works, as
+    /// the mic key shows it.
+    #[test]
+    fn a_held_key_sends_only_with_a_microphone() {
+        with_live(|live, _| {
+            let sends = |muted, mic_denied| {
+                live.settings.set(Some(Settings {
+                    active: Some(A),
+                    muted,
+                    ..fixture::settings()
+                }));
+                live.audio.set(Audio {
+                    mic_denied,
+                    ..Audio::default()
+                });
+                untracked(|| live.sending())
+            };
+            live.servers.set(vec![online(A)]);
+            assert!(!sends(false, false), "silent");
+            live.talk.set(Talk {
+                held: true,
+                ..Talk::default()
+            });
+            assert!(sends(false, false));
+            assert!(!sends(false, true), "no microphone");
+            assert!(!sends(true, false), "muted");
         });
     }
 
@@ -2296,6 +2472,64 @@ mod tests {
             assert_eq!(round_trip(), "—", "another sharer's numbers");
             live.stats.set(HashMap::from([(A, stats(three))]));
             assert_eq!(round_trip(), "10 ms");
+            live.servers.update(|all| {
+                let room = all[0].room.as_mut().expect("in the room");
+                room.watching = None;
+            });
+            assert_eq!(round_trip(), "—", "no pictures come");
+        });
+    }
+
+    /// 统计信息 over this user's own share tells who watches it only while
+    /// the link to its server is up.
+    #[test]
+    fn the_stats_of_a_share_go_with_its_link() {
+        with_live(|live, _app| {
+            let mut room = fixture::room(vec![member(1, 1)]);
+            room.share = Some(ShareSource::Screen(1));
+            let server = fixture::server(A, Status::Online, Some(room));
+            live.stats.set(HashMap::from([(
+                A,
+                ShareStats {
+                    watch: None,
+                    send: Some(howl_client::SendStats {
+                        fps: 60,
+                        bitrate: 8_000_000,
+                        layers: Vec::new(),
+                        watchers: Vec::new(),
+                        history: Vec::new(),
+                    }),
+                },
+            )]));
+            let watchers = || untracked(|| live.send_overlay()).lines[0].value.clone();
+            live.servers.set(vec![server.clone()]);
+            assert_eq!(watchers(), "0");
+            live.servers.set(vec![Server {
+                status: Status::Off,
+                ..server
+            }]);
+            assert_eq!(watchers(), "—");
+        });
+    }
+
+    /// A window shared can grow, so its 画质 offers each size, and shows
+    /// the one chosen; a display offers those that shrink it.
+    #[test]
+    fn a_shared_window_offers_every_quality() {
+        with_live(|live, _app| {
+            let server = online(A);
+            let asked = Asked::of(&server).expect("in a channel");
+            live.servers.set(vec![server]);
+            let pick = |source| Pick {
+                source,
+                width: 1200,
+                height: 700,
+            };
+            let offered = || share::qualities(live.picked_size.get_untracked()).len();
+            live.share_pick(asked, pick(ShareSource::Screen(1)));
+            assert_eq!(offered(), 1);
+            live.share_pick(asked, pick(ShareSource::Window(1)));
+            assert_eq!(offered(), 3);
         });
     }
 
@@ -2340,7 +2574,7 @@ mod tests {
             live.settings.set(Some(active(A)));
             assert_eq!(call(), Some(A), "B in view, the call A's");
             let mut out = online(A);
-            out.room.as_mut().unwrap().members[0].in_voice = false;
+            fixture::leave_voice(&mut out);
             live.servers.set(vec![out]);
             assert_eq!(call(), None, "out of voice, the microphone goes nowhere");
             live.servers
@@ -2478,9 +2712,6 @@ mod tests {
             fn opened(self, _: String) {}
             fn chat_shown(self) -> Option<ServerKey> {
                 None
-            }
-            fn shows_time(self) -> bool {
-                false
             }
         }
 
@@ -2634,30 +2865,28 @@ mod tests {
         });
     }
 
-    /// A file asked for goes where the user chose once the core answers
-    /// for its hash, though the chat shows another channel by then; one
-    /// the server let go of, or this device could not keep, says so
-    /// instead.
+    /// The core's answer for a file asked for finds it by its hash, though
+    /// the chat shows another channel by then: one the server let go of, or
+    /// this device could not keep, says so.
     #[test]
-    fn a_file_asked_for_is_saved_on_the_cores_answer_whatever_chat_shows() {
+    fn a_file_asked_for_hears_why_it_failed_whatever_chat_shows() {
         with_live(|live, _app| {
-            let dir = std::env::temp_dir().join(format!("howl-hand-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
-            let blob = dir.join("blob");
-            std::fs::write(&blob, b"bytes").unwrap();
             let file = MessageFile {
                 hash: Hash([1; 32]),
                 name: "a.txt".into(),
                 size: 5,
                 state: howl_client::FileState::Remote,
             };
-            let fetched = |got| Update::Fetched {
+            let failed = |why| Update::Fetched {
                 server: A,
                 file: Hash([1; 32]),
-                got,
+                got: Err(why),
             };
-            let to = dir.join("saved.txt");
-            live.fetch_file(A, &file, Some(to.clone()));
+            let at = Place {
+                server: A,
+                channel: ChannelId(1),
+            };
+            live.fetch_file(&at, &file, Some("saved.txt".into()));
             // The user moved: the chat of the new channel lacks the file.
             let moved = Chat {
                 events: Vec::new(),
@@ -2667,25 +2896,17 @@ mod tests {
             };
             let chat = Some(moved);
             live.apply(Bare(live), Update::Chat { server: A, chat });
-            assert!(!to.exists(), "not here yet");
-            live.apply(Bare(live), fetched(Ok(blob)));
-            assert_eq!(std::fs::read(&to).unwrap(), b"bytes");
-            assert!(live.handing.get_untracked().is_empty());
-
-            let later = dir.join("later.txt");
-            live.fetch_file(A, &file, Some(later.clone()));
-            live.apply(Bare(live), fetched(Err(Unfetched::Gone)));
-            let line = untracked(|| live.chat_problem_line());
+            live.apply(Bare(live), failed(Unfetched::Gone));
+            let line = untracked(|| live.composer_line(Some(&at)));
             assert_eq!(line.as_deref(), Some(crate::strings::FILE_EXPIRED.get()));
             assert!(live.handing.get_untracked().is_empty());
-            assert!(!later.exists());
 
-            live.fetch_file(A, &file, Some(dir.join("unsaved.txt")));
-            live.apply(Bare(live), fetched(Err(Unfetched::Failed)));
-            let line = untracked(|| live.chat_problem_line());
+            live.fetch_file(&at, &file, Some("unsaved.txt".into()));
+            live.apply(Bare(live), failed(Unfetched::Failed));
+            let line = untracked(|| live.composer_line(Some(&at)));
             assert_eq!(line.as_deref(), Some(crate::strings::FILE_NOT_SAVED.get()));
             assert!(live.handing.get_untracked().is_empty());
-            std::fs::remove_dir_all(dir).unwrap();
+
             let stats = howl_client::ShareStats::default();
             let block = Update::Stats {
                 server: A,
@@ -2696,7 +2917,8 @@ mod tests {
         });
     }
 
-    /// A draft the core refused stays, and the line says why for a while.
+    /// A draft the core refused stays, and the line says why for a while,
+    /// in its own chat alone.
     #[test]
     fn a_refused_draft_stays_and_says_why() {
         with_live(|live, _app| {
@@ -2711,13 +2933,20 @@ mod tests {
             let kept = Err(NotSent::TooLong);
             live.answer(drafts::Answer { sent, kept });
             assert_eq!(live.drafts.with_untracked(|d| d.get(&at).to_owned()), "长");
-            let line = || untracked(|| live.chat_problem_line());
-            assert_eq!(
-                line().as_deref(),
-                Some(crate::strings::MESSAGE_TOO_LONG.get())
-            );
+            let line = |at: &Place| untracked(|| live.composer_line(Some(at)));
+            let why = Some(crate::strings::MESSAGE_TOO_LONG.get());
+            assert_eq!(line(&at).as_deref(), why);
+            let beside = Place {
+                channel: ChannelId(2),
+                ..at.clone()
+            };
+            let other = Place {
+                server: B,
+                ..at.clone()
+            };
+            assert_eq!([line(&beside), line(&other)], [None, None]);
             live.now.set(live.chat_problem.get_untracked().unwrap().1);
-            assert_eq!(line(), None);
+            assert_eq!(line(&at), None);
         });
     }
 
@@ -2732,8 +2961,12 @@ mod tests {
                 size: 5,
                 state: howl_client::FileState::Loading,
             };
-            live.fetch_file(A, &file, None);
-            live.fetch_file(A, &file, None);
+            let at = Place {
+                server: A,
+                channel: ChannelId(1),
+            };
+            live.fetch_file(&at, &file, None);
+            live.fetch_file(&at, &file, None);
             assert_eq!(live.handing.get_untracked().len(), 1);
         });
     }
@@ -2778,16 +3011,17 @@ mod tests {
                 },
             );
             // The call's server and start as last sent, after `change` at `at`.
+            live.audio.set(in_voice());
             let at = |at: u64, change: &dyn Fn()| {
                 clock.set(at);
                 batch(change);
                 sent.borrow().last().cloned().unwrap()
             };
-            let in_voice = |key, channel, status| {
+            let voice_in = |key, channel, status| {
                 fixture::server(key, status, Some(fixture::room(vec![member(1, channel)])))
             };
             let mut out_of_voice = online(A);
-            out_of_voice.room.as_mut().unwrap().members[0].in_voice = false;
+            fixture::leave_voice(&mut out_of_voice);
             let set = |active, muted, servers: Vec<Server>| {
                 live.settings.set(Some(Settings {
                     active,
@@ -2803,8 +3037,8 @@ mod tests {
                 retry_at_ms: 1,
                 error: Failure::Dropped,
             };
-            let a_in = || in_voice(A, 1, Status::Online);
-            let b_in = || in_voice(B, 1, Status::Online);
+            let a_in = || voice_in(A, 1, Status::Online);
+            let b_in = || voice_in(B, 1, Status::Online);
 
             assert_eq!(
                 at(1, &|| set(None, false, vec![a_in()])),
@@ -2816,9 +3050,9 @@ mod tests {
             );
             let kept = (a.clone(), Some(5));
             assert_eq!(at(6, &|| set(Some(A), true, vec![a_in()])), kept, "a mute");
-            let moved = || set(Some(A), true, vec![in_voice(A, 2, Status::Online)]);
+            let moved = || set(Some(A), true, vec![voice_in(A, 2, Status::Online)]);
             assert_eq!(at(7, &moved), kept, "a channel");
-            let dropped = || set(Some(A), true, vec![in_voice(A, 2, retrying.clone())]);
+            let dropped = || set(Some(A), true, vec![voice_in(A, 2, retrying.clone())]);
             assert_eq!(at(8, &dropped), kept, "a reconnect");
 
             assert_eq!(
@@ -2873,6 +3107,7 @@ mod tests {
                 ..fixture::settings()
             }));
             live.servers.set(vec![online(A)]);
+            live.audio.set(in_voice());
             let call = (online(A).label, Some(5));
             assert_eq!(sent.borrow().last(), Some(&call));
             let before = sent.borrow().len();
@@ -2888,6 +3123,7 @@ mod tests {
     #[test]
     fn the_notification_names_this_users_channel_in_the_call() {
         with_live(|live, _app| {
+            live.audio.set(in_voice());
             let notice = |active, servers| {
                 let settings = Settings {
                     active,
@@ -2916,7 +3152,7 @@ mod tests {
             let both = notice(Some(A), vec![a_in(Status::Online, 1), b_in.clone()]);
             assert_eq!(both.channel, "大厅", "the call's, not the other voice's");
             let mut a_left = a_in(Status::Online, 1);
-            a_left.room.as_mut().unwrap().members[0].in_voice = false;
+            fixture::leave_voice(&mut a_left);
             let left = CallShown {
                 key: None,
                 channel: String::new(),

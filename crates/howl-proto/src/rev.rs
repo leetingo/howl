@@ -362,6 +362,7 @@ mod tests {
             WIRE_REV == newest.rev || WIRE_REV == newest.rev + 1,
             "WIRE_REV rises at most once between releases"
         );
+        assert_eq!(newest.version, VERSION, "the version PR adds its release");
         assert!(version_of(MIN_PEER_REV).is_some());
         assert!(RELEASES.is_sorted_by_key(|r| (r.version, r.rev, r.date)));
     }

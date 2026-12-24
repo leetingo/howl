@@ -276,6 +276,9 @@ impl Backend {
         lock(&self.0.flags).ask = true;
         self.0.wake.notify_one();
     }
+
+    /// The tap's mask holds the buttons without the moves, so it stays.
+    pub(super) fn changed(&self) {}
 }
 
 impl Drop for Backend {

@@ -81,14 +81,15 @@ fn add(state: State) -> impl IntoElement {
 }
 
 /// What a server's mark says after its name: the link's state, or the
-/// call's channel. Only the server in view and the call's have one.
+/// call's channel. Only the server in view, the call's and one that needs
+/// the user have one.
 fn line(state: State, server: &Server) -> Option<String> {
     let call = state.live.call().map(|s| s.key);
     let shown = state.live.server().map(|s| s.key);
-    if Some(server.key) != call && Some(server.key) != shown {
+    let server = state.live.shown(server.clone());
+    if Some(server.key) != call && Some(server.key) != shown && !scene::needs_user(&server) {
         return None;
     }
-    let server = state.live.shown(server.clone());
     match Phase::of(Some(&server)) {
         Phase::Lobby(None) => Some(strings::SERVER_LEFT.get().to_owned()),
         Phase::Lobby(Some(why)) => Some(scene::refusal_line(why)),
@@ -116,6 +117,7 @@ fn item(state: State, key: ServerKey, highlight: Highlight<ServerKey>) -> impl I
     let shown = move || highlight.is_selected(key);
     let in_call = move || state.live.call().is_some_and(|s| s.key == key);
     let unread = move || server().is_some_and(|s| state.live.unread(&s));
+    let needs_user = move || server().is_some_and(|s| scene::needs_user(&state.live.shown(s)));
     let line = move || server().and_then(|s| line(state, &s));
     let face = computed(move || {
         server()
@@ -182,6 +184,16 @@ fn item(state: State, key: ServerKey, highlight: Highlight<ServerKey>) -> impl I
                 .right(px(-l.rail_badge_out))
                 .top(px(-l.rail_badge_out))
                 .child(dot(l.unread_dot))
+        }))
+        // In the unread dot's place, which a server with no link never
+        // shows.
+        .child(when(needs_user, move || {
+            view()
+                .absolute()
+                .right(px(-l.rail_badge_out))
+                .top(px(-l.rail_badge_out))
+                .child(dot(l.unread_dot).bg(move || colors().warning))
+                .test_id("needs-user")
         }));
 
     let row = view()

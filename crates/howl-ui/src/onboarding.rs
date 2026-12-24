@@ -64,6 +64,13 @@ impl JoinDraft {
     }
 }
 
+/// Drops why the address could not be pasted or joined, which holds for
+/// that try alone.
+fn forget_refusal(live: Live, fields: JoinDraft) {
+    fields.problem.set(None);
+    live.clear_failed_address();
+}
+
 #[derive(Clone, Copy)]
 pub struct Welcome {
     live: Live,
@@ -104,8 +111,7 @@ impl Welcome {
             fields.addr.with(|_| ());
             fields.name.with(|_| ());
             fields.key.with(|_| ());
-            fields.problem.set(None);
-            live.clear_failed_address();
+            forget_refusal(live, fields);
         });
         Self {
             live,
@@ -148,7 +154,7 @@ impl Welcome {
     }
 
     fn waiting(self) -> bool {
-        self.live.address.get().is_some_and(|a| a.failed.is_none())
+        (self.live.address.get()).is_some_and(|a| a.waits_on(None))
     }
 
     fn ready(self) -> bool {

@@ -27,7 +27,7 @@ use nsh_core::platform::{Environment, Languages, Lifecycle, Locale, Os};
 use nsh_core::prelude::*;
 use nsh_core::{Checked, PayloadValue};
 use nsh_engine::{EngineConfig, Root};
-use nsh_testing::{DialogAnswer, DragOptions, Headless};
+use nsh_testing::{DialogAnswer, DragOptions, Headless, TouchAction, TouchPointer};
 use support::video::FakeVideo;
 use support::{
     Peer, Pipe, System, admin_bot_server, admin_server, bot_server, crowded_server,
@@ -105,6 +105,13 @@ fn until(app: &mut Headless, what: &str, done: impl Fn(&Headless) -> bool) {
         }
         app.wait(Duration::from_millis(50)).unwrap();
     }
+}
+
+/// Whether what the app holds of the system by the view `id`, which has
+/// no size and so is on no screen, is held.
+fn held(app: &Headless, id: &str) -> bool {
+    let nodes = app.screen().layout_nodes();
+    nodes.iter().any(|n| n.test_id.as_deref() == Some(id))
 }
 
 /// The pages pushed over the root, by their ids.
@@ -816,6 +823,7 @@ fn flows(os: Os) -> Vec<&'static str> {
     until(&mut app, "the link pasted", |a| {
         shows_destination(a, &hangzhou)
     });
+    assert!(!held(&app, "call-volume-keys"), "{os:?}: no call yet");
     app.tap("role:button[加入]");
     until(&mut app, "the room", |a| {
         named(a, "大厅").is_some()
@@ -1372,7 +1380,8 @@ fn flows(os: Os) -> Vec<&'static str> {
     });
 
     // 离开语音 keeps 杭州 connected: the call bar goes, 加入语音 takes its
-    // place, and this user shows under 不在语音. Out of voice 查看消息
+    // place, and this user shows under 不在语音. Android's volume keys stay
+    // on the call, as the other server still plays. Out of voice 查看消息
     // opens a channel's chat, which takes a message there, and moves no
     // one; 加入语音 comes back in the voice of the channel shown. Out of
     // voice a tap on a channel joins its voice and opens its room page
@@ -1382,6 +1391,7 @@ fn flows(os: Os) -> Vec<&'static str> {
     open_my_channel(&mut app);
     let cards = |a: &Headless| a.count("id:page-channel >> id:card");
     let in_voice = cards(&app);
+    assert_eq!(held(&app, "call-volume-keys"), os == Os::Android);
     app.tap("role:button[离开语音]");
     until(&mut app, "out of voice, connected", |a| {
         a.count("id:call") == 0
@@ -1389,6 +1399,8 @@ fn flows(os: Os) -> Vec<&'static str> {
             && a.count("id:page-channel") == 1
             && cards(a) == in_voice - 1
     });
+    let keys = held(&app, "call-volume-keys");
+    assert_eq!(keys, os == Os::Android, "周末车队 still plays its voice");
     to_channels(&mut app);
     until(&mut app, "this user under 不在语音", |a| {
         named(a, "不在语音，1").is_some()
@@ -2337,20 +2349,26 @@ fn moderate_move_and_ban(app: &mut Headless, os: Os, dirs: &std::path::Path) {
     });
 }
 
-/// The sheet that adds a server takes an address alone: one nothing
-/// answers at says so until edited, a server that lets no one in by it
-/// shows its refusal on its card, its menu holding only 移除服务器, and
-/// an open one comes into view.
+/// The sheet that adds a server takes an address alone: while it is
+/// dialed, 正在连接 shows and 加入 is off; one nothing answers at says so
+/// until edited, a server that lets no one in by it shows its refusal on
+/// its card, its menu holding only 移除服务器, whose 加入 opens the sheet
+/// for the link it needs, and an open one comes into view.
 fn join_by_addresses(app: &mut Headless, menus: &Menus, dirs: &std::path::Path) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let dead = listener.local_addr().unwrap().to_string();
-    drop(listener);
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead = silent.local_addr().unwrap().to_string();
     let unreached = "无法连接到此地址";
     press_add(app);
     app.wait_id("id:invite");
     app.type_text("id:invite", &dead).unwrap();
     app.tap("id:join");
-    until(app, "why it failed", |a| a.screen().shows(unreached));
+    until(app, "the dial", |a| {
+        a.screen().shows("正在连接") && !a.screen().enabled("id:join").unwrap()
+    });
+    drop(silent);
+    until(app, "why it failed", |a| {
+        a.screen().shows(unreached) && !a.screen().shows("正在连接")
+    });
     app.clear("id:invite").unwrap();
     until(app, "the line gone", |a| !a.screen().shows(unreached));
 
@@ -2365,7 +2383,7 @@ fn join_by_addresses(app: &mut Headless, menus: &Menus, dirs: &std::path::Path) 
 
     let open = open_server("127.0.0.1:0");
     let _host = join_by_address(&dirs.join("host"), &open, "东道");
-    press_add(app);
+    app.tap("role:button[加入]");
     app.wait_id("id:invite");
     app.type_text("id:invite", &open).unwrap();
     app.tap("id:join");
@@ -2377,10 +2395,13 @@ fn join_by_addresses(app: &mut Headless, menus: &Menus, dirs: &std::path::Path) 
 }
 
 /// A saved server whose key changed says so on its card with 重新信任,
-/// which asks first, then joins the server at its address again.
+/// which asks first, then joins the server at its address again. While
+/// the address is dialed the key says 正在连接 and is off; one that does
+/// not answer says so.
 fn trust_again(app: &mut Headless) {
     let (old, _, stop) = stoppable_server("旧址");
-    add_server(app, &old);
+    let pipe = Pipe::to(&old);
+    add_server(app, &pipe.link);
     until(app, "旧址 in view", |a| {
         server_row(a, "旧址").is_some() && named(a, "林舟（你）").is_some()
     });
@@ -2399,13 +2420,28 @@ fn trust_again(app: &mut Headless) {
         }
         app.tick(50);
     }
-    app.tap("role:button[重新信任]");
-    until(app, "the question", |a| {
-        a.pending_dialog()
-            .is_some_and(|d| d.title.as_deref() == Some("重新信任“旧址”？"))
+    let trust = |app: &mut Headless| {
+        app.tap("role:button[重新信任]");
+        until(app, "the question", |a| {
+            a.pending_dialog()
+                .is_some_and(|d| d.title.as_deref() == Some("重新信任“旧址”？"))
+        });
+        app.answer_dialog(DialogAnswer::Press("重新信任".into()))
+            .unwrap();
+    };
+    pipe.hold();
+    trust(app);
+    until(app, "the dial", |a| {
+        let key = nodes(a)
+            .into_iter()
+            .find(|n| n.role == Some(AccessibilityRole::Button) && n.name == "正在连接");
+        key.is_some_and(|k| k.disabled) && named(a, "重新信任").is_none()
     });
-    app.answer_dialog(DialogAnswer::Press("重新信任".into()))
-        .unwrap();
+    pipe.cut(false);
+    until(app, "why it failed", |a| {
+        a.screen().shows("无法连接到此地址")
+    });
+    trust(app);
     until(app, "the server again, by its address", |a| {
         server_row(a, "旧址").is_none()
             && !a.screen().shows(changed)
@@ -2658,9 +2694,10 @@ fn call_line(app: &Headless) -> String {
 
 /// 共享屏幕 on the call bar: 屏幕 shares the pick and 停止共享 stops it at
 /// once; 摄像头 asks for the camera and says so when refused, and a camera
-/// shared offers 切换镜头 and 停止共享 and pauses while the app is in the
-/// back, as `xu`, in the channel, sees. While a share runs, its tile
-/// names who watches; the call bar keeps its place.
+/// shared offers 切换镜头 and 停止共享, keeps the phone's screen on, and
+/// pauses while the app is in the back, as `xu`, in the channel, sees.
+/// While a share runs, its tile names who watches; the call bar keeps its
+/// place.
 fn share(app: &mut Headless, video: &FakeVideo, xu: &Peer) {
     use howl_ui::core::{Lens, ShareSource};
     struct Reset;
@@ -2694,6 +2731,7 @@ fn share(app: &mut Headless, video: &FakeVideo, xu: &Peer) {
     until(app, "the screen shared", |a| {
         sharing(a) == Some(Checked::True)
     });
+    assert!(!held(app, "screen-kept-on"), "a share of the screen");
     choose(app, "停止共享");
     until(app, "the share stopped at once", |a| {
         sharing(a) == Some(Checked::False)
@@ -2704,8 +2742,8 @@ fn share(app: &mut Headless, video: &FakeVideo, xu: &Peer) {
     until(app, "no camera", |a| named(a, "没有摄像头权限").is_some());
     howl_mobile::set_camera_hook(Some(Box::new(|| true)));
     choose(app, "摄像头");
-    until(app, "the camera shared", |a| {
-        sharing(a) == Some(Checked::True)
+    until(app, "the camera shared, the screen kept on", |a| {
+        sharing(a) == Some(Checked::True) && held(a, "screen-kept-on")
     });
     until(app, "老许 sees the camera", sees(false));
     // While it shares, its tile names who watches.
@@ -2733,7 +2771,7 @@ fn share(app: &mut Headless, video: &FakeVideo, xu: &Peer) {
     });
     choose(app, "停止共享");
     until(app, "the camera stopped", |a| {
-        sharing(a) == Some(Checked::False)
+        sharing(a) == Some(Checked::False) && !held(a, "screen-kept-on")
     });
     until(app, "老许 sees it end", |_| {
         xu.sees_sharing("林舟").is_none()
@@ -2764,6 +2802,8 @@ fn every_flow(os: Os) {
     let mut covered = flows(os);
     newer_data(os);
     covered.push(flows::NEWER_DATA);
+    unreadable_data(os);
+    covered.push(flows::UNREADABLE_DATA);
     language(os);
     covered.push(flows::LANGUAGE);
     check_update(os);
@@ -3322,13 +3362,8 @@ fn a_sticker_goes_only_once_its_picture_shows() {
         app.tap("id:sticker-cell");
         let shown = |a: &Headless| (a.count("id:sticker-picker"), a.count("id:sticker"));
         assert_eq!(shown(&app), (1, 0), "{os:?}: nothing sent");
+        // A new link brings what the held one lost.
         pipe.cut(false);
-        app.wait_gone("id:sticker-picker");
-        until(&mut app, "the link back", |a| {
-            a.screen().enabled("id:stickers").unwrap_or(false)
-        });
-        app.tap("id:stickers");
-        app.wait_id("id:sticker-cell");
         let deadline = std::time::Instant::now() + WAIT;
         while shown(&app) != (0, 1) {
             assert!(std::time::Instant::now() < deadline, "{os:?}: never sent");
@@ -3337,6 +3372,90 @@ fn a_sticker_goes_only_once_its_picture_shows() {
             }
             app.wait(Duration::from_millis(50)).unwrap();
         }
+    });
+}
+
+/// A drop the app hides changes nothing in an open chat: the sticker
+/// picker stays, and the field and its keys do not dim. A sticker tapped
+/// meanwhile goes nowhere and closes nothing; once the link is back it goes.
+#[test]
+fn a_link_back_within_the_grace_keeps_the_sticker_picker() {
+    const GRACE: Duration = Duration::from_secs(1);
+    both_os(|os, dir| {
+        let (admin, mut links) = staffed_server(1);
+        let lan = Peer::join_by_link(&dir.join("lan"), &admin, "阿岚");
+        lan.add_sticker(howl_client::harness::face(1, 60));
+        let pipe = Pipe::to(&links.pop().unwrap());
+        let mut app = enter(os, &dir.join("me"), &pipe.link);
+        open_chat(&mut app);
+        app.wait_id("id:stickers");
+        app.tap("id:stickers");
+        app.wait_id("id:sticker-cell");
+        let look = |a: &Headless| {
+            let of = |id: &str| a.screen().view_style(id).unwrap().map(|s| s.opacity);
+            [
+                "id:message",
+                "id:stickers",
+                "id:attach-image",
+                "id:attach-file",
+            ]
+            .map(of)
+        };
+        let lit = look(&app);
+        let linked = |a: &Headless| a.screen().enabled("id:stickers").unwrap_or(false);
+        let cut = std::time::Instant::now();
+        pipe.cut(false);
+        let mut dropped = false;
+        while cut.elapsed() < GRACE + Duration::from_millis(500) {
+            app.tick(10);
+            assert_eq!(
+                app.count("id:sticker-picker"),
+                1,
+                "{os:?}: {:?}",
+                cut.elapsed()
+            );
+            assert_eq!(look(&app), lit, "{os:?}: {:?}", cut.elapsed());
+            if !linked(&app) && !dropped {
+                dropped = true;
+                app.tap("id:sticker-cell");
+            }
+        }
+        assert!(dropped, "{os:?}: the link never dropped");
+        assert_eq!(app.count("id:sticker"), 0, "{os:?}: nothing sent");
+        until(&mut app, "the link back", linked);
+        app.tap("id:sticker-cell");
+        until(&mut app, "it sent, the picker closed", |a| {
+            a.count("id:sticker") == 1 && a.count("id:sticker-picker") == 0
+        });
+    });
+}
+
+/// A drop the app hides takes no action from the open sheet of a person;
+/// while the link is down they take no press.
+#[test]
+fn a_link_back_within_the_grace_keeps_an_admin_s_actions() {
+    const GRACE: Duration = Duration::from_secs(1);
+    both_os(|os, dir| {
+        let (admin, members) = staffed_server(1);
+        let _xu = Peer::join_by_link(&dir.join("xu"), &members[0], "老许");
+        let pipe = Pipe::to(&admin);
+        let mut app = enter(os, &dir.join("me"), &pipe.link);
+        until(&mut app, "老许 there", |a| named(a, "老许").is_some());
+        app.tap("role:button[老许]");
+        let ban = "role:button[封禁…]";
+        until(&mut app, "the sheet", |a| a.count(ban) == 1);
+        let cut = std::time::Instant::now();
+        pipe.cut(false);
+        let mut dropped = false;
+        while cut.elapsed() < GRACE + Duration::from_millis(500) {
+            app.tick(10);
+            assert_eq!(app.count(ban), 1, "{os:?}: {:?}", cut.elapsed());
+            dropped |= !app.screen().enabled(ban).unwrap();
+        }
+        assert!(dropped, "{os:?}: the link never dropped");
+        until(&mut app, "the link back", |a| {
+            a.screen().enabled(ban).unwrap()
+        });
     });
 }
 
@@ -3802,7 +3921,8 @@ fn behind(app: &Headless) -> Option<u32> {
 /// A tap on the watched picture shows its keys. 暂停 holds the picture
 /// and keeps the keys up while it falls behind; 后退 10 秒 steps back,
 /// 播放 plays on behind, and the keys go 3 s after the last touch.
-/// 回到直播 goes live again, where 前进 10 秒 is off.
+/// 回到直播 goes live again, where 前进 10 秒 is off. The phone's screen
+/// stays on while the picture moves, and not while it is held.
 #[test]
 fn the_watch_keys_pause_step_back_and_go_live() {
     both_os(|os, dir| {
@@ -3835,12 +3955,13 @@ fn the_watch_keys_pause_step_back_and_go_live() {
         until(&mut app, "held, falling behind, the keys still up", |a| {
             named(a, "播放").is_some() && behind(a) >= Some(4)
         });
-        let held = behind(&app).unwrap();
+        assert!(!held(&app, "screen-kept-on"), "{os:?}");
+        let lag = behind(&app).unwrap();
         app.tap("role:button[后退 10 秒]");
-        until(&mut app, "further back", |a| behind(a) > Some(held));
+        until(&mut app, "further back", |a| behind(a) > Some(lag));
         app.tap("role:button[播放]");
         until(&mut app, "playing behind", |a| {
-            named(a, "暂停").is_some() && behind(a).is_some()
+            named(a, "暂停").is_some() && behind(a).is_some() && held(a, "screen-kept-on")
         });
         let touched = std::time::Instant::now();
         until(&mut app, "the keys gone", |a| !keys(a));
@@ -4615,6 +4736,8 @@ fn the_fullscreen_chat_stands_beside_the_picture() {
         let (link, _) = server("杭州");
         let (mut app, xu, _) = watching(os, dir, &link);
         let portrait = place(&app, "id:page-watch");
+        choose(&mut app, "id:more", "stats");
+        until(&mut app, "the plate", |a| a.count("id:stats") == 1);
         watch_key(&mut app, "全屏");
         app.set_viewport(size(px(844.0), px(390.0))).unwrap();
         app.set_environment("the camera housing", |e| {
@@ -4630,6 +4753,8 @@ fn the_fullscreen_chat_stands_beside_the_picture() {
             mic.0 + mic.2 <= 844.0 - 59.0,
             "{os:?}: clear of the housing"
         );
+        let plate = place(&app, "id:stats");
+        assert!(plate.0 > 59.0, "{os:?}: {plate:?} clear of the housing");
 
         // The keys stay up while the watch is paused.
         watch_key(&mut app, "暂停");
@@ -4819,12 +4944,12 @@ fn a_member_has_no_settings_and_an_away_server_offers_only_removal() {
     });
 }
 
-/// An admin's 服务器设置 and the name typed there stay through a drop
-/// the app hides; a drop past the grace closes them as it shows.
+/// An admin's 服务器设置, its rows and the name typed there stay through a
+/// drop the app hides, as home's invite key does; a drop past the grace
+/// closes them as it shows.
 #[test]
 fn a_link_back_within_the_grace_keeps_server_settings_and_the_name_typed() {
     let Some(_one) = own_app() else { return };
-    // How long the app holds a dropped link.
     const GRACE: Duration = Duration::from_secs(1);
     let down = |a: &Headless| {
         nodes(a)
@@ -4842,7 +4967,11 @@ fn a_link_back_within_the_grace_keeps_server_settings_and_the_name_typed() {
         app.wait_id("id:server-name");
         app.clear("id:server-name").unwrap();
         app.type_text("id:server-name", "西湖").unwrap();
-        let kept = |a: &Headless| a.screen().input_text("id:server-name").unwrap() == Some("西湖");
+        let rows = ["id:settings-stickers", "id:home-invite"];
+        let kept = |a: &Headless| {
+            a.screen().input_text("id:server-name").unwrap() == Some("西湖")
+                && rows.iter().all(|id| a.count(id) == 1)
+        };
         assert!(kept(&app), "{os:?}");
 
         let cut = std::time::Instant::now();
@@ -4860,7 +4989,7 @@ fn a_link_back_within_the_grace_keeps_server_settings_and_the_name_typed() {
         assert!(shown.is_empty(), "{os:?}: the drop showed at {shown:?}");
         assert!(
             lost.is_empty(),
-            "{os:?}: the settings or the name went at {lost:?}"
+            "{os:?}: the settings, a row or the name went at {lost:?}"
         );
 
         // A drop past the grace closes the settings, once it shows.
@@ -4944,6 +5073,37 @@ fn rail_names(app: &Headless) -> Vec<String> {
             mark.ok().flatten().map(|m| m.name)
         })
         .collect()
+}
+
+/// A server out of view that waits to reconnect has a dot on its mark,
+/// which says why; both go once the link is back.
+#[test]
+fn a_server_out_of_view_that_retries_is_marked() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let (weekend, _) = server("周末车队");
+        let pipe = Pipe::to(&weekend);
+        let mut app = enter(os, &dir.join("me"), &link);
+        add_server(&mut app, &pipe.link);
+        take_call(&mut app, "杭州");
+        let marked = |a: &Headless| {
+            let says = rail_names(a)
+                .into_iter()
+                .find(|n| n.starts_with("周末车队"));
+            (a.count("id:needs-user"), says.unwrap_or_default())
+        };
+        until(&mut app, "both online", |a| {
+            marked(a) == (0, "周末车队".to_owned())
+        });
+        pipe.cut(true);
+        until(&mut app, "周末车队 marked", |a| {
+            marked(a) == (1, "周末车队，正在重连".to_owned())
+        });
+        pipe.resume();
+        until(&mut app, "周末车队 back", |a| {
+            marked(a) == (0, "周末车队".to_owned())
+        });
+    });
 }
 
 /// The name of the mark of `label` on the rail.
@@ -5438,6 +5598,12 @@ fn identity_file(os: Os) {
     });
     assert_eq!(on_disk(&me), on_disk(&peer_dir), "{os:?}");
     drop(peer);
+    // How it ended goes with the page.
+    app.back().unwrap();
+    app.wait_gone("id:page-me-identity");
+    app.press("id:me-identity").unwrap();
+    app.wait_for_within("id:page-me-identity", WAIT).unwrap();
+    assert!(!shows(&app, strings::IDENTITY_IMPORTED), "{os:?}");
 }
 
 /// 试音 beside the meter: off in voice, with why under the group; out of
@@ -5525,12 +5691,37 @@ fn newer_data(os: Os) {
         named(a, "数据来自更新版本的 Howl").is_some() && named(a, "请更新 Howl").is_some()
     });
     assert!(named(&app, "加入").is_none(), "{os:?}: no way in");
+    app.press("role:button[打开发布页]").unwrap();
+    until(&mut app, "the newest release in the browser", |a| {
+        a.screen().opened_urls() == ["https://github.com/leetingo/howl/releases/latest"]
+    });
     drop(app);
     assert_eq!(
         std::fs::read(&store).unwrap(),
         before,
         "{os:?}: left as it was"
     );
+}
+
+/// A damaged data file: the app says that it cannot open the data and
+/// what to do, and leaves the file as it is.
+fn unreadable_data(os: Os) {
+    let dirs = tempfile::tempdir().unwrap();
+    let dir = dirs.path().join("me");
+    std::fs::create_dir(&dir).unwrap();
+    let store = dir.join(howl_client::STORE_FILE);
+    let damaged = [0x5a; 4096];
+    std::fs::write(&store, damaged).unwrap();
+
+    let mut app = start(os, &dir);
+    until(&mut app, "why Howl does not start", |a| {
+        named(a, "无法打开 Howl 的数据").is_some()
+            && named(a, "请检查存储空间，然后重新启动 Howl").is_some()
+    });
+    assert!(named(&app, "加入").is_none(), "{os:?}: no way in");
+    drop(app);
+    let after = std::fs::read(&store).unwrap();
+    assert_eq!(after, damaged, "{os:?}: left as it was");
 }
 
 /// The words of this test's people, server and channels, which stay as
@@ -6137,14 +6328,23 @@ fn permit(app: &mut Headless, index: usize, answer: &str) {
     );
 }
 
-/// The notes the app took away, by id.
-fn closed(app: &Headless) -> Vec<String> {
-    (app.screen().commands().iter())
-        .filter_map(|(_, c)| match c {
-            nsh_core::Command::Notification(NotificationCommand::Close(id)) => Some(id.clone()),
-            _ => None,
-        })
-        .collect()
+/// The notes on the system's screen, by id: shown, and not taken away
+/// since.
+fn notes_shown(app: &Headless) -> Vec<String> {
+    let mut shown = Vec::new();
+    for (_, command) in app.screen().commands() {
+        match command {
+            nsh_core::Command::Notification(NotificationCommand::Show { notification, .. }) => {
+                shown.retain(|id| *id != notification.id);
+                shown.push(notification.id.clone());
+            }
+            nsh_core::Command::Notification(NotificationCommand::Close(id)) => {
+                shown.retain(|s| s != id);
+            }
+            _ => {}
+        }
+    }
+    shown
 }
 
 /// The user presses the note `id`, as the platform reports it.
@@ -6280,18 +6480,61 @@ fn a_message_in_the_back_shows_a_note_that_opens_its_chat() {
         until(&mut app, "in 游戏开黑", |a| in_channel(a, "游戏开黑"));
         open_setting(&mut app, "me-identity");
         app.wait_id("id:name");
-        assert_eq!(closed(&app), Vec::<String>::new(), "{os:?}: not seen yet");
+        let note = [notification.id.clone()];
+        assert_eq!(notes_shown(&app), note, "{os:?}: not seen yet");
         press_note(&mut app, &notification.id);
         until(&mut app, "the chat of 大厅", |a| {
             a.screen().layout("id:message").unwrap().is_some()
                 && a.screen().shows("在吗")
                 && a.count("id:name") == 0
         });
-        until(&mut app, "the note gone", |a| {
-            closed(a) == [notification.id.clone()]
-        });
+        until(&mut app, "the note gone", |a| notes_shown(a).is_empty());
         app.back().unwrap();
         until(&mut app, "in 大厅", |a| in_channel(a, "大厅"));
+    });
+}
+
+/// A note of the chat read with 查看消息, pressed from the back, opens
+/// that chat again, and not the one of this user's own channel: what they
+/// write next goes there. Their voice stays where it is.
+#[test]
+fn a_note_of_the_chat_read_opens_that_chat_again() {
+    both_os(|os, dir| {
+        let (link, key) = server("杭州");
+        let peer = Peer::join(&dir.join("lan"), &link, "阿岚", 1, false);
+        let mut app = enter(os, &dir.join("me"), &link);
+        app.set_environment("a platform that shows notifications", |e| {
+            e.notifications = true;
+        })
+        .unwrap();
+        to_channels(&mut app);
+        let games = channel_key(&app, "游戏开黑");
+        choose_held(&mut app, &games, "view-messages");
+        let reads = |a: &Headless| named(a, "聊天，游戏开黑").is_some();
+        until(&mut app, "游戏开黑's chat", reads);
+
+        app.set_environment("the app in the back", |e| {
+            e.lifecycle = Lifecycle::Background;
+        })
+        .unwrap();
+        peer.say("在吗");
+        until(&mut app, "the first note asks", |a| asked(a).len() == 1);
+        permit(&mut app, 0, "granted");
+        until(&mut app, "the note", |a| asked(a).len() == 2);
+        press_note(&mut app, &note_id(key, support::id_of(1)));
+        app.set_environment("the app in front", |e| {
+            e.lifecycle = Lifecycle::Active;
+        })
+        .unwrap();
+        app.wait_id("id:page-chat");
+        app.type_text("id:message", "来了").unwrap();
+        app.submit("id:message").unwrap();
+        until(&mut app, "the answer in 游戏开黑", |a| {
+            let said = |text: &str| nodes(a).iter().any(|n| n.name.ends_with(text));
+            reads(a) && said("：在吗") && said("：来了")
+        });
+        app.back().unwrap();
+        until(&mut app, "in 大厅 still", |a| in_channel(a, "大厅"));
     });
 }
 
@@ -6366,9 +6609,7 @@ fn a_note_pressed_while_watching_opens_its_chat_and_the_watch_goes_on() {
                 && a.screen().layout("id:message").unwrap().is_some()
                 && a.screen().shows("看这里")
         });
-        until(&mut app, "the note gone", |a| {
-            closed(a) == [notification.id.clone()]
-        });
+        until(&mut app, "the note gone", |a| notes_shown(a).is_empty());
         let decoded = video.decoded();
         until(&mut app, "the watch goes on", |_| video.decoded() > decoded);
         assert_eq!(peer.watchers(), 1, "{os:?}");
@@ -6698,8 +6939,8 @@ fn the_first_call_on_android_asks_to_notify() {
 }
 
 /// A launch back on a server whose voice this user left asks nothing on
-/// Android, though the server holds the call until its room comes; the
-/// next call asks once. A launch back in a call asks once its room shows.
+/// Android; the next call asks once. A launch back in a call asks once
+/// its room shows.
 #[test]
 fn a_launch_asks_to_notify_only_back_in_a_call() {
     let Some(_one) = own_app() else { return };
@@ -6877,12 +7118,6 @@ fn slow(link: &str, up: Duration, down: Duration) -> String {
 fn colors_follow_their_tokens() {
     let Some(_one) = own_app() else { return };
     let light = howl_ui::theme::Theme::Light.palette();
-    let rgba = |c: Rgba| {
-        [c.r, c.g, c.b, c.a]
-            .map(|v| (v * 255.0).round() as u32)
-            .into_iter()
-            .fold(0, |n, v| n << 8 | v)
-    };
     for os in [Os::Ios, Os::Android] {
         let (link, _) = server("杭州");
         let dirs = tempfile::tempdir().unwrap();
@@ -6952,15 +7187,67 @@ fn screen_readers_hear_each_thing_once() {
     });
 }
 
+/// The ring of who speaks stands off their face, and the ring of a status
+/// dot has the color under it: of the dock's bar, and of 我's page.
+#[test]
+fn an_avatar_s_rings_follow_the_shared_table_and_the_ground() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let _lan = Peer::join(&dir.join("lan"), &link, "阿岚", 0, true);
+        let mut app = enter(os, &dir.join("me"), &link);
+        let row = "role:button[阿岚，正在说话]";
+        until(&mut app, "阿岚 speaks", |a| a.count(row) == 1);
+        let size = howl_ui::theme::PHONE.avatar_tree;
+        let (gap, line) = howl_ui::theme::ring(size);
+        let ring = format!("{row} >> id:speaking-ring");
+        let (_, _, width, _) = place(&app, &ring);
+        assert_eq!(width, size + 2.0 * (gap + line), "{os:?}");
+
+        open_setting(&mut app, "me-status");
+        app.tap("role:radio[请勿打扰，不显示消息通知]");
+        app.back().unwrap();
+        let ring_of = |a: &Headless, dot: &str| {
+            let style = a.screen().view_style(dot).unwrap().unwrap();
+            style.border_colors[0]
+        };
+        let light = howl_ui::theme::Theme::Light.palette();
+        let me = "id:page-me >> id:status-dot";
+        until(&mut app, "the dot on 我", |a| a.count(me) == 1);
+        assert_eq!(ring_of(&app, me), rgba(light.surface_stage), "{os:?}");
+        to_channels(&mut app);
+        let dock = "id:dock >> id:status-dot";
+        until(&mut app, "the dot on the dock", |a| a.count(dock) == 1);
+        let bar = match os {
+            Os::Ios => light.surface_rail,
+            _ => light.surface_tonal,
+        };
+        assert_eq!(ring_of(&app, dock), rgba(bar), "{os:?}");
+    });
+}
+
 /// A sheet at its resting height shows its last row above the system's
-/// navigation bar, not under the bar's buttons.
+/// navigation bar, not under the bar's buttons: a person's volume, and the
+/// last of an admin's actions on them.
 #[test]
 fn a_sheet_s_last_row_stays_above_the_navigation_bar() {
     let Some(_one) = own_app() else { return };
+    let (admin, members) = staffed_server(1);
+    last_row_shows(
+        &members[0],
+        &admin,
+        "老许，管理员",
+        "role:switch[只对我静音]",
+    );
+    let (admin, members) = staffed_server(1);
+    last_row_shows(&admin, &members[0], "老许", "role:button[封禁…]");
+}
+
+/// In the app of `link`, the sheet of 老许, who joined by `his` and whose
+/// row reads `row`, shows its `last` row where it rests.
+fn last_row_shows(link: &str, his: &str, row: &str, last: &str) {
     let bar = 48.0;
-    let (link, _) = server("杭州");
     let dirs = tempfile::tempdir().unwrap();
-    let _peer = Peer::join(&dirs.path().join("xu"), &link, "老许", 0, false);
+    let _peer = Peer::join_by_link(&dirs.path().join("xu"), his, "老许");
     let device = Device {
         bottom_bar: bar,
         ..Device::default()
@@ -6976,11 +7263,11 @@ fn a_sheet_s_last_row_stays_above_the_navigation_bar() {
             drawn.apply(item);
         }
     });
-    welcome(&mut app, &link);
-    until(&mut app, "老许 visible", |a| named(a, "老许").is_some());
-    app.tap("role:button[老许]");
+    welcome(&mut app, link);
+    until(&mut app, "老许 visible", |a| named(a, row).is_some());
+    app.tap(&format!("role:button[{row}]"));
     until(&mut app, "the volume sheet", |a| {
-        named(a, "只对我静音").is_some()
+        a.screen().count(last).unwrap() == 1
     });
     app.settle();
     let mut moved = std::collections::HashMap::new();
@@ -6995,10 +7282,10 @@ fn a_sheet_s_last_row_stays_above_the_navigation_bar() {
         });
     }
     let nodes = app.screen().layout_nodes();
-    let switch = app.screen().id("role:switch[只对我静音]").unwrap();
-    let last = nodes.iter().find(|n| n.id == switch).unwrap().bounds;
-    let mut bottom = last.origin.y.0 + last.size.height.0;
-    let mut at = switch;
+    let row = app.screen().id(last).unwrap();
+    let bounds = nodes.iter().find(|n| n.id == row).unwrap().bounds;
+    let mut bottom = bounds.origin.y.0 + bounds.size.height.0;
+    let mut at = row;
     while let Some(n) = nodes.iter().find(|n| n.id == at) {
         bottom += moved.get(&n.id).copied().unwrap_or(0.0);
         at = n.parent;
@@ -7006,7 +7293,7 @@ fn a_sheet_s_last_row_stays_above_the_navigation_bar() {
     let screen = 915.0;
     assert!(
         bottom <= screen - bar + 0.5,
-        "the last row ends at {bottom}, under the bar from {}",
+        "{last} ends at {bottom}, under the bar from {}",
         screen - bar
     );
 }
@@ -7077,20 +7364,21 @@ fn the_chat_moves_for_new_rows_not_for_the_rooms_other_changes() {
     });
 }
 
-/// A note over a chat page floats above its field: above the bars, or
-/// above the keyboard while it is up. The chat of another channel holds no
-/// presence row of this user's call, so who comes into the call shows as
-/// a note over it.
+/// A note over a chat page floats above its field, and above the bar of a
+/// reply: above the bars, or above the keyboard while it is up. The chat
+/// of another channel holds no presence row of this user's call, so who
+/// comes into the call shows as a note over it.
 #[test]
 fn a_note_on_a_room_page_floats_above_the_field() {
     let Some(_one) = own_app() else { return };
-    for keyboard in [0.0, 300.0] {
+    for (keyboard, replies) in [(0.0, false), (300.0, false), (0.0, true), (300.0, true)] {
         let (link, _) = server("杭州");
         let dirs = tempfile::tempdir().unwrap();
         let device = Device {
             keyboard,
             ..Device::default()
         };
+        let lan = Peer::join(&dirs.path().join("lan"), &link, "阿岚", 1, false);
         let mut app = boot(Os::Android, &dirs.path().join("me"), device);
         welcome(&mut app, &link);
         to_channels(&mut app);
@@ -7098,14 +7386,46 @@ fn a_note_on_a_room_page_floats_above_the_field() {
         choose_held(&mut app, &game, "view-messages");
         app.wait_id("id:page-chat");
         app.wait_id("id:message");
+        let field = if replies {
+            lan.say("人齐了吗？");
+            let asked = said(&mut app, "人齐了吗？");
+            choose_held(&mut app, &asked, "reply");
+            app.wait_id("id:reply-bar");
+            "id:reply-bar"
+        } else {
+            "id:message"
+        };
         let _deer = Peer::join(&dirs.path().join("lu"), &link, "小鹿", 0, false);
         until(&mut app, "小鹿's note", |a| a.count("id:note") == 1);
-        let (note, field) = (place(&app, "id:note"), place(&app, "id:message"));
+        let (note, at) = (place(&app, "id:note"), place(&app, field));
         assert!(
-            note.1 + note.3 <= field.1,
-            "keyboard {keyboard}: the note {note:?} covers the field {field:?}"
+            note.1 + note.3 <= at.1,
+            "keyboard {keyboard}: the note {note:?} covers {field} {at:?}"
         );
     }
+}
+
+/// The keyboard's send key sends and leaves the field its focus, so the
+/// next message is typed at once.
+#[test]
+fn the_keyboard_s_send_key_keeps_the_keyboard() {
+    both_room(|os, mut app, _, _| {
+        open_chat(&mut app);
+        app.wait_id("id:message");
+        app.type_text("id:message", "第一条").unwrap();
+        app.submit("id:message").unwrap();
+        let field = |a: &Headless| {
+            a.screen()
+                .input_text("id:message")
+                .unwrap()
+                .map(str::to_owned)
+        };
+        until(&mut app, "it sent", |a| {
+            sent(a, "第一条") == 1 && field(a).as_deref() == Some("")
+        });
+        app.press_keys(&["2"]).unwrap();
+        assert_eq!(field(&app).as_deref(), Some("2"), "{os:?}");
+    });
 }
 
 /// Who comes into this user's call shows on the open chat page of its
@@ -7901,6 +8221,14 @@ fn unread_dot_tracks_each_channel_separately() {
     to_channels(&mut app);
     app.tick(200);
     assert!(read(&app, "大厅"), "already-read 大厅 stays read");
+}
+
+/// `c` as `Screen::view_style` gives a color.
+fn rgba(c: Rgba) -> u32 {
+    [c.r, c.g, c.b, c.a]
+        .map(|v| (v * 255.0).round() as u32)
+        .into_iter()
+        .fold(0, |n, v| n << 8 | v)
 }
 
 /// How many of this user's messages with `text` the chat shows as sent.
@@ -9180,6 +9508,71 @@ fn a_hold_cut_short_by_the_back_never_talks() {
     assert_eq!(pressed(&app, "按住说话"), Some(Checked::False));
 }
 
+/// In 按键说话 the talk lasts as long as the finger is down, wherever it
+/// drifts, and the drift does not pull the call bar's panel open. A short
+/// tap still mutes, also after a talk that drifted. Another finger on the
+/// screen does not hold the talk. In 语音激活 a pull that starts on the key
+/// still opens the panel.
+#[test]
+fn a_drift_of_the_finger_keeps_the_talk() {
+    both_room(|os, mut app, _, _| {
+        open_setting(&mut app, "me-voice");
+        app.tap("role:radio[按键说话]");
+        until(&mut app, "ptt selected", |a| {
+            named(a, "按键说话").and_then(|n| n.checked) == Some(Checked::True)
+        });
+        open_my_channel(&mut app);
+        until(&mut app, "hold to talk shown", |a| {
+            pressed(a, "按住说话") == Some(Checked::False)
+        });
+        for drift in [point(px(0.0), px(-120.0)), point(px(90.0), px(20.0))] {
+            let hold = DragOptions::default().hold(Duration::from_millis(400));
+            app.drag_and_hold("id:mic", drift, hold).unwrap();
+            app.tick(300);
+            assert_eq!(pressed(&app, "按住说话"), Some(Checked::True), "{os:?}");
+            app.drop_held().unwrap();
+            until(&mut app, "the talk over", |a| {
+                pressed(a, "按住说话") == Some(Checked::False)
+            });
+            assert!(named(&app, "降噪").is_none(), "{os:?}: the panel opened");
+        }
+        let down = |id, target: &str| {
+            let target = target.to_owned();
+            let position = None;
+            TouchPointer::new(id, vec![TouchAction::Down { target, position }])
+        };
+        app.touch(&[down(1, "id:mic"), down(2, "id:open-chat")])
+            .unwrap();
+        until(&mut app, "talking", |a| {
+            pressed(a, "按住说话") == Some(Checked::True)
+        });
+        app.touch(&[TouchPointer::new(1, vec![TouchAction::Up])])
+            .unwrap();
+        until(&mut app, "the key's own finger lifted", |a| {
+            pressed(a, "按住说话") == Some(Checked::False)
+        });
+        app.touch(&[TouchPointer::new(2, vec![TouchAction::Up])])
+            .unwrap();
+        app.tap("id:mic");
+        until(&mut app, "muted by a tap", |a| {
+            pressed(a, "取消闭麦") == Some(Checked::True)
+        });
+        app.tap("id:mic");
+        until(&mut app, "hold to talk again", |a| {
+            pressed(a, "按住说话") == Some(Checked::False)
+        });
+
+        open_setting(&mut app, "me-voice");
+        app.tap("role:radio[语音激活]");
+        open_my_channel(&mut app);
+        until(&mut app, "the mute key", |a| pressed(a, "闭麦").is_some());
+        app.drag("id:mic", point(px(0.0), px(-64.0)), DragOptions::default())
+            .unwrap();
+        until(&mut app, "the panel", |a| named(a, "降噪").is_some());
+        assert_eq!(pressed(&app, "闭麦"), Some(Checked::False), "{os:?}");
+    });
+}
+
 /// The channel tree leads to the room page, with its cards and the call
 /// bar, and back; the dock and the floating window show only on the
 /// root, so 通知, 我 and its settings pages show neither. 断开连接 on the
@@ -9677,6 +10070,35 @@ fn a_mention_from_another_channel_opens_its_chat_not_the_one_left() {
     assert!(!app.screen().shows("在吗"));
 }
 
+/// A mention on a server out of view opens its chat there, whatever
+/// channel this user has on the server in view.
+#[test]
+fn a_mention_on_another_server_opens_its_chat() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let (weekend, _) = server("周末车队");
+        let lan = Peer::join(&dir.join("lan"), &weekend, "阿岚", 1, false);
+        let mut app = enter(os, &dir.join("me"), &link);
+        add_server(&mut app, &weekend);
+        pick_server(&mut app, "杭州");
+        app.press("role:button[游戏开黑]").unwrap();
+        until(&mut app, "in 游戏开黑", |a| in_channel(a, "游戏开黑"));
+        to_channels(&mut app);
+        lan.say_to("林舟", "@林舟 来");
+        until(&mut app, "the bell's count", |a| {
+            named(a, "通知，1 条未读").is_some()
+        });
+        open_inbox(&mut app);
+        until(&mut app, "the mention", |a| a.count("id:note-row") == 1);
+        app.tap("id:note-row");
+        until(&mut app, "the mention's chat", |a| {
+            a.count("id:page-chat") == 1
+                && named(a, "聊天，游戏开黑").is_some()
+                && a.screen().shows("@林舟 来")
+        });
+    });
+}
+
 /// Joining by a link opened from the profile or the notifications shows
 /// the joined server's channel list on top.
 #[test]
@@ -9994,7 +10416,8 @@ fn a_device_menu_follows_the_system() {
 }
 
 /// A mention in the chat reads bold on its own fill; the rest of the
-/// message stays plain.
+/// message stays plain. A message that mentions this user has its row
+/// marked, as another's has not.
 #[test]
 fn a_mention_in_the_chat_is_marked() {
     both_os(|os, dir| {
@@ -10016,6 +10439,22 @@ fn a_mention_in_the_chat_is_marked() {
         assert!(plain.background.is_none(), "{os:?}: the rest is plain");
         let stranger = app.screen().span_style("text:@nobody").unwrap();
         assert!(stranger.background.is_none(), "{os:?}: no one by that name");
+
+        let light = howl_ui::theme::Theme::Light.palette();
+        lan.say("你们先开");
+        let fill = |app: &mut Headless, text: &str| {
+            let row = said(app, text);
+            let style = app.screen().view_style(&row).unwrap();
+            style.and_then(|s| s.background_color)
+        };
+        assert_eq!(
+            [
+                fill(&mut app, "@林舟 八点半见 @nobody"),
+                fill(&mut app, "你们先开"),
+            ],
+            [Some(rgba(light.fill_mention_row)), None],
+            "{os:?}"
+        );
     });
 }
 

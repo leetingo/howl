@@ -20,7 +20,7 @@ pub const REPO: &str = "leetingo/howl";
 /// Canonical signed manifest URL for the latest release.
 pub const MANIFEST_URL: &str =
     "https://github.com/leetingo/howl/releases/latest/download/latest.json";
-/// Release page URL opened when a platform cannot self-install.
+/// The page of the newest release, where a user downloads it themselves.
 pub const RELEASES_URL: &str = "https://github.com/leetingo/howl/releases/latest";
 /// Hex-encoded 32-byte Ed25519 public key verifying `latest.json` signatures.
 pub const UPDATE_PUBLIC_KEY_HEX: &str =
@@ -246,20 +246,7 @@ pub fn is_valid_update_url(url: &str, allow_local_http: bool) -> bool {
     if url.starts_with("https://") {
         return url.len() > "https://".len();
     }
-    allow_local_http && is_loopback_http(url)
-}
-
-fn is_loopback_http(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("http://") else {
-        return false;
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = if let Some(bracketed) = authority.strip_prefix('[') {
-        bracketed.split(']').next().unwrap_or("")
-    } else {
-        authority.split(':').next().unwrap_or("")
-    };
-    host == "127.0.0.1" || host == "::1" || host.eq_ignore_ascii_case("localhost")
+    allow_local_http && url.starts_with("http://") && is_loopback_url(url)
 }
 
 /// Whether `url` points to localhost / loopback (`http` or `https`).
@@ -471,12 +458,14 @@ mod http {
 
     const MAX_REDIRECTS: usize = 10;
 
+    /// `silence` ends a body that stops coming. Only `global` limits the
+    /// whole time: a slow link that still delivers takes as long as it needs.
     fn make_agent(
         url: &str,
         proxy: Option<&str>,
         connect: Duration,
         recv_resp: Duration,
-        recv_body: Option<Duration>,
+        silence: Duration,
         global: Option<Duration>,
     ) -> Result<ureq::Agent, UpdateError> {
         let mut cfg = ureq::Agent::config_builder()
@@ -489,10 +478,8 @@ mod http {
             .max_redirects(0)
             .max_redirects_will_error(false)
             .timeout_connect(Some(connect))
-            .timeout_recv_response(Some(recv_resp));
-        if let Some(d) = recv_body {
-            cfg = cfg.timeout_recv_body(Some(d));
-        }
+            .timeout_recv_response(Some(recv_resp))
+            .timeout_per_read(Some(silence));
         if let Some(d) = global {
             cfg = cfg.timeout_global(Some(d));
         }
@@ -528,7 +515,7 @@ mod http {
         allow_local_http: bool,
         connect: Duration,
         recv_resp: Duration,
-        recv_body: Option<Duration>,
+        silence: Duration,
         global: Option<Duration>,
     ) -> Result<ureq::http::Response<ureq::Body>, UpdateError> {
         let mut url = initial_url.to_owned();
@@ -538,7 +525,7 @@ mod http {
                     "disallowed update URL: {url}"
                 )));
             }
-            let agent = make_agent(&url, proxy, connect, recv_resp, recv_body, global)?;
+            let agent = make_agent(&url, proxy, connect, recv_resp, silence, global)?;
             let resp = agent
                 .get(&url)
                 .header("User-Agent", concat!("Howl/", env!("CARGO_PKG_VERSION")))
@@ -575,7 +562,7 @@ mod http {
             allow_local_http,
             Duration::from_secs(10),
             Duration::from_secs(15),
-            Some(Duration::from_secs(15)),
+            Duration::from_secs(15),
             Some(Duration::from_secs(20)),
         )?;
         let mut reader = resp
@@ -626,7 +613,7 @@ mod http {
                 allow_local_http,
                 Duration::from_secs(15),
                 Duration::from_secs(20),
-                Some(Duration::from_secs(600)),
+                Duration::from_secs(30),
                 None,
             )?;
             let total = resp.body().content_length().or(expected_size);
@@ -680,6 +667,55 @@ mod http {
             let _ = fs::remove_file(&part);
         }
         result
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::io;
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::mpsc;
+        use std::thread;
+
+        use super::*;
+
+        const SILENCE: Duration = Duration::from_secs(1);
+
+        /// Reads the 8 bytes that `send` writes on a loopback connection.
+        fn body(send: impl FnOnce(&mut TcpStream) + Send + 'static) -> io::Result<Vec<u8>> {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/howl", listener.local_addr().unwrap());
+            thread::spawn(move || {
+                let mut stream = listener.accept().unwrap().0;
+                let _ = stream.read(&mut [0; 4096]);
+                let head = "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n";
+                stream.write_all(head.as_bytes()).unwrap();
+                send(&mut stream);
+            });
+            let wait = Duration::from_secs(30);
+            let mut got = get_following(&url, None, true, wait, wait, SILENCE, None).unwrap();
+            let mut bytes = Vec::new();
+            got.body_mut().as_reader().read_to_end(&mut bytes)?;
+            Ok(bytes)
+        }
+
+        #[test]
+        fn a_download_may_take_long_but_not_stop() {
+            let slow = body(|stream| {
+                for n in 0..8 {
+                    thread::sleep(SILENCE / 5);
+                    stream.write_all(&[n]).unwrap();
+                }
+            });
+            assert_eq!(slow.unwrap(), [0, 1, 2, 3, 4, 5, 6, 7]);
+
+            let (done, wait) = mpsc::channel::<()>();
+            let stopped = body(move |stream| {
+                stream.write_all(&[0; 7]).unwrap();
+                let _ = wait.recv();
+            });
+            assert!(stopped.is_err(), "the other end still holds the link");
+            drop(done);
+        }
     }
 }
 

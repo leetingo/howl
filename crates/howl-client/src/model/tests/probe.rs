@@ -105,6 +105,7 @@ fn trusting_again_keeps_the_server_until_the_address_answers() {
 
     let out = t.act(Action::TrustAgain {
         server: A,
+        name: None,
         request: 1,
     });
     let probe = Out::Probe {
@@ -121,6 +122,7 @@ fn trusting_again_keeps_the_server_until_the_address_answers() {
     let c = ServerKey([0xc; 32]);
     t.act(Action::TrustAgain {
         server: A,
+        name: None,
         request: 2,
     });
     t.m.probed(2, Ok(c));
@@ -140,4 +142,76 @@ fn trusting_again_keeps_the_server_until_the_address_answers() {
             .any(|o| matches!(o, Out::Dial { server, .. } if *server == c))
     );
     assert_eq!(t.active(), Some(c));
+}
+
+/// The user keeps the name and the avatar they had on a server trusted
+/// again: they join with both, which the next start still has, and the
+/// avatar's file stays though no other server shows it.
+#[test]
+fn trusting_again_keeps_this_servers_own_name_and_avatar() {
+    let mut t = T::new();
+    let link = t.online(A, vec![]);
+    t.act(Action::SetServerName {
+        server: A,
+        name: Some("小林".into()),
+    });
+    let out = t.act(set_avatar(Some(A)));
+    t.made(&out, Ok(face(5)));
+    t.blob(A, link, BlobEvent::Stored(hash(5)));
+    assert_eq!(t.server(A).avatar.map(|i| i.hash), Some(hash(5)));
+    // The server shows it, so it is one of the faces its loss lets go.
+    let shown = ServerMsg::Avatar {
+        id: ME,
+        avatar: Some(hash(5)),
+    };
+    t.msg(A, link, shown);
+    t.event(A, link, LinkEvent::KeyChanged);
+    t.deleted();
+
+    t.act(Action::TrustAgain {
+        server: A,
+        name: None,
+        request: 1,
+    });
+    t.m.probed(1, Ok(C));
+    let out = t.step();
+    let joined = out.iter().find_map(|o| match o {
+        Out::Dial { name, avatar, .. } => Some((name.as_str(), *avatar)),
+        _ => None,
+    });
+    assert_eq!(joined, Some(("小林", Some(hash(5)))));
+    assert_eq!(t.deleted(), []);
+    let kept = t.store.load(ME).unwrap().servers;
+    let kept = kept.iter().find(|s| s.key == C).unwrap();
+    let kept = (kept.name.as_deref(), kept.avatar);
+    assert_eq!(kept, (Some("小林"), Some(hash(5))));
+}
+
+/// A name typed on the card of the server trusted again is the one the user
+/// joins with, in place of the name they had there.
+#[test]
+fn trusting_again_joins_under_the_name_typed() {
+    let mut t = T::new();
+    let global = t.settings().name;
+    let link = t.online(A, vec![]);
+    t.act(Action::SetServerName {
+        server: A,
+        name: Some("小林".into()),
+    });
+    t.event(A, link, LinkEvent::KeyChanged);
+    t.act(Action::TrustAgain {
+        server: A,
+        name: Some("老林".into()),
+        request: 1,
+    });
+    assert_eq!(t.server(A).name.as_deref(), Some("小林"), "not before");
+    t.m.probed(1, Ok(C));
+    let out = t.step();
+    let joined = out.iter().find_map(|o| match o {
+        Out::Dial { name, .. } => Some(name.as_str()),
+        _ => None,
+    });
+    assert_eq!(joined, Some("老林"));
+    assert_eq!(t.server(C).name.as_deref(), Some("老林"));
+    assert_eq!(t.settings().name, global);
 }

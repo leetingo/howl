@@ -1,15 +1,16 @@
 //! Chat files: what the user picked, pasted or dropped to send, which
-//! the core sends as a picture if it can make one of it, else as a file,
-//! as Discord sends any file and shows an image as a picture; the
-//! line a file shows in the chat; and a fetched file handed on: to the
-//! path a desktop's save dialog gave, or under its own name to another
-//! app on a phone.
+//! the core sends as a picture if it can make one of it, else mostly as a
+//! file, as `Client::attach` says; the line a file shows in the chat; and
+//! a fetched file handed on: to the path a desktop's save dialog gave, or
+//! under its own name to another app on a phone.
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
-use howl_client::{FileState, MAX_FILE, MAX_IMAGE_BYTES, MessageFile, Source};
+use howl_client::{FileState, MAX_FILE, MAX_IMAGE_BYTES, MAX_PIXELS, MessageFile, Source};
 use nsh_core::element::FileDropEvent;
+use nsh_core::geometry::DevicePixels;
 use nsh_core::picker::{FilePickRequest, PickRequest, PickedFile, PickedStatus};
 use nsh_core::{PasteEvent, PastedFile};
 
@@ -56,7 +57,16 @@ pub fn request() -> FilePickRequest {
 
 /// What the system's photo picker asks for: up to `AT_ONCE` pictures.
 pub fn photos() -> PickRequest {
-    PickRequest::new(true, AT_ONCE as u32)
+    pictures(AT_ONCE)
+}
+
+/// A pick of at most `most` pictures for the core. The core reads none over
+/// `MAX_PIXELS`, so the system shrinks a larger one, and keeps no EXIF of
+/// it. Windows shrinks none, and the core refuses such a photo.
+pub(crate) fn pictures(most: usize) -> PickRequest {
+    let mut request = PickRequest::new(most > 1, most as u32);
+    request.max_dimension = Some(DevicePixels(MAX_PIXELS.isqrt() as i32));
+    request
 }
 
 /// The first `most` of what the user chose, then that there were more.
@@ -85,16 +95,29 @@ pub fn dropped(drop: &FileDropEvent) -> Vec<Chosen> {
     first(AT_ONCE, given.chain(named))
 }
 
-/// The files in a paste: a screenshot or an image copied from a page or
-/// an app, and files copied in a file manager. None in a paste of text
-/// alone, which the field takes as it is.
+/// The files a paste sends: a screenshot or an image copied from a page or
+/// an app, and files copied in a file manager. None where the user copied
+/// text, which goes in the field: an app such as Excel puts a picture of
+/// the text beside it, which nobody asked to send. The text beside files
+/// copied in a file manager is only their names, and the text beside an
+/// image copied in Safari only its address.
 pub fn pasted(paste: &PasteEvent) -> Vec<Chosen> {
+    let text = paste.text.trim();
+    if paste.uris.is_empty() && !text.is_empty() && !is_address(text) {
+        return Vec::new();
+    }
     let given = |f: &PastedFile| file(f.name.clone(), f.len, Some(f.data.clone()));
     let large = |f: &PastedFile| file(f.name.clone(), f.len, None);
     let chosen = (paste.files.iter().map(given))
         .chain(paste.too_large.iter().map(large))
         .chain(paste.uris.iter().map(|u| read(u)));
     first(AT_ONCE, chosen)
+}
+
+/// Whether `text` is one address that an image on a page may have.
+fn is_address(text: &str) -> bool {
+    !text.contains(char::is_whitespace)
+        && url::Url::parse(text).is_ok_and(|u| matches!(u.scheme(), "http" | "https" | "data"))
 }
 
 /// A file of `len` bytes by its name, with its bytes if they were read.
@@ -145,7 +168,10 @@ pub fn problem_line(why: FileProblem) -> String {
 /// Copies the core's file, named by its hash, under the file's own name
 /// into `dir`, which holds only the file handed on last, and gives the
 /// copy's path. Another app reads the copy, so the core may drop its own.
+/// Two at once go one after the other: each empties `dir` first.
 pub fn named_copy(from: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir)?;
     let to = dir.join(name);
@@ -284,6 +310,32 @@ mod tests {
         let pasted = pasted(&paste);
         let more = Err(FileProblem::TooMany(10));
         assert_eq!((pasted.len(), pasted.last()), (11, Some(&more)));
+    }
+
+    /// Text that came with a picture of it, as from Excel, goes in the
+    /// field, and the picture goes nowhere. A file manager's text is only
+    /// the names of the files copied there.
+    #[test]
+    fn a_paste_of_text_sends_no_picture_of_it() {
+        let mut paste = PasteEvent::new("三月\t1200");
+        paste.files.push(PastedFile::image(PNG.to_vec()));
+        paste
+            .too_large
+            .push(PastedFile::too_large("b.png", "image/png", u64::MAX));
+        assert_eq!(pasted(&paste), Vec::new());
+        paste.text = " \r\n".into();
+        assert_eq!(pasted(&paste).len(), 2, "white space is no text");
+        paste.text = "https://example.com/a.png".into();
+        assert_eq!(pasted(&paste).len(), 2, "an image copied in Safari");
+        paste.text = "看 https://example.com/a.png".into();
+        assert_eq!(pasted(&paste), Vec::new());
+        assert_eq!(pasted(&PasteEvent::new("https://example.com")), Vec::new());
+
+        let path = std::env::temp_dir().join("报告.pdf");
+        let mut paste = PasteEvent::new("报告.pdf");
+        paste.uris = vec![url::Url::from_file_path(&path).unwrap().into()];
+        let sent = Ok(("报告.pdf".to_owned(), Source::Path(path)));
+        assert_eq!(pasted(&paste), [sent]);
     }
 
     #[test]

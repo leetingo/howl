@@ -8,6 +8,7 @@ use howl_server::Keypair;
 use howl_ui::language::Word;
 use howl_ui::{strings, theme};
 use nsh_core::ImageData;
+use nsh_core::file_dialog::{FileRequest, extensions};
 use nsh_core::picker::PickedFile;
 use nsh_core::prelude::{point, px, size};
 use nsh_testing::{DialogAnswer, Headless};
@@ -71,6 +72,14 @@ fn an_identity_file_exports_and_another_replaces_this_users_key() {
     until(&mut app, "exported", |a| {
         shows(a, strings::IDENTITY_EXPORTED.get())
     });
+    // The dialog adds the file's type to a name typed without one.
+    let asked = app.screen().file_requests().last().cloned();
+    let Some(FileRequest::SaveDialog(asked)) = asked else {
+        panic!("the save dialog, not {asked:?}");
+    };
+    let name = strings::IDENTITY_FILE_NAME.get();
+    assert_eq!(asked.file_name.as_deref(), Some(name));
+    assert_eq!(extensions(&asked.filters), ["howlid"]);
     let exported = std::fs::read(&saved).unwrap();
     let back = Keypair::import(&exported, b"correct horse").unwrap();
     assert_eq!(*back.public(), mine);
@@ -121,6 +130,21 @@ fn an_identity_file_exports_and_another_replaces_this_users_key() {
         shows(a, strings::IDENTITY_SAME.get())
     });
     assert!(app.pending_dialog().is_none());
+
+    // How it ended goes with the page, and so does a form left open.
+    app.press("role:tab[语音]").unwrap();
+    app.press("role:tab[个人资料]").unwrap();
+    app.wait_id("id:server-names");
+    assert!(!shows(&app, strings::IDENTITY_SAME.get()));
+    press(&mut app, strings::EXPORT_IDENTITY.get());
+    let field = format!("label:{pass}");
+    app.wait_id(&field);
+    app.press_window_close("settings").unwrap();
+    app.wait_for_gone(&field, WAIT).unwrap();
+    app.press("id:settings").unwrap();
+    app.press("role:tab[个人资料]").unwrap();
+    app.wait_id("id:server-names");
+    assert_eq!(app.count(&field), 0, "the form is closed");
 }
 
 /// In the least and the usual size of the window, what a press opens at the

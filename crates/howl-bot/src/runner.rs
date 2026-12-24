@@ -89,7 +89,7 @@ pub async fn run(o: Options) -> Result<Infallible, String> {
             }
         },
     };
-    eprintln!("howl-bot: {}", introduce(&manifest.name, me.public()));
+    log!("howl-bot: {}", introduce(&manifest.name, me.public()));
     let (lines_tx, mut lines) = mpsc::channel(1);
     let (exits_tx, mut exits) = mpsc::unbounded_channel();
     let now = Instant::now();
@@ -338,7 +338,7 @@ async fn open(
     opening: Open,
 ) -> Result<(Link<TcpStream>, View), Failure> {
     let opened = async {
-        let stream = TcpStream::connect(&addr)
+        let stream = howl_proto::dial(&addr)
             .await
             .map_err(|e| Failure::Link(e.into()))?;
         let mut link = howl_proto::connect(stream, &me, &server.0)
@@ -438,7 +438,7 @@ impl Runner {
             Err(f) => return self.down(f),
         };
         self.token = None;
-        eprintln!(
+        log!(
             "howl-bot: online at {} with {:?}",
             self.addr,
             api::scope_names(view.grant)
@@ -476,7 +476,7 @@ impl Runner {
                 backoff(self.tries)
             }
         };
-        eprintln!(
+        log!(
             "howl-bot: {}; again in {:.1} s",
             describe(&f),
             wait.as_secs_f32()
@@ -490,7 +490,7 @@ impl Runner {
             Ok(e) => e,
             // A later server's event: this runner has no line for it.
             Err(LinkError::Unknown(e)) => {
-                eprintln!("howl-bot: dropped an event: {e}");
+                log!("howl-bot: dropped an event: {e}");
                 return Ok(());
             }
             Err(e) => return self.down(Failure::Link(e)),
@@ -562,13 +562,13 @@ impl Runner {
 
     fn line(&mut self, run: u64, line: String) {
         if self.trace {
-            eprintln!("<- {line}");
+            log!("<- {line}");
         }
         let action = match api::action(&line) {
             Line::Act(a) => a,
             Line::Unknown => return,
             Line::Invalid { re, why } => {
-                eprintln!("howl-bot: skipped a plugin line: {why}");
+                log!("howl-bot: skipped a plugin line: {why}");
                 if let Some(re) = re
                     && self.plugin.as_ref().is_some_and(|p| p.run == run)
                 {
@@ -650,7 +650,7 @@ impl Runner {
     fn push(&mut self, event: api::Event) {
         let Some(plugin) = &self.plugin else { return };
         if let Push::Full = plugin.push(event.line()) {
-            eprintln!("howl-bot: the plugin left {QUEUE} lines unread; killed it");
+            log!("howl-bot: the plugin left {QUEUE} lines unread; killed it");
             let ran = plugin.started.elapsed();
             self.plugin = None;
             self.restart_after(ran);
@@ -660,6 +660,8 @@ impl Runner {
     fn start_plugin(&mut self) -> Result<(), String> {
         self.restart_at = None;
         self.runs += 1;
+        // The set keeps each task that ended until it is taken.
+        while self.tasks.try_join_next().is_some() {}
         let started = Plugin::start(
             &self.manifest,
             &self.dir,
@@ -681,7 +683,7 @@ impl Runner {
                 ));
             }
             Err(e) => {
-                eprintln!("howl-bot: cannot start the plugin: {e}");
+                log!("howl-bot: cannot start the plugin: {e}");
                 self.restart_after(Duration::ZERO);
             }
         }
@@ -692,7 +694,7 @@ impl Runner {
         let Some(plugin) = self.plugin.take_if(|p| p.run == run) else {
             return;
         };
-        eprintln!("howl-bot: the plugin ended: {why}");
+        log!("howl-bot: the plugin ended: {why}");
         self.restart_after(plugin.started.elapsed());
     }
 
@@ -702,7 +704,7 @@ impl Runner {
         }
         self.restarts += 1;
         let wait = restart_wait(self.restarts);
-        eprintln!(
+        log!(
             "howl-bot: starting the plugin again in {:.0} s",
             wait.as_secs_f32()
         );

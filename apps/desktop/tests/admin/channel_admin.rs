@@ -9,6 +9,7 @@ use crate::support::drive::{WAIT, named, place, start, start_speaking, until};
 use crate::support::members_only_server;
 use howl_ui::theme;
 use nsh_core::prelude::{px, size};
+use nsh_core::{EventKind, EventPayload, PayloadValue};
 use nsh_testing::{DialogAnswer, Headless};
 
 /// The channels in the column, top to bottom.
@@ -31,6 +32,10 @@ fn more(channel: &str) -> String {
 
 fn shows(app: &Headless, line: &str) -> bool {
     app.screen().texts().contains(&line)
+}
+
+fn count(app: &Headless, selector: &str) -> usize {
+    app.screen().count(selector).unwrap()
 }
 
 /// Drives `flows::CHANNEL_ADMIN`.
@@ -158,6 +163,94 @@ fn an_admin_creates_renames_reorders_and_deletes_channels() {
     until(&mut app, "临时 gone", |a| {
         column(a) == ["大厅", "开黑", "自习室", "电影", "闲聊"]
     });
+}
+
+/// Escape in a channel's name field leaves the channels as they are, for
+/// everyone: in the column it makes no new channel and renames none, and
+/// in the server settings, which it closes, it renames none.
+#[test]
+fn escape_in_a_channel_s_name_changes_no_channel() {
+    let (addr, key, admin) = members_only_server();
+    let dirs = tempfile::tempdir().unwrap();
+    let config = crate::support::config(dirs.path().join("me"), addr, key, Some(admin));
+    let mut app = start(config);
+    until(&mut app, "the admin online", |a| {
+        named(a, "林舟（你），管理员").is_some()
+    });
+    app.right_click("id:tree >> role:button[闲聊]").unwrap();
+    app.choose_menu_item("新建频道").unwrap();
+    app.wait_id("id:new-channel");
+    app.type_text("id:new-channel", "电影").unwrap();
+    app.press_key("escape").unwrap();
+    until(&mut app, "no field", |a| count(a, "id:new-channel") == 0);
+
+    app.right_click("id:tree >> role:button[闲聊]").unwrap();
+    app.choose_menu_item("重命名").unwrap();
+    app.wait_id("id:rename-channel-4");
+    app.clear("id:rename-channel-4").unwrap();
+    app.type_text("id:rename-channel-4", "开黑").unwrap();
+    app.press_key("escape").unwrap();
+    until(&mut app, "no field", |a| {
+        count(a, "id:rename-channel-4") == 0
+    });
+
+    app.press("id:server").unwrap();
+    app.choose_menu_item("服务器设置…").unwrap();
+    app.wait_id("id:server-name");
+    app.press("role:tab[频道]").unwrap();
+    app.wait_id("id:channel-name-3");
+    app.clear("id:channel-name-3").unwrap();
+    app.type_text("id:channel-name-3", "书房").unwrap();
+    // The desktops tell the field first and then close the window. The
+    // test driver closes it alone.
+    let field = app.screen().id("id:channel-name-3").unwrap();
+    let escape = vec![("key", PayloadValue::Str("Escape".into()))];
+    (app.engine().control()).dispatch_event(field, EventKind::KeyPress, EventPayload::Map(escape));
+    app.press_key("escape").unwrap();
+    until(&mut app, "the settings closed", |a| {
+        count(a, "id:channel-name-3") == 0
+    });
+
+    // The server does what it is asked in order: with this rename done, it
+    // was asked for nothing before it.
+    app.right_click("id:tree >> role:button[大厅]").unwrap();
+    app.choose_menu_item("重命名").unwrap();
+    app.wait_id("id:rename-channel-1");
+    app.clear("id:rename-channel-1").unwrap();
+    app.type_text("id:rename-channel-1", "临时").unwrap();
+    app.submit("id:rename-channel-1").unwrap();
+    until(&mut app, "大厅 renamed", |a| {
+        column(a).contains(&"临时".to_owned())
+    });
+    assert_eq!(column(&app), ["临时", "游戏开黑", "自习室", "闲聊"]);
+}
+
+/// 新建频道 opens its field, and the line under it, over the dock's top,
+/// also where the channels run past the column's foot.
+#[test]
+fn a_new_channel_s_field_stands_clear_of_the_dock() {
+    let channels = (1..=40).map(|i| format!("c{i}")).collect();
+    let (addr, key, admin) = server_with_channels(channels);
+    let dirs = tempfile::tempdir().unwrap();
+    let config = crate::support::config(dirs.path().join("me"), addr, key, Some(admin));
+    let mut app = start(config);
+    until(&mut app, "the admin online", |a| {
+        named(a, "林舟（你），管理员").is_some()
+    });
+    app.right_click("id:tree >> role:button[c1]").unwrap();
+    app.choose_menu_item("新建频道").unwrap();
+    app.wait_id("id:new-channel");
+    app.type_text("id:new-channel", "长".repeat(40).as_str())
+        .unwrap();
+    app.submit("id:new-channel").unwrap();
+    app.wait_id("id:channel-name-error");
+    app.settle();
+    let (_, top, ..) = place(&app, "id:tree");
+    let (_, dock, ..) = place(&app, "id:own");
+    for part in ["id:new-channel", "id:channel-name-error"] {
+        let (_, y, _, h) = place(&app, part);
+        assert!(top <= y && y + h <= dock, "{part} at {y} to {}", y + h);
+    }
 }
 
 fn server_with_channels(

@@ -256,6 +256,31 @@ fn the_shares_own_window_goes_full_screen() {
     back(&mut app, WindowMode::Normal);
 }
 
+/// The share's own window closes while the system still takes it out of
+/// full screen: 全屏 works on the stage after it.
+#[test]
+fn a_window_closed_on_its_way_out_leaves_full_screen_to_the_stage() {
+    let dirs = tempfile::tempdir().unwrap();
+    let (mut app, _xu, _) = watching(dirs.path());
+    app.press("id:pop-out").unwrap();
+    until(&mut app, "its own window", |a| count(a, "popped") == 1);
+    app.press_key("f").unwrap();
+    covers(&mut app, "share");
+    // Both presses come before the system says that the window left, as
+    // macOS says it only once its animation ends.
+    for id in ["id:fullscreen-key", "id:pop-in-window"] {
+        let key = app.screen().id(id).unwrap();
+        (app.engine().control()).dispatch_event(key, EventKind::Press, EventPayload::None);
+    }
+    until(&mut app, "the stage", |a| count(a, "popped") == 0);
+    back(&mut app, WindowMode::Normal);
+
+    app.press_key("f").unwrap();
+    covers(&mut app, "main");
+    app.press_key("escape").unwrap();
+    back(&mut app, WindowMode::Normal);
+}
+
 /// The bar in full screen has the call's keys, which do and say what the
 /// call bar's do, and the chat's, with the dot of a message not read.
 #[test]

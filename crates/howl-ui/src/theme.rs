@@ -99,15 +99,6 @@ impl Palette {
 }
 
 impl Palette {
-    /// Keep the channel icon distinct from the active call indicator.
-    pub fn channel_icon(&self, current: bool) -> Rgba {
-        if current {
-            self.text_primary
-        } else {
-            self.text_secondary
-        }
-    }
-
     /// What the glass shows: its fill over the window's color. The system's
     /// glass under the fill adds a shade of its own, up to 18 levels of 255
     /// on macOS 26; the fill is opaque enough that a tenth of it shows.
@@ -280,6 +271,10 @@ pub fn half(length: f32) -> f32 {
 /// The width of a 16:9 picture of this height.
 pub fn widescreen(height: f32) -> f32 {
     height * 16.0 / 9.0
+}
+
+pub fn widescreen_height(width: f32) -> f32 {
+    width * 9.0 / 16.0
 }
 
 /// A length with a ring of `ring` around it: on both sides.
@@ -479,15 +474,5 @@ mod tests {
     fn what_is_dimmed_shows_but_fainter() {
         assert_eq!(dimmed(false), 1.0);
         assert!(dimmed(true) > 0.0 && dimmed(true) < dimmed(false));
-    }
-
-    #[test]
-    fn this_users_channel_shows_in_ink_never_in_the_speech_accent() {
-        for theme in [Theme::Light, Theme::Dark, Theme::Warm] {
-            let p = theme.palette();
-            assert_eq!(p.channel_icon(true), p.text_primary);
-            assert_eq!(p.channel_icon(false), p.text_secondary);
-            assert_ne!(p.channel_icon(true), p.accent_text);
-        }
     }
 }

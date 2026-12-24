@@ -41,9 +41,6 @@ pub(super) struct Media {
     level: MicLevel,
     /// 试音, while it runs; nothing of it is kept.
     test: Option<Test>,
-    /// The user is in voice on a server, which holds the device, as of the
-    /// last reconcile.
-    call: bool,
     /// Whether the microphone itself hears speech.
     mic_speaking: bool,
     /// What the media was last told.
@@ -85,7 +82,6 @@ impl Media {
             metering: false,
             level: MicLevel::default(),
             test: None,
-            call: false,
             mic_speaking: false,
             mic_open: false,
             sound,
@@ -205,7 +201,7 @@ impl Media {
 
     fn test_blocked(&self) -> Option<MicTestBlock> {
         let output = self.audio.active_output.as_ref();
-        if self.call {
+        if self.audio.call {
             Some(MicTestBlock::InVoice)
         } else if self.audio.error.is_some() || self.audio.mic_denied {
             Some(MicTestBlock::Device)
@@ -285,7 +281,8 @@ impl Media {
     /// call or the meter needs.
     pub(super) fn reconcile(&mut self, prefs: &Prefs, open: bool, call: bool, fx: &mut Fx) {
         // First: a call's microphone never plays back to the user.
-        self.call = call;
+        self.audio_changed |= self.audio.call != call;
+        self.audio.call = call;
         self.settle_test(fx);
         if open != self.mic_open {
             self.mic_open = open;

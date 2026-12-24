@@ -222,9 +222,9 @@ impl Shares {
         (relayed + more) * u64::from(bitrate) <= self.relay_total
     }
 
-    /// `id`, the sharer of `lane`, found no path on it: the relay takes the
-    /// lane if it has room for one more at `bitrate`, else the watcher
-    /// hears that it has none.
+    /// `id`, the sharer of `lane`, found no straight path on it, or one too
+    /// slow: the relay takes the lane if it has room for one more at
+    /// `bitrate`, else the watcher hears that it has none.
     pub fn relay(&mut self, id: UserId, lane: LaneId, bitrate: u32) -> (News, Option<Relay>) {
         let room = self.carries(1, bitrate);
         let Some(l) = (self.lanes.get_mut(&lane)).filter(|l| l.sharer == id && !l.relayed) else {

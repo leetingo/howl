@@ -239,8 +239,6 @@ mod tests {
                 active,
                 muted,
                 sound_off,
-                // As the core says it of a settled link.
-                talking_to: active.filter(|_| !muted),
                 ..fixture::settings()
             }));
             let me = Member {

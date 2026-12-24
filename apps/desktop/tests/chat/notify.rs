@@ -5,13 +5,13 @@
 //! own channel. Settings say when the system refuses, and 消息通知 turned
 //! on asks.
 
-use crate::support::drive::{Driver, named, nodes, open_chat, start, until};
+use crate::support::drive::{Driver, engine, named, nodes, open_chat, start, to_front, until};
 use crate::support::notes::{answer, asked, closed};
 use crate::support::{Peer, Pipe, server};
 use nsh_core::AccessibilityRole;
 use nsh_core::PayloadValue;
 use nsh_core::notifications::{Notification, NotificationCommand, NotificationEvent};
-use nsh_core::platform::Lifecycle;
+use nsh_core::platform::{Lifecycle, Os};
 use nsh_testing::Headless;
 
 #[test]
@@ -154,6 +154,27 @@ fn a_message_in_the_back_shows_a_note_that_shows_its_conversation() {
             Some(NotificationCommand::Permission { ask: true, .. })
         )
     });
+
+    // The user allows it in the system's settings: back in front, the
+    // page asks for nothing any more.
+    until(&mut app, "the refusal again", refusal);
+    to_front(&mut app, false);
+    to_front(&mut app, true);
+    until(&mut app, "the check again", |a| asked(a).len() == 7);
+    let NotificationCommand::Permission { id, ask: false } = asked(&app)[6] else {
+        panic!("{:?}", asked(&app));
+    };
+    answer(
+        &mut app,
+        vec![
+            (NotificationEvent::ID, PayloadValue::Number(f64::from(id))),
+            (
+                NotificationEvent::PERMISSION,
+                PayloadValue::Str("granted".into()),
+            ),
+        ],
+    );
+    until(&mut app, "no refusal", |a| !refusal(a));
 }
 
 /// With the main window closed and the app in the menu bar or the tray,
@@ -284,4 +305,28 @@ fn a_recalled_message_takes_its_note() {
         pipe.resume();
         until(&mut app, "the note closed", |a| closed(a) == [note.clone()]);
     }
+}
+
+/// A note that the app showed before it ended goes as the next run shows
+/// its chat, once.
+#[test]
+fn a_note_of_an_earlier_run_goes_once_its_chat_is_seen() {
+    let (addr, key) = server();
+    let dirs = tempfile::tempdir().unwrap();
+    let peer = Peer::join(&dirs.path().join("peer"), addr, key, "阿岚", 0, false);
+    let config = || {
+        let invite = Some(crate::support::invite(addr));
+        crate::support::config(dirs.path().join("me"), addr, key, invite)
+    };
+    let (app, note) = noted(config(), &peer);
+    drop(app);
+    let mut engine = engine(Os::MacOs, config());
+    engine.environment.notifications = true;
+    let mut app = Driver::launch(engine);
+    open_chat(&mut app);
+    until(&mut app, "the message", |a| a.screen().shows("发错了"));
+    until(&mut app, "the note closed", |a| closed(a) == [note.clone()]);
+    peer.say("在吗");
+    until(&mut app, "the next message", |a| a.screen().shows("在吗"));
+    assert_eq!(closed(&app), [note], "no note shows since");
 }

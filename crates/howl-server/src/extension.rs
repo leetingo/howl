@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use howl_proto::{
     CloseReason, ExtAct, ExtEvent, Hash, IDLE_TIMEOUT, Link, LinkError, MOVE_BURST, MOVE_REFILL,
-    RATE_BURST, RATE_WINDOW, Token, UserId, Wants, bound_commands, valid_mentions, valid_name,
+    RATE_BURST, RATE_WINDOW, Token, UserId, Wants, bound_commands, log, valid_mentions, valid_name,
     valid_say,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -165,7 +165,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     Ok(act) => held = Some(act),
                     // A later revision's action: it costs a read and nothing
                     // more.
-                    Err(LinkError::Unknown(e)) => eprintln!("dropped an action from {id}: {e}"),
+                    Err(LinkError::Unknown(e)) => log(format_args!("dropped an action from {id}: {e}")),
                     Err(LinkError::Decode(_)) => {
                         break closed(&mut link, CloseReason::BadMessage).await;
                     }

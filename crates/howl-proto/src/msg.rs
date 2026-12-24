@@ -401,7 +401,7 @@ fn game_name(name: &str) -> String {
         .filter(|w| !w.is_empty())
         .collect();
     let line: String = (words.join(" ").chars())
-        .filter(|c| c.general_category() != GeneralCategory::Format || JOINERS.contains(c))
+        .filter(|c| !hides(*c))
         .take(MAX_GAME_NAME_CHARS)
         .collect();
     line.trim_matches([' ', JOINERS[0], JOINERS[1]]).to_owned()
@@ -1099,11 +1099,15 @@ pub fn bound_commands(about: &mut String, commands: &mut Vec<Command>) {
     }
     let mut kept: Vec<Command> = Vec::new();
     for c in commands.drain(..) {
+        // Not after the loop: a link not let in yet may bring thousands,
+        // and each is compared with all kept before it.
+        if kept.len() == MAX_COMMANDS {
+            break;
+        }
         if c.valid() && !kept.iter().any(|k| k.name == c.name) {
             kept.push(c);
         }
     }
-    kept.truncate(MAX_COMMANDS);
     while commands_bytes(about, &kept) > MAX_COMMANDS_BYTES {
         kept.pop();
     }
@@ -1340,10 +1344,11 @@ pub enum ClientMsg {
     },
     /// Must be in `ServerInfo::relay_bitrates`.
     SetRelayBitrate(u32),
-    /// From the sharer of a lane on which no path opened: the server
-    /// relays the lane and tells both ends `Relayed`, or tells the watcher
-    /// `RelayFull` when one more lane at `ServerInfo::relay_bitrate` would
-    /// take its relays past `--relay-mbps`.
+    /// From the sharer of a lane on which no path opened, or whose straight
+    /// path is too slow: the server relays the lane and tells both ends
+    /// `Relayed`, or tells the watcher `RelayFull` when one more lane at
+    /// `ServerInfo::relay_bitrate` would take its relays past
+    /// `--relay-mbps`.
     Relay(LaneId),
     /// From the sharer of a relayed lane that moved to a straight path:
     /// the server relays it no more.
@@ -2272,6 +2277,22 @@ pub fn valid_name(name: &str) -> bool {
 /// The zero-width joiners a line may hold, but not at either end.
 const JOINERS: [char; 2] = ['\u{200C}', '\u{200D}'];
 
+/// Whether `c` is a format character that hides text or turns it around:
+/// any but the joiners.
+fn hides(c: char) -> bool {
+    c.general_category() == GeneralCategory::Format && !JOINERS.contains(&c)
+}
+
+/// `name` as any device saves a file under it and as it reads: each path
+/// separator, control character, character Windows refuses in a file name,
+/// and format character that hides text or turns it around, so that an
+/// `.exe` could read as a `.pdf`, becomes `_`. A sender names its file so,
+/// and a receiver shows each file so, whatever its sender did.
+pub fn safe_file_name(name: &str) -> String {
+    let refused = |c: char| c.is_control() || hides(c) || r#"/\<>:"|?*"#.contains(c);
+    name.replace(refused, "_")
+}
+
 /// One line of 1 to `max` characters, as `valid_name` says of a name.
 pub fn valid_line(name: &str, max: usize) -> bool {
     use GeneralCategoryGroup::{Letter, Number, Punctuation, Symbol};
@@ -2284,11 +2305,7 @@ pub fn valid_line(name: &str, max: usize) -> bool {
             Letter | Number | Punctuation | Symbol
         ) && !FILLERS.contains(&c)
     };
-    let hidden = |c: char| {
-        c.is_control()
-            || (c.is_whitespace() && c != ' ')
-            || (c.general_category() == GeneralCategory::Format && !JOINERS.contains(&c))
-    };
+    let hidden = |c: char| c.is_control() || (c.is_whitespace() && c != ' ') || hides(c);
     (1..=max).contains(&chars)
         && name.trim_matches([' ', JOINERS[0], JOINERS[1]]) == name
         && name.chars().any(visible)
@@ -2477,6 +2494,24 @@ mod tests {
         };
         let news = ServerMsg::Stickers(vec![sticker; MAX_STICKERS]);
         assert!(fits_at(&news, STICKERS_REV));
+    }
+
+    #[test]
+    fn a_file_name_keeps_what_every_device_takes() {
+        for name in [
+            "报告 v2.pdf",
+            ".bashrc",
+            "👩\u{200D}💻.png",
+            "Screen\u{202F}Shot.png",
+        ] {
+            assert_eq!(safe_file_name(name), name);
+        }
+        assert_eq!(
+            safe_file_name(r#"a/b\c<d>e:f"g|h?i*j"#),
+            "a_b_c_d_e_f_g_h_i_j"
+        );
+        assert_eq!(safe_file_name("invoice\u{202E}fdp.exe"), "invoice_fdp.exe");
+        assert_eq!(safe_file_name("a\u{200B}\u{2066}\n.txt"), "a___.txt");
     }
 
     #[test]
@@ -3341,6 +3376,10 @@ mod tests {
         assert_eq!(check_commands(&about, &commands), Ok(()));
         assert_eq!(commands[0], wide(0));
         assert!(commands.len() < MAX_COMMANDS);
+        let short = |i: usize| command(&i.to_string(), "", "");
+        let mut commands: Vec<_> = (0..=MAX_COMMANDS).map(short).collect();
+        bound_commands(&mut about, &mut commands);
+        assert_eq!(commands, (0..MAX_COMMANDS).map(short).collect::<Vec<_>>());
     }
 
     #[test]

@@ -122,7 +122,8 @@ fn a_share_ends_with_its_channel_and_outlives_a_dropped_link() {
 
 /// The user never chose a channel, and the server put another channel
 /// first. Back, the session goes to the channel it was in, by id, and the
-/// share waits until it is there.
+/// share waits until it is there. A channel deleted meanwhile ends it, and
+/// the user hears why.
 #[test]
 fn a_share_goes_out_again_only_in_its_own_channel() {
     let mut t = T::new();
@@ -150,13 +151,17 @@ fn a_share_goes_out_again_only_in_its_own_channel() {
     let again = t.msg(A, link, moved);
     assert!(again.contains(&share(Some(TEST), 1)), "the same share");
 
-    // After another drop into Side, explicitly sharing a new source goes out
-    // in Side rather than waiting for Lobby.
+    // Another drop, in which an admin deletes Lobby.
     t.event(A, link, LinkEvent::Lost(Failure::Dropped));
     let out = t.retry(A);
     let link = T::dialed(&out, A);
+    assert_eq!(t.m.share_goal(), Some(&TEST), "kept through the drop");
     let out = t.welcome(A, link, &["Side"]);
     assert!(!shares(&out), "Lobby is gone");
+    assert_eq!(t.m.share_goal(), None, "and the share with it");
+    let room = t.room(A);
+    let ended = (room.share, room.share_problem);
+    assert_eq!(ended, (None, Some(ShareProblem::NoChannel)));
     let window = ShareSource::Window(9);
     let in_side = Action::Share {
         server: A,
@@ -165,6 +170,36 @@ fn a_share_goes_out_again_only_in_its_own_channel() {
     };
     let out = t.act(in_side);
     assert_eq!(out, [share_as(2, Some(window), 1)], "a new share in Side");
+}
+
+/// The channel shared to may also go while the session is on its way back
+/// there.
+#[test]
+fn a_share_ends_as_its_channel_goes_before_the_user_is_back_there() {
+    let mut t = T::new();
+    let link = t.online(A, vec![]);
+    t.act(Action::Join {
+        server: A,
+        channel: SIDE,
+    });
+    t.msg(A, link, moved_by(SIDE, None));
+    t.act(Action::Share {
+        server: A,
+        channel: SIDE,
+        source: TEST,
+    });
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    let link = T::dialed(&t.retry(A), A);
+    t.welcome(A, link, &["Lobby", "Side"]);
+    assert_eq!(t.m.share_goal(), Some(&TEST), "on the way to Side");
+    let left = ServerInfo {
+        channels: vec![ChannelInfo::new(LOBBY, "Lobby")],
+        ..ServerInfo::default()
+    };
+    t.msg(A, link, ServerMsg::Server(left));
+    assert_eq!(t.m.share_goal(), None);
+    let problem = t.room(A).share_problem;
+    assert_eq!(problem, Some(ShareProblem::NoChannel));
 }
 
 /// The system stops a camera in the background, so the share pauses
@@ -573,6 +608,61 @@ fn a_watch_layer_goes_to_the_plane_and_a_new_watch_starts_at_auto() {
     assert_eq!(t.room(A).watch_layers, WatchLayers::default());
 }
 
+/// The user chooses a picture's size, not a place in the list: as the
+/// sharer's quality changes the layers, the plane hears that size's new
+/// place once, also while the first offers list only the largest layers.
+/// The menu marks the size, or the one below it that comes in its place.
+#[test]
+fn a_chosen_size_stays_as_the_sharer_changes_the_layers() {
+    const P2160: (u32, u32) = (3840, 2160);
+    const P1080: (u32, u32) = (1920, 1080);
+    const P720: (u32, u32) = (1280, 720);
+    let mut t = T::new();
+    let two = user(2, 1);
+    let link = watching_on_a_path(&mut t, &two);
+    let offers = |t: &mut T, sizes: &[(u32, u32)]| -> Vec<Out> {
+        let part = |n| PlaneEvent::Offer {
+            layers: sizes[..n].to_vec(),
+            on: Some(0),
+        };
+        (1..=sizes.len())
+            .flat_map(|n| t.event(A, link, plane(part(n))))
+            .collect()
+    };
+    let marked = |t: &mut T| {
+        let layers = t.room(A).watch_layers;
+        let marked = layers.offered.get(usize::from(layers.chosen?))?;
+        Some((marked.width, marked.height))
+    };
+    let to_plane = |layer| Out::Plane(A, share::ToPlane::Layer(layer));
+    let pick = |layer| Action::WatchLayer { server: A, layer };
+
+    assert_eq!(offers(&mut t, &[P1080, P720]), []);
+    assert_eq!(t.act(pick(Some(1))), [to_plane(Some(1))]);
+    assert_eq!(offers(&mut t, &[P2160, P1080, P720]), [to_plane(Some(2))]);
+    assert_eq!(marked(&mut t), Some(P720));
+    assert_eq!(offers(&mut t, &[P1080, P720]), [to_plane(Some(1))]);
+    assert_eq!(marked(&mut t), Some(P720));
+
+    offers(&mut t, &[P2160, P1080, P720]);
+    assert_eq!(t.act(pick(Some(0))), [to_plane(Some(0))]);
+    assert_eq!(offers(&mut t, &[P1080, P720]), [], "the largest below it");
+    assert_eq!(marked(&mut t), Some(P1080));
+    assert_eq!(offers(&mut t, &[P2160, P1080, P720]), []);
+    assert_eq!(marked(&mut t), Some(P2160), "its own again");
+
+    assert_eq!(t.act(pick(Some(2))), [to_plane(Some(2))]);
+    assert_eq!(offers(&mut t, &[P2160, P1080]), []);
+    assert_eq!(
+        marked(&mut t),
+        Some(P1080),
+        "none so small, so the smallest"
+    );
+    assert_eq!(t.act(pick(None)), [to_plane(None)]);
+    assert_eq!(offers(&mut t, &[P1080, P720]), []);
+    assert_eq!(marked(&mut t), None, "自动 stays");
+}
+
 /// The size of the watched picture stays over a dropped link, so nothing
 /// turns until a new picture comes, and a watch of another share starts
 /// without one.
@@ -812,6 +902,7 @@ fn the_preview_reaches_every_link_once_and_the_room_shows_the_planes_word() {
     assert!(t.room(A).previewing);
 
     t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    assert!(!t.room(A).previewing, "its plane is gone");
     let out = t.pass(Duration::from_secs(1));
     let link = T::dialed(&out, A);
     let out = t.welcome(A, link, &["Lobby"]);

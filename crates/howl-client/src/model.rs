@@ -258,8 +258,9 @@ struct Entry {
     messages: messages::Messages,
     lists: admin::Lists,
     asked: images::Asked,
-    /// What the user asks of the server in the hold of a drop: set as an
-    /// online link drops, done once the next session starts in the hold.
+    /// What the user asks of the server in the hold of a drop, after what
+    /// the drop left unanswered: set as an online link drops, done once the
+    /// next session starts in the hold.
     later: Option<Later>,
     /// Until when the devices stay open for the call this link dropped,
     /// while it comes back. Read only while the link is down.
@@ -403,16 +404,20 @@ impl Model {
                 name,
                 request,
             } => (self.probes).add(request, &addr, channel, name, &mut self.fx),
-            Action::TrustAgain { server, request } => {
+            Action::TrustAgain {
+                server,
+                name,
+                request,
+            } => {
                 let addr = entry(&mut self.servers, server).map(|e| e.saved.addr.clone());
                 let known = addr.is_some();
-                (self.probes).trust_again(request, server, addr, &mut self.fx);
+                (self.probes).trust_again(request, server, addr, name, &mut self.fx);
                 if !known {
                     return;
                 }
             }
             Action::RemoveServer(key) => {
-                if self.forget(key).is_some() {
+                if self.forget(key) {
                     self.fx.write(Write::RemoveServer(key));
                 }
             }
@@ -759,10 +764,10 @@ impl Model {
                 self.set_pref(|p| &mut p.share_bitrate, bitrate);
             }
             Action::WatchLayer { server, layer } => {
-                if entry(&mut self.servers, server).is_none() {
+                let Some(e) = entry(&mut self.servers, server) else {
                     return;
-                }
-                if self.shares.watch_layer(server, layer) {
+                };
+                if self.shares.watch_layer(server, layer, e.room.as_ref()) {
                     self.fx.server_changed();
                 }
             }
@@ -951,6 +956,9 @@ impl Model {
                 let voices = &mut self.voices;
                 let (names, fx) = (self.images.names_mut(), &mut self.fx);
                 e.welcome(self.me, users, server, version, rev, voices, now, names, fx);
+                if let Some(room) = e.room.as_mut() {
+                    self.shares.forget_gone(key, room, now);
+                }
                 if e.expire_later(now, self.next_notice) {
                     self.next_notice += 1;
                 }
@@ -1212,6 +1220,7 @@ impl Model {
             ServerMsg::Server(info) => {
                 let title = room.server(info);
                 want.forget_gone(room);
+                self.shares.forget_gone(key, room, now);
                 if saved.title != title {
                     saved.title = title;
                     self.fx.write(Write::Server(saved.clone()));
@@ -1617,11 +1626,11 @@ impl Model {
         let answer = match (job, made) {
             // A later change made it moot.
             (None, _) => None,
-            // Neither a picture nor within `MAX_FILE`, or not read or kept.
             (Some(Job::Attach { server, .. }), Err(e)) => Some(Err(match e {
-                ImageError::TooLarge => NotSent::TooLarge {
+                ImageError::FileTooLarge => NotSent::TooLarge {
                     max: self.max_file(server) as u64,
                 },
+                ImageError::TooLarge => NotSent::ImageTooLarge,
                 ImageError::Unreadable => NotSent::Unreadable,
                 ImageError::NotSaved => NotSent::NotSaved,
             })),
@@ -1702,12 +1711,13 @@ impl Model {
         self.images.save(hash, content, &mut self.fx);
     }
 
-    /// An avatar made for `scope`: it becomes the setting at once if no
-    /// online server takes it, else once each of them stored it.
+    /// An avatar made for `scope`: it becomes the setting once each online
+    /// server that takes it and has another one stored it, at once if there
+    /// is none.
     fn new_avatar(&mut self, scope: Option<ServerKey>, hash: Hash) {
         let own = |e: &Entry| e.saved.avatar.is_some();
         let waiting: Vec<_> = (self.servers.iter())
-            .filter(|e| e.conn.session().is_some())
+            .filter(|e| (e.conn.session()).is_some_and(|s| !s.outbox.has_avatar(hash)))
             .filter(|e| scope.map_or(!own(e), |key| e.saved.key == key))
             .map(|e| e.saved.key)
             .collect();
@@ -2125,10 +2135,12 @@ impl Model {
     }
 
     /// Hangs up `key` and drops it from the list, with what the window
-    /// was told of it; returns where it was. The caller says what the
+    /// was told of it; whether it was there. The caller says what the
     /// store does with it.
-    fn forget(&mut self, key: ServerKey) -> Option<usize> {
-        let at = self.servers.iter().position(|e| e.saved.key == key)?;
+    fn forget(&mut self, key: ServerKey) -> bool {
+        let Some(at) = self.servers.iter().position(|e| e.saved.key == key) else {
+            return false;
+        };
         let asked = self.servers[at].lists.asked_members();
         self.servers[at].hang(&mut self.shares, &mut self.fx);
         self.servers.retain(|e| e.saved.key != key);
@@ -2148,21 +2160,34 @@ impl Model {
             self.prefs.active = None;
             self.save_settings();
         }
-        Some(at)
+        true
     }
 
     /// The server trusted again, now under the key it proved: a new
-    /// server without the old one's chat, in its place in the list. A key
-    /// already saved keeps its own place, and the old server goes.
+    /// server without the old one's chat, in its place in the list, with
+    /// the name and the avatar the user has there. A key already saved
+    /// keeps its own place, and the old server goes.
     fn replace(&mut self, old: ServerKey, key: ServerKey, addr: &str) {
-        let Some(at) = self.forget(old) else { return };
-        if entry(&mut self.servers, key).is_some() {
-            self.fx.write(Write::RemoveServer(old));
+        let Some(at) = self.servers.iter().position(|e| e.saved.key == old) else {
             return;
+        };
+        let known = entry(&mut self.servers, key).is_some();
+        if !known {
+            let was = &self.servers[at].saved;
+            let saved = Saved {
+                name: was.name.clone(),
+                avatar: was.avatar,
+                ..Saved::new(key, addr.to_owned())
+            };
+            // Before the old one goes, which would take the avatar's file
+            // with it.
+            self.servers.insert(at, Entry::new(saved));
         }
-        let saved = Saved::new(key, addr.to_owned());
-        self.servers.insert(at, Entry::new(saved));
-        self.fx.write(Write::Rekey { old, new: key });
+        self.forget(old);
+        self.fx.write(match known {
+            true => Write::RemoveServer(old),
+            false => Write::Rekey { old, new: key },
+        });
     }
 
     fn set_mic(&mut self, mic: Mic) {

@@ -12,10 +12,10 @@ use std::time::Duration;
 
 use howl_audio::Choice;
 use howl_audio::trigger::{Access, Bindings, Busy, Listener, Report};
-use howl_proto::{Invoke, Keypair, Sticker, UserId, load_or_create_keypair, replace_keypair};
+use howl_proto::{Invoke, Keypair, Sticker, UserId, load_or_create_keypair, log, replace_keypair};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::spawn_blocking;
-use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout_at};
+use tokio::time::{Instant, Interval, MissedTickBehavior, interval, sleep_until, timeout_at};
 
 use crate::blobs::Blobs;
 use crate::cache::{self, Cache, FileDone, IMAGES_DIR};
@@ -32,17 +32,25 @@ use crate::view::{
 };
 
 /// The media encodes one packet per 20 ms frame but cannot wake the loop,
-/// so the loop polls it, 100 times a second. A packet waits for the next
-/// poll, which is due at most 10 ms later; a busy loop adds to that.
+/// so the loop polls it, 100 times a second unless it is idle. A packet
+/// waits for the next poll, which is due at most 10 ms later; a busy loop
+/// adds to that.
 const COLLECT_INTERVAL: Duration = Duration::from_millis(10);
+/// The poll while the media is idle: only the device lists it was asked to
+/// refresh wait for it.
+const IDLE_INTERVAL: Duration = Duration::from_millis(250);
 pub const IDENTITY_FILE: &str = "identity.key";
 /// Held locked while a client runs, so a second client on the same
 /// directory fails at its start instead of overwriting the first's state.
 const LOCK_FILE: &str = "howl.lock";
-/// How often the store thread retries transient SQLite lock/busy errors.
+/// How soon the store thread first tries again to save what the store,
+/// locked or on a full disk, did not take.
 const STORE_RETRY: Duration = Duration::from_millis(200);
-/// Upper bound on SQLite's wait during final flush on `Client::drop`, keeping
-/// teardown within the documented 5 s budget.
+/// The longest it waits between two tries: each writes all that waits,
+/// which grows for as long as the disk stays full.
+const STORE_RETRY_MAX: Duration = Duration::from_secs(5);
+/// How long the last try, as the client goes, waits for a store that another
+/// process holds locked.
 const STORE_SHUTDOWN_WAIT: Duration = Duration::from_secs(4);
 
 /// The one audio device of the client, for every server at once. No method
@@ -60,6 +68,11 @@ pub trait Media: Send + 'static {
     fn deliver_share(&mut self, _speaker: u32, _frame: u32, _packet: &[u8], _picture: Duration) {}
     /// Hands over every packet encoded since the last call, oldest first.
     fn collect(&mut self, _send: &mut dyn FnMut(u32, &[u8])) {}
+    /// Whether no device runs, opens or waits to close, so nothing is
+    /// played or captured until the next `choose`.
+    fn idle(&self) -> bool {
+        false
+    }
     /// Whether to encode what the microphone hears. The client drops what
     /// is collected while closed, but a closed mic should send nothing at
     /// all, not even the end of a frame.
@@ -365,7 +378,9 @@ impl Client {
     /// Sends a file the user chose, as its name and its bytes or path, as
     /// a chat message of its own to `channel` on `server`: a picture if the
     /// core can make one of it, a JPEG, PNG, WebP or GIF of at most
-    /// `MAX_PIXELS`, else a file. The answer comes once the core has made
+    /// `MAX_PIXELS`, else a file. Such an image that makes no picture and
+    /// holds metadata, as a larger photo, does not go: its file would tell
+    /// where it was taken. The answer comes once the core has made
     /// the picture or named the file by its hash, about 0.1 s for a phone
     /// photo and up to a second for a whole chat file. With `reply` it
     /// replies as `say` does. Never blocks.
@@ -497,10 +512,10 @@ impl Client {
 
 /// Ends every link, each online one after its `Bye`, closes the mic and
 /// the sound, and waits for the threads, so the sink is not called after
-/// this returns. Actions still queued are kept but not carried out. A
-/// server that does not close a link after its `Bye` delays the return by
-/// `BYE_WAIT`, 1 s, and a store that another process holds locked by
-/// SQLite's wait, 5 s.
+/// this returns. Actions still queued are kept but not carried out. Servers
+/// that do not close a link after its `Bye` delay the return by `BYE_WAIT`,
+/// an audio device that hangs by its worker's `EXIT_WAIT`, and a store that
+/// another process holds locked by `STORE_SHUTDOWN_WAIT`.
 impl Drop for Client {
     fn drop(&mut self) {
         if let Some(stop) = self.stop.take() {
@@ -517,9 +532,10 @@ impl Drop for Client {
     }
 }
 
-/// Keeps writing queued batches, retrying transient SQLite lock/busy errors
-/// without dropping pending settings or state. On disconnect, tries one last
-/// flush bounded by `shutdown_wait` and exits so client teardown stays bounded.
+/// Writes the batches as they come. While the store is locked or the disk
+/// full, they wait in order: the first try again comes after `retry`, and
+/// the wait doubles up to `STORE_RETRY_MAX`. Once the core is gone, one last
+/// try waits for a lock at most `shutdown_wait`.
 fn run_store(
     mut store: Store,
     batches: std::sync::mpsc::Receiver<Vec<Write>>,
@@ -527,45 +543,44 @@ fn run_store(
     shutdown_wait: Duration,
 ) {
     use std::sync::mpsc::RecvTimeoutError;
+    use std::time::Instant;
 
     let _ = store.set_busy_timeout(retry);
     let mut pending: Vec<Vec<Write>> = Vec::new();
-    let mut deferred = false;
+    // While batches wait: when the next try is due, and the wait before it.
+    let mut held: Option<(Instant, Duration)> = None;
     loop {
-        if pending.is_empty() {
-            let Ok(first) = batches.recv() else {
-                break;
-            };
-            pending.push(first);
+        let next = match held {
+            None => batches.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some((due, _)) => batches.recv_timeout(due.saturating_duration_since(Instant::now())),
+        };
+        let last = matches!(next, Err(RecvTimeoutError::Disconnected));
+        if let Ok(batch) = next {
+            pending.push(batch);
             pending.extend(batches.try_iter());
-        } else {
-            match batches.recv_timeout(retry) {
-                Ok(first) => {
-                    pending.push(first);
-                    pending.extend(batches.try_iter());
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => {
-                    let _ = store.set_busy_timeout(shutdown_wait);
-                    pending = store.save_or_defer(pending);
-                    if !pending.is_empty() {
-                        let count: usize = pending.iter().map(Vec::len).sum();
-                        eprintln!(
-                            "howl: {count} changes were not saved before exit: the store is busy"
-                        );
-                    }
-                    break;
-                }
-            }
+        }
+        if last {
+            let _ = store.set_busy_timeout(shutdown_wait);
+        } else if held.is_some_and(|(due, _)| Instant::now() < due) {
+            continue;
         }
         pending = store.save_or_defer(pending);
-        if pending.is_empty() {
-            deferred = false;
-        } else if !deferred {
-            let count: usize = pending.iter().map(Vec::len).sum();
-            eprintln!("howl: {count} changes wait for the store");
-            deferred = true;
+        let count: usize = pending.iter().map(Vec::len).sum();
+        if last {
+            if count > 0 {
+                log(format_args!(
+                    "howl: {count} changes were not saved before exit: the store is locked or the disk is full"
+                ));
+            }
+            break;
         }
+        if count > 0 && held.is_none() {
+            log(format_args!("howl: {count} changes wait for the store"));
+        }
+        held = (count > 0).then(|| {
+            let wait = held.map_or(retry, |(_, wait)| (wait * 2).min(STORE_RETRY_MAX));
+            (Instant::now() + wait, wait)
+        });
     }
 }
 
@@ -639,10 +654,8 @@ async fn run(
     let mut blobs: HashMap<ServerKey, Blobs> = HashMap::new();
     let mut dials: HashMap<ServerKey, (u64, Dial)> = HashMap::new();
     let mut answers = Answers::default();
-    let mut collect = interval(COLLECT_INTERVAL);
-    // After a stall, a collect or two take every waiting packet, not one
-    // collect per missed tick.
-    collect.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut idle = false;
+    let mut collect = polls(COLLECT_INTERVAL);
     let mut sending_to = None;
     // The share goal the video was last told of, and the captures the
     // system ended, each with the goal the device held it for.
@@ -815,6 +828,13 @@ async fn run(
                 }
             }
         }
+        if media.idle() != idle {
+            idle = !idle;
+            collect = polls(match idle {
+                true => IDLE_INTERVAL,
+                false => COLLECT_INTERVAL,
+            });
+        }
         media.events(&mut |event| model.on_audio(event));
         let writes = model.take_writes();
         if !writes.is_empty() {
@@ -917,6 +937,15 @@ async fn run(
     media.close_device();
 }
 
+/// The loop's polls of the media, the first at once.
+fn polls(every: Duration) -> Interval {
+    let mut polls = interval(every);
+    // After a stall, a collect or two take every waiting packet, not one
+    // collect per missed tick.
+    polls.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    polls
+}
+
 fn take(
     model: &mut Model,
     media: &mut dyn Media,
@@ -994,6 +1023,7 @@ fn take(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     use std::sync::{Arc, Mutex};
 
     use tokio::task::yield_now;
@@ -1003,13 +1033,51 @@ mod tests {
 
     const ME: UserId = UserId([1; 32]);
 
-    /// Media that notes when the loop collects.
+    /// Media that notes when the loop collects, idle as a test says.
     #[derive(Clone, Default)]
-    struct Polls(Arc<Mutex<Vec<Instant>>>);
+    struct Polls {
+        at: Arc<Mutex<Vec<Instant>>>,
+        idle: Arc<AtomicBool>,
+    }
 
     impl Media for Polls {
         fn collect(&mut self, _: &mut dyn FnMut(u32, &[u8])) {
-            self.0.lock().unwrap().push(Instant::now());
+            self.at.lock().unwrap().push(Instant::now());
+        }
+
+        fn idle(&self) -> bool {
+            self.idle.load(SeqCst)
+        }
+    }
+
+    /// Runs the loop on `polls`, until either sender drops.
+    fn run_on(polls: &Polls) -> (mpsc::UnboundedSender<Request>, oneshot::Sender<()>) {
+        let (actions, rx) = mpsc::unbounded_channel();
+        let me = Keypair::generate();
+        let user = UserId(*me.public());
+        let kept = Store::open(":memory:".as_ref(), user)
+            .unwrap()
+            .load(user)
+            .unwrap();
+        let model = Model::new(user, kept, Cache::empty("/".into()));
+        let (to_store, _) = std::sync::mpsc::channel();
+        let (stop, stopped) = oneshot::channel();
+        let parts = Parts {
+            me,
+            key: PathBuf::from("/nowhere"),
+            media: Box::new(polls.clone()),
+            video: Arc::new(()),
+        };
+        tokio::spawn(run(model, parts, rx, stopped, to_store, |_| {}));
+        (actions, stop)
+    }
+
+    async fn run_for(ms: u32) {
+        for _ in 0..ms {
+            advance(Duration::from_millis(1)).await;
+            for _ in 0..3 {
+                yield_now().await;
+            }
         }
     }
 
@@ -1048,46 +1116,41 @@ mod tests {
     /// poll it missed.
     #[tokio::test(start_paused = true)]
     async fn the_media_is_polled_every_10_ms_and_not_in_a_burst_after_a_stall() {
-        async fn run_for(ms: u32) {
-            for _ in 0..ms {
-                advance(Duration::from_millis(1)).await;
-                for _ in 0..3 {
-                    yield_now().await;
-                }
-            }
-        }
         let every =
             |from: Instant, polls: u32| (0..polls).map(move |k| from + k * COLLECT_INTERVAL);
         let polls = Polls::default();
-        let (_actions, rx) = mpsc::unbounded_channel();
-        let me = Keypair::generate();
-        let user = UserId(*me.public());
-        let kept = Store::open(":memory:".as_ref(), user)
-            .unwrap()
-            .load(user)
-            .unwrap();
-        let model = Model::new(user, kept, Cache::empty("/".into()));
-        let (to_store, _batches) = std::sync::mpsc::channel();
-        let (_stop, stopped) = oneshot::channel();
-        let parts = Parts {
-            me,
-            key: PathBuf::from("/nowhere"),
-            media: Box::new(polls.clone()),
-            video: Arc::new(()),
-        };
-        tokio::spawn(run(model, parts, rx, stopped, to_store, |_| {}));
+        let _running = run_on(&polls);
         yield_now().await;
         let start = Instant::now();
         run_for(100).await;
         let on_time: Vec<_> = every(start, 11).collect();
-        assert_eq!(*polls.0.lock().unwrap(), on_time);
+        assert_eq!(*polls.at.lock().unwrap(), on_time);
 
         advance(12 * COLLECT_INTERVAL).await;
         yield_now().await;
         let late = Instant::now();
         run_for(30).await;
         let after: Vec<_> = on_time.into_iter().chain(every(late, 4)).collect();
-        assert_eq!(*polls.0.lock().unwrap(), after);
+        assert_eq!(*polls.at.lock().unwrap(), after);
+    }
+
+    /// Without a device there is no voice to carry, so the process mostly
+    /// sleeps. The change that ends it brings the full pace at once.
+    #[tokio::test(start_paused = true)]
+    async fn idle_media_is_polled_4_times_a_second_until_a_device_opens() {
+        let polls = Polls::default();
+        polls.idle.store(true, SeqCst);
+        let (actions, _stop) = run_on(&polls);
+        run_for(1).await;
+        polls.at.lock().unwrap().clear();
+        run_for(1000).await;
+        assert_eq!(polls.at.lock().unwrap().len(), 4);
+
+        polls.at.lock().unwrap().clear();
+        polls.idle.store(false, SeqCst);
+        let _ = actions.send(Request::Act(Action::Meter(true)));
+        run_for(100).await;
+        assert_eq!(polls.at.lock().unwrap().len(), 100 / 10);
     }
 
     #[test]

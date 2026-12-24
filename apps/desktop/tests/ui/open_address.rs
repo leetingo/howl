@@ -1,12 +1,16 @@
 //! An open server joins by its address alone: the card that adds a server
 //! takes the address with no key, the core learns the key, and the window
-//! shows the server once it is saved. An address no server answers at
-//! says so under the card, until the user edits it.
+//! shows the server once it is saved. While the address is dialed, the
+//! card says 正在连接 and takes no second press. An address no server
+//! answers at says so under the card, until the user edits it.
 
 use std::net::TcpListener;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::support::drive::{named, start, until};
 use crate::support::{members_only_server, open_server, server};
+use howl_desktop::Invite;
 
 #[test]
 fn an_address_alone_joins_an_open_server_and_a_dead_one_says_so() {
@@ -53,6 +57,52 @@ fn an_address_alone_joins_an_open_server_and_a_dead_one_says_so() {
         named(a, &place).is_some() && named(a, "离开语音").is_some()
     });
     assert!(app.screen().layout("id:address").unwrap().is_none());
+}
+
+/// The dial of an address that takes the connection and never answers runs
+/// for 10 s: the card says so. A link opened meanwhile takes its place.
+#[test]
+fn a_card_whose_address_is_dialed_says_so_and_takes_no_second_press() {
+    let (hz, hz_key) = server();
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let slow = silent.local_addr().unwrap();
+    let dials = Arc::new(AtomicUsize::new(0));
+    let dialed = Arc::clone(&dials);
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in silent.incoming() {
+            dialed.fetch_add(1, Ordering::Relaxed);
+            held.push(stream);
+        }
+    });
+    let dirs = tempfile::tempdir().unwrap();
+    let mut app = start(crate::support::config(
+        dirs.path().join("me"),
+        hz,
+        hz_key,
+        Some(crate::support::invite(hz)),
+    ));
+    until(&mut app, "the room", |a| named(a, "离开语音").is_some());
+    app.press("id:add").unwrap();
+    app.wait_id("id:address");
+    app.type_text("id:address", &slow.to_string()).unwrap();
+    app.press("id:join").unwrap();
+    until(&mut app, "the dial", |a| {
+        named(a, "正在连接").is_some_and(|n| n.disabled) && dials.load(Ordering::Relaxed) == 1
+    });
+
+    let link = Invite {
+        addr: hz.to_string(),
+        key: hz_key,
+        token: None,
+        channel: None,
+    }
+    .link();
+    app.open_with_url(&link).unwrap();
+    until(&mut app, "the link, ready to join", |a| {
+        a.screen().input_text("id:address").unwrap() == Some(link.as_str())
+            && named(a, "加入").is_some_and(|n| !n.disabled)
+    });
 }
 
 /// At the first launch, an address whose server turns this user away

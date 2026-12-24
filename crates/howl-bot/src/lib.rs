@@ -2,6 +2,16 @@
 //! stdin and writes JSON lines on stdout, as an extension of a Howl
 //! server. README.md holds the plugin API.
 
+#![warn(clippy::print_stderr)]
+
+/// `howl_proto::log` with the syntax of `eprintln!`.
+#[macro_export]
+macro_rules! log {
+    ($($line:tt)*) => {
+        howl_proto::log(format_args!($($line)*))
+    };
+}
+
 pub mod api;
 pub mod dev;
 pub mod manifest;

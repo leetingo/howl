@@ -26,8 +26,14 @@ const NACK_TRIES: u8 = 3;
 /// The most datagrams a jump in sequence numbers counts as missing: past
 /// it, the frames they held are past their deadline anyway.
 const MOST_MISSING: u64 = 512;
-/// The most frames held at once, as fragments of each come.
-const MOST_FRAMES: usize = 16;
+/// The most datagrams the reports of one turn cover, the newest ones. The
+/// sharer picks the numbers, so a jump must not make a report of each in
+/// between. It looks up only what it sent in the last half second, which
+/// is fewer at the highest bitrate.
+const MOST_REPORTED: u64 = 16 * MAX_REPORT as u64;
+/// The most frames held at once, as fragments of each come: more than come
+/// in `FRAME_DEADLINE` at 120 fps, so a frame has that long for a resend.
+const MOST_FRAMES: usize = 32;
 /// The frames whose time to come whole measures how late the picture is:
 /// half a second at 60 fps.
 const LAGS: usize = 30;
@@ -121,9 +127,9 @@ impl Arrivals {
         let got = std::mem::take(&mut self.got);
         self.first = Some(last + 1);
         let mut out = Vec::new();
-        let mut from = first;
+        let mut from = first.max(last.saturating_sub(MOST_REPORTED - 1));
         while from <= last {
-            let to = last.min(from + MAX_REPORT as u64 - 1);
+            let to = last.min(from.saturating_add(MAX_REPORT as u64 - 1));
             let ago: Vec<u8> = (from..=to)
                 .flat_map(|seq| feedback_entry(got.get(&seq).map(|at| now.duration_since(*at))))
                 .collect();
@@ -483,6 +489,27 @@ mod tests {
         assert!(gap);
     }
 
+    /// At the highest frame rate a share has, a frame still waits its whole
+    /// `FRAME_DEADLINE` for a resend, with the frames after it in line.
+    #[test]
+    fn a_frame_at_120_fps_waits_for_a_resend_as_long_as_any() {
+        let (mut r, t) = (Reassembly::default(), Instant::now());
+        r.add(&pieces(0, true, b"k")[0], t);
+        r.next(t, true).unwrap();
+        let whole = 199 * 120 / 1000;
+        for n in 1..=whole {
+            r.add(&pieces(1 + n, false, b"p")[0], t + n * 1000 * MS / 120);
+        }
+        let late = t + 199 * MS;
+        assert_eq!(r.next(late, true), None, "frame 1 may come");
+        r.add(&pieces(1, false, b"late")[0], late);
+        let (frame, gap) = r.next(late, true).unwrap();
+        assert_eq!((frame.data, gap), (b"late".to_vec(), false));
+        for _ in 0..whole {
+            assert!(!r.next(late, true).unwrap().1, "in order");
+        }
+    }
+
     fn reported(plain: &[u8]) -> (u64, Vec<Option<u16>>) {
         let Some(Packet::Feedback(f)) = Packet::parse(plain) else {
             panic!("no report")
@@ -520,6 +547,23 @@ mod tests {
             (13, 1),
             "a late one is not reported again"
         );
+    }
+
+    /// The sharer picks its numbers: however far they jump, a few reports
+    /// cover the newest, and nothing overflows at the largest.
+    #[test]
+    fn a_jump_in_the_numbers_makes_few_reports() {
+        let t = Instant::now();
+        for to in [1 << 22, 1 << 40, u64::MAX - 1] {
+            let mut a = Arrivals::new(t);
+            a.arrived(0, t);
+            a.arrived(to, t);
+            let reports = a.reports(t + 50 * MS);
+            assert!(reports.len() <= 20, "{to}: {}", reports.len());
+            let (first, ago) = reported(reports.last().unwrap());
+            assert_eq!(first + (ago.len() as u64 - 1), to);
+            assert!(ago.last().unwrap().is_some(), "{to} came");
+        }
     }
 
     #[test]

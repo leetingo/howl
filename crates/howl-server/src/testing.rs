@@ -1,11 +1,12 @@
 //! What tests of crates that need a real server use to run one; never for
 //! a product build.
 
-use std::io::{self, Write};
+use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::thread;
 
+use howl_proto::log;
 use tokio::sync::oneshot;
 
 use crate::{Keypair, PublicKey, Server};
@@ -13,11 +14,11 @@ use crate::{Keypair, PublicKey, Server};
 /// Runs `server` until `stop` and ends the process when the server fails:
 /// a failure on a task or thread of its own fails no test, and a test may
 /// pass on what a server that ended never sent. The test harness keeps
-/// `eprintln!` output until a test fails, which an exit skips, so this
-/// writes to stderr itself; 101 is the code of a failed test run.
+/// `eprintln!` output until a test fails, which an exit skips, but not
+/// `log`'s; 101 is the code of a failed test run.
 pub async fn run_or_exit(server: Server, stop: impl Future<Output = ()>) {
     if let Err(e) = server.run(stop).await {
-        let _ = writeln!(io::stderr(), "the test server failed: {e}");
+        log(format_args!("the test server failed: {e}"));
         std::process::exit(101);
     }
 }
@@ -91,8 +92,8 @@ pub fn spawn<T: Send + 'static>(
     }
 }
 
-/// The relay of the lanes on which no path opened, as the server's UDP
-/// port runs it, for tests that carry lanes on a network of their own.
+/// The relay of lanes, as the server's UDP port runs it, for tests that
+/// carry lanes on a network of their own.
 #[derive(Default)]
 pub struct LaneRelay(crate::relay::Lanes);
 

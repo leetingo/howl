@@ -1,7 +1,7 @@
 //! The stage outside a call. A saved server can ask for another invitation or renewed trust.
 //! Adding another server keeps the current call in the dock.
 
-use howl_ui::core::Joined;
+use howl_ui::core::{Joined, ServerKey, typed_name};
 use howl_ui::language::Word;
 use howl_ui::live::{confirmed, core};
 use howl_ui::scene::{self, Phase};
@@ -21,16 +21,22 @@ fn trusts_again(state: State) -> bool {
     scene::needs_trust(&state.live.phase())
 }
 
-/// 重新信任, once confirmed: the card stays until the address answers,
-/// then shows the server saved under the new key, or why it was not
-/// reached.
+/// 重新信任 under the card's name, once confirmed: the card stays until the
+/// address answers, then shows the server saved under the new key, or why
+/// it was not reached.
 fn trust_again(state: State) {
     let Some(server) = state.server_untracked() else {
         return;
     };
+    let typed = untracked(|| state.lobby.name.get());
+    let global = untracked(|| state.live.global_name());
+    let name = match typed_name(Some(&server), typed.as_deref(), &global) {
+        Ok(name) => name,
+        Err(problem) => return state.lobby.problem.set(Some(problem.line())),
+    };
     confirmed(scene::trust_again_confirm(&server), ask, move || {
         let mut join = None;
-        core(|c| join = Some(c.trust_again(&server)));
+        core(|c| join = Some(c.trust_again(&server, name)));
         state.live.address.set(join);
     });
 }
@@ -38,6 +44,9 @@ fn trust_again(state: State) {
 /// Joins with what the card holds, as the core's card rule says, and
 /// shows the server it joined; 重新信任 where the server's key changed.
 pub fn join(state: State) {
+    if untracked(|| waits(state)) {
+        return;
+    }
     if untracked(|| trusts_again(state)) {
         return trust_again(state);
     }
@@ -213,11 +222,20 @@ fn reason(state: State) -> impl IntoElement {
     )
 }
 
-fn line(state: State) -> Option<String> {
-    let card = (!state.adds_server())
+/// The saved server whose card shows; `None` for the add form.
+fn card(state: State) -> Option<ServerKey> {
+    (!state.adds_server())
         .then(|| state.live.server().map(|s| s.key))
-        .flatten();
-    let unreached = (state.live.address.get()).and_then(|a| a.line_on(card));
+        .flatten()
+}
+
+/// The address this card asked for is still being dialed.
+fn waits(state: State) -> bool {
+    (state.live.address.get()).is_some_and(|a| a.waits_on(card(state)))
+}
+
+fn line(state: State) -> Option<String> {
+    let unreached = (state.live.address.get()).and_then(|a| a.line_on(card(state)));
     let refused = match state.live.phase() {
         Phase::Lobby(Some(r)) => Some(scene::refusal_line(r)),
         _ => None,
@@ -227,10 +245,11 @@ fn line(state: State) -> Option<String> {
         .or(refused)
 }
 
-/// 加入, the one primary button; 重新信任 where the key changed.
 fn join_button(state: State) -> View {
     let label = move || {
-        if trusts_again(state) {
+        if waits(state) {
+            strings::CONNECTING
+        } else if trusts_again(state) {
             strings::TRUST_AGAIN
         } else {
             strings::JOIN
@@ -250,6 +269,7 @@ fn join_button(state: State) -> View {
         .bg(move || colors().action)
         .role(AccessibilityRole::Button)
         .label(move || label().get())
+        .disabled(move || waits(state))
         .test_id("join")
         .on_press(move || join(state))
         .child(
@@ -267,6 +287,7 @@ fn field(state: State, value: Signal<String>, label: Word, id: &'static str) -> 
             value.set(v.to_owned());
             state.card_edited();
         })
+        .readonly(move || waits(state))
         .on_submit(move |_: &str| join(state))
         .placeholder(label)
         .label(label)
@@ -284,6 +305,7 @@ fn name_field(state: State) -> impl IntoElement {
             d.name.set(Some(v.to_owned()));
             state.card_edited();
         })
+        .readonly(move || waits(state))
         .on_submit(move |_: &str| join(state))
         .placeholder(strings::NAME)
         .label(strings::NAME)

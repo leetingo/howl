@@ -241,6 +241,34 @@ fn first_launch_checks_the_form_and_joins_muted_on_enter() {
     assert!(app.named("取消闭麦").is_some());
 }
 
+/// An address no server answers at brings the guide back to it, and 下一步
+/// goes on with the same address, for another try.
+#[test]
+fn the_guide_goes_on_with_an_address_that_failed() {
+    let dirs = tempfile::tempdir().unwrap();
+    let mut app = start(crate::support::first_launch(dirs.path().join("me")));
+    app.wait_id("id:guide-cursor");
+    let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = dead.local_addr().unwrap().to_string();
+    drop(dead);
+    app.type_text("id:name", "林舟").unwrap();
+    app.press("id:guide-next").unwrap();
+    app.type_text("id:address", &address).unwrap();
+    app.submit("id:address").unwrap();
+    points_to(&app, "id:mute-row");
+    app.press("role:button[保持开麦]").unwrap();
+    points_to(&app, "id:join");
+    app.press("id:join").unwrap();
+    let refused = |a: &Headless| a.screen().texts().contains(&"无法连接到此地址");
+    until(&mut app, "why it failed", refused);
+    app.wait_id("id:guide-next");
+    app.press("id:guide-next").unwrap();
+    points_to(&app, "id:join");
+    assert!(!refused(&app));
+    app.press("id:join").unwrap();
+    until(&mut app, "why the second try failed", refused);
+}
+
 #[test]
 fn first_launch_resumes_and_settings_start_at_voice_once() {
     let dirs = tempfile::tempdir().unwrap();

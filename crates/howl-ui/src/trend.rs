@@ -78,7 +78,8 @@ impl Point {
 pub struct LinkTrend {
     pub span: Span,
     /// When the oldest point starts, by this device's clock. Each point
-    /// covers `span.step_ms()`, and the newest holds now.
+    /// covers `span.step_ms()`. The newest holds the last round trip, or
+    /// the time a ping is missed since; now, while the link is down.
     pub start_ms: u64,
     /// `POINTS` of them, oldest first.
     pub points: Vec<Point>,
@@ -124,10 +125,18 @@ impl LinkTrend {
         // The newest point centres on the newest round trip. A ping comes
         // once a point in the 10 minutes, so none falls on a point's edge
         // and leaves a point empty; while none comes, the points move on
-        // by whole points.
+        // by whole points: on a link that is up, only once the time of a
+        // whole point passed with none, so the wait for the next ping
+        // leaves the newest point in place; on one that is down, at once,
+        // to hold the drop.
         let newest = marks.iter().rev().find(|m| m.rtt_ms().is_some());
         let anchor = newest.map_or(now_ms, |m| m.at_ms()) + step / 2;
-        let end = anchor + now_ms.saturating_sub(anchor).div_ceil(step) * step;
+        let late = now_ms.saturating_sub(anchor);
+        let moved = match marks.last() {
+            Some(LinkMark::Dropped { .. }) => late.div_ceil(step),
+            _ => late / step,
+        };
+        let end = anchor + moved * step;
         let start = end.saturating_sub(POINTS as u64 * step);
         let within = |at: u64| (start..end).contains(&at);
 
@@ -368,15 +377,34 @@ mod tests {
         let first = t.points.iter().position(|p| p.rtt_ms().is_some()).unwrap();
         assert_eq!(t.points[first], up(145, None));
         assert_eq!(t.tip(first, at(583)).time, scene::clock_seconds(at(3)));
-        let later = LinkTrend::of(&marks, Span::TenMinutes, at(590));
+        marks.push(pong(593, 30));
+        let later = LinkTrend::of(&marks, Span::TenMinutes, at(593));
         assert_eq!(
             later.points[0],
             up(145, None),
             "the points move by whole points"
         );
         assert_eq!((later.peak_ms, later.reconnects), (Some(260), 1));
-        let gone = LinkTrend::of(&marks, Span::TenMinutes, at(610));
+        marks.push(pong(603, 30));
+        let gone = LinkTrend::of(&marks, Span::TenMinutes, at(603));
         assert_eq!((gone.peak_ms, gone.reconnects), (Some(30), 0));
+    }
+
+    /// The last round trip stays the newest point until the next ping is
+    /// missed, so the chart of a healthy link keeps its end; a drop moves
+    /// it on at once.
+    #[test]
+    fn the_wait_for_the_next_ping_leaves_the_newest_point() {
+        let mut marks = vec![pong(0, 20), pong(10, 30)];
+        let last = |marks: &[LinkMark], s| {
+            LinkTrend::of(marks, Span::TenMinutes, at(s)).points[POINTS - 1]
+        };
+        for s in [10, 17, 20, 24] {
+            assert_eq!(last(&marks, s), up(30, None), "{s} s");
+        }
+        assert_eq!(last(&marks, 25), Point::Unknown, "a ping is missed");
+        marks.push(dropped(16));
+        assert_eq!(last(&marks, 17), Point::Down);
     }
 
     /// While this device sleeps nothing is marked: that time has no data,

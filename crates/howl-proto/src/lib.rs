@@ -3,12 +3,14 @@
 mod blob;
 #[cfg(feature = "cli")]
 pub mod cli;
+mod dial;
 mod ext;
 mod identity_file;
 mod invite;
 mod key;
 mod lane;
 mod link;
+mod log;
 mod msg;
 pub mod probe;
 mod rev;
@@ -26,6 +28,7 @@ pub use blob::{
     PUT_REFILL, Picture, Purpose, SMALL_BLOBS_IN_FLIGHT, STICKER_FRAME, STICKER_SIDE, STICKER_TIME,
     STILL_SIDE, Sticker, THUMB_SIDE, jpeg_dimensions, valid_still, webp_dimensions, webp_still,
 };
+pub use dial::dial;
 pub use ext::{ExtAct, ExtEvent};
 pub use identity_file::{OpenError, replace_keypair};
 pub use invite::{DEFAULT_PORT, Invite, dial_addr, host_of};
@@ -37,6 +40,7 @@ pub use lane::{
     feedback_entry, fragments, global_v6, lane_id, lane_seq, nack_entry, private_ip, renumber,
 };
 pub use link::{Link, LinkError, accept, accept_as, connect, connect_as, server_key};
+pub use log::log;
 pub use msg::{
     Availability, Ban, BanTarget, COMMANDS_REV, ChannelId, ChannelInfo, ChannelRead, Chat,
     ClientMsg, CloseReason, Color, Command, CommandFault, CommandsFault, Denied, EXCERPT_CHARS,
@@ -53,8 +57,8 @@ pub use msg::{
     STATUS_REFILL, STICKERS_REV, STILL_BURST, STILL_REFILL, STILL_REV, SayId, Scopes, ServerInfo,
     ServerMsg, ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal, Spot, Token, UNREAD_MENTIONS,
     UNREAD_PARTS, User, UserId, VoiceState, WATCH_BURST, WATCH_REFILL, WELCOME_PARTS, Wants,
-    bound_commands, check_commands, command_char, invoked, now_ms, relay_bitrates, share_fits,
-    valid_chat, valid_chat_within, valid_line, valid_mentions, valid_name, valid_say,
+    bound_commands, check_commands, command_char, invoked, now_ms, relay_bitrates, safe_file_name,
+    share_fits, valid_chat, valid_chat_within, valid_line, valid_mentions, valid_name, valid_say,
 };
 pub use rev::{Hello, MIN_PEER_REV, OutOfWindow, RELEASES, Release, VERSION, Version, WIRE_REV};
 pub use voice::{

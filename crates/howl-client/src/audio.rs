@@ -107,7 +107,7 @@ impl Voice {
             None,
             Overrides::default(),
             None,
-            howl_audio::HAS_DEVICES,
+            true,
         )?;
         Ok(voice)
     }
@@ -281,6 +281,11 @@ impl Media for Voice {
             send(frame, packet);
             speaking.entry(MIC).or_default().last = Some(Instant::now());
         });
+    }
+
+    /// The worker is told to close only once `closing` has passed.
+    fn idle(&self) -> bool {
+        (self.worker.as_ref()).is_some_and(|worker| worker.control.idle())
     }
 
     fn set_mic(&mut self, open: bool) {

@@ -3,7 +3,7 @@
 //! which picks files of any type and sends an image among them as a
 //! picture.
 
-use howl_ui::core::{Delivery, Message, ServerKey};
+use howl_ui::core::{Delivery, Message};
 use howl_ui::files;
 use howl_ui::motion::Feedback;
 use howl_ui::scene::Head;
@@ -14,13 +14,9 @@ use nsh_core::prelude::*;
 use crate::look::{icon, label};
 use crate::state::State;
 
-/// The file of `message`, on `server`. A failed message's file does
+/// The file of `message`, in the chat in view. A failed message's file does
 /// nothing when tapped: the message's own menu sends it again.
-pub fn row(
-    state: State,
-    server: ServerKey,
-    message: ReadSignal<(Head, Message)>,
-) -> impl IntoElement {
+pub fn row(state: State, message: ReadSignal<(Head, Message)>) -> impl IntoElement {
     let l = &PHONE;
     let file = move || message.with(|(_, m)| m.file.clone());
     let sent = move || message.with(|(_, m)| m.delivery != Delivery::Failed);
@@ -51,8 +47,9 @@ pub fn row(
         .disabled(move || !opens())
         .test_id("file")
         .on_press(move || {
-            if untracked(opens) {
-                message.with_untracked(|(_, m)| state.live.open_file(server, m));
+            let at = untracked(|| opens().then(|| state.chat_place()).flatten());
+            if let Some(at) = at {
+                message.with_untracked(|(_, m)| state.live.open_file(&at, m));
             }
         })
         .child(

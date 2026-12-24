@@ -2,8 +2,15 @@
 //! link and opens in the browser when pressed; the words around it stay
 //! plain.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use crate::support::drive::{named, nodes, open_chat, start, until};
 use crate::support::{Peer, server};
+use howl_ui::scene::{RunKind, TextRun};
+use howl_ui::widgets::text_spans;
+use nsh_core::prelude::*;
+use nsh_engine::{EngineConfig, Root};
+use nsh_testing::Headless;
 
 #[test]
 fn a_web_address_in_the_chat_is_a_link_that_opens() {
@@ -47,4 +54,44 @@ fn a_web_address_in_the_chat_is_a_link_that_opens() {
         .span_style("text:https://example.com/a")
         .unwrap();
     assert!(mine.decoration.underline, "this user's link too");
+}
+
+/// How often `Said` cut its message, and made the command's span.
+static CUT: AtomicUsize = AtomicUsize::new(0);
+static MADE: AtomicUsize = AtomicUsize::new(0);
+
+#[component]
+fn Said() -> impl IntoElement {
+    nsh_core::element::desktop::window().id("main").content(|| {
+        let server = signal(0);
+        let runs = move || {
+            server.get();
+            CUT.fetch_add(1, Ordering::Relaxed);
+            let (text, kind) = ("/roll".into(), RunKind::Command("骰子".into()));
+            vec![TextRun { text, kind }]
+        };
+        view()
+            .flex_1()
+            .child(
+                view()
+                    .size(px(50.0))
+                    .test_id("server")
+                    .on_press(move || server.set(1)),
+            )
+            .child(text_spans(runs, FontWeight::BOLD, 0.0, 0.0, |span, _| {
+                MADE.fetch_add(1, Ordering::Relaxed);
+                span
+            }))
+    })
+}
+
+/// The server changes with each speaker, and a chat holds many messages:
+/// one that reads the same makes nothing again.
+#[test]
+fn a_change_of_the_server_makes_no_text_again() {
+    let mut app = Headless::start(EngineConfig::new(Root::of::<Said>())).unwrap();
+    app.first_render().unwrap();
+    app.press("id:server").unwrap();
+    let count = |n: &AtomicUsize| n.load(Ordering::Relaxed);
+    assert_eq!((count(&CUT), count(&MADE)), (2, 1));
 }

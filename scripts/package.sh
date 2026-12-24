@@ -47,7 +47,8 @@
 #    crates/howl-proto/src/rev.rs. Run scripts/compat-e2e.sh against each
 #    release in the window.
 # 2. On the merge commit, in a clean checkout: scripts/package.sh
-# 3. Before a server update: howl-server backup --db <db> <new file>
+# 3. Before a server update: howl-server backup --db <db> <new file>, and
+#    keep the server's key file (--key) with the copy, which lacks it.
 # 4. Tag v<version>, create the GitHub release with Chinese notes, and
 #    upload target/dist (including SHA256SUMS.txt and signed latest.json
 #    using ~/.howl-release/howl-update.key). Compare the uploaded digests
@@ -205,6 +206,13 @@ record() {
     built+=("$(basename "$1")")
 }
 
+# Packs the folder $2 of $1 into target/dist as $2.tar.gz: owned by root,
+# with no local user or group name in a public archive, and without macOS'
+# extended attributes, which GNU tar warns of.
+pack_tar() {
+    tar --uid 0 --gid 0 --numeric-owner --no-xattrs -czf "$dist/$2.tar.gz" -C "$1" "$2"
+}
+
 # Prints "name version" for each package of the Cargo.lock $1.
 lock_versions() {
     [ -r "$1" ] || {
@@ -299,12 +307,21 @@ android_paths() {
     keystore=$HOME/.howl-release/howl-release.p12
 }
 
+# Sets update_key to the Ed25519 key that signs latest.json.
+update_key_path() {
+    update_key=${HOWL_UPDATE_KEY:-$HOME/.howl-release/howl-update.key}
+}
+
 # Fails, naming every one, when a tool or file that the targets $@ need is
 # missing, so a run stops before its first build, not at the target that
 # needs it.
 check_tools() {
     local need=(git cargo jq rg shasum unzip awk python3) files=() rust_targets=() target missing=() tool
+    local signed=false
     for target; do
+        # What target/dist gets from any target but bot is in latest.json.
+        # A --team dmg does not go there.
+        [ "$target" = bot ] || { [ "$target" = mac ] && $team; } || signed=true
         case $target in
             mac)
                 need+=(hdiutil codesign plutil vtool)
@@ -343,6 +360,10 @@ check_tools() {
                 ;;
         esac
     done
+    if $signed; then
+        update_key_path
+        files+=("$update_key")
+    fi
     for tool in "${need[@]}"; do
         command -v "$tool" >/dev/null || missing+=("$tool")
     done
@@ -646,8 +667,7 @@ package_server() {
         mkdir -p "$work/server/$name"
         cp "$bin" "$work/server/$name/"
         put_licences "$work/server/$name" howl-server "$target"
-        # Owned by root, with no local user or group name in a public archive.
-        tar --uid 0 --gid 0 --numeric-owner -czf "$dist/$name.tar.gz" -C "$work/server" "$name"
+        pack_tar "$work/server" "$name"
         record "$dist/$name.tar.gz"
     done
 }
@@ -689,7 +709,7 @@ package_bot() {
             (cd "$work/bot" && zip -qr -X "$dist/$name.zip" "$name")
             record "$dist/$name.zip"
         else
-            tar --uid 0 --gid 0 --numeric-owner -czf "$dist/$name.tar.gz" -C "$work/bot" "$name"
+            pack_tar "$work/bot" "$name"
             record "$dist/$name.tar.gz"
         fi
     done
@@ -760,17 +780,20 @@ write_sums() {
     (cd "$dist" && ls -l "${built[@]}" SHA256SUMS.txt)
 }
 
-# Signs latest.json into target/dist when the Ed25519 release key exists
-# and this run built a package that an updater installs: howl-bot is none.
+# Signs latest.json into target/dist when this run built a package that an
+# updater installs: howl-bot is none. Fails without the key: every app's
+# update check fails on a release without latest.json.
 write_manifest() (
     set +x
-    if [ ${#built[@]} -eq 0 ] || ! printf '%s\n' "${built[@]}" | rg -qv '^howl-bot-'; then
-        return
-    fi
-    local update_key=${HOWL_UPDATE_KEY:-$HOME/.howl-release/howl-update.key}
+    local name signed=false
+    for name in ${built[@]+"${built[@]}"}; do
+        [[ $name == howl-bot-* ]] || signed=true
+    done
+    $signed || return 0
+    update_key_path
     if [ ! -r "$update_key" ]; then
-        echo "note: $update_key not found; skipping latest.json" >&2
-        return
+        echo "cannot read $update_key, which signs latest.json" >&2
+        return 1
     fi
     (
         unset RUSTFLAGS CFLAGS CXXFLAGS CARGO_TARGET_DIR

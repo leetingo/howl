@@ -682,22 +682,37 @@ fn a_call_on_its_way_back_keeps_the_device_and_shows_nobody_speaking() {
 }
 
 /// A link down for `DEVICE_HOLD` closes the device, so the microphone and
-/// the system's light for it go off; the link back opens it again.
+/// the system's light for it go off, and the front end hears that no call
+/// holds it; the link back opens it again.
 #[test]
 fn a_call_down_for_30_s_closes_the_device_until_it_is_back() {
     let mut t = T::new();
+    // Whether a call holds the device, where an update says so.
+    let call = |t: &mut T| {
+        let updates = t.m.updates();
+        let mut audio = updates.iter().filter_map(|u| match u {
+            Update::Audio(a) => Some(a.call),
+            _ => None,
+        });
+        audio.next_back()
+    };
+    assert_eq!(call(&mut t), Some(false));
     let link = t.online(A, vec![user(2, 1)]);
+    assert_eq!(call(&mut t), Some(true));
     let out = t.event(A, link, LinkEvent::Lost(Failure::Dropped));
     assert!(!out.contains(&Out::CloseDevice), "{out:?}");
     let out = t.pass(DEVICE_HOLD - Duration::from_millis(1));
     assert!(!out.contains(&Out::CloseDevice), "{out:?}");
+    assert_eq!(call(&mut t), None, "held");
     let link = T::dialed(&out, A);
     let out = t.pass(Duration::from_millis(1));
     assert!(out.contains(&Out::CloseDevice), "{out:?}");
+    assert_eq!(call(&mut t), Some(false));
     assert_eq!(t.m.deadline(), None, "nothing more to wake for");
     let out = t.event(A, link, welcome(vec!["Lobby".into()], vec![user(2, 1)]));
     let opened = out.iter().any(|o| matches!(o, Out::Devices(_)));
     assert!(opened, "{out:?}");
+    assert_eq!(call(&mut t), Some(true));
 }
 
 use crate::view::{AudioEvent, AudioPlayback, MicTest, MicTestBlock};

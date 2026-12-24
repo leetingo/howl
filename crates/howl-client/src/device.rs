@@ -7,14 +7,12 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use howl_audio::{HAS_DEVICES, devices as audio_devices};
+use howl_audio::devices as audio_devices;
 use howl_client::{
     Action, AudioDevice, AudioDirection, DeviceName, SAMPLE_RATE, Voice, VoiceControl,
 };
 
 use crate::Args;
-
-const NONE: &str = "howl-audio has no audio device on this platform yet";
 
 /// The device `query` names: a UID, the one device with that name, or the
 /// one name that contains it, in any case.
@@ -73,9 +71,6 @@ fn parse(line: &str) -> Option<(AudioDirection, Option<&str>)> {
 }
 
 pub fn list() -> Result<(), Box<dyn std::error::Error>> {
-    if !HAS_DEVICES {
-        return Err(NONE.into());
-    }
     for (title, direction) in [
         ("input", AudioDirection::Input),
         ("output", AudioDirection::Output),
@@ -104,12 +99,6 @@ pub struct Call {
 /// Builds the shared `Voice` media with optional `--tone` / `--meter` tap and
 /// per-run `--input` / `--output` overrides (never persisted to `howl.db`).
 pub fn open(args: &Args) -> Result<(Voice, Call), Box<dyn std::error::Error>> {
-    if !HAS_DEVICES {
-        if args.tone || args.meter || args.input.is_some() || args.output.is_some() {
-            return Err(NONE.into());
-        }
-        eprintln!("{NONE}: no sound, chat and presence only");
-    }
     let input_override = choose(AudioDirection::Input, args.input.as_deref())?;
     let output_override = choose(AudioDirection::Output, args.output.as_deref())?;
     let tap = if args.tone || args.meter {
@@ -144,9 +133,6 @@ impl Call {
     /// which replaces any per-run CLI override for that side.
     pub fn command(&self, line: &str) -> Option<Result<Action, String>> {
         let (direction, query) = parse(line)?;
-        if !HAS_DEVICES {
-            return Some(Err(NONE.to_owned()));
-        }
         Some(choose(direction, query).map(|uid| {
             self.control.choose(direction, uid.clone());
             match direction {
@@ -157,13 +143,11 @@ impl Call {
     }
 
     pub fn end(self) {
-        if HAS_DEVICES {
-            println!(
-                "packets sent {}, received {}",
-                self.control.sent(),
-                self.control.received()
-            );
-        }
+        println!(
+            "packets sent {}, received {}",
+            self.control.sent(),
+            self.control.received()
+        );
     }
 }
 
