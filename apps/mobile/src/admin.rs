@@ -86,7 +86,7 @@ pub fn choose(state: State, id: &str) {
     match choice {
         Choice::AdminInvite => copy_invite(state, server.key, true),
         Choice::Invites => {
-            core(|c| c.list_invites(server.key));
+            state.live.invites_open(server.key);
             state.sheet.set(Some(Sheet::Invites(server.key)));
         }
         Choice::Settings => {

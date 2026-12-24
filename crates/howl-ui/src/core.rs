@@ -409,7 +409,7 @@ impl Core {
         pub fn set_notify(on: bool) => Action::SetNotify(on);
         /// Requests the invite links still open that this user sees: their
         /// own, and an admin's every one. `Update::Invites` carries them.
-        pub fn list_invites(server: ServerKey) => Action::ListInvites(server);
+        pub(crate) fn list_invites(server: ServerKey) => Action::ListInvites(server);
         /// Ends an invite link still open; `Update::Invites` carries the ones
         /// left.
         pub fn revoke_invite(server: ServerKey, token: Token) => Action::RevokeInvite { server, token };
@@ -893,6 +893,12 @@ impl AddressJoin {
             replaces: None,
             failed: None,
         }
+    }
+
+    /// The address is being dialed for `card`, as in `line_on`: the card
+    /// takes no second press until the answer.
+    pub fn waits_on(self, card: Option<ServerKey>) -> bool {
+        self.replaces == card && self.failed.is_none()
     }
 
     /// The line on the card that asked, once the server was not reached:

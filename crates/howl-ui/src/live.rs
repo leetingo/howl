@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
@@ -238,9 +238,11 @@ pub trait Shell: Copy + 'static {
     /// The server whose chat is on screen, with nothing over it.
     fn chat_shown(self) -> Option<ServerKey>;
 
-    /// A line on screen shows time: a retry's countdown, or a line that
-    /// shows until a time on [`Live::now`]. The clock ticks only then.
-    fn shows_time(self) -> bool;
+    /// A line only this app has shows until a time on [`Live::now`], so
+    /// the clock must tick.
+    fn shows_time(self) -> bool {
+        false
+    }
 
     /// Hands `path`, a chat file's copy under its own name, to another
     /// app: the system opens it in its default app. False if none took it.
@@ -349,8 +351,8 @@ pub struct Live {
     /// takes the focus and the caret.
     pub fill: Signal<Option<Fill>>,
     /// Now in ms since the Unix epoch: as each change lands, and a few
-    /// times a second while [`Shell::shows_time`]. Else it stands still,
-    /// so a deadline counts from `now_ms`, not from it.
+    /// times a second while a line on screen shows time. Else it stands
+    /// still, so a deadline counts from `now_ms`, not from it.
     pub now: Signal<u64>,
     /// False until the core first lists its servers, so a returning user
     /// never sees the first launch flash by.
@@ -553,14 +555,32 @@ impl Reach {
     }
 }
 
-/// Why `start` started no core.
-#[derive(Debug)]
+/// Why `start` started no core. The app then shows one page, which says
+/// `lines`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotStarted {
     /// A later build of Howl wrote the client's data. The core reads none
-    /// of it and leaves it as it is; the app says so, and only an update
-    /// gets past it.
+    /// of it and leaves it as it is; only an update gets past it.
     NewerData,
-    Io(io::Error),
+    /// The client's data does not open: a full disk is enough, as is a
+    /// damaged file, which the core never replaces.
+    Unreadable,
+}
+
+impl NotStarted {
+    /// What is wrong with the data, then what to do about it.
+    pub fn lines(self) -> (Word, Word) {
+        match self {
+            NotStarted::NewerData => (strings::NEWER_DATA, strings::UPDATE_HOWL),
+            NotStarted::Unreadable => (strings::UNREADABLE_DATA, strings::CHECK_STORAGE),
+        }
+    }
+
+    /// An update gets past it, so the page has 打开发布页: the updater in
+    /// the settings is out of reach.
+    pub fn needs_update(self) -> bool {
+        self == NotStarted::NewerData
+    }
 }
 
 /// Starts the core on `dir` with the voice `media` and the share and
@@ -578,7 +598,12 @@ pub fn start(
     let (started, mut updates) =
         Core::start(dir, media, video).map_err(|e| match NewerStore::of(&e) {
             Some(_) => NotStarted::NewerData,
-            None => NotStarted::Io(e),
+            None => {
+                // Not `eprintln!`, which panics where the log is a file on
+                // the same full disk.
+                let _ = writeln!(io::stderr(), "howl: the data does not open: {e}");
+                NotStarted::Unreadable
+            }
         })?;
     CORE.set(Some(started));
     #[cfg(feature = "testing")]
@@ -684,11 +709,13 @@ pub fn start(
     live.close_gone_viewer();
     live.forget_opening_elsewhere();
     let ticks = computed(move || {
+        // The server in view counts down to its retry also with no call.
+        let retries = live.phase().is_waiting_to_retry() || live.call_phase().is_waiting_to_retry();
         let lines = live.bad_image_line().is_some()
             || live.chat_problem_line().is_some()
             || (live.adding_stickers)
                 .with(|all| all.values().any(|a| a.line(live.now.get()).is_some()));
-        shell.shows_time() || lines
+        shell.shows_time() || retries || lines
     });
     effect(move || {
         if ticks.get() {
@@ -1621,6 +1648,15 @@ impl Live {
             None => run(),
             Some(question) => confirmed(question, ask, run),
         }
+    }
+
+    /// 邀请链接 of `server` opens: it asks for the links, and for the
+    /// members, which name to an admin a maker who is offline.
+    pub fn invites_open(self, server: ServerKey) {
+        core(|c| {
+            c.list_invites(server);
+            c.list_members(server);
+        });
     }
 
     pub fn invite_rows(&self, server: ServerKey) -> Option<Vec<crate::invite::InviteRow>> {
@@ -2562,9 +2598,6 @@ mod tests {
             fn opened(self, _: String) {}
             fn chat_shown(self) -> Option<ServerKey> {
                 None
-            }
-            fn shows_time(self) -> bool {
-                false
             }
         }
 

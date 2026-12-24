@@ -758,9 +758,14 @@ words! {
     /// The tag after this user's name in the channel tree.
     YOU_TAG: "你", "You";
 
-    /// A later build wrote this device's data, which this one leaves as it is.
+    // The app's one page where this device's data keeps it from starting.
+    /// A later build wrote the data, which this one leaves as it is.
     NEWER_DATA: "数据来自更新版本的 Howl", "A newer version of Howl wrote this data";
     UPDATE_HOWL: "请更新 Howl", "Update Howl";
+    /// The data does not open, as with a full disk or a damaged file.
+    UNREADABLE_DATA: "无法打开 Howl 的数据", "Howl can't open its data";
+    CHECK_STORAGE: "请检查存储空间，然后重新启动 Howl",
+        "Check your storage space, then restart Howl";
 
     // The inbox and its notes.
     TODAY: "今天", "Today";

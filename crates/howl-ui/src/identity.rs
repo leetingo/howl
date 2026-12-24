@@ -33,6 +33,14 @@ impl Live {
         self.transfer.set(Transfer::Idle);
     }
 
+    /// 个人资料 goes: a form left open and how the last one ended go with it.
+    /// One still at work stays, so its end shows as the page opens again.
+    pub fn leave_transfer(self) {
+        if self.transfer.with_untracked(|t| *t != Transfer::Working) {
+            self.cancel_transfer();
+        }
+    }
+
     /// 导出: seals this user's key with `first` once `second` repeats it,
     /// and lets the user keep the file where they choose
     /// (`Shell::keep_file`). The file Howl wrote for that goes after,

@@ -18,7 +18,7 @@ use howl_ui::drafts::Place;
 use howl_ui::images::Face;
 use howl_ui::inbox::NoteTarget;
 use howl_ui::language::Word;
-use howl_ui::live::{self, Kept, Live, Shell, core};
+use howl_ui::live::{self, Kept, Live, NotStarted, Shell, core};
 use howl_ui::media::Voice;
 use howl_ui::onboarding::Guide;
 use howl_ui::scene::{self, Phase};
@@ -392,12 +392,6 @@ impl Shell for State {
         let covered = self.sheet.get().is_some() || !self.route.get().shows_chat();
         self.chat_server_key()
             .filter(|_| !covered && self.chat_open())
-    }
-
-    /// Home counts down to the retry of the server in view, the dock
-    /// to the call's.
-    fn shows_time(self) -> bool {
-        self.live.phase().is_waiting_to_retry() || self.live.call_phase().is_waiting_to_retry()
     }
 
     fn hand_off(self, path: PathBuf) -> impl Future<Output = bool> + 'static {
@@ -898,8 +892,8 @@ impl State {
     }
 }
 
-/// The app's state, or `None` when a later build wrote the app's data.
-pub fn start() -> Option<State> {
+/// The app's state, or why the app's data started no core.
+pub fn start() -> Result<State, NotStarted> {
     platform::register_updater();
     let config = CONFIG.lock().unwrap().take().unwrap_or_else(|| Config {
         dir: data_dir().unwrap_or_default(),
@@ -919,11 +913,8 @@ pub fn start() -> Option<State> {
     let video = config.video.unwrap_or_else(|| Arc::new(()));
     howl_ui::theme::start_pick(&config.dir);
     howl_ui::language::start_pick(&config.dir);
-    match live::start(state, &config.dir, media, video) {
-        Ok(()) => state.guide.started(&config.dir),
-        Err(live::NotStarted::NewerData) => return None,
-        Err(live::NotStarted::Io(e)) => panic!("the app's data directory is writable: {e}"),
-    }
+    live::start(state, &config.dir, media, video)?;
+    state.guide.started(&config.dir);
     // A turn ends the landscape choice. Fullscreen follows the sharer independently of the window.
     effect(move || {
         if state
@@ -939,7 +930,7 @@ pub fn start() -> Option<State> {
     end_peek(state);
     open_asked_chat(state);
     ask_for_mic(state);
-    Some(state)
+    Ok(state)
 }
 
 /// The app is in front, with the system's nothing over it: a feed of

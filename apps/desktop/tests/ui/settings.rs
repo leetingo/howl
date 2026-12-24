@@ -7,10 +7,11 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::support::drive::{named, picked, place, start, start_on, start_with, until};
+use crate::support::drive::{named, packed, picked, place, start, start_on, start_with, until};
 use crate::support::{Peer, members_only_server, server};
 use howl_client::{Action, AdminChange, Choice};
 use howl_ui::core::{AudioDevice, AudioDirection, AudioError, AudioEvent, Cue, Media};
+use howl_ui::theme::Theme;
 use nsh_core::platform::Os;
 use nsh_core::{AccessibilityRole, Checked};
 use nsh_testing::Headless;
@@ -328,6 +329,18 @@ fn settings_open_from_the_own_row_and_each_tab_applies() {
         "dark"
     );
     assert!(named(&app, "清透").is_some_and(|n| n.checked == Some(Checked::False)));
+    // The fill under the pointer is the new theme's in a window open since
+    // before the pick.
+    let fill = |a: &Headless| {
+        let style = a.screen().view_style("id:add").unwrap();
+        style.unwrap().background_color
+    };
+    let dark = Theme::Dark.palette();
+    assert_eq!(fill(&app), Some(packed(dark.fill_selected)));
+    app.hover("id:add").unwrap();
+    until(&mut app, "the dark fill under the pointer", |a| {
+        fill(a) == Some(packed(dark.fill_key))
+    });
 
     // 个人资料: the global name applies on Enter. The servers are closed at
     // first and say how many differ; a server's own name is empty while it

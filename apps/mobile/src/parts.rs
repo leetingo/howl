@@ -185,7 +185,7 @@ fn sheet(
                 expanded.set(*detent == SheetDetent::Large);
             })
             .accessibility_label(move || Some(SharedString::from(name())))
-            .backdrop_style(move |s| s.bg(colors().scrim))
+            .backdrop_style(|s| s.bg(|| colors().scrim))
             .popup_style(move |s| s.rounded_t(px(l.radius_sheet)).overflow_hidden())
             .child(
                 view()

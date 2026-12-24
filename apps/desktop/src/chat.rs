@@ -719,7 +719,7 @@ fn tools(chat: Around, get: impl Fn() -> Message + Copy + 'static) -> impl IntoE
             .opacity(theme::dimmed(!item.enabled))
             .disabled(!item.enabled)
             .key_feedback()
-            .hover(move |s| s.bg(colors().fill_pressed))
+            .hover(|s| s.bg(|| colors().fill_pressed))
             .role(AccessibilityRole::Button)
             .label(action.label())
             .tooltip(tip(action.label()))
@@ -1185,7 +1185,7 @@ fn reply_bar(
             .justify_center()
             .rounded(px(theme::RADIUS_CONTROL))
             .key_feedback()
-            .hover(move |s| s.bg(colors().fill_pressed))
+            .hover(|s| s.bg(|| colors().fill_pressed))
             // The field keeps the focus; Escape does the same there.
             .focusable(false)
             .role(AccessibilityRole::Button)

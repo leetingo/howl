@@ -1,10 +1,10 @@
 //! A saved server whose key changed: its card says so and offers
 //! 重新信任, which asks first, then replaces the server with the one
 //! that answers at its address, as an address alone joins, under the name
-//! on the card.
+//! on the card. The card says 正在连接 until the address answers.
 
 use crate::support::drive::{named, start, until};
-use crate::support::{open_server_on, stoppable_server};
+use crate::support::{open_server_on, server_on, stoppable_server};
 use nsh_testing::DialogAnswer;
 
 /// Drives `flows::TRUST_AGAIN`.
@@ -69,4 +69,51 @@ fn a_changed_key_offers_trust_again_which_joins_the_new_server() {
     until(&mut app, "the name on the card", |a| {
         named(a, "林小舟（你）").is_some()
     });
+}
+
+#[test]
+fn trust_again_says_that_it_dials() {
+    let (addr, key, stop) = stoppable_server();
+    let dirs = tempfile::tempdir().unwrap();
+    let mut app = start(crate::support::config(
+        dirs.path().join("me"),
+        addr,
+        key,
+        Some(crate::support::invite(addr)),
+    ));
+    app.answer_dialogs_myself();
+    until(&mut app, "the room", |a| named(a, "离开语音").is_some());
+    drop(stop);
+    until(&mut app, "杭州 gone", |a| named(a, "立即重试").is_some());
+    let other = howl_server::Keypair::generate();
+    let (_, _, stop) = server_on(&addr.to_string(), other, ":memory:".as_ref());
+    app.press("role:button[立即重试]").unwrap();
+    app.wait_id("role:button[重新信任]");
+
+    // Now something at the address takes the connection and never answers.
+    drop(stop);
+    let silent = until_bound(addr);
+    std::thread::spawn(move || {
+        let held: Vec<_> = silent.incoming().collect();
+        drop(held);
+    });
+    app.press("role:button[重新信任]").unwrap();
+    until(&mut app, "the question", |a| a.pending_dialog().is_some());
+    app.answer_dialog(DialogAnswer::Press("重新信任".into()))
+        .unwrap();
+    until(&mut app, "the dial", |a| {
+        named(a, "正在连接").is_some_and(|n| n.disabled) && named(a, "重新信任").is_none()
+    });
+}
+
+/// Listens at `addr` once the server there let go of it.
+fn until_bound(addr: std::net::SocketAddr) -> std::net::TcpListener {
+    let end = std::time::Instant::now() + crate::support::drive::WAIT;
+    loop {
+        match std::net::TcpListener::bind(addr) {
+            Ok(silent) => return silent,
+            Err(e) => assert!(std::time::Instant::now() < end, "{addr}: {e}"),
+        }
+        std::thread::yield_now();
+    }
 }

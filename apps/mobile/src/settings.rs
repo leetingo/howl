@@ -324,6 +324,7 @@ fn identity_file(state: State) -> impl IntoElement {
     let export =
         move || live.export_identity(state, &first.get_untracked(), &second.get_untracked());
     let import = move || live.import_identity(&first.get_untracked(), crate::admin::ask);
+    cleanup(move || live.leave_transfer());
     let rows = view()
         .child(action_row(
             true,
@@ -1084,8 +1085,10 @@ fn threshold(state: State) -> impl IntoElement {
                                     .test_id("threshold")
                                     .opacity(move || dimmed(gate().auto))
                                     .track_style(move |s| s.h(px(l.touch)).justify_center())
-                                    .indicator_style(move |s| s.h(px(l.track)).bg(colors().clear))
-                                    .range_style(move |s| s.h(px(l.track)).bg(colors().clear))
+                                    .indicator_style(move |s| {
+                                        s.h(px(l.track)).bg(|| colors().clear)
+                                    })
+                                    .range_style(move |s| s.h(px(l.track)).bg(|| colors().clear))
                                     .thumb_style(move |s| slider_thumb(s).w(px(l.threshold_mark)))
                                     .render_thumb(|_: &nsh_base::SliderThumbContext| {
                                         motion::slider_thumb().bg(|| colors().action)

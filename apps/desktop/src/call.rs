@@ -45,17 +45,18 @@ pub fn bar(state: State) -> impl IntoElement {
 }
 
 /// The strip alone, for the server in view while its link is down and no
-/// call bar or 加入 stands on the stage, such as one out of voice: the
-/// state word, why the last try failed, and 立即重试.
+/// call bar or 加入 stands on the stage, such as one out of voice, or one
+/// this run of the app has not reached yet: the state word, why the last
+/// try failed, and 立即重试.
 pub fn link_strip(state: State) -> impl IntoElement {
     each(
         move || {
-            let down = |s: &Server| Phase::of(Some(s)).dims_room();
             let shown = state.live.server().map(|s| state.live.shown(s));
-            shown.filter(down).into_iter().collect::<Vec<_>>()
+            (shown.filter(|s| Down::of(s).is_some()).into_iter()).collect::<Vec<_>>()
         },
         |s| s.key,
         move |s, _| {
+            let down = computed(move || Down::of(&s.get()));
             view()
                 .absolute()
                 .left(px(0.0))
@@ -64,7 +65,7 @@ pub fn link_strip(state: State) -> impl IntoElement {
                 .items_center()
                 .pointer_events(PointerEvents::BoxNone)
                 .test_id("link-strip")
-                .child(waiting(state, s, true))
+                .child(dynamic(move || down.get().map(|d| waiting(state, s, d))))
         },
     )
 }
@@ -85,12 +86,8 @@ fn foot(state: State, s: ReadSignal<Server>) -> impl IntoElement {
     let audio_open = signal(false);
     // Made again only as the link drops or comes back, so the alert
     // speaks once.
-    let mode = computed(move || match Phase::of(Some(&s.get())) {
-        Phase::Online => Mode::Online,
-        Phase::Retrying { .. } => Mode::Retrying,
-        _ => Mode::Connecting,
-    });
-    motion::arrange_on(move || mode.get());
+    let down = computed(move || Down::of(&s.get()));
+    motion::arrange_on(move || down.get());
     let shape = view()
         .h(px(bar_height()))
         .px(px(theme::SPACE_4))
@@ -113,10 +110,7 @@ fn foot(state: State, s: ReadSignal<Server>) -> impl IntoElement {
         .items_center()
         .gap(px(theme::SPACE_4))
         .pointer_events(PointerEvents::BoxNone)
-        .child(dynamic(move || match mode.get() {
-            Mode::Online => None,
-            mode => Some(waiting(state, s, mode == Mode::Retrying)),
-        }))
+        .child(dynamic(move || down.get().map(|d| waiting(state, s, d))))
         .child(problems(state, s))
         .child(
             floating(shape)
@@ -156,11 +150,22 @@ fn leave_key(state: State, s: ReadSignal<Server>) -> View {
     })
 }
 
+/// A link that is down and on its way up, which the strip tells of.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Online,
+enum Down {
     Connecting,
     Retrying,
+}
+
+impl Down {
+    /// `None` online, and while this user's card asks to join.
+    fn of(server: &Server) -> Option<Down> {
+        match Phase::of(Some(server)) {
+            Phase::Connecting => Some(Down::Connecting),
+            Phase::Retrying { .. } => Some(Down::Retrying),
+            Phase::Online | Phase::Welcome | Phase::Lobby(_) => None,
+        }
+    }
 }
 
 /// A line of the strip: a floating pill.
@@ -192,7 +197,7 @@ fn call_place(s: &Server) -> String {
 /// v0.1.2's. While retrying, an
 /// alert says 正在重连 and where, once as it appears, and the button holds
 /// the wait, which a screen reader never hears counting.
-fn waiting(state: State, s: ReadSignal<Server>, retrying: bool) -> View {
+fn waiting(state: State, s: ReadSignal<Server>, down: Down) -> View {
     let phase = move || Phase::of(Some(&s.get()));
     let word = move || phase().call_state().unwrap_or_default();
     let notice = move || phase().notice(state.live.now.get());
@@ -231,7 +236,7 @@ fn waiting(state: State, s: ReadSignal<Server>, retrying: bool) -> View {
                     },
                 )),
         );
-    if !retrying {
+    if down == Down::Connecting {
         return strip_line()
             .w(px(theme::CALL_STATE_WIDTH))
             .test_id("call-state")

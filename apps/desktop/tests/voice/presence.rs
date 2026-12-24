@@ -213,7 +213,15 @@ fn a_status_shows_as_a_dot_with_its_text_on_hover() {
     });
     assert_eq!(menu(&mut app)[2].checked, Some(true));
     app.choose_menu_item("设置状态文字…").unwrap();
+    // The field has the focus: keys go to it with no press there.
     app.wait_id("label:状态文字");
+    app.settle();
+    app.press_keys(&["a"]).unwrap();
+    assert_eq!(
+        app.screen().input_text("label:状态文字").unwrap(),
+        Some("a")
+    );
+    app.clear("label:状态文字").unwrap();
     app.type_text("label:状态文字", "  午饭 ").unwrap();
     app.submit("label:状态文字").unwrap();
     until(&mut app, "the text", |a| {

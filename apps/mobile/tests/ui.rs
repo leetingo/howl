@@ -2764,6 +2764,8 @@ fn every_flow(os: Os) {
     let mut covered = flows(os);
     newer_data(os);
     covered.push(flows::NEWER_DATA);
+    unreadable_data(os);
+    covered.push(flows::UNREADABLE_DATA);
     language(os);
     covered.push(flows::LANGUAGE);
     check_update(os);
@@ -5438,6 +5440,12 @@ fn identity_file(os: Os) {
     });
     assert_eq!(on_disk(&me), on_disk(&peer_dir), "{os:?}");
     drop(peer);
+    // How it ended goes with the page.
+    app.back().unwrap();
+    app.wait_gone("id:page-me-identity");
+    app.press("id:me-identity").unwrap();
+    app.wait_for_within("id:page-me-identity", WAIT).unwrap();
+    assert!(!shows(&app, strings::IDENTITY_IMPORTED), "{os:?}");
 }
 
 /// 试音 beside the meter: off in voice, with why under the group; out of
@@ -5525,12 +5533,37 @@ fn newer_data(os: Os) {
         named(a, "数据来自更新版本的 Howl").is_some() && named(a, "请更新 Howl").is_some()
     });
     assert!(named(&app, "加入").is_none(), "{os:?}: no way in");
+    app.press("role:button[打开发布页]").unwrap();
+    until(&mut app, "the newest release in the browser", |a| {
+        a.screen().opened_urls() == ["https://github.com/leetingo/howl/releases/latest"]
+    });
     drop(app);
     assert_eq!(
         std::fs::read(&store).unwrap(),
         before,
         "{os:?}: left as it was"
     );
+}
+
+/// A damaged data file: the app says that it cannot open the data and
+/// what to do, and leaves the file as it is.
+fn unreadable_data(os: Os) {
+    let dirs = tempfile::tempdir().unwrap();
+    let dir = dirs.path().join("me");
+    std::fs::create_dir(&dir).unwrap();
+    let store = dir.join(howl_client::STORE_FILE);
+    let damaged = [0x5a; 4096];
+    std::fs::write(&store, damaged).unwrap();
+
+    let mut app = start(os, &dir);
+    until(&mut app, "why Howl does not start", |a| {
+        named(a, "无法打开 Howl 的数据").is_some()
+            && named(a, "请检查存储空间，然后重新启动 Howl").is_some()
+    });
+    assert!(named(&app, "加入").is_none(), "{os:?}: no way in");
+    drop(app);
+    let after = std::fs::read(&store).unwrap();
+    assert_eq!(after, damaged, "{os:?}: left as it was");
 }
 
 /// The words of this test's people, server and channels, which stay as

@@ -104,6 +104,16 @@ fn invite_links_are_chosen_listed_and_revoked() {
     });
     assert!(app.window_ids().unwrap().contains(&"invites".to_owned()));
 
+    // Bob's link keeps his name for one who opens the list with him gone.
+    app.press_window_close("invites").unwrap();
+    drop(bob);
+    until(&mut app, "Bob offline", |a| named(a, "Bob").is_none());
+    app.press("id:server").unwrap();
+    app.choose_menu_item("邀请链接…").unwrap();
+    until(&mut app, "Bob's link with his name", |a| {
+        rows(a) == [OWN, "成员邀请，Bob · 24 小时后过期", SERVERS]
+    });
+
     // 撤销 ends Bob's link, the soonest to expire, and the server lists
     // the rest; then this user's own, then the server's.
     app.press("id:invite-row >> nth=0 >> role:button[撤销]")
