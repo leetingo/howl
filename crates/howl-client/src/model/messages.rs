@@ -557,15 +557,16 @@ impl Messages {
         fx.writes(removes(key, gone));
     }
 
-    /// The images the chat names that stay in the cache. The full
-    /// pictures a channel shows stay only while open, as they would fill
-    /// the cache, and its files only while asked for; a message not sent
-    /// yet stays whole.
+    /// The images the chat names that stay in the cache: those of the chat
+    /// that shows, or of `here`. Its full pictures stay only while open, as
+    /// they would fill the cache, and its files only while asked for; a
+    /// message not sent yet stays whole.
     pub(super) fn pins(&self, here: Option<ChannelId>) -> impl Iterator<Item = Hash> + '_ {
+        let shows = self.viewing.or(here);
         (self.chats.all()).flat_map(move |(channel, line)| {
             if line.delivery != Delivery::Sent {
                 line.blobs()
-            } else if Some(channel) == here {
+            } else if Some(channel) == shows {
                 let thumb = line.image.map(|p| p.thumb);
                 thumb
                     .into_iter()

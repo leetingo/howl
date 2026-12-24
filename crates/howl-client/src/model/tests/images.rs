@@ -297,6 +297,26 @@ fn the_cache_lets_go_of_the_images_no_block_names() {
     assert_eq!(t.image(A, 0).thumb.state, ready(&t, 103));
 }
 
+/// The user is in Lobby and looks at Side: the thumbnails that stay are
+/// the ones on the screen.
+#[test]
+fn the_cache_keeps_the_thumbnails_of_the_channel_viewed() {
+    let mut t = T::new();
+    t.cache_mut().set_quota(250);
+    let link = t.online(A, vec![user(2, 1)]);
+    t.act(Action::ViewChat {
+        server: A,
+        channel: Some(SIDE),
+    });
+    for n in [2, 3] {
+        t.msg(A, link, theirs(n, 2));
+    }
+    for n in [102, 103] {
+        t.blob(A, link, fetched(n, 200));
+    }
+    assert_eq!(t.deleted(), []);
+}
+
 /// What waits to go or failed to, this server's own avatar and the
 /// picture open stay in the cache; a picture opened before goes as any
 /// other.
