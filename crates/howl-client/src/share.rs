@@ -62,6 +62,7 @@ use howl_proto::{
     MAX_WATCHERS, Offer, Opener, Packet, RELAY_BURST, Reach, Role, Sealer, ShareId, ShareRefusal,
     Sound, Via, choose, fragments, lane_id, lane_seq, renumber,
 };
+use howl_video::LEAST_BITRATE;
 use tokio::net::UdpSocket;
 use tokio::sync::Notify;
 use tokio::time::Instant;
@@ -69,7 +70,7 @@ use tokio::time::Instant;
 use crate::video::{Decoding, LayerFrame, Layout, Video, VideoFrame, size_of};
 use crate::view::{
     LayerStats, MAX_REACH, Playback, SendStats, ShareBitrate, ShareFps, ShareLayer, ShareProblem,
-    ShareQuality, ShareSource, ShareStats, Transport, UserId, WatchStats, WatcherStats,
+    ShareQuality, ShareSource, ShareStats, Transport, UserId, WatchStats, WatcherStats, fits,
 };
 
 mod layer;
@@ -191,9 +192,10 @@ const MAX_LANES: usize = MAX_WATCHERS + 1;
 /// a quarter of its ceiling is less: `floor`.
 pub const FLOOR: u32 = 1_500_000;
 
-/// The lowest budget of a layer whose encoder is given at most `ceiling`.
+/// The lowest budget of a layer whose encoder is given at most `ceiling`:
+/// no encoder makes less than `LEAST_BITRATE`.
 fn floor(ceiling: u32) -> u32 {
-    FLOOR.min(ceiling / 4)
+    (ceiling / 4).clamp(LEAST_BITRATE, FLOOR)
 }
 /// How long a watcher's estimate may stay under the floor of the
 /// smallest layer it may get before the share stops going to it, unless
@@ -211,8 +213,6 @@ const RETARGET: u32 = 20;
 /// The encoder pays back what it made over the budget, a keyframe above
 /// all, within this long.
 const REPAY: Duration = Duration::from_secs(1);
-/// The lowest bitrate the encoder is given while it pays back.
-const LEAST: u32 = 300_000;
 
 /// How this user's share looks: what the user chose.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -296,7 +296,7 @@ pub enum PlaneEvent {
     /// user asked for it, and its encoder runs.
     Previewing(bool),
     /// The layers the watched share is sent in, largest first, and the
-    /// one this user gets; empty when the watch ends.
+    /// one this user gets. The end of the watch ends them, unsaid.
     Offer {
         layers: Vec<(u32, u32)>,
         on: Option<u8>,
@@ -335,11 +335,11 @@ pub struct Plane {
     shape: Shape,
     /// The share runs no encoder, so its watchers get nothing.
     paused: bool,
-    /// The fewest layers an encoder of this source and shape ran: a lower
-    /// layer may not start. Never more again until the source or shape
-    /// changes: a smaller top layer for the relay may let a lower layer
-    /// start, which must not lift the top again.
-    ran: Option<usize>,
+    /// The sizes of the layers the source has at the quality the user
+    /// chose, once each showed a frame: they say whether one fits the
+    /// relay. They stay while the top layer is smaller for the relay, as
+    /// the layers below it may then start and must not lift it again.
+    sizes: Option<Vec<(u32, u32)>>,
     share_request: u64,
     /// The share the core last asked to watch.
     watch: Option<Target>,
@@ -373,9 +373,8 @@ pub struct Plane {
     previewer: Option<Preview>,
     /// Each relayed lane's bound, as the server's admins set it.
     relay_bitrate: u32,
-    /// Whether the server's relay takes a lane at all. A lane with a
-    /// straight path tries it only then: a full relay ends a v0.2.0
-    /// watcher's watch.
+    /// Whether the server's relay takes a lane at all: a lane with a
+    /// straight path tries it only then.
     relays: bool,
     /// The layer of the watched share this user chose.
     want: Option<u8>,
@@ -606,7 +605,7 @@ impl Plane {
             source: None,
             shape: Shape::default(),
             paused: false,
-            ran: None,
+            sizes: None,
             share_request: 0,
             watch: None,
             watch_request: 0,
@@ -648,7 +647,7 @@ impl Plane {
                     // A new source or look needs a new encoder, whose
                     // first frames are keyframes.
                     self.stop_encoder();
-                    self.ran = None;
+                    self.sizes = None;
                 }
                 let mut stale = None;
                 if self.source.as_ref() != Some(&source) || self.stills.share() != Some(id) {
@@ -676,7 +675,7 @@ impl Plane {
                 self.source = None;
                 self.stills.restart(None, Instant::now());
                 self.paused = false;
-                self.ran = None;
+                self.sizes = None;
                 self.share_request = request;
                 self.refresh();
                 self.msgs.push(ClientMsg::StopShare);
@@ -988,11 +987,9 @@ impl Plane {
     /// Runs the encoder while this user shares, not paused, and someone
     /// watches or the user previews it, or for a glimpse, in the best codec
     /// that it encodes and every watcher, and this device for the preview
-    /// or the glimpse, decodes. A
-    /// share of one layer, as the device has or as its encoder ran, makes
-    /// it no larger than `relay_quality` while one watches through the
-    /// relay. A lane that found no path, or that is too slow, watches
-    /// nothing.
+    /// or the glimpse, decodes. While one watches through the relay and no
+    /// layer fits it, the top one is no larger than `relay_quality`. A
+    /// lane that found no path, or that is too slow, watches nothing.
     fn refresh(&mut self) {
         let watching: Vec<_> = (self.lanes.values())
             .filter_map(|l| match &l.end {
@@ -1034,12 +1031,23 @@ impl Plane {
         self.glimpse = glimpse;
         let codec = choose(self.video.encodes(), watchers);
         let layers = self.video.layers().clamp(1, MAX_LAYERS);
-        let top = if relayed && self.ran.unwrap_or(layers) == 1 {
-            self.shape
-                .quality
-                .at_most(relay_quality(self.relay_bitrate))
+        let quality = self.shape.quality;
+        if let Some(e) = self.encoder.as_ref().filter(|e| e.look.top == quality)
+            && let Some(sizes) = e.layers.iter().map(|l| l.size).collect()
+        {
+            self.sizes = Some(sizes);
+        }
+        let relay = relay_quality(self.relay_bitrate);
+        let one_fits = match (&self.sizes, relay.largest()) {
+            (_, None) => true,
+            (Some(sizes), Some(most)) => sizes.iter().any(|size| fits(*size, most)),
+            // The lowest of several layers is made to fit.
+            (None, Some(_)) => layers > 1,
+        };
+        let top = if relayed && !one_fits {
+            quality.at_most(relay)
         } else {
-            self.shape.quality
+            quality
         };
         let look = Look {
             codec,
@@ -1109,7 +1117,7 @@ impl Plane {
         }
         self.previewer = shows.then(|| Preview::new(self.video.as_ref(), &self.wake));
         let top = self.encoder.as_mut().and_then(|e| e.layers.first_mut());
-        if shows && let Some(top) = top.filter(|l| l.size.is_some()) {
+        if shows && let Some(top) = top {
             top.keys.wanted = true;
         }
         self.events.push(PlaneEvent::Previewing(shows));
@@ -1285,7 +1293,7 @@ impl Plane {
                 continue;
             };
             let repay = layer.owed / REPAY.as_secs_f64();
-            let bps = (f64::from(budget) - repay).max(f64::from(LEAST)) as u32;
+            let bps = (f64::from(budget) - repay).max(f64::from(LEAST_BITRATE)) as u32;
             if layer.bitrate.is_none_or(|b| b.abs_diff(bps) > b / RETARGET) {
                 layer.bitrate = Some(bps);
                 self.worker.bitrate(n as u8, bps);
@@ -1313,9 +1321,12 @@ impl Plane {
                     }
                 }
             }
-            // No one waited for it: the next watcher's run tells whether
-            // the share works, as if this one had not been.
-            Err(_) if self.glimpse.is_some() => self.stop_encoder(),
+            // No one waited for it, and the device may only be busy: the
+            // next run tells whether the share works, as if this one had
+            // not been. A source that is gone stays gone.
+            Err(ShareProblem::Failed | ShareProblem::Unsupported) if self.glimpse.is_some() => {
+                self.stop_encoder();
+            }
             Err(problem) => {
                 self.source = None;
                 self.stop_encoder();
@@ -1334,7 +1345,6 @@ impl Plane {
             return;
         };
         e.layers.truncate(n.max(1));
-        self.ran = Some(self.ran.map_or(n, |ran| ran.min(n)));
         self.refresh();
     }
 
@@ -1348,6 +1358,12 @@ impl Plane {
             return;
         };
         e.layers = (0..layers).map(|_| Run::new()).collect();
+        // The source has another size. While the top layer is smaller for
+        // the relay, no frame tells the new sizes at the user's quality,
+        // and to learn them would start the encoder twice more.
+        if e.look.top == self.shape.quality {
+            self.sizes = None;
+        }
         for n in 0..layers {
             self.worker.pause(n as u8, false);
         }
@@ -1370,6 +1386,10 @@ impl Plane {
         let (frame, sized) = (f.frame, layer.size != Some(f.size));
         layer.size = Some(f.size);
         layer.meter.add(frame.data.len(), 1);
+        if frame.keyframe && !layer.keys.pending {
+            // One made unasked, as a layer's first frame, costs as much.
+            layer.keys.next = layer.keys.next.max(now + KEY_GAP);
+        }
         if sized {
             self.weigh(now);
         }
@@ -1385,13 +1405,15 @@ impl Plane {
                     .map_or(1.0 / f64::from(fps), |at| (now - at).as_secs_f64());
                 let owed = (layer.owed + frame.data.len() as f64 * 8.0 - budget * since).max(0.0);
                 // A debt it cannot pay back within `REPAY` would hold the
-                // picture at `LEAST` long after the keyframe came through.
+                // picture at `LEAST_BITRATE` long after the keyframe came
+                // through.
                 layer.owed = owed.min(budget * REPAY.as_secs_f64());
             }
             None => (layer.owed, layer.made_at) = (0.0, None),
         }
         if frame.keyframe {
-            layer.keys.pending = false;
+            // It answers everyone who waited for one.
+            (layer.keys.wanted, layer.keys.pending) = (false, false);
             let last = !e.layers[n + 1..].iter().any(|l| l.running);
             self.stills.keyframe(f.layer, &frame, last, now);
         }
@@ -1462,6 +1484,10 @@ impl Plane {
             self.weigh(now);
         } else {
             self.retarget();
+        }
+        if sized {
+            // The top layer may be too large for the relay, and none fit.
+            self.refresh();
         }
     }
 
@@ -1562,6 +1588,7 @@ impl Plane {
                             let target = relay_target(self.relay_bitrate);
                             sending.new_path(relayed.then_some(target), now);
                             sending.told = None;
+                            sending.choice.renew();
                         }
                     }
                     if let Some(carried) = carried {
@@ -1676,7 +1703,7 @@ impl Plane {
     /// When `tick` has work next.
     pub fn deadline(&self) -> Option<Instant> {
         let layers = self.encoder.iter().flat_map(|e| &e.layers);
-        let keys = layers.filter_map(|l| l.keys.wanted.then_some(l.keys.next));
+        let keys = layers.filter_map(Run::key_at);
         let lanes = self.lanes.values();
         lanes
             .filter_map(Lane::deadline)
@@ -1709,9 +1736,8 @@ impl Plane {
         if self.glimpse_at().is_some_and(|at| at <= now) {
             self.stills.tried(now);
             match self.encoder.as_mut().and_then(|e| e.layers.first_mut()) {
-                // The preview alone keeps it running, in this layer, whose
-                // first frame is a keyframe unasked.
-                Some(top) => top.keys.wanted |= top.size.is_some(),
+                // The preview alone keeps it running, in this layer.
+                Some(top) => top.keys.wanted = true,
                 None => {
                     self.glimpse = Some(now + GLIMPSE);
                     self.refresh();
@@ -1728,7 +1754,7 @@ impl Plane {
             return;
         };
         for (n, layer) in e.layers.iter_mut().enumerate() {
-            if layer.keys.wanted && now >= layer.keys.next {
+            if layer.key_at().is_some_and(|at| now >= at) {
                 layer.keys = KeyPace {
                     wanted: false,
                     pending: true,
@@ -1860,6 +1886,17 @@ impl Plane {
         // is nothing to be too slow for.
         let weighed = self.weighed();
         let least = (weighed.iter().rev().flatten().next()).map(|w| floor(w.ceiling));
+        // What the relay would carry of the share: its bound, but no more
+        // than the largest layer that fits it takes, nor than where each
+        // estimate starts. One rises only as the share fills it, so a
+        // still share on a good path stays there.
+        let relay = relay_quality(self.relay_bitrate).largest();
+        let ceiling = (weighed.iter().flatten())
+            .find(|w| relay.is_none_or(|most| fits(w.size, most)))
+            .map_or(u32::MAX, |w| w.ceiling);
+        let relay_carries = relay_target(self.relay_bitrate)
+            .min(ceiling)
+            .min(rate::START as u32);
         for (&id, lane) in &mut self.lanes {
             if lane.path.is_some() && now >= lane.heard + PATH_TIMEOUT {
                 lane.path = None;
@@ -1948,8 +1985,7 @@ impl Plane {
                         sending.slow_since.get_or_insert(now);
                     }
                     let straight = lane.path.is_some_and(|p| p.via != Via::Relay);
-                    let carry = (least.filter(|_| self.relays))
-                        .map(|least| (relay_target(self.relay_bitrate), least));
+                    let carry = (least.filter(|_| self.relays)).map(|least| (relay_carries, least));
                     match sending.route.tick(now, sending.target(), straight, carry) {
                         Some(Act::Ask) => {
                             self.msgs.push(ClientMsg::Relay(id));
@@ -2039,8 +2075,8 @@ struct KeyPace {
 }
 
 impl KeyPace {
-    /// Whether the encoder was asked for a keyframe less than `span`
-    /// before `now`.
+    /// Whether the encoder was asked for its newest keyframe, or made it
+    /// unasked, less than `span` before `now`.
     fn asked_within(&self, span: Duration, now: Instant) -> bool {
         now + KEY_GAP < self.next + span
     }
@@ -2067,6 +2103,12 @@ impl Run {
             made_at: None,
             meter: Meter::default(),
         }
+    }
+
+    /// When the encoder is asked for the keyframe that someone waits for.
+    /// Not before the layer's first frame, which is a keyframe unasked.
+    fn key_at(&self) -> Option<Instant> {
+        (self.keys.wanted && self.size.is_some()).then_some(self.keys.next)
     }
 }
 

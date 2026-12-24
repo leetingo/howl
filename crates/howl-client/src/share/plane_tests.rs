@@ -1066,16 +1066,12 @@ async fn a_layer_makes_no_keyframe_unasked() {
     let keys = video.1.clone();
     let (mut p, _peers) = layered_on(Arc::new(video), t, Shape::default()).await;
     each_layer(&mut p, 0, true, t);
-    p.tick(t + S);
-    asked_key(&keys, 0).await;
-    each_layer(&mut p, 1, true, t + S);
-    keys.lock().unwrap().clear();
-    for s in [2, 12, 31] {
+    for s in [1, 11, 30] {
         each_layer(&mut p, s, false, t + s * S);
         p.tick(t + s * S);
     }
     assert!(top_layer(&p).is_some_and(|l| l.running), "still shares");
-    assert!(!asked_key(&keys, 0).await);
+    assert!(!asks(&p, &keys).await.contains(&0));
 }
 
 /// Two watchers that ask for a keyframe at once get one: the second ask
@@ -1088,27 +1084,16 @@ async fn watchers_that_ask_at_once_get_one_keyframe() {
     let keys = video.1.clone();
     let (mut p, [mut one, mut two]) = layered_on(Arc::new(video), t, Shape::default()).await;
     each_layer(&mut p, 0, true, t);
-    p.tick(t + S);
-    asked_key(&keys, 0).await;
-    each_layer(&mut p, 1, true, t + S);
     let on = |p: &Bound, id| match &p.lanes[&LaneId(id)].end {
         End::Sharer(s) => s.choice.target(),
         End::Watcher(_) => None,
     };
     assert_eq!([on(&p, 1), on(&p, 2)], [Some(0); 2]);
-    // The worker takes asks in order: once it has the lowest layer's, it
-    // has every ask before.
     let asked = async |p: &mut Bound, now| {
-        let e = p.encoder.as_mut().unwrap();
-        let lowest = e.layers.len() - 1;
-        e.layers[lowest].keys.wanted = true;
         p.tick(now);
-        assert!(asked_key(&keys, lowest as u8).await);
-        let all = std::mem::take(&mut *keys.lock().unwrap());
-        all.iter().filter(|&&l| l == 0).count()
+        asks(p, &keys).await.iter().filter(|&&l| l == 0).count()
     };
     let at = t + 5 * S;
-    keys.lock().unwrap().clear();
     one.send(0, &p, Packet::Keyframe).await;
     take(&mut p, at).await;
     two.send(0, &p, Packet::Keyframe).await;
@@ -1528,9 +1513,9 @@ async fn a_preview_waits_for_a_keyframe_and_asks_for_one() {
     p.captured(frame(false, b"bad"), t);
     p.captured(frame(false, b"p"), t + MS);
     assert!(top_layer(&p).unwrap().keys.wanted, "asks");
-    p.tick(t + MS);
+    p.tick(t + KEY_GAP);
     assert!(!top_layer(&p).unwrap().keys.wanted, "asked");
-    p.captured(frame(true, b"i2"), t + 2 * MS);
+    p.captured(frame(true, b"i2"), t + KEY_GAP + MS);
     assert_eq!(
         *shown.lock().unwrap(),
         [b"i".to_vec(), b"p".to_vec(), b"i2".to_vec()],
@@ -1691,6 +1676,33 @@ async fn a_pause_drops_no_watcher_as_too_slow() {
     assert!(!dropped(&p), "still a watcher");
     let too_slow = written(Packet::TooSlow);
     assert!(!slow.drain_all(0).await.contains(&too_slow));
+}
+
+/// A watcher whose path carries less than an encoder's lowest bitrate is
+/// too slow, however small the share: the encoder would send more than
+/// the path takes, and the lane would drop frame after frame.
+#[tokio::test]
+async fn a_watcher_under_the_encoders_lowest_bitrate_is_too_slow() {
+    let t = Instant::now();
+    let shape = Shape {
+        quality: ShareQuality::P720,
+        fps: ShareFps::F15,
+        ..Shape::default()
+    };
+    for (bps, slow) in [(400_000, true), (600_000, false)] {
+        let (mut p, [mut one, _]) = layered(t, shape).await;
+        p.plane.set_relay(DEFAULT_RELAY_BITRATE, 0);
+        layers_of(&mut p, &SIZES[2..], 0, true, t);
+        cap_lane(&mut p, 1, bps, t);
+        for s in 0..=11 {
+            // Its answers keep the path.
+            one.send(0, &p, Packet::Answer(LAN)).await;
+            take(&mut p, t + s * S).await;
+            p.tick(t + s * S);
+        }
+        let too_slow = written(Packet::TooSlow);
+        assert_eq!(one.drain_all(0).await.contains(&too_slow), slow, "{bps}");
+    }
 }
 
 /// Under 自动 each lane gets the largest layer its estimate carries, at
@@ -1859,6 +1871,49 @@ async fn asked_key(keys: &Mutex<Vec<u8>>, layer: u8) -> bool {
     false
 }
 
+/// The layers the encoder was asked for a keyframe of, oldest first, since
+/// this last read them.
+async fn asks(p: &Bound, keys: &Mutex<Vec<u8>>) -> Vec<u8> {
+    // The worker takes its jobs in order: once it took this one, it took
+    // every one before.
+    const LAST: u8 = u8::MAX;
+    p.worker.keyframe(LAST);
+    assert!(asked_key(keys, LAST).await);
+    let mut asked = std::mem::take(&mut *keys.lock().unwrap());
+    asked.pop();
+    asked
+}
+
+/// A layer's first frame is a keyframe, so a watch and a preview that
+/// start with it ask for none, also as a new quality starts the encoder
+/// again. A watcher who moves to another layer gets one keyframe of it.
+#[tokio::test]
+async fn a_start_asks_for_no_keyframe_and_a_move_for_one() {
+    let t = Instant::now();
+    let video = LayeredPreviews::default();
+    let keys = video.1.clone();
+    let (mut p, [mut one, mut two]) = layered_on(Arc::new(video), t, original()).await;
+    // With no report its estimate falls, which must not move it.
+    two.send(0, &p, Packet::Want(Some(0))).await;
+    take(&mut p, t).await;
+    p.command(ToPlane::Preview(true));
+    each_layer(&mut p, 0, true, t);
+    p.tick(t + S);
+    assert_eq!(asks(&p, &keys).await, [0; 0], "a start");
+
+    one.send(0, &p, Packet::Want(Some(1))).await;
+    take(&mut p, t + S).await;
+    p.tick(t + S + 10 * MS);
+    each_layer(&mut p, 1, true, t + S + 30 * MS);
+    p.tick(t + 2 * S);
+    assert_eq!(asks(&p, &keys).await, [1], "a move");
+
+    share(&mut p, Some(WINDOW));
+    layers_of(&mut p, &SIZES[1..], 2, true, t + 2 * S);
+    p.tick(t + 3 * S);
+    assert_eq!(asks(&p, &keys).await, [0; 0], "a new quality");
+}
+
 /// The preview shows the top layer, and keeps it running while every
 /// lane gets a smaller one.
 #[tokio::test]
@@ -1891,10 +1946,6 @@ async fn a_preview_of_a_running_share_asks_for_a_keyframe() {
     let (shown, keys) = ((video.0).0.clone(), video.1.clone());
     let (mut p, _peers) = layered_on(Arc::new(video), t, Shape::default()).await;
     each_layer(&mut p, 0, true, t);
-    p.tick(t + Duration::from_secs(1));
-    asked_key(&keys, 0).await;
-    keys.lock().unwrap().clear();
-
     p.command(ToPlane::Preview(true));
     p.tick(t + Duration::from_secs(2));
     assert!(asked_key(&keys, 0).await, "asks");
@@ -2069,10 +2120,77 @@ async fn a_share_whose_lower_layers_do_not_start_fits_its_top_layer_to_the_relay
     assert_eq!(tops(&starts).await, [(full, 2)], "two layers, one fits");
 
     p.captured(Ok(Item::Layers(1)), t + 1700 * MS);
+    layers_of(&mut p, &SIZES[1..2], 0, true, t + 1700 * MS);
     let small = relay.largest();
     assert_eq!(tops(&starts).await, [(full, 2), (small, 1)]);
     p.captured(Ok(Item::Layers(2)), t + 1800 * MS);
     assert_eq!(tops(&starts).await.len(), 2, "never back up");
+}
+
+/// This user shares at the source's own size through a relay that takes a
+/// 720p picture at most, on a device that encodes three layers. `PEER`
+/// watches, still looking for a path.
+async fn shared_to_a_small_relay(t: Instant) -> (Bound, Arc<Mutex<Vec<Layout>>>) {
+    let video = Starts::default();
+    let starts = video.0.clone();
+    let mut p = Bound {
+        plane: Plane::new(SERVER, Arc::new(video)),
+        socket: UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+    };
+    p.socket.writable().await.unwrap();
+    p.plane
+        .set_relay(2_500_000, *howl_proto::RELAY_BITRATES.end());
+    p.command(ToPlane::Share {
+        share: Some((MY_SHARE, WINDOW)),
+        shape: original(),
+        paused: false,
+        request: 0,
+    });
+    let nowhere = vec!["127.0.0.1:9".parse().unwrap()];
+    open_at(&mut p, 1, PEER, sharer(), nowhere, t);
+    (p, starts)
+}
+
+/// `PEER`'s lane finds no path, and the server relays it.
+fn relay_opens(p: &mut Bound, t: Instant) {
+    p.tick(t);
+    p.relayed(LaneId(1), t);
+}
+
+/// A device that starts two of three layers, neither small enough for the
+/// relay, shrinks its top layer to fit, as one that starts only the top.
+#[tokio::test]
+async fn a_share_none_of_whose_layers_fits_the_relay_shrinks_its_top_layer() {
+    let t = Instant::now();
+    let (mut p, starts) = shared_to_a_small_relay(t).await;
+    layers_of(&mut p, &SIZES[..2], 0, true, t);
+    p.captured(Ok(Item::Layers(2)), t);
+    relay_opens(&mut p, t + PROBE);
+    let small = ShareQuality::P720.largest();
+    assert_eq!(tops(&starts).await, [(None, 3), (small, 1)]);
+    layers_of(&mut p, &SIZES[2..], 1, true, t + PROBE);
+    assert_eq!(tops(&starts).await.len(), 2, "it stays there");
+}
+
+/// A window small enough for the relay runs one layer, as the others
+/// would shrink nothing: a watcher through the relay restarts no encoder.
+/// Once the window grows, its lower layers fit the relay, so the top one
+/// keeps its size.
+#[tokio::test]
+async fn a_small_window_that_grows_keeps_its_size_with_a_watcher_through_the_relay() {
+    for grows in [false, true] {
+        let t = Instant::now();
+        let (mut p, starts) = shared_to_a_small_relay(t).await;
+        p.captured(Ok(Item::Layers(1)), t);
+        layers_of(&mut p, &SIZES[2..], 0, true, t);
+        if grows {
+            p.captured(Ok(Item::Again), t + S);
+            p.captured(Ok(Item::Layers(3)), t + S);
+            layers_of(&mut p, &SIZES, 1, true, t + S);
+        }
+        relay_opens(&mut p, t + PROBE);
+        assert_eq!(tops(&starts).await, [(None, 3)], "{grows}");
+    }
 }
 
 /// The top box and the number of boxes of each start, once the worker
@@ -2263,6 +2381,26 @@ async fn a_run_for_a_picture_that_makes_none_ends_and_the_share_stays() {
         assert_eq!(p.deadline(), Some(t + 5 * MINUTE), "tries again later");
         open(&mut p, 1, PEER, sharer());
         assert!(p.encoder.is_some(), "a watcher starts it");
+    }
+}
+
+/// A source found gone by the run for a picture ends the share, though no
+/// one watches: the channel's members see it as live no longer.
+#[tokio::test]
+async fn a_run_for_a_picture_of_a_source_that_is_gone_ends_the_share() {
+    use ShareProblem::{NoScreen, NoWindow, Stopped};
+    for problem in [NoWindow, NoScreen, Stopped] {
+        let (mut p, _) = filmed().await;
+        film(&mut p, Some(WINDOW), false);
+        viewers(&mut p, &[OTHER]);
+        let t = Instant::now();
+        p.tick(t);
+        assert!(p.encoder.is_some());
+        p.captured(Err(problem), t);
+        let request = 0;
+        assert_eq!(p.events, [PlaneEvent::ShareEnded { problem, request }]);
+        p.tick(t + 5 * MINUTE);
+        assert!(p.encoder.is_none(), "nothing left to show");
     }
 }
 

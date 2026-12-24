@@ -764,10 +764,10 @@ impl Model {
                 self.set_pref(|p| &mut p.share_bitrate, bitrate);
             }
             Action::WatchLayer { server, layer } => {
-                if entry(&mut self.servers, server).is_none() {
+                let Some(e) = entry(&mut self.servers, server) else {
                     return;
-                }
-                if self.shares.watch_layer(server, layer) {
+                };
+                if self.shares.watch_layer(server, layer, e.room.as_ref()) {
                     self.fx.server_changed();
                 }
             }

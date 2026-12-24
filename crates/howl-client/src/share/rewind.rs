@@ -330,10 +330,14 @@ impl Playhead {
                 None => self,
             },
             Transport::Forward if self == Playhead::Live => self,
-            Transport::Forward => match live {
-                Some(live) if at + STEP < live => to(floor.map_or(at, |f| f.max(at)) + STEP),
-                _ => Playhead::Live,
-            },
+            Transport::Forward => {
+                // A pause may hold a place no longer kept.
+                let on = floor.map_or(at, |f| at.max(f)) + STEP;
+                match live {
+                    Some(live) if on < live => to(on),
+                    _ => Playhead::Live,
+                }
+            }
             Transport::Live | Transport::To(0) => Playhead::Live,
             Transport::To(seconds) => {
                 let back = Duration::from_secs(seconds.into());
@@ -642,6 +646,19 @@ mod tests {
             Playhead::Live
         );
         assert_eq!(after(held, Transport::Live, now, &r), Playhead::Live);
+    }
+
+    /// A pause keeps its place while what is kept moves on past it: a step
+    /// then goes on from the oldest place kept, and never past now.
+    #[test]
+    fn a_step_on_from_a_place_no_longer_kept_never_passes_the_newest_frame() {
+        let t = Instant::now();
+        let r = kept(t, 60, 10);
+        let now = t + 60 * S;
+        let held = Playhead::Paused { at: now - 40 * S };
+        let on = |kept: Duration| held.after(Transport::Forward, now, Some(now - kept), r.live());
+        assert_eq!(on(4 * S), Playhead::Live);
+        assert_eq!(on(25 * S), Playhead::Paused { at: now - 15 * S });
     }
 
     #[test]

@@ -1525,6 +1525,10 @@ mod tests {
         assert_eq!(labels(Some((2560, 1440))), ["原始", "1080p", "720p"]);
         assert_eq!(labels(Some((3440, 1440))), ["原始", "1080p", "720p"]);
         assert_eq!(labels(Some((1280, 720))), ["原始"]);
+        // A box holds an upright picture on its side.
+        assert_eq!(labels(Some((2160, 3840))), ["原始", "1080p", "720p"]);
+        assert_eq!(labels(Some((1080, 1920))), ["原始", "720p"]);
+        assert_eq!(labels(Some((700, 1000))), ["原始"]);
         assert_eq!(labels(None).len(), 3, "an unknown size, every choice");
         assert_eq!(quality_shown(P1080, Some((2560, 1440))), P1080);
         assert_eq!(quality_shown(P1080, Some((1920, 1080))), Original);
