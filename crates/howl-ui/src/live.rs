@@ -528,12 +528,12 @@ impl Reach {
 
     /// Whether links waiting to retry may dial now, and those online must
     /// show they still work: a new network, a wake from sleep, or a phone
-    /// back in front (phones sleep into the background). Losing the network
-    /// gives nothing to dial. The core lets one such dial in per wait.
+    /// back in front (phones sleep into the background). With no network
+    /// there is nothing to dial, and the core lets one such dial in per
+    /// wait: the network's return takes it.
     fn redials(self, now: Reach) -> bool {
-        now.wakes != self.wakes
-            || (now.front && !self.front)
-            || (now.kind != self.kind && now.kind != NetworkKind::None)
+        now.kind != NetworkKind::None
+            && (now.wakes != self.wakes || (now.front && !self.front) || now.kind != self.kind)
     }
 }
 
@@ -2001,6 +2001,8 @@ mod tests {
 
     /// A new network, a wake, or a phone back in front redials links that
     /// wait; losing the network, or the app going to the back, does not.
+    /// Nor does a wake or the front with no network: the redial goes with
+    /// the network, once it is back.
     #[test]
     fn a_new_network_a_wake_or_the_front_redials() {
         let at = Reach {
@@ -2020,6 +2022,14 @@ mod tests {
         assert!(at.redials(with(|r| r.wakes = 1)));
         assert!(!at.redials(with(|r| r.front = false)));
         assert!(with(|r| r.front = false).redials(at));
+        let off = with(|r| {
+            r.kind = NetworkKind::None;
+            r.front = false;
+        });
+        let looks = Reach { front: true, ..off };
+        assert!(!off.redials(looks), "a look with no network");
+        assert!(!off.redials(Reach { wakes: 1, ..off }), "a wake with none");
+        assert!(looks.redials(at), "the network is back");
     }
 
     /// The call notification has the call bar's keys, in a call only: the
