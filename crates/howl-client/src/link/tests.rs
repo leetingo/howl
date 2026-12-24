@@ -577,6 +577,27 @@ async fn voice_from(voice: &Voice) -> SocketAddr {
     }
 }
 
+/// The media sockets probe afresh after a network change, too: a NAT may
+/// have moved their address, and the lanes of a share wait for the new one.
+#[tokio::test(start_paused = true)]
+async fn a_network_change_asks_for_the_media_address_at_once() {
+    held(async {
+        let (handle, mut events, _link, voice) = log_in_with(&[]).await;
+        let at = voice_from(&voice).await;
+        let mut probed = async |seconds| {
+            blocked_over(&mut events, Duration::from_secs(seconds)).await;
+            let mut buf = [0; MAX_DATAGRAM + 1];
+            let got = std::iter::from_fn(|| voice.socket.try_recv_from(&mut buf).ok());
+            got.fold(false, |any, (_, from)| any | (from != at))
+        };
+        assert!(probed(3).await);
+        assert!(!probed(1).await, "the quick probes ended");
+        handle.check();
+        assert!(probed(1).await);
+    })
+    .await;
+}
+
 /// The link says once that voice cannot reach a server whose UDP port
 /// answers nothing, and once that it can again, at the first answer or at
 /// the first voice. A probe goes at least every 2 s meanwhile, so the end

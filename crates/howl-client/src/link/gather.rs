@@ -29,7 +29,8 @@ pub struct Gather {
     seen: Option<SocketAddr>,
     /// The addresses the server last heard.
     sent: Option<Vec<SocketAddr>>,
-    quick_until: Instant,
+    /// Until when it probes often; `None` once the server answered.
+    quick_until: Option<Instant>,
     next: Instant,
 }
 
@@ -42,9 +43,15 @@ impl Gather {
             own,
             seen: None,
             sent: None,
-            quick_until: now + QUICK_FOR,
+            quick_until: Some(now + QUICK_FOR),
             next: now,
         }
+    }
+
+    /// The network changed: the server may see another address from now on.
+    pub fn afresh(&mut self, now: Instant) {
+        self.quick_until = Some(now + QUICK_FOR);
+        self.next = now;
     }
 
     pub fn deadline(&self) -> Instant {
@@ -58,7 +65,7 @@ impl Gather {
         if now < self.next {
             return None;
         }
-        let quick = self.seen.is_none() && now < self.quick_until;
+        let quick = self.quick_until.is_some_and(|until| now < until);
         self.next = now + if quick { QUICK } else { REPROBE };
         Some(self.server)
     }
@@ -72,6 +79,7 @@ impl Gather {
             return false;
         };
         self.seen = Some(seen);
+        self.quick_until = None;
         true
     }
 
@@ -127,6 +135,27 @@ mod tests {
         assert_eq!(at, t + QUICK_FOR, "eight probes at first");
         lone.due(at, Vec::new());
         assert_eq!(lone.deadline(), at + REPROBE, "no answer in 2 s");
+    }
+
+    /// After a network change it probes as at first. The address seen before
+    /// stands until an answer names another.
+    #[test]
+    fn a_network_change_probes_afresh() {
+        let t = Instant::now();
+        let server = addr("192.0.2.1:7878");
+        let mut g = Gather::new(server, Vec::new(), t);
+        g.due(t, Vec::new());
+        g.answer(server, &answer("203.0.113.7:40000"));
+        g.claims();
+        let t = t + QUICK;
+        g.due(t, Vec::new());
+        assert_eq!(g.deadline(), t + REPROBE);
+        g.afresh(t);
+        assert_eq!(g.due(t, Vec::new()), Some(server));
+        assert_eq!(g.deadline(), t + QUICK, "until an answer");
+        assert_eq!(g.claims(), None);
+        g.answer(server, &answer("203.0.113.7:40001"));
+        assert_eq!(g.claims(), Some(vec![addr("203.0.113.7:40001")]));
     }
 
     /// The server hears the own addresses at once, and all of them again
