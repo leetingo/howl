@@ -2487,7 +2487,7 @@ mod tests {
             height: u16::MAX,
         };
         let news = ServerMsg::Stickers(vec![sticker; MAX_STICKERS]);
-        assert!(fits_at(&news, STICKERS_REV));
+        assert!(fits(&news));
     }
 
     #[test]
@@ -2720,7 +2720,7 @@ mod tests {
             channel: ChannelId(u32::MAX),
             presence: worst_presence(1),
         };
-        assert!(fits_at(&news, PRESENCE_REV));
+        assert!(fits(&news));
         assert!(fits(&ServerMsg::Unread {
             channels: vec![read; MAX_KEPT_CHANNELS],
             mentions: vec![
@@ -2987,7 +2987,7 @@ mod tests {
             newest: u64::MAX,
             cut: false,
         };
-        assert!(fits_at(&news, RECALL_REV));
+        assert!(fits(&news));
     }
 
     /// From revision 2 a login hears of every mention up to
@@ -3261,7 +3261,7 @@ mod tests {
             commands: Vec::new(),
         };
         let list = ServerMsg::Extensions(vec![extension.clone(); MAX_EXTENSIONS]);
-        assert!(fits_at(&list, EXTENSIONS_REV));
+        assert!(fits(&list));
         // The most bytes `check_commands` lets through: in the longest
         // characters, and the most of the bound's length prefixes.
         let emoji = |n: usize| "\u{1F600}".repeat(n);
@@ -3281,7 +3281,7 @@ mod tests {
             ..extension
         };
         let list = ServerMsg::Extensions(vec![full; MAX_EXTENSIONS]);
-        assert!(fits_at(&list, COMMANDS_REV));
+        assert!(fits(&list));
     }
 
     /// A revision-2 session never hears of extensions: the messages would

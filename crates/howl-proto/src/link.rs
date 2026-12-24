@@ -19,10 +19,13 @@ const TAG: usize = 16;
 /// The largest plaintext one message can carry.
 pub(crate) const MAX_MESSAGE: usize = MAX_FRAME - TAG;
 
-/// Whether `msg` fits one message at every revision the window holds.
+/// Whether `msg` fits one message at every revision of the window that has
+/// it, this build's among them.
 #[cfg(test)]
 pub(crate) fn fits<T: Wire>(msg: &T) -> bool {
+    assert!(msg.holds(crate::rev::WIRE_REV));
     (crate::rev::MIN_PEER_REV..=crate::rev::WIRE_REV)
+        .filter(|rev| msg.holds(*rev))
         .all(|rev| wire::to_vec(msg, rev).unwrap().len() <= MAX_MESSAGE)
 }
 /// The largest XX message: e, encrypted s, and a hello with its tag. A
