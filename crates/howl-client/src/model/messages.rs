@@ -291,7 +291,7 @@ impl Messages {
     /// its lines stopped short of its newest, asks for its newest lines;
     /// one with presence lines alone, which a `History`, a page or a live
     /// line brings, pages back from them. A `History` brings only the
-    /// user's own channel. So the lines of any other may be a few that came
+    /// user's own channel, which asks for nothing before it. So the lines of any other may be a few that came
     /// live after a cut: until this link brought a page of it, one with
     /// less than a page of messages asks for what is before them, too. Each
     /// page goes back from the one before it, so one the server answers
@@ -310,7 +310,8 @@ impl Messages {
         };
         let numbered = self.lines(channel).filter(|l| l.seq.is_some());
         let whole = self.chats.start(channel) || numbered.take(enough).count() == enough;
-        if !told || whole || sent.paging.is_some() {
+        let coming = self.viewing.is_none() && !sent.brought.contains(&channel);
+        if !told || whole || coming || sent.paging.is_some() {
             return;
         }
         let before = held.unwrap_or(u64::MAX);

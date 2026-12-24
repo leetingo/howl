@@ -1955,6 +1955,24 @@ fn a_channel_seen_empty_asks_for_the_messages_it_got_since() {
     assert_eq!(pages(&out), [(SIDE, u64::MAX)]);
 }
 
+/// The server sends the newest lines of a channel as this user enters it,
+/// so the chat does not ask for them too.
+#[test]
+fn a_channel_entered_does_not_ask_for_the_lines_on_their_way() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    t.msg(A, link, history(1, 0..0));
+    t.msg(A, link, unread_to([0, 9], [0, 9]));
+    let asked = pages(&t.act(Action::Join {
+        server: A,
+        channel: SIDE,
+    }));
+    assert_eq!(asked, []);
+    assert_eq!(pages(&t.msg(A, link, moved_by(SIDE, None))), []);
+    assert_eq!(pages(&t.msg(A, link, history(2, 7..10))), []);
+    assert_eq!(t.said(A).len(), 3);
+}
+
 /// The server took presence lines before this client did: the cache an
 /// older build kept holds messages with presence lines missing between
 /// them, as its link read none. The store drops that cache as it moves
