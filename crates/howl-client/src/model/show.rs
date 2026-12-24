@@ -324,3 +324,29 @@ fn quote(mut quote: Quote) -> Quote {
     }
     quote
 }
+
+#[cfg(test)]
+impl Model {
+    /// Fails unless every block is as the front end was last told it, just
+    /// after `updates`: what changed one did not mark it in `Fx`.
+    pub(super) fn assert_told(&self) {
+        let servers: Vec<_> = self.servers.iter().map(|e| self.server(e)).collect();
+        assert_eq!(
+            self.shown.servers.as_ref(),
+            Some(&servers),
+            "not told: servers"
+        );
+        for e in &self.servers {
+            let key = e.saved.key;
+            let chat = self.chat(key);
+            assert_eq!(self.shown.chats.get(&key), chat.as_ref(), "not told: chat");
+            if let (Some(told), Some(now)) = (self.shown.members.get(&key), e.lists.list()) {
+                assert_eq!(told, now, "not told: members");
+            }
+        }
+        for set in self.servers.iter().map(|e| Some(e.saved.key)).chain([None]) {
+            let told = self.shown.stickers.get(&set).cloned().unwrap_or_default();
+            assert_eq!(told, self.stickers(set), "not told: stickers");
+        }
+    }
+}

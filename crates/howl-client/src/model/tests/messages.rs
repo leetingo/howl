@@ -281,11 +281,11 @@ fn the_chat_shown_goes_with_its_channel_and_the_send_target_with_it() {
         server: A,
         channel: Some(SIDE),
     });
-    t.m.updates();
+    t.updates();
     let mut gone = two_channels();
     gone.channels.pop();
     t.msg(A, link, ServerMsg::Server(gone));
-    let chats: Vec<_> = (t.m.updates().into_iter())
+    let chats: Vec<_> = (t.updates().into_iter())
         .filter_map(|u| match u {
             Update::Chat { server: A, chat } => Some(chat.map(|c| c.channel)),
             _ => None,
@@ -1237,9 +1237,9 @@ fn the_chat_shows_a_suffix_once_a_join_or_rename_shares_a_name() {
             },
         ),
     );
-    t.m.updates();
+    t.updates();
     let chat_suffix = |t: &mut T| {
-        (t.m.updates().into_iter()).find_map(|u| match u {
+        (t.updates().into_iter()).find_map(|u| match u {
             Update::Chat { chat: Some(c), .. } => Some(c.messages[0].suffix.clone()),
             _ => None,
         })
@@ -1250,7 +1250,7 @@ fn the_chat_shows_a_suffix_once_a_join_or_rename_shares_a_name() {
     };
     t.msg(A, link, ServerMsg::Joined(wide));
     assert_eq!(t.chat(A).unwrap().messages[0].suffix, None, "width");
-    t.m.updates();
+    t.updates();
     t.msg(
         A,
         link,
@@ -1261,7 +1261,7 @@ fn the_chat_shows_a_suffix_once_a_join_or_rename_shares_a_name() {
     );
     assert_eq!(chat_suffix(&mut t), Some(Some("#0202".into())));
     t.msg(A, link, ServerMsg::Left(UserId([3; 32])));
-    t.m.updates();
+    t.updates();
     t.msg(
         A,
         link,

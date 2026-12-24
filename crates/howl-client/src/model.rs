@@ -644,6 +644,7 @@ impl Model {
                 if let Some(c) = e.conn.session_mut() {
                     c.outbox.renew([image]);
                 }
+                self.fx.chat_changed(server);
             }
             Action::OpenStickers(server) => {
                 let Some(e) = entry(&mut self.servers, server) else {

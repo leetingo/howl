@@ -100,9 +100,9 @@ fn a_notice_expires_by_itself() {
     assert_eq!(t.m.deadline(), Some(t.now + lifetime));
     t.pass(lifetime - Duration::from_millis(1));
     assert!(t.room(A).notice.is_some());
-    t.m.updates();
+    t.updates();
     t.pass(Duration::from_millis(1));
-    let notices: Vec<_> = (t.m.updates().into_iter())
+    let notices: Vec<_> = (t.updates().into_iter())
         .filter_map(|u| match u {
             Update::Servers(s) => Some(s[0].room.as_ref().unwrap().notice.clone()),
             _ => None,
@@ -209,11 +209,11 @@ fn people_with_the_same_name_show_a_suffix_while_both_are_present() {
         ]
     );
     assert_eq!(t.chat(A).unwrap().messages[0].suffix, Some("#0303".into()));
-    t.m.updates();
+    t.updates();
     t.msg(A, link, ServerMsg::Left(UserId([2; 32])));
     t.msg(A, link, ServerMsg::Left(UserId([5; 32])));
     assert_eq!(suffixes(&mut t), [None, None, None]);
-    let shown: Vec<_> = (t.m.updates().into_iter())
+    let shown: Vec<_> = (t.updates().into_iter())
         .filter_map(|u| match u {
             Update::Chat { chat: Some(c), .. } => Some(c.messages[0].suffix.clone()),
             _ => None,

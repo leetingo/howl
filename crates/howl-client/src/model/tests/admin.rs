@@ -68,7 +68,7 @@ fn admin_changes_go_only_to_an_online_server() {
 fn an_invite_link_comes_from_the_server() {
     let mut t = T::new();
     let link = t.online(A, vec![]);
-    t.m.updates();
+    t.updates();
     let ask = |days, admin| Action::CreateInvite {
         server: A,
         days,
@@ -101,7 +101,7 @@ fn an_invite_link_comes_from_the_server() {
         channel: None,
     };
     let answers = |t: &mut T| -> Vec<Update> {
-        (t.m.updates().into_iter())
+        (t.updates().into_iter())
             .filter(|u| matches!(u, Update::Invite { .. } | Update::Members { .. }))
             .collect()
     };
@@ -151,7 +151,7 @@ fn each_invite_answer_names_its_request() {
     for (admin, request) in [(true, 1), (false, 2), (false, 3), (false, 4)] {
         t.act(ask(admin, request));
     }
-    t.m.updates();
+    t.updates();
     let granted = |n| ServerMsg::Invite {
         token: Token([n; 16]),
         expires: 0,
@@ -163,7 +163,7 @@ fn each_invite_answer_names_its_request() {
     t.msg(A, link, ServerMsg::InviteDenied(Denied::TooManyInvites));
     t.msg(A, link, granted(4));
     t.msg(A, link, granted(5));
-    let answers: Vec<_> = (t.m.updates().into_iter())
+    let answers: Vec<_> = (t.updates().into_iter())
         .filter_map(|u| match u {
             Update::Invite {
                 request, invite, ..
@@ -191,7 +191,7 @@ fn each_invite_answer_names_its_request() {
 fn unsolicited_server_invite_is_ignored() {
     let mut t = T::new();
     let link = t.online(A, vec![]);
-    t.m.updates();
+    t.updates();
     t.msg(
         A,
         link,
@@ -201,11 +201,11 @@ fn unsolicited_server_invite_is_ignored() {
             addr: None,
         },
     );
-    let invites: Vec<_> =
-        t.m.updates()
-            .into_iter()
-            .filter(|u| matches!(u, Update::Invite { .. }))
-            .collect();
+    let invites: Vec<_> = t
+        .updates()
+        .into_iter()
+        .filter(|u| matches!(u, Update::Invite { .. }))
+        .collect();
     assert!(
         invites.is_empty(),
         "unsolicited invite emitted: {invites:?}"
@@ -225,7 +225,7 @@ fn member_list_tracks_live_events_and_refreshes_from_the_server() {
     };
     t.msg(A, link, me_admin);
     t.act(Action::ListMembers(A));
-    t.m.updates();
+    t.updates();
     let bob = UserId([2; 32]);
     let cy = UserId([3; 32]);
     let info = |id, name: &str, admin, seen| howl_proto::MemberInfo {
@@ -243,7 +243,7 @@ fn member_list_tracks_live_events_and_refreshes_from_the_server() {
         ServerMsg::Members(vec![ann.clone(), info(bob, "Bob", false, 2)]),
     );
     let last_members = |t: &mut T| -> Option<Vec<howl_proto::MemberInfo>> {
-        t.m.updates().into_iter().rev().find_map(|u| match u {
+        t.updates().into_iter().rev().find_map(|u| match u {
             Update::Members { server, members } if server == A => Some(members),
             _ => None,
         })
@@ -391,11 +391,11 @@ fn removing_a_server_empties_the_member_list_asked_for() {
         silenced: false,
     };
     t.msg(A, link, ServerMsg::Members(vec![ann]));
-    t.m.updates();
+    t.updates();
     t.act(Action::ListMembers(A));
     t.act(Action::RemoveServer(A));
     t.act(Action::RemoveServer(B));
-    let lists: Vec<_> = (t.m.updates().into_iter())
+    let lists: Vec<_> = (t.updates().into_iter())
         .filter_map(|u| match u {
             Update::Members { server, members } => Some((server, members)),
             _ => None,
@@ -555,7 +555,7 @@ fn what_a_drop_left_unanswered_is_asked_again() {
         request: 3,
     });
     t.event(A, link, LinkEvent::Lost(Failure::Dropped));
-    t.m.updates();
+    t.updates();
     let link = T::dialed(&t.retry(A), A);
     let asked: Vec<_> = (t.welcome(A, link, &["Lobby"]).into_iter())
         .filter_map(|o| match o {
@@ -574,7 +574,7 @@ fn what_a_drop_left_unanswered_is_asked_again() {
         addr: None,
     };
     t.msg(A, link, made);
-    let answers: Vec<_> = (t.m.updates().into_iter())
+    let answers: Vec<_> = (t.updates().into_iter())
         .filter_map(|u| match u {
             Update::Invite {
                 request,

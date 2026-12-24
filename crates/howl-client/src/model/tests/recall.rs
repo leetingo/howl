@@ -111,7 +111,7 @@ fn a_recall_takes_the_text_from_every_copy_and_from_the_store() {
     assert_eq!(T::told(&out), 0);
     let link = T::dialed(&out, A);
     t.event(A, link, welcome(vec!["Lobby".into()], vec![user(2, 1)]));
-    t.m.updates();
+    t.updates();
     t.msg(A, link, gone(5, RecalledBy::Admin, 6, 9));
     let which = Recalled::These(vec![(LOBBY, 5)]);
     let told = Update::Recalled {
@@ -119,7 +119,7 @@ fn a_recall_takes_the_text_from_every_copy_and_from_the_store() {
         which,
         live: false,
     };
-    assert_eq!(t.m.updates().first(), Some(&told), "before the blocks");
+    assert_eq!(t.updates().first(), Some(&told), "before the blocks");
     let check = |t: &mut T| {
         let quotes = [
             (String::new(), None),
@@ -169,14 +169,14 @@ fn a_cut_catch_up_drops_what_may_be_recalled() {
         newest: 900,
         cut: true,
     };
-    t.m.updates();
+    t.updates();
     t.msg(A, link, cut);
     let told = Update::Recalled {
         server: A,
         which: Recalled::Any,
         live: false,
     };
-    assert_eq!(t.m.updates().first(), Some(&told));
+    assert_eq!(t.updates().first(), Some(&told));
     assert_eq!(t.quotes(), [("mine".into(), Some(None))]);
     assert_eq!(t.kept(A), [s("mine", Delivery::Failed)]);
     assert_eq!((t.held(A, SIDE), t.notes()), (0, vec![]));
@@ -222,10 +222,11 @@ fn a_recalled_message_leaves_nothing_unread() {
     let link = t.online(A, vec![user(2, 1)]);
     t.msg(A, link, unread([12, 0], [10, 0], vec![]));
     assert_eq!(t.unread(A), [true, false]);
+    t.updates();
     // No line held says whether 11 is another one.
     t.msg(A, link, gone(12, RecalledBy::Author, 11, 13));
     assert!(matches!(
-        t.m.updates().first(),
+        t.updates().first(),
         Some(Update::Recalled { live: true, .. })
     ));
     assert_eq!(t.unread(A), [true, false]);
@@ -440,7 +441,7 @@ fn who_may_recall_what_and_when() {
         id: ME,
         admin: true,
     };
-    t.m.updates();
+    t.updates();
     t.msg(A, link, admin);
     let told = |u: &Update| {
         matches!(
@@ -451,7 +452,7 @@ fn who_may_recall_what_and_when() {
             }
         )
     };
-    assert!(t.m.updates().iter().any(told), "the menus change at once");
+    assert!(t.updates().iter().any(told), "the menus change at once");
     assert_eq!(may(&mut t), [Some(RecalledBy::Admin), author]);
     assert_eq!(t.act(Action::Recall(ids[0])), [recall(5)]);
     t.msg(A, link, gone(5, RecalledBy::Admin, 6, 7));
@@ -518,7 +519,7 @@ fn the_files_of_a_recalled_message_leave_this_device() {
     };
     t.msg(A, link, heard(1, file(20)));
     t.fetch_file(3);
-    t.m.updates();
+    t.updates();
     t.msg(A, link, gone(20, RecalledBy::Author, 0, 21));
     assert_eq!(t.fetched(), [(hash(3), Err(Unfetched::Gone))]);
     t.blob(A, link, fetched(3, 100));

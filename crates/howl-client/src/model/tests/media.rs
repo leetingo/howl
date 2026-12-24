@@ -390,7 +390,7 @@ fn audio_settings_and_device_events_update_model_and_persist() {
     let other = t.m.speaker(A, a, VoiceId(2)).unwrap();
     t.m.speaking(other, true);
     t.m.speaking(MIC, true);
-    t.m.updates();
+    t.updates();
     let mic = AudioDevice {
         uid: "mic-usb".into(),
         name: crate::DeviceName::Given("USB Mic".into()),
@@ -407,14 +407,14 @@ fn audio_settings_and_device_events_update_model_and_persist() {
         inputs: vec![mic.clone()],
         outputs: vec![spk.clone()],
     });
-    let updates = t.m.updates();
+    let updates = t.updates();
     assert!(matches!(
         updates.as_slice(),
         [Update::Audio(a)] if a.inputs == [mic.clone()] && a.outputs == [spk.clone()]
     ));
     let no_in = AudioError::NoDevice(AudioDirection::Input);
     t.m.on_audio(AudioEvent::Failed(no_in));
-    let updates = t.m.updates();
+    let updates = t.updates();
     assert!(
         updates.iter().any(
             |u| matches!(u, Update::Audio(a) if a.error == Some(no_in) && a.active_input.is_none())
@@ -429,7 +429,7 @@ fn audio_settings_and_device_events_update_model_and_persist() {
         input: mic.clone(),
         output: spk.clone(),
     });
-    let updates = t.m.updates();
+    let updates = t.updates();
     assert!(matches!(
         updates.as_slice(),
         [Update::Audio(a)] if a.error.is_none() && a.active_input == Some(mic) && a.active_output == Some(spk)
@@ -486,19 +486,19 @@ fn the_threshold_persists_and_a_meter_shows_the_level_out_of_a_call() {
         db: -20,
         open: true,
     };
-    t.m.updates();
+    t.updates();
     t.m.on_level(loud);
-    assert_eq!(t.m.updates(), [Update::Meter(loud)]);
+    assert_eq!(t.updates(), [Update::Meter(loud)]);
     t.m.on_level(loud);
-    assert_eq!(t.m.updates(), []);
+    assert_eq!(t.updates(), []);
     t.act(Action::Meter(true));
-    assert_eq!(t.m.updates(), [], "a second page keeps the level shown");
+    assert_eq!(t.updates(), [], "a second page keeps the level shown");
     assert_eq!(
         t.act(Action::Meter(false)),
         [Out::Meter(false), Out::CloseDevice]
     );
     t.m.on_level(MicLevel::default());
-    assert_eq!(t.m.updates(), []);
+    assert_eq!(t.updates(), []);
     drop(t);
 
     let store = Store::open(&path, ME).unwrap();
@@ -562,7 +562,7 @@ fn a_failed_microphone_keeps_the_sound_and_shows_why() {
         unreachable!()
     };
     let shown = |t: &mut T| -> Audio {
-        let mut audio = t.m.updates().into_iter().filter_map(|u| match u {
+        let mut audio = t.updates().into_iter().filter_map(|u| match u {
             Update::Audio(audio) => Some(audio),
             _ => None,
         });
@@ -600,7 +600,7 @@ fn a_denied_microphone_shows_until_allowed_or_the_device_closes() {
     let mut t = T::new();
     t.online(A, vec![]);
     let denied = |t: &mut T| {
-        let updates = t.m.updates();
+        let updates = t.updates();
         let audio: Vec<bool> = updates
             .iter()
             .filter_map(|u| match u {
@@ -611,6 +611,7 @@ fn a_denied_microphone_shows_until_allowed_or_the_device_closes() {
         assert!(audio.len() <= 1, "{updates:?}");
         audio.first().copied()
     };
+    t.updates();
     t.m.on_audio(AudioEvent::Microphone { allowed: false });
     assert_eq!(denied(&mut t), Some(true));
     t.m.on_audio(AudioEvent::Failed(AudioError::Interrupted));
@@ -645,7 +646,7 @@ fn a_failed_listing_shows_until_a_listing_works() {
     let failed = AudioError::NoDevice(AudioDirection::Input);
     t.m.on_audio(AudioEvent::Failed(failed));
     assert!(
-        t.m.updates()
+        t.updates()
             .iter()
             .any(|u| matches!(u, Update::Audio(a) if a.error == Some(failed))),
         "the error was not shown"
@@ -655,7 +656,7 @@ fn a_failed_listing_shows_until_a_listing_works() {
         outputs: vec![],
     });
     assert!(
-        t.m.updates()
+        t.updates()
             .iter()
             .any(|u| matches!(u, Update::Audio(a) if a.error.is_none())),
         "the error stayed"
@@ -689,7 +690,7 @@ fn a_call_down_for_30_s_closes_the_device_until_it_is_back() {
     let mut t = T::new();
     // Whether a call holds the device, where an update says so.
     let call = |t: &mut T| {
-        let updates = t.m.updates();
+        let updates = t.updates();
         let mut audio = updates.iter().filter_map(|u| match u {
             Update::Audio(a) => Some(a.call),
             _ => None,
@@ -719,7 +720,7 @@ use crate::view::{AudioEvent, AudioPlayback, MicTest, MicTestBlock};
 
 /// 试音 as the voice settings show it: the last `Update::Audio`'s.
 fn mic_test(t: &mut T) -> Option<MicTest> {
-    let updates = t.m.updates();
+    let updates = t.updates();
     let mut audio = updates.iter().filter_map(|u| match u {
         Update::Audio(a) => Some(a.mic_test),
         _ => None,
@@ -757,7 +758,7 @@ fn a_mic_test_runs_with_the_meter_and_ends_with_it() {
     assert!(t.act(Action::MicTest(true)).is_empty(), "no meter");
     t.act(Action::Meter(true));
     t.m.on_audio(output(false));
-    t.m.updates();
+    t.updates();
     assert_eq!(t.act(Action::MicTest(true)), [Out::Loopback(true)]);
     assert_eq!(mic_test(&mut t), Some(MicTest::Running));
     assert!(t.act(Action::MicTest(true)).is_empty(), "already running");
@@ -783,7 +784,7 @@ fn voice_ends_the_mic_test_and_blocks_it() {
     t.act(Action::Meter(true));
     t.m.on_audio(output(false));
     t.act(Action::MicTest(true));
-    t.m.updates();
+    t.updates();
     let mut out = t.act(Action::Connect(A));
     let link = t.link(A);
     out.extend(t.event(A, link, welcome(vec!["Lobby".into()], vec![])));
@@ -841,7 +842,7 @@ fn the_loudspeaker_refuses_and_ends_the_mic_test() {
     assert!(t.act(Action::MicTest(true)).is_empty());
     t.m.on_audio(output(false));
     assert_eq!(t.act(Action::MicTest(true)), [Out::Loopback(true)]);
-    t.m.updates();
+    t.updates();
     t.m.on_audio(output(true));
     assert_eq!(t.step(), [Out::Loopback(false)]);
     assert_eq!(mic_test(&mut t), blocked);
@@ -856,7 +857,7 @@ fn a_failed_device_or_a_denied_microphone_ends_the_mic_test_for_good() {
     t.act(Action::Meter(true));
     t.m.on_audio(output(false));
     t.act(Action::MicTest(true));
-    t.m.updates();
+    t.updates();
     let interrupted = crate::view::AudioError::Interrupted;
     t.m.on_audio(AudioEvent::Failed(interrupted));
     assert_eq!(t.step(), [Out::Loopback(false)]);
@@ -871,7 +872,7 @@ fn a_failed_device_or_a_denied_microphone_ends_the_mic_test_for_good() {
     assert_eq!(mic_test(&mut t), Some(MicTest::Off));
 
     t.act(Action::MicTest(true));
-    t.m.updates();
+    t.updates();
     t.m.on_audio(AudioEvent::Microphone { allowed: false });
     assert_eq!(t.step(), [Out::Loopback(false)]);
     assert_eq!(mic_test(&mut t), device);
