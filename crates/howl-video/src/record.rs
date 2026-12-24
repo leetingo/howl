@@ -595,8 +595,8 @@ pub struct Encoder {
     compressor: Compressor,
 }
 
-// SAFETY: the lens's handle is only freed, once, as the encoder drops;
-// the rest may be used from any thread.
+// SAFETY: the lens's handle is only freed, once, as the encoder drops,
+// after the lens closed; the rest may be used from any thread.
 unsafe impl Send for Encoder {}
 
 impl Encoder {
@@ -828,10 +828,12 @@ impl Drop for Encoder {
                 let _ = bridge.call_void(&relay, "close");
             }
             Feed::Lens { lens, handle } => {
-                let _ = bridge.call_void(&lens, "close");
-                // SAFETY: the lens closed, so it gives the handle back no
-                // more.
-                drop(unsafe { Box::from_raw(handle) });
+                // A lens that may still run keeps its handle.
+                if bridge.call_void(&lens, "close").is_ok() {
+                    // SAFETY: the lens closed, so it gives the handle back
+                    // no more.
+                    drop(unsafe { Box::from_raw(handle) });
+                }
             }
         }
         let _ = bridge.call_void(&self.surface, "release");
