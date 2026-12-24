@@ -395,7 +395,7 @@ impl<S: Pair> Follower<S> {
                 let cleared_error = self.report.clear_failed();
                 self.report
                     .emit_switched(route(ids), chosen || cleared_error);
-                if let Some(event) = self.permission.report(allowed) {
+                if let Some(event) = self.permission.report(allowed, chosen) {
                     self.report.emit(event);
                 }
             }
@@ -406,7 +406,7 @@ impl<S: Pair> Follower<S> {
                 let error = mic_error;
                 let alone = DeviceEvent::SpeakerOnly { output, error };
                 self.report.emit_running(alone, chosen);
-                if let Some(event) = self.permission.report(allowed) {
+                if let Some(event) = self.permission.report(allowed, chosen) {
                     self.report.emit(event);
                 }
             }

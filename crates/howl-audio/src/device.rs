@@ -144,7 +144,8 @@ pub enum DeviceEvent {
     /// The user took the microphone from the app, or gave it back. Without
     /// it the callback hears silence, and the speaker plays on. The
     /// microphone counts as allowed until this says otherwise, so this
-    /// comes only on a change, after a `Switched` or a `SpeakerOnly`.
+    /// comes on a change, and for a microphone still denied after each
+    /// `choose`, after a `Switched` or a `SpeakerOnly`.
     /// Windows says it only by refusing to open the microphone.
     Microphone { allowed: bool },
 }

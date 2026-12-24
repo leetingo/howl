@@ -371,7 +371,7 @@ impl Follower {
                 self.report.clear_failed();
                 self.report.emit_switched(route, opened || chosen);
                 self.unallowed |= allowed != Some(true);
-                if let Some(event) = self.permission.report(allowed) {
+                if let Some(event) = self.permission.report(allowed, chosen) {
                     self.report.emit(event);
                 }
             }

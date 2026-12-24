@@ -214,7 +214,7 @@ impl<P: Platform> Follower<P> {
                     Err(error) => DeviceEvent::SpeakerOnly { output, error },
                 };
                 self.report.emit_running(running, opened || chosen);
-                if let Some(event) = self.permission.report(allowed) {
+                if let Some(event) = self.permission.report(allowed, chosen) {
                     let allowed = event == DeviceEvent::Microphone { allowed: true };
                     self.report.emit(event);
                     // Unverified: a microphone that opened before the user
@@ -874,6 +874,23 @@ mod tests {
         assert_eq!(recv(&rig.events), on_mic());
         assert!(rig.plays());
         assert_eq!(*lock(&rig.opened), ["", "mic"]);
+    }
+
+    /// The user may leave a call and join again while the device still
+    /// runs, which then says again that the microphone is denied.
+    #[test]
+    fn a_denied_microphone_is_reported_again_after_a_choice() {
+        let _turn = lock(&TESTS);
+        let rig = rig(FakeLook::all(), None);
+        *lock(&rig.allowed) = Some(false);
+        let denied = DeviceEvent::Microphone { allowed: false };
+        assert_eq!(recv(&rig.events), FakeLook::all().listed());
+        assert_eq!(recv(&rig.events), on_mic());
+        assert_eq!(recv(&rig.events), denied);
+        rig.duplex.choose(Choice::default());
+        assert_eq!(recv(&rig.events), on_mic());
+        assert_eq!(recv(&rig.events), denied);
+        assert_eq!(*lock(&rig.opened), ["mic"], "the unit stays");
     }
 
     /// No change of a device tells of the user's answer. One that allows
