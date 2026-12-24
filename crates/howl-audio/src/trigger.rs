@@ -25,10 +25,19 @@ use win as backend;
 
 #[cfg(not(any(target_os = "macos", windows)))]
 mod none;
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 use none as backend;
 
-#[cfg(any(windows, test))]
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", windows)))]
+mod simulated;
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", windows)))]
+use simulated as backend;
+
+#[cfg(any(
+    not(any(target_os = "macos", target_os = "ios", target_os = "android")),
+    test
+))]
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 mod raw;
 
 /// A keyboard key by its USB HID usage on the keyboard page: the same

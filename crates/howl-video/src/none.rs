@@ -62,7 +62,7 @@ pub fn system_too_old() -> bool {
     false
 }
 
-pub const LAYERS: usize = 1;
+pub const LAYERS: usize = 3;
 pub const MOST_FPS: u32 = 60;
 
 pub struct Encoder(());

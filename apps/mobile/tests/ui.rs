@@ -7602,7 +7602,6 @@ fn a_chat_of_presence_events_pages_back_by_a_tap_under_an_open_fold() {
     // Leave a page for the tap after both automatic requests.
     let toggles = 3 * 96 + 8;
     let _others = {
-        drop(join);
         for _ in 0..toggles {
             toggle(&mut app);
         }

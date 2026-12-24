@@ -61,6 +61,7 @@ fn a_game_shows_to_others_only_while_shared() {
     );
     let mut app = start_on(Os::Windows, config);
     until(&mut app, "online", |_| peer.sees_name("林舟"));
+    app.wait_id("id:settings");
     app.press("id:settings").unwrap();
     app.wait_id("role:tab[个人资料]");
     app.press("role:tab[个人资料]").unwrap();
