@@ -1,7 +1,5 @@
 //! A file in the chat: its icon, name and size in a box, which a tap
-//! fetches and hands to another app; and 发送文件 under the composer's +,
-//! which picks files of any type and sends an image among them as a
-//! picture.
+//! fetches and hands to another app.
 
 use howl_ui::core::{Delivery, Message};
 use howl_ui::files;
@@ -79,14 +77,4 @@ pub fn row(state: State, message: ReadSignal<(Head, Message)>) -> impl IntoEleme
                         .text_color(move || colors().text_tertiary),
                 ),
         )
-}
-
-/// The composer's +: the system's picker for files of any type, for the
-/// chat in view while its server is online; else nothing, as with a
-/// draft.
-pub fn pick(state: State) {
-    let at = untracked(|| state.chat_place().filter(|_| state.live.online()));
-    if let Some(at) = at {
-        state.live.pick_file(at);
-    }
 }

@@ -527,7 +527,7 @@ impl Core {
     /// the draft goes; or it says why not, and the draft stays. The core
     /// decides what of the text goes, as `drafts::sendable` tells, and a
     /// command the user picked goes to its bot.
-    pub fn send(&self, drafts: &mut Drafts, at: &Place) {
+    pub(crate) fn send(&self, drafts: &mut Drafts, at: &Place) {
         let Some(sent) = drafts.submit(at) else {
             return;
         };

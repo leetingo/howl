@@ -142,7 +142,7 @@ pub struct Answer {
 
 /// Whether the core would take `text` as a message, as the send key
 /// shows: the core, not the field, decides what of it goes.
-pub fn sendable(text: &str) -> Sent {
+pub(crate) fn sendable(text: &str) -> Sent {
     chat_text(text).map(drop)
 }
 
@@ -205,7 +205,7 @@ impl Drafts {
     /// the first letter of the pinyin it composes as a letter. So it
     /// changes with the `/` and the last character gone, and not with the
     /// letters after the `/`, or written before it or in its place.
-    pub fn as_typed(&self, at: &Place) -> bool {
+    pub(crate) fn as_typed(&self, at: &Place) -> bool {
         self.all.get(at).is_some_and(|d| d.as_typed)
     }
 

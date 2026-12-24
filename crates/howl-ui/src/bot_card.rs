@@ -6,7 +6,7 @@
 use howl_client::{
     Color, ExtensionInfo, Invoke, MemberInfo, Scopes, Server, ServerKey, UserId, hears_commands,
 };
-use nsh_core::prelude::{effect, next_frame};
+use nsh_core::prelude::{Memo, effect, next_frame};
 
 use crate::drafts::{Fill, Place};
 use crate::extensions::SCOPES;
@@ -191,12 +191,12 @@ impl Live {
 /// The composer's side of `Live::fill_command`: while `field`, the
 /// composer's field, shows the draft of `place`, it takes the fill meant
 /// for it, once.
-pub fn follow_fill(live: Live, field: Field, place: impl Fn() -> Option<Place> + 'static) {
+pub(crate) fn follow_fill(live: Live, field: Field, place: Memo<Option<Place>>) {
     effect(move || {
         let Some(fill) = live.fill.get() else {
             return;
         };
-        if place().as_ref() != Some(&fill.at) {
+        if place.get().as_ref() != Some(&fill.at) {
             return;
         }
         // A composer that shows with the fill, as a phone's chat page
