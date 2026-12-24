@@ -7,6 +7,7 @@
 
 use std::future::Future;
 
+use nsh_core::platform::Lifecycle;
 use nsh_core::prelude::*;
 
 /// Runs `task` to its end, whatever view or effect starts it: work that
@@ -20,4 +21,18 @@ pub fn outlive<T: 'static>(task: impl Future<Output = T> + 'static) -> Spawned<T
 /// signals of the view that starts it, which go with that view.
 pub fn owned<T: 'static>(task: impl Future<Output = T> + 'static) -> Spawned<T> {
     spawn(task)
+}
+
+/// Runs `work` as `owned`, now and each time the app comes to the front:
+/// work that reads what the user may have changed in the system's
+/// settings, which tell the app nothing.
+pub fn each_front<F>(work: impl Fn() -> F + 'static)
+where
+    F: Future<Output = ()> + 'static,
+{
+    effect(move || {
+        if lifecycle() == Lifecycle::Active {
+            owned(work());
+        }
+    });
 }

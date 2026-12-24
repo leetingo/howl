@@ -6170,14 +6170,23 @@ fn permit(app: &mut Headless, index: usize, answer: &str) {
     );
 }
 
-/// The notes the app took away, by id.
-fn closed(app: &Headless) -> Vec<String> {
-    (app.screen().commands().iter())
-        .filter_map(|(_, c)| match c {
-            nsh_core::Command::Notification(NotificationCommand::Close(id)) => Some(id.clone()),
-            _ => None,
-        })
-        .collect()
+/// The notes on the system's screen, by id: shown, and not taken away
+/// since.
+fn notes_shown(app: &Headless) -> Vec<String> {
+    let mut shown = Vec::new();
+    for (_, command) in app.screen().commands() {
+        match command {
+            nsh_core::Command::Notification(NotificationCommand::Show { notification, .. }) => {
+                shown.retain(|id| *id != notification.id);
+                shown.push(notification.id.clone());
+            }
+            nsh_core::Command::Notification(NotificationCommand::Close(id)) => {
+                shown.retain(|s| s != id);
+            }
+            _ => {}
+        }
+    }
+    shown
 }
 
 /// The user presses the note `id`, as the platform reports it.
@@ -6313,16 +6322,15 @@ fn a_message_in_the_back_shows_a_note_that_opens_its_chat() {
         until(&mut app, "in 游戏开黑", |a| in_channel(a, "游戏开黑"));
         open_setting(&mut app, "me-identity");
         app.wait_id("id:name");
-        assert_eq!(closed(&app), Vec::<String>::new(), "{os:?}: not seen yet");
+        let note = [notification.id.clone()];
+        assert_eq!(notes_shown(&app), note, "{os:?}: not seen yet");
         press_note(&mut app, &notification.id);
         until(&mut app, "the chat of 大厅", |a| {
             a.screen().layout("id:message").unwrap().is_some()
                 && a.screen().shows("在吗")
                 && a.count("id:name") == 0
         });
-        until(&mut app, "the note gone", |a| {
-            closed(a) == [notification.id.clone()]
-        });
+        until(&mut app, "the note gone", |a| notes_shown(a).is_empty());
         app.back().unwrap();
         until(&mut app, "in 大厅", |a| in_channel(a, "大厅"));
     });
@@ -6399,9 +6407,7 @@ fn a_note_pressed_while_watching_opens_its_chat_and_the_watch_goes_on() {
                 && a.screen().layout("id:message").unwrap().is_some()
                 && a.screen().shows("看这里")
         });
-        until(&mut app, "the note gone", |a| {
-            closed(a) == [notification.id.clone()]
-        });
+        until(&mut app, "the note gone", |a| notes_shown(a).is_empty());
         let decoded = video.decoded();
         until(&mut app, "the watch goes on", |_| video.decoded() > decoded);
         assert_eq!(peer.watchers(), 1, "{os:?}");
@@ -6731,8 +6737,8 @@ fn the_first_call_on_android_asks_to_notify() {
 }
 
 /// A launch back on a server whose voice this user left asks nothing on
-/// Android, though the server holds the call until its room comes; the
-/// next call asks once. A launch back in a call asks once its room shows.
+/// Android; the next call asks once. A launch back in a call asks once
+/// its room shows.
 #[test]
 fn a_launch_asks_to_notify_only_back_in_a_call() {
     let Some(_one) = own_app() else { return };

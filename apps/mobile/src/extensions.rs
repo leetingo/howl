@@ -6,10 +6,9 @@
 
 use howl_ui::core::{ServerKey, UserId};
 use howl_ui::extensions::{
-    ExtensionButton, ExtensionLinkAsk, ExtensionRow, ExtensionSheet, Made, ScopeRow, Scopes,
+    ExtensionButton, ExtensionLinkAsk, ExtensionRow, ExtensionSwitches, Made, ScopeRow,
 };
 use howl_ui::images;
-use howl_ui::live::core;
 use howl_ui::motion::Feedback;
 use howl_ui::strings;
 use howl_ui::theme::{PHONE, SPACE_1, SPACE_12, colors};
@@ -219,18 +218,11 @@ fn heading(row: impl Fn() -> ExtensionRow + Copy + 'static) -> impl IntoElement 
 fn one(state: State, server: ServerKey, id: UserId, up: impl Fn() + Copy + 'static) -> AnyElement {
     let l = &PHONE;
     let sheet = move || state.live.extension_sheet(server, id);
-    // Where the switches stand, and the sheet they stood on: as the sheet
-    // changes, `ExtensionSheet::kept` keeps what the admin switched.
-    let chosen = signal(untracked(sheet).map_or(Scopes::NONE, |s| s.chosen));
-    let was = signal(untracked(sheet));
-    effect(move || match sheet() {
-        Some(now) => {
-            if let Some(before) = was.get_untracked() {
-                chosen.set(now.kept(&before, chosen.get_untracked()));
-            }
-            was.set(Some(now));
+    let switches = ExtensionSwitches::new(sheet);
+    effect(move || {
+        if sheet().is_none() {
+            up();
         }
-        None => up(),
     });
     let Some(first) = untracked(sheet).map(|s| s.row) else {
         return view().into_element();
@@ -308,7 +300,7 @@ fn one(state: State, server: ServerKey, id: UserId, up: impl Fn() + Copy + 'stat
                         each(
                             scopes,
                             |s| s.scope,
-                            move |s, at| scope_row(state, server, id, s, at, chosen),
+                            move |s, at| scope_row(state, server, id, s, at, switches),
                         ),
                     )
                 },
@@ -319,7 +311,7 @@ fn one(state: State, server: ServerKey, id: UserId, up: impl Fn() + Copy + 'stat
                     card(each(
                         buttons,
                         |b| *b,
-                        move |b, at| button(state, server, id, b.get_untracked(), at, chosen),
+                        move |b, at| button(state, server, id, b.get_untracked(), at, switches),
                     ))
                 },
             )),
@@ -335,12 +327,12 @@ fn scope_row(
     id: UserId,
     scope: ReadSignal<ScopeRow>,
     at: ReadSignal<usize>,
-    chosen: Signal<Scopes>,
+    switches: ExtensionSwitches,
 ) -> impl IntoElement {
     let l = &PHONE;
     let s = scope.get_untracked();
     let manage = move || (state.live.extension_sheet(server, id)).is_some_and(|sheet| sheet.manage);
-    let on = move || chosen.get().contains(s.scope);
+    let on = move || switches.chosen().contains(s.scope);
     item(true)
         .border_t(move || px(if at.get() > 0 { l.hairline } else { 0.0 }))
         .border_color(move || colors().line)
@@ -358,12 +350,9 @@ fn scope_row(
         )
         .child(
             toggle(s.label, on, move |turned| {
-                let Some(sheet) = untracked(|| state.live.extension_sheet(server, id)) else {
-                    return;
-                };
-                let to = ExtensionSheet::toggled(chosen.get_untracked(), s.scope, turned);
-                chosen.set(to);
-                core(|c| c.extension_switched(server, &sheet, to));
+                state
+                    .live
+                    .extension_switch(server, switches, s.scope, turned)
             })
             .disabled(move || !manage())
             .opacity(move || if manage() { 1.0 } else { l.disabled }),
@@ -378,7 +367,7 @@ fn button(
     id: UserId,
     button: ExtensionButton,
     at: ReadSignal<usize>,
-    chosen: Signal<Scopes>,
+    switches: ExtensionSwitches,
 ) -> impl IntoElement {
     let l = &PHONE;
     item(true)
@@ -398,7 +387,7 @@ fn button(
             let Some(sheet) = untracked(|| state.live.extension_sheet(server, id)) else {
                 return;
             };
-            let chosen = chosen.get_untracked();
+            let chosen = untracked(|| switches.chosen());
             (state.live).extension_button(server, sheet, button, chosen, admin::ask);
         })
         .child(

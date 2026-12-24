@@ -5,6 +5,7 @@
 
 use howl_client::{AdminChange, Denied, Server, ServerKey, Update, UserId};
 pub use howl_client::{ExtensionInfo, Scopes};
+use nsh_core::prelude::*;
 
 use crate::language::Word;
 use crate::scene::{self, Confirm, Phase};
@@ -317,7 +318,7 @@ pub fn extension_sheet(
 
 impl ExtensionSheet {
     /// `chosen` with `scope` switched `on`.
-    pub fn toggled(chosen: Scopes, scope: Scopes, on: bool) -> Scopes {
+    fn toggled(chosen: Scopes, scope: Scopes, on: bool) -> Scopes {
         match on {
             true => chosen | scope,
             false => chosen - scope,
@@ -329,7 +330,7 @@ impl ExtensionSheet {
     /// turned stays as they turned it, and each other one starts as this
     /// sheet starts it. A switch that went at once shows the server's
     /// grant as soon as that changes.
-    pub fn kept(&self, was: &ExtensionSheet, draft: Scopes) -> Scopes {
+    fn kept(&self, was: &ExtensionSheet, draft: Scopes) -> Scopes {
         if self.at_once && self.chosen != was.chosen {
             return self.chosen;
         }
@@ -371,6 +372,48 @@ impl ExtensionSheet {
             wants: self.wants & (self.decided | scopes),
             name: self.row.name.clone(),
         }
+    }
+}
+
+/// The switches on an extension's page, as the user turned them on its
+/// sheet: they follow each change of the sheet.
+#[derive(Clone, Copy)]
+pub struct ExtensionSwitches {
+    chosen: Signal<Scopes>,
+    /// The sheet `chosen` stands on.
+    on: Signal<Option<ExtensionSheet>>,
+}
+
+impl ExtensionSwitches {
+    /// The switches of the page that shows `sheet`, until that page goes.
+    pub fn new(sheet: impl Fn() -> Option<ExtensionSheet> + 'static) -> Self {
+        let first = untracked(&sheet);
+        let chosen = signal(first.as_ref().map_or(Scopes::NONE, |s| s.chosen));
+        let on = signal(first);
+        effect(move || {
+            let Some(now) = sheet() else {
+                return;
+            };
+            chosen.set(on.with_untracked(|was| match was {
+                Some(was) => now.kept(was, chosen.get_untracked()),
+                None => now.chosen,
+            }));
+            on.set(Some(now));
+        });
+        Self { chosen, on }
+    }
+
+    /// The scopes switched on.
+    pub fn chosen(self) -> Scopes {
+        self.chosen.get()
+    }
+
+    /// Turns the switch of `scope`: the scopes switched on now, and the
+    /// sheet they stand on.
+    pub(crate) fn turn(self, scope: Scopes, on: bool) -> (Scopes, Option<ExtensionSheet>) {
+        let to = ExtensionSheet::toggled(self.chosen.get_untracked(), scope, on);
+        self.chosen.set(to);
+        (to, self.on.get_untracked())
     }
 }
 
@@ -762,6 +805,30 @@ mod tests {
         assert_eq!(active.kept(&active, off), off, "until the server answers");
         let answered = sheet(approved(5, "Dice", Scopes::PRESENCE));
         assert_eq!(answered.kept(&active, off), Scopes::PRESENCE);
+    }
+
+    /// A page left open shows each grant the server states: the switch an
+    /// admin turned on goes off as another admin takes the scope away.
+    #[test]
+    fn a_switch_shows_the_grant_another_admin_changed() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let sheet = |grant| {
+            let e = approved(5, "Dice", grant);
+            extension_sheet(&server(true), std::slice::from_ref(&e), e.id)
+        };
+        let shown = signal(None);
+        let switches = ExtensionSwitches::new(move || shown.get());
+        let chosen = || untracked(|| switches.chosen());
+        shown.set(sheet(Scopes::PRESENCE));
+        assert_eq!(chosen(), Scopes::PRESENCE, "as the list comes");
+        switches.turn(Scopes::CHAT_WRITE, true);
+        let both = Scopes::PRESENCE | Scopes::CHAT_WRITE;
+        assert_eq!(chosen(), both, "until the server answers");
+        shown.set(sheet(both));
+        assert_eq!(chosen(), both);
+        shown.set(sheet(Scopes::PRESENCE));
+        assert_eq!(chosen(), Scopes::PRESENCE);
     }
 
     /// The sheet shows the key's fingerprint as the runner prints it, and

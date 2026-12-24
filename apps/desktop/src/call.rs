@@ -9,7 +9,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use howl_ui::core::{Server, ServerKey, Talk};
+use howl_ui::core::{Server, ServerKey};
 use howl_ui::language::Word;
 use howl_ui::live::core;
 use howl_ui::motion::{self, Feedback, Presence};
@@ -496,16 +496,7 @@ pub fn mic_key(state: State, look: KeyLook) -> impl IntoElement {
         if !by_key() {
             return mic().label().get().to_owned();
         }
-        // The hint as if let go, so the name holds while the key is held.
-        let free = Talk {
-            held: false,
-            ..state.live.talk.get()
-        };
-        match state
-            .live
-            .settings
-            .with(|s| scene::talk_line(s.as_ref(), &free))
-        {
+        match state.talk_line() {
             Some(TalkLine::Hint(hint)) => hint,
             _ => strings::HOLD_TO_TALK.get().to_owned(),
         }

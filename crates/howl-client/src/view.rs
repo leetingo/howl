@@ -1108,6 +1108,10 @@ pub struct Server {
     /// none before the first.
     pub color: Option<Color>,
     pub status: Status,
+    /// This user is in its voice while they are on it: false from 离开语音
+    /// until they join a voice there or the session ends. Kept across
+    /// runs, and known before the room comes.
+    pub voice: bool,
     /// The room as last seen online; it stays while the link retries.
     pub room: Option<Room>,
 }

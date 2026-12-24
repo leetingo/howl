@@ -221,14 +221,20 @@ fn pages(state: State, page: Signal<Page>) -> impl IntoElement {
         ))
 }
 
-/// 通用: 开机时启动, as the system has it each time the page shows, and
-/// 关闭窗口后继续在后台运行; 语言; 软件更新. A change to 开机时启动 the
-/// system takes but does not turn on waits for the user's approval in its
-/// settings, which a button opens.
+/// 通用: 开机时启动, as the system has it each time the page shows and the
+/// app comes to the front, and 关闭窗口后继续在后台运行; 语言; 软件更新. A
+/// change to 开机时启动 the system takes but does not turn on waits for the
+/// user's approval in its settings, which a button opens.
 fn general(state: State) -> impl IntoElement {
     let login = signal(false);
     let problem = signal(None::<Word>);
-    task::owned(async move { login.set(launch_at_login().await) });
+    task::each_front(move || async move {
+        let on = launch_at_login().await;
+        login.set(on);
+        if on {
+            problem.set(None);
+        }
+    });
     let change = move |on: bool| {
         login.set(on);
         problem.set(None);

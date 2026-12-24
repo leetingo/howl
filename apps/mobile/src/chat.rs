@@ -528,10 +528,7 @@ fn message_body(chat: Around, row: ReadSignal<Row>, named: AnimatedValue, in_vie
                 ))
                 .child(dynamic(move || {
                     let file = row.with(|(_, m)| m.file.is_some());
-                    let server = untracked(|| state.chat_server()).map(|s| s.key);
-                    server
-                        .filter(|_| file)
-                        .map(|server| crate::file::row(state, server, row))
+                    file.then(|| crate::file::row(state, row))
                 }))
                 // A picture, a sticker or a file alone has no text line, unless to say
                 // how its sending goes.
