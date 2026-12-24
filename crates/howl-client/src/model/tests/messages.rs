@@ -1982,21 +1982,15 @@ fn a_cache_kept_before_presence_lines_comes_back_whole_from_the_server() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("howl.db");
     let bob = UserId([2; 32]);
-    let mut t = T::with(Store::open(&path, ME).unwrap());
-    let link = t.online(A, vec![user(2, 1)]);
-    for seq in [1].into_iter().chain(3..=27) {
-        t.msg(A, link, heard(1, chat(bob, seq, "hi")));
-    }
-    drop(t);
-    crate::store::before_schema_7(&path);
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute_batch(
-            "ALTER TABLE setting DROP COLUMN share_game;
-             DROP TABLE presence;
-             PRAGMA user_version = 4;",
+    let line = |seq| {
+        format!(
+            "INSERT INTO message (seq, server, channel, author, name, at, text, delivery, say_id)
+                 VALUES ({seq}, x'{}', 1, zeroblob(32), 'Bob', {seq}, 'hi', 0, zeroblob(6));",
+            "0a".repeat(32)
         )
-        .unwrap();
+    };
+    let kept: String = [1].into_iter().chain(3..=27).map(line).collect();
+    crate::store::old_store(&path, 4, &kept);
 
     let mut t = T::with(Store::open(&path, ME).unwrap());
     let link = t.online(A, vec![user(2, 1)]);

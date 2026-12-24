@@ -53,11 +53,83 @@ impl fmt::Display for NewerStore {
 impl std::error::Error for NewerStore {}
 /// The schema, in `PRAGMA user_version`, which SQLite keeps signed.
 const VERSION: i32 = 8;
-/// The oldest schema `Store::open` brings up to `VERSION`.
-const OLDEST: i32 = 1;
 /// How long the copy a migration made stays: the way back to the build
 /// before, which holds what was recalled since.
 const COPY_KEPT: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+/// Schema 1, as Howl 0.1.0 made it.
+const SCHEMA_1: &str = "CREATE TABLE server (
+    id INTEGER PRIMARY KEY,
+    key BLOB NOT NULL UNIQUE,
+    addr TEXT NOT NULL,
+    -- `Saved::title`, empty for none: a server's name is
+    -- never empty.
+    label TEXT NOT NULL,
+    name TEXT,
+    connect INTEGER NOT NULL,
+    invite BLOB,
+    avatar BLOB,
+    color INTEGER
+) STRICT;
+CREATE TABLE setting (
+    id INTEGER PRIMARY KEY CHECK (id = 0),
+    name TEXT NOT NULL,
+    mic INTEGER NOT NULL,
+    active BLOB,
+    input_device TEXT,
+    output_device TEXT,
+    denoise INTEGER NOT NULL,
+    avatar BLOB,
+    transmit INTEGER NOT NULL,
+    talk_key INTEGER,
+    cues INTEGER NOT NULL,
+    notify INTEGER NOT NULL,
+    -- The lines of the largest picture, 0 for the source's own size.
+    share_quality INTEGER NOT NULL DEFAULT 1080,
+    share_db INTEGER NOT NULL DEFAULT 0,
+    share_muted INTEGER NOT NULL DEFAULT 0,
+    share_sound INTEGER NOT NULL DEFAULT 1,
+    -- The dBFS of `Threshold::Level`, NULL for `Threshold::Auto`.
+    threshold INTEGER,
+    -- Pictures a second.
+    share_fps INTEGER NOT NULL DEFAULT 60,
+    -- Mbit/s, 0 for what the size and frame rate are given.
+    share_bitrate INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE TABLE volume (
+    user BLOB PRIMARY KEY,
+    db INTEGER NOT NULL,
+    muted INTEGER NOT NULL
+) STRICT;
+-- The table of chat lines. AUTOINCREMENT, so an id is never
+-- given twice, even after the newest line went.
+CREATE TABLE message (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    seq INTEGER,
+    server BLOB NOT NULL,
+    channel INTEGER NOT NULL,
+    author BLOB NOT NULL,
+    name TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    delivery INTEGER NOT NULL,
+    image BLOB,
+    thumb BLOB,
+    width INTEGER,
+    height INTEGER,
+    file BLOB,
+    file_name TEXT,
+    file_size INTEGER,
+    color INTEGER NOT NULL DEFAULT 0,
+    mentions BLOB,
+    say_id BLOB NOT NULL
+) STRICT;
+CREATE TABLE read (
+    server BLOB NOT NULL,
+    channel INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    PRIMARY KEY (server, channel)
+) STRICT, WITHOUT ROWID;";
+
 /// The newest message each identity of this device has read in each
 /// channel of each server. An import changes the identity, and a mark
 /// of another identity is never this one's.
@@ -134,12 +206,13 @@ const DRAFT: &str = "CREATE TABLE draft (
     PRIMARY KEY (server, channel)
 ) STRICT, WITHOUT ROWID;";
 
-/// `MIGRATIONS[i]` brings schema `OLDEST + i` to the next, in batches of
-/// statements. A migrated store's columns match a new one's, defaults
-/// included. `?1` in a statement is the identity that opens the store:
-/// read marks named no identity before schema 3, and a build without
-/// import used one.
-const MIGRATIONS: [&[&str]; (VERSION - OLDEST) as usize] = [
+/// `MIGRATIONS[i]` brings schema `i` to the next, in batches of statements;
+/// schema 0 is an empty file. A new store takes them all, so it ends as a
+/// migrated one does, and none may change once it is released. `?1` in a
+/// statement is the identity that opens the store: read marks named no
+/// identity before schema 3, and a build without import used one.
+const MIGRATIONS: [&[&str]; VERSION as usize] = [
+    &[SCHEMA_1],
     &["ALTER TABLE setting ADD COLUMN echo_cancel INTEGER NOT NULL DEFAULT 1;"],
     &[
         "ALTER TABLE setting ADD COLUMN availability INTEGER NOT NULL DEFAULT 0;
@@ -153,6 +226,7 @@ const MIGRATIONS: [&[&str]; (VERSION - OLDEST) as usize] = [
         "INSERT INTO read SELECT ?1, server, channel, seq FROM read_2;
          DROP TABLE read_2;",
     ],
+    // Both NULL for a line that invokes no command.
     &["ALTER TABLE message ADD COLUMN command_bot BLOB;
        ALTER TABLE message ADD COLUMN command_name TEXT;"],
     // A build before schema 5 kept no presence line, also from a server
@@ -176,6 +250,8 @@ const MIGRATIONS: [&[&str]; (VERSION - OLDEST) as usize] = [
                  UNION ALL SELECT file, server, channel, seq FROM message
              ) WHERE blob IS NOT NULL AND seq IS NOT NULL;",
         "ALTER TABLE server ADD COLUMN recalled INTEGER NOT NULL DEFAULT 0;
+       -- The seq of the message it replies to, NULL for a line that is no
+       -- reply, and what is shown of that message, NULL once it is recalled.
        ALTER TABLE message ADD COLUMN reply INTEGER;
        ALTER TABLE message ADD COLUMN reply_from BLOB;
        ALTER TABLE message ADD COLUMN reply_name TEXT;
@@ -183,7 +259,10 @@ const MIGRATIONS: [&[&str]; (VERSION - OLDEST) as usize] = [
        ALTER TABLE message ADD COLUMN reply_text TEXT;
        ALTER TABLE message ADD COLUMN reply_picture INTEGER;
        ALTER TABLE message ADD COLUMN reply_file TEXT;
+       -- 0 recalled by its author, 1 by an admin, NULL for not recalled.
        ALTER TABLE message ADD COLUMN recalled INTEGER;
+       -- `width` and `height` are its sides: a message has no picture beside
+       -- it.
        ALTER TABLE message ADD COLUMN sticker BLOB;
        ALTER TABLE message ADD COLUMN reply_sticker INTEGER;
        DELETE FROM message WHERE seq IS NOT NULL;
@@ -427,11 +506,11 @@ pub enum Write {
 }
 
 impl Store {
-    /// Opens the file, or memory for `:memory:`, and creates the schema in
-    /// an empty one. A store from `OLDEST` on moves up to this schema as
-    /// `MIGRATIONS` says, after a copy as `copy_before_migration` says; its
-    /// read marks become `me`'s. A copy older than `COPY_KEPT` goes. Any
-    /// other file is refused and left as it was.
+    /// Opens the file, or memory for `:memory:`. An empty one and a store of
+    /// an older schema move up to this one as `MIGRATIONS` says, the store
+    /// after a copy as `copy_before_migration` says; its read marks become
+    /// `me`'s. A copy older than `COPY_KEPT` goes. Any other file is refused
+    /// and left as it was.
     pub fn open(path: &Path, me: UserId) -> io::Result<Self> {
         let db = Connection::open(path).map_err(io::Error::other)?;
         let version: i32 = db
@@ -440,9 +519,9 @@ impl Store {
         let objects: i64 = db
             .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))
             .map_err(io::Error::other)?;
-        let create = match version {
-            0 if objects == 0 => true,
-            OLDEST..=VERSION => false,
+        match version {
+            0 if objects == 0 => {}
+            1..=VERSION => {}
             newer if newer > VERSION => {
                 let newer = NewerStore {
                     path: path.to_owned(),
@@ -459,121 +538,15 @@ impl Store {
                     ),
                 ));
             }
-        };
+        }
         // WAL lets a commit skip most syncs.
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
             .map_err(io::Error::other)?;
-        if !create && version < VERSION {
-            copy_before_migration(&db, path, version)?;
-            migrate(&db, version, me).map_err(io::Error::other)?;
-        }
-        if create {
-            db.execute_batch(&format!(
-                "BEGIN;
-                 CREATE TABLE server (
-                     id INTEGER PRIMARY KEY,
-                     key BLOB NOT NULL UNIQUE,
-                     addr TEXT NOT NULL,
-                     -- `Saved::title`, empty for none: a server's name is
-                     -- never empty.
-                     label TEXT NOT NULL,
-                     name TEXT,
-                     connect INTEGER NOT NULL,
-                     invite BLOB,
-                     avatar BLOB,
-                     color INTEGER,
-                     voice INTEGER NOT NULL DEFAULT 1,
-                     -- `Saved::recalled`.
-                     recalled INTEGER NOT NULL DEFAULT 0
-                 ) STRICT;
-                 CREATE TABLE setting (
-                     id INTEGER PRIMARY KEY CHECK (id = 0),
-                     name TEXT NOT NULL,
-                     mic INTEGER NOT NULL,
-                     active BLOB,
-                     input_device TEXT,
-                     output_device TEXT,
-                     denoise INTEGER NOT NULL,
-                     avatar BLOB,
-                     transmit INTEGER NOT NULL,
-                     talk_key INTEGER,
-                     cues INTEGER NOT NULL,
-                     notify INTEGER NOT NULL,
-                     -- The lines of the largest picture, 0 for the source's own size.
-                     share_quality INTEGER NOT NULL DEFAULT 1080,
-                     share_db INTEGER NOT NULL DEFAULT 0,
-                     share_muted INTEGER NOT NULL DEFAULT 0,
-                     share_sound INTEGER NOT NULL DEFAULT 1,
-                     -- The dBFS of `Threshold::Level`, NULL for `Threshold::Auto`.
-                     threshold INTEGER,
-                     -- Pictures a second.
-                     share_fps INTEGER NOT NULL DEFAULT 60,
-                     -- Mbit/s, 0 for what the size and frame rate are given.
-                     share_bitrate INTEGER NOT NULL DEFAULT 0,
-                     echo_cancel INTEGER NOT NULL DEFAULT 1,
-                     availability INTEGER NOT NULL DEFAULT 0,
-                     note TEXT,
-                     mute_key INTEGER,
-                     deafen_key INTEGER,
-                     share_game INTEGER NOT NULL DEFAULT 0
-                 ) STRICT;
-                 CREATE TABLE volume (
-                     user BLOB PRIMARY KEY,
-                     db INTEGER NOT NULL,
-                     muted INTEGER NOT NULL
-                 ) STRICT;
-                 -- The table of chat lines. AUTOINCREMENT, so an id is never
-                 -- given twice, even after the newest line went.
-                 CREATE TABLE message (
-                     id INTEGER PRIMARY KEY AUTOINCREMENT,
-                     seq INTEGER,
-                     server BLOB NOT NULL,
-                     channel INTEGER NOT NULL,
-                     author BLOB NOT NULL,
-                     name TEXT NOT NULL,
-                     at INTEGER NOT NULL,
-                     text TEXT NOT NULL,
-                     delivery INTEGER NOT NULL,
-                     image BLOB,
-                     thumb BLOB,
-                     width INTEGER,
-                     height INTEGER,
-                     file BLOB,
-                     file_name TEXT,
-                     file_size INTEGER,
-                     color INTEGER NOT NULL DEFAULT 0,
-                     mentions BLOB,
-                     say_id BLOB NOT NULL,
-                     bot INTEGER NOT NULL DEFAULT 0,
-                     -- Both NULL for a line that invokes no command.
-                     command_bot BLOB,
-                     command_name TEXT,
-                     -- The seq of the message it replies to, NULL for a line
-                     -- that is no reply, and what is shown of that message,
-                     -- NULL once it is recalled.
-                     reply INTEGER,
-                     reply_from BLOB,
-                     reply_name TEXT,
-                     reply_color INTEGER,
-                     reply_text TEXT,
-                     reply_picture INTEGER,
-                     reply_file TEXT,
-                     -- 0 recalled by its author, 1 by an admin, NULL for
-                     -- not recalled.
-                     recalled INTEGER,
-                     -- `width` and `height` are its sides: a message has no
-                     -- picture beside it.
-                     sticker BLOB,
-                     reply_sticker INTEGER
-                 ) STRICT;
-                 {READ}
-                 {PRESENCE}
-                 {BLOBS}
-                 {DRAFT}
-                 PRAGMA user_version = {VERSION};
-                 COMMIT;"
-            ))
-            .map_err(io::Error::other)?;
+        if version < VERSION {
+            if version > 0 {
+                copy_before_migration(&db, path, version)?;
+            }
+            migrate(&db, version, VERSION, me).map_err(io::Error::other)?;
         }
         drop_copies(path, |copy| {
             let made = std::fs::metadata(copy).and_then(|m| m.modified());
@@ -1233,11 +1206,11 @@ fn key_from(code: i64) -> Option<Trigger> {
     })
 }
 
-/// Brings the store from schema `version` to `VERSION` in one
-/// transaction, `?1` of each statement bound to `me`.
-fn migrate(db: &Connection, version: i32, me: UserId) -> rusqlite::Result<()> {
+/// Brings the store from schema `from` to schema `to` in one transaction,
+/// `?1` of each statement bound to `me`.
+fn migrate(db: &Connection, from: i32, to: i32, me: UserId) -> rusqlite::Result<()> {
     let tx = db.unchecked_transaction()?;
-    for batch in MIGRATIONS[(version - OLDEST) as usize..]
+    for batch in MIGRATIONS[from as usize..to as usize]
         .iter()
         .copied()
         .flatten()
@@ -1250,7 +1223,7 @@ fn migrate(db: &Connection, version: i32, me: UserId) -> rusqlite::Result<()> {
             };
         }
     }
-    tx.pragma_update(None, "user_version", VERSION)?;
+    tx.pragma_update(None, "user_version", to)?;
     tx.commit()
 }
 
@@ -1263,7 +1236,7 @@ fn copy_of(path: &Path, version: i32) -> PathBuf {
 }
 
 fn drop_copies(path: &Path, which: impl Fn(&Path) -> bool) {
-    let copies = (OLDEST..VERSION).map(|version| copy_of(path, version));
+    let copies = (1..VERSION).map(|version| copy_of(path, version));
     for copy in copies.filter(|copy| which(copy)) {
         if let Err(e) = std::fs::remove_file(&copy)
             && e.kind() != io::ErrorKind::NotFound
@@ -1453,38 +1426,12 @@ fn is_transient(err: &rusqlite::Error) -> bool {
     )
 }
 
-/// Takes out of the store at `path` what schema 7 added and all since, for
-/// a test that opens an older one.
+/// Makes the file that a build of schema `version` left, with `rows` in it.
 #[cfg(test)]
-pub(crate) fn before_schema_7(path: &Path) {
-    before_schema_8(path);
-    let file = Connection::open(path).unwrap();
-    for (table, column) in [
-        ("server", "recalled"),
-        ("message", "reply"),
-        ("message", "reply_from"),
-        ("message", "reply_name"),
-        ("message", "reply_color"),
-        ("message", "reply_text"),
-        ("message", "reply_picture"),
-        ("message", "reply_file"),
-        ("message", "recalled"),
-        ("message", "sticker"),
-        ("message", "reply_sticker"),
-    ] {
-        let sql = format!("ALTER TABLE {table} DROP COLUMN {column}");
-        file.execute_batch(&sql).unwrap();
-    }
-    for table in ["blob_message", "blob_face", "blob_set", "blob_mine"] {
-        file.execute_batch(&format!("DROP TABLE {table}")).unwrap();
-    }
-}
-
-/// As `before_schema_7`, what schema 8 added.
-#[cfg(test)]
-fn before_schema_8(path: &Path) {
-    let file = Connection::open(path).unwrap();
-    file.execute_batch("DROP TABLE draft").unwrap();
+pub(crate) fn old_store(path: &Path, version: i32, rows: &str) {
+    let db = Connection::open(path).unwrap();
+    migrate(&db, 0, version, UserId([0; 32])).unwrap();
+    db.execute_batch(rows).unwrap();
 }
 
 #[cfg(test)]
@@ -1493,24 +1440,27 @@ mod tests {
 
     const ME: UserId = UserId([1; 32]);
 
-    /// The read table before schema 3, which named no identity, with one
-    /// mark: Lobby of server 1 read up to 7.
-    const READ_2: &str = "DROP TABLE read;
-         CREATE TABLE read (
-             server BLOB NOT NULL,
-             channel INTEGER NOT NULL,
-             seq INTEGER NOT NULL,
-             PRIMARY KEY (server, channel)
-         ) STRICT, WITHOUT ROWID;
-         INSERT INTO read VALUES (zeroblob(32), 1, 7);";
+    /// Each column of the store: its table, name, type, NOT NULL, default
+    /// and place in the primary key, and whether the table has no rowid and
+    /// is strict.
+    type Column = (
+        String,
+        String,
+        String,
+        bool,
+        Option<String>,
+        i64,
+        bool,
+        bool,
+    );
 
-    /// Each column of `table`: its name, type, NOT NULL and default.
-    fn columns(db: &Connection, table: &str) -> Vec<(String, String, bool, Option<String>)> {
-        let mut info = db.prepare("SELECT * FROM pragma_table_info(?1)").unwrap();
-        let rows = info.query_map([table], |row| {
-            Ok((row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
-        });
-        rows.unwrap().map(Result::unwrap).collect()
+    fn columns(store: &Store) -> Vec<Column> {
+        let all = "SELECT t.name, c.name, c.type, c.[notnull], c.dflt_value, c.pk, t.wr, t.strict
+             FROM pragma_table_list t JOIN pragma_table_info(t.name) c
+             WHERE t.schema = 'main' ORDER BY t.name, c.cid";
+        let mut all = store.db.prepare(all).unwrap();
+        let rows = all.query_map([], |row| row.try_into()).unwrap();
+        rows.map(Result::unwrap).collect()
     }
 
     fn saved(key: u8) -> Saved {
@@ -1722,172 +1672,108 @@ mod tests {
         assert_eq!(kept.next_line, 8);
     }
 
-    /// A schema 1 store, from before echo cancellation, availability,
-    /// leaving voice, the mute and deafen keys, read marks by identity and
-    /// the bot mark, keeps its servers, settings and the lines the server
-    /// has not taken, turns echo
-    /// cancellation on, shows this user online with no note and in each
-    /// server's voice, marks no line a bot's, and ends with a new store's
-    /// columns.
-    #[test]
-    fn a_schema_1_store_keeps_its_data_and_cancels_echo() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(STORE_FILE);
-        let prefs = Prefs {
-            name: "Ann".into(),
-            denoise: false,
-            echo_cancel: false,
-            availability: Availability::Busy,
-            note: Some("忙".into()),
-            ..Prefs::default()
-        };
-        // A line the server has not taken: schema 5 drops the server's.
-        let line = Line {
-            id: 1,
-            seq: None,
-            say_id: SayId([7; 6]),
-            author: ME,
-            name: "Ann".into(),
-            color: Color::new(4).unwrap(),
-            at: 1,
-            text: "hi".into(),
-            mentions: Vec::new(),
-            image: None,
-            file: None,
-            delivery: Delivery::Failed,
-            bot: false,
-            command: None,
-            reply: None,
-            recalled: None,
-            live: false,
-            sticker: None,
-        };
-        let out = Saved {
-            voice: false,
-            ..saved(1)
-        };
-        let writes = [
-            Write::Server(out),
-            Write::Settings(prefs.clone()),
-            Write::Line {
-                server: saved(1).key,
-                channel: ChannelId(1),
-                line: line.clone(),
-            },
-        ];
-        Store::open(&path, ME).unwrap().write(&writes).unwrap();
-        let tables =
-            |db: &Connection| ["server", "setting", "message", "read"].map(|t| columns(db, t));
-        let new = tables(&Connection::open(&path).unwrap());
-        before_schema_7(&path);
-        let file = Connection::open(&path).unwrap();
-        file.execute_batch(&format!(
-            "ALTER TABLE setting DROP COLUMN echo_cancel;
-             ALTER TABLE setting DROP COLUMN availability;
-             ALTER TABLE setting DROP COLUMN note;
-             ALTER TABLE setting DROP COLUMN mute_key;
-             ALTER TABLE setting DROP COLUMN deafen_key;
-             ALTER TABLE setting DROP COLUMN share_game;
-             ALTER TABLE server DROP COLUMN voice;
-             ALTER TABLE message DROP COLUMN bot;
-             ALTER TABLE message DROP COLUMN command_bot;
-             ALTER TABLE message DROP COLUMN command_name;
-             {READ_2}
-             DROP TABLE presence;
-             PRAGMA user_version = 1;"
-        ))
-        .unwrap();
-        drop(file);
+    /// What a store of each schema may hold: a server, the settings with
+    /// noise removal and the cues off and the talk key on the back button, a
+    /// volume, a line the server took, with a picture, and one it did not.
+    const ROWS: &str = "
+         INSERT INTO server (id, key, addr, label, connect)
+             VALUES (1, zeroblob(32), 'a:1', '', 1);
+         INSERT INTO setting (id, name, mic, denoise, transmit, talk_key, cues, notify)
+             VALUES (0, 'Ann', 0, 0, 0, 260, 0, 1);
+         INSERT INTO volume VALUES (zeroblob(32), -6, 0);
+         INSERT INTO message (seq, server, channel, author, name, at, text, delivery, say_id,
+                              image, thumb, width, height)
+             VALUES (7, zeroblob(32), 1, zeroblob(32), 'Ann', 1, 'taken', 0, zeroblob(6),
+                     zeroblob(32), zeroblob(32), 1, 1),
+                    (NULL, zeroblob(32), 1, zeroblob(32), 'Ann', 2, 'mine', 2, zeroblob(6),
+                     NULL, NULL, NULL, NULL);";
 
-        let kept = Store::open(&path, ME).unwrap().load(ME).unwrap();
-        assert_eq!(kept.servers, [saved(1)]);
-        assert_eq!(kept.lines, [(saved(1).key, ChannelId(1), line)]);
-        let on = Prefs {
-            echo_cancel: true,
-            availability: Availability::Online,
-            note: None,
-            ..prefs
-        };
-        assert_eq!(kept.prefs, on);
-        let file = Connection::open(&path).unwrap();
-        let version: i32 = file
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, VERSION);
-        assert_eq!(tables(&file), new);
-    }
+    /// Lobby read up to 7, as a store before schema 3 has it.
+    const READ_1: &str = "INSERT INTO read VALUES (zeroblob(32), 1, 7);";
 
-    /// A schema 2 store, from before the mute and deafen keys, availability,
-    /// leaving voice and the bot mark, keeps its talk key and binds neither, shows this
-    /// user online and in each server's voice; its read marks become those
-    /// of the identity that opens it. A copy of it as it was stays beside it
-    /// under a name that says its schema; a store already up to date
-    /// makes none.
-    #[test]
-    fn a_schema_2_store_keeps_its_talk_key_and_a_copy() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(STORE_FILE);
+    /// Opens the store at `path`, which a build of schema `from` left with
+    /// `ROWS` and a read mark. It keeps its data, what came since is at its
+    /// default, and a copy of it as it was stays beside it, once.
+    fn moves_up(path: &Path, from: i32) -> Store {
+        let store = Store::open(path, ME).unwrap();
+        let kept = store.load(ME).unwrap();
+        let server = ServerKey([0; 32]);
+        let saved = Saved {
+            connect: true,
+            ..Saved::new(server, "a:1".into())
+        };
+        assert_eq!(kept.servers, [saved]);
         let mut keys = Bindings::default();
         keys.set(Hotkey::Talk, Some(Trigger::Button(Button::Back)));
         let prefs = Prefs {
             name: "Ann".into(),
+            denoise: false,
+            cues: false,
             keys,
             ..Prefs::default()
         };
-        let out = Saved {
-            voice: false,
-            ..saved(1)
+        assert_eq!(kept.prefs, prefs);
+        assert_eq!(kept.volumes.len(), 1);
+        // Schemas 5 and 7 drop what the server took, as an older build may
+        // hold it with gaps, or with what was recalled.
+        let dropped = usize::from(from < 7);
+        let texts: Vec<_> = kept.lines.iter().map(|(_, _, l)| &l.text[..]).collect();
+        assert_eq!(texts, ["taken", "mine"][dropped..]);
+        assert_eq!(kept.events.len(), 1 - dropped);
+        for (_, _, l) in &kept.lines {
+            assert_eq!((l.bot, &l.command, &l.reply), (false, &None, &None));
+            assert_eq!((l.recalled, l.sticker), (None, None));
+        }
+        // Schema 7 keeps what named the files of the lines it drops.
+        let by = NamedBy::Message {
+            server,
+            channel: ChannelId(1),
+            seq: 7,
         };
-        let busy = Prefs {
-            availability: Availability::Busy,
-            ..prefs.clone()
-        };
-        let writes = [Write::Server(out), Write::Settings(busy)];
-        Store::open(&path, ME).unwrap().write(&writes).unwrap();
-        before_schema_7(&path);
-        let file = Connection::open(&path).unwrap();
-        file.execute_batch(&format!(
-            "ALTER TABLE setting DROP COLUMN availability;
-             ALTER TABLE setting DROP COLUMN note;
-             ALTER TABLE setting DROP COLUMN mute_key;
-             ALTER TABLE setting DROP COLUMN deafen_key;
-             ALTER TABLE setting DROP COLUMN share_game;
-             ALTER TABLE server DROP COLUMN voice;
-             ALTER TABLE message DROP COLUMN bot;
-             ALTER TABLE message DROP COLUMN command_bot;
-             ALTER TABLE message DROP COLUMN command_name;
-             {READ_2}
-             DROP TABLE presence;
-             PRAGMA user_version = 2;"
-        ))
-        .unwrap();
-        drop(file);
-
-        let store = Store::open(&path, ME).unwrap();
-        let kept = store.load(ME).unwrap();
-        assert_eq!((kept.servers, kept.prefs), (vec![saved(1)], prefs));
-        let lobby = (ServerKey([0; 32]), ChannelId(1), 7);
-        assert_eq!(kept.reads, [lobby]);
+        let named = usize::from((5..7).contains(&from));
+        assert_eq!(kept.named, [(Hash([0; 32]), by)][..named]);
+        assert_eq!(kept.reads, [(server, ChannelId(1), 7)]);
         assert_eq!(store.load(UserId([2; 32])).unwrap().reads, []);
-        drop(store);
-        let copy = dir.path().join(format!("{STORE_FILE}.schema-2.bak"));
-        let copy = Connection::open(copy).unwrap();
-        let version: i32 = copy
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .unwrap();
-        let talk_key: i64 =
-            (copy.query_row("SELECT talk_key FROM setting", [], |r| r.get(0))).unwrap();
-        assert_eq!((version, talk_key), (2, BUTTON + 4));
-        drop(copy);
-        let files = || std::fs::read_dir(dir.path()).unwrap().count();
-        let before = files();
-        drop(Store::open(&path, ME).unwrap());
-        assert_eq!(files(), before, "an up-to-date store makes no copy");
+        assert_eq!(kept.drafts, []);
+
+        let version = |db: &Connection| -> i32 {
+            let version = db.pragma_query_value(None, "user_version", |row| row.get(0));
+            version.unwrap()
+        };
+        assert_eq!(version(&store.db), VERSION);
+        let copy = Connection::open(copy_of(path, from)).unwrap();
+        assert_eq!(version(&copy), from);
+        drop((copy, Store::open(path, ME).unwrap()));
+        let copies = (std::fs::read_dir(path.parent().unwrap()).unwrap())
+            .filter(|e| e.as_ref().unwrap().path().extension() == Some("bak".as_ref()));
+        assert_eq!(copies.count(), 1, "a store up to date makes none");
+        store
     }
 
-    /// The schema 2 tables exactly as Howl 0.1.4 creates them, with one row
-    /// in each: server 1 under the key of zeros, the talk key on the back
-    /// button, a volume, a line, and Lobby read up to 7.
+    #[test]
+    fn a_store_of_each_older_schema_keeps_its_data_and_a_copy() {
+        for from in 1..VERSION {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(STORE_FILE);
+            old_store(&path, from, ROWS);
+            let db = Connection::open(&path).unwrap();
+            if from < 3 {
+                db.execute_batch(READ_1).unwrap();
+            } else {
+                let read = "INSERT INTO read VALUES (?1, zeroblob(32), 1, 7)";
+                db.execute(read, [ME.0]).unwrap();
+            }
+            if from >= 5 {
+                let came = "INSERT INTO presence (server, seq, channel, user, name, color, at)
+                     VALUES (zeroblob(32), 8, 1, zeroblob(32), 'Bob', 0, 1)";
+                db.execute(came, []).unwrap();
+            }
+            drop(db);
+            moves_up(&path, from);
+        }
+    }
+
+    /// The schema 2 tables exactly as Howl 0.1.4 creates them.
     const SCHEMA_2: &str = "BEGIN;
          CREATE TABLE server (
              id INTEGER PRIMARY KEY,
@@ -1954,131 +1840,22 @@ mod tests {
              seq INTEGER NOT NULL,
              PRIMARY KEY (server, channel)
          ) STRICT, WITHOUT ROWID;
-         INSERT INTO server VALUES (1, zeroblob(32), 'a:1', '', NULL, 1, NULL, NULL, NULL);
-         INSERT INTO setting (id, name, mic, denoise, transmit, talk_key, cues, notify)
-             VALUES (0, 'Ann', 0, 1, 0, 260, 1, 1);
-         INSERT INTO volume VALUES (zeroblob(32), -6, 0);
-         INSERT INTO message (seq, server, channel, author, name, at, text, delivery, say_id)
-             VALUES (NULL, zeroblob(32), 1, zeroblob(32), 'Ann', 1, 'hi', 2, zeroblob(6));
-         INSERT INTO read VALUES (zeroblob(32), 1, 7);
          PRAGMA user_version = 2;
          COMMIT;";
 
-    /// A store that Howl 0.1.4 wrote moves up to date in one step with
-    /// one copy: every table ends as a new store's, each row stays, the
-    /// user is online and in the server's voice with only the talk key
-    /// bound, the line is no bot's and invokes no command, and the read
-    /// mark becomes the opening identity's.
+    /// A store that Howl 0.1.4 made, and not the steps here, ends as a new
+    /// one.
     #[test]
-    fn a_store_from_0_1_4_moves_up_with_one_copy() {
+    fn a_store_from_0_1_4_ends_as_a_new_one() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(STORE_FILE);
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch(SCHEMA_2)
-            .unwrap();
-
-        let store = Store::open(&path, ME).unwrap();
-        let kept = store.load(ME).unwrap();
-        let tables = ["server", "setting", "volume", "message", "read", "presence"];
-        let fresh = Store::open(":memory:".as_ref(), ME).unwrap();
-        for table in tables {
-            assert_eq!(
-                columns(&store.db, table),
-                columns(&fresh.db, table),
-                "{table}"
-            );
+        let db = Connection::open(&path).unwrap();
+        for part in [SCHEMA_2, ROWS, READ_1] {
+            db.execute_batch(part).unwrap();
         }
-        let server = Saved {
-            connect: true,
-            ..Saved::new(ServerKey([0; 32]), "a:1".into())
-        };
-        assert_eq!(kept.servers, [server]);
-        let mut keys = Bindings::default();
-        keys.set(Hotkey::Talk, key_from(BUTTON + 4));
-        let prefs = Prefs {
-            name: "Ann".into(),
-            keys,
-            ..Prefs::default()
-        };
-        assert_eq!(kept.prefs, prefs);
-        assert_eq!(kept.volumes.len(), 1);
-        assert_eq!(kept.lines.len(), 1);
-        assert!(
-            !kept.lines[0].2.bot,
-            "a line from before the bot mark is no bot's"
-        );
-        assert_eq!(kept.lines[0].2.command, None);
-        assert_eq!(kept.reads, [(ServerKey([0; 32]), ChannelId(1), 7)]);
-        assert_eq!(store.load(UserId([2; 32])).unwrap().reads, []);
-        let version: i32 = (store.db)
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, VERSION);
-        drop(store);
-
-        let copies: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .filter(|name| name.ends_with(".bak"))
-            .collect();
-        assert_eq!(copies, [format!("{STORE_FILE}.schema-2.bak")]);
-    }
-
-    /// A schema 3 store, as Howl 0.1.5 left it, keeps this user's lines
-    /// the server has not taken, each of no command, and a copy of itself;
-    /// it ends with a new store's columns.
-    #[test]
-    fn a_schema_3_store_keeps_its_lines_of_no_command() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(STORE_FILE);
-        let line = Line {
-            id: 1,
-            seq: None,
-            say_id: SayId([7; 6]),
-            author: ME,
-            name: "Ann".into(),
-            color: Color::new(4).unwrap(),
-            at: 1,
-            text: "/roll".into(),
-            mentions: Vec::new(),
-            image: None,
-            file: None,
-            delivery: Delivery::Failed,
-            bot: false,
-            command: None,
-            reply: None,
-            recalled: None,
-            live: false,
-            sticker: None,
-        };
-        let write = Write::Line {
-            server: saved(1).key,
-            channel: ChannelId(1),
-            line: line.clone(),
-        };
-        let writes = [Write::Server(saved(1)), write];
-        Store::open(&path, ME).unwrap().write(&writes).unwrap();
-        let new = columns(&Connection::open(&path).unwrap(), "message");
-        before_schema_7(&path);
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch(
-                "ALTER TABLE setting DROP COLUMN share_game;
-                 ALTER TABLE message DROP COLUMN command_bot;
-                 ALTER TABLE message DROP COLUMN command_name;
-                 DROP TABLE presence;
-                 PRAGMA user_version = 3;",
-            )
-            .unwrap();
-
-        let store = Store::open(&path, ME).unwrap();
-        let kept = store.load(ME).unwrap();
-        assert_eq!(kept.lines, [(saved(1).key, ChannelId(1), line)]);
-        assert_eq!(columns(&store.db, "message"), new);
-        drop(store);
-        let copy = dir.path().join(format!("{STORE_FILE}.schema-3.bak"));
-        assert!(copy.exists());
+        drop(db);
+        let new = Store::open(":memory:".as_ref(), ME).unwrap();
+        assert_eq!(columns(&moves_up(&path, 2)), columns(&new));
     }
 
     /// A presence line reads back as written, offline as no spot; a later
@@ -2139,280 +1916,6 @@ mod tests {
             .write(&[gone, Write::RemoveServer(saved(2).key)])
             .unwrap();
         assert_eq!(kept(&store), [(1, 1, line(5, None)), (1, 2, line(6, side))]);
-    }
-
-    /// A schema 4 store, as Howl 0.1.6 left it, keeps a copy of itself and
-    /// ends as a new store with no presence line. It drops the server's
-    /// lines, which may miss presence lines between them, and keeps this
-    /// user's lines the server has not taken and the read marks: a server
-    /// upgraded before this client brings the lines back whole.
-    #[test]
-    fn a_schema_4_store_drops_the_servers_lines_and_gets_presence_lines() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(STORE_FILE);
-        let line = Line {
-            id: 1,
-            seq: Some(7),
-            say_id: SayId([7; 6]),
-            author: UserId([2; 32]),
-            name: "Bob".into(),
-            color: Color::new(4).unwrap(),
-            at: 1,
-            text: "hi".into(),
-            mentions: Vec::new(),
-            image: None,
-            file: None,
-            delivery: Delivery::Sent,
-            bot: false,
-            command: None,
-            reply: None,
-            recalled: None,
-            live: false,
-            sticker: None,
-        };
-        let failed = Line {
-            id: 2,
-            seq: None,
-            say_id: SayId([8; 6]),
-            author: ME,
-            delivery: Delivery::Failed,
-            ..line.clone()
-        };
-        let write = |line: &Line| Write::Line {
-            server: saved(1).key,
-            channel: ChannelId(1),
-            line: line.clone(),
-        };
-        let read = Write::Read {
-            user: ME,
-            server: saved(1).key,
-            channel: ChannelId(1),
-            seq: 7,
-        };
-        let writes = [Write::Server(saved(1)), write(&line), write(&failed), read];
-        Store::open(&path, ME).unwrap().write(&writes).unwrap();
-        let new = columns(&Connection::open(&path).unwrap(), "presence");
-        before_schema_7(&path);
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch(
-                "ALTER TABLE setting DROP COLUMN share_game;
-                 DROP TABLE presence;
-                 PRAGMA user_version = 4;",
-            )
-            .unwrap();
-
-        let store = Store::open(&path, ME).unwrap();
-        let kept = store.load(ME).unwrap();
-        assert_eq!(kept.lines, [(saved(1).key, ChannelId(1), failed)]);
-        assert_eq!(kept.reads, [(saved(1).key, ChannelId(1), 7)]);
-        assert!(kept.events.is_empty());
-        assert_eq!(columns(&store.db, "presence"), new);
-        drop(store);
-        let copy = dir.path().join(format!("{STORE_FILE}.schema-4.bak"));
-        assert!(copy.exists());
-    }
-
-    /// A schema 5 store, from before the game played, keeps its settings
-    /// and shows no one the game.
-    #[test]
-    fn a_schema_5_store_shares_no_game() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(STORE_FILE);
-        let shared = Prefs {
-            name: "Ann".into(),
-            cues: false,
-            share_game: true,
-            ..Prefs::default()
-        };
-        let writes = [Write::Settings(shared.clone())];
-        Store::open(&path, ME).unwrap().write(&writes).unwrap();
-        let new = columns(&Connection::open(&path).unwrap(), "setting");
-        before_schema_7(&path);
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch(
-                "ALTER TABLE setting DROP COLUMN share_game;
-                 PRAGMA user_version = 5;",
-            )
-            .unwrap();
-
-        let store = Store::open(&path, ME).unwrap();
-        let kept = Prefs {
-            share_game: false,
-            ..shared
-        };
-        assert_eq!(store.load(ME).unwrap().prefs, kept);
-        assert_eq!(columns(&store.db, "setting"), new);
-        assert!(!Prefs::default().share_game, "a new user's too");
-    }
-
-    /// A schema 6 store, from before replies and recalls, keeps a copy of
-    /// itself, this user's lines the server has not taken and the read
-    /// marks. The server's lines go: one of them may be recalled by now.
-    #[test]
-    fn a_schema_6_store_drops_the_servers_lines_and_knows_no_recall() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(STORE_FILE);
-        let failed = Line {
-            id: 2,
-            seq: None,
-            say_id: SayId([8; 6]),
-            author: ME,
-            name: "Ann".into(),
-            color: Color::new(4).unwrap(),
-            at: 1,
-            text: "hi".into(),
-            mentions: Vec::new(),
-            image: None,
-            file: None,
-            delivery: Delivery::Failed,
-            bot: false,
-            command: None,
-            reply: None,
-            recalled: None,
-            live: false,
-            sticker: None,
-        };
-        let sent = Line {
-            id: 1,
-            seq: Some(7),
-            delivery: Delivery::Sent,
-            ..failed.clone()
-        };
-        let (server, channel) = (saved(1).key, ChannelId(1));
-        let write = |line: &Line| Write::Line {
-            server,
-            channel,
-            line: line.clone(),
-        };
-        let presence = Presence {
-            seq: 8,
-            user: ME,
-            name: "Ann".into(),
-            color: Color::default(),
-            at: 1,
-            from: None,
-            to: None,
-        };
-        let writes = [
-            Write::Server(saved(1)),
-            write(&sent),
-            write(&failed),
-            Write::Presence {
-                server,
-                channel,
-                presence,
-            },
-            Write::Read {
-                user: ME,
-                server,
-                channel,
-                seq: 7,
-            },
-        ];
-        Store::open(&path, ME).unwrap().write(&writes).unwrap();
-        before_schema_7(&path);
-        let file = Connection::open(&path).unwrap();
-        file.pragma_update(None, "user_version", 6).unwrap();
-        drop(file);
-
-        let store = Store::open(&path, ME).unwrap();
-        let kept = store.load(ME).unwrap();
-        assert_eq!(kept.servers, [saved(1)]);
-        assert_eq!(kept.lines, [(server, channel, failed)]);
-        assert_eq!(kept.reads, [(server, channel, 7)]);
-        assert!(kept.events.is_empty(), "a gap would show in no tail");
-        let fresh = Store::open(":memory:".as_ref(), ME).unwrap();
-        for table in [
-            "server",
-            "message",
-            "blob_message",
-            "blob_face",
-            "blob_set",
-            "blob_mine",
-        ] {
-            assert_eq!(columns(&store.db, table), columns(&fresh.db, table));
-        }
-        let copy = dir.path().join(format!("{STORE_FILE}.schema-6.bak"));
-        assert!(copy.exists());
-    }
-
-    /// A schema 7 store, from before drafts were kept, loses nothing and
-    /// takes drafts.
-    #[test]
-    fn a_schema_7_store_keeps_its_data_and_takes_drafts() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(STORE_FILE);
-        let (server, channel) = (saved(1).key, ChannelId(1));
-        let line = Line {
-            id: 1,
-            seq: Some(7),
-            say_id: SayId([8; 6]),
-            author: ME,
-            name: "Ann".into(),
-            color: Color::new(4).unwrap(),
-            at: 1,
-            text: "hi".into(),
-            mentions: Vec::new(),
-            image: None,
-            file: None,
-            delivery: Delivery::Sent,
-            bot: false,
-            command: None,
-            reply: None,
-            recalled: None,
-            live: false,
-            sticker: None,
-        };
-        let prefs = Prefs {
-            name: "Ann".into(),
-            ..Prefs::default()
-        };
-        let writes = [
-            Write::Server(saved(1)),
-            Write::Settings(prefs.clone()),
-            Write::Line {
-                server,
-                channel,
-                line: line.clone(),
-            },
-            Write::Read {
-                user: ME,
-                server,
-                channel,
-                seq: 7,
-            },
-        ];
-        Store::open(&path, ME).unwrap().write(&writes).unwrap();
-        before_schema_8(&path);
-        let file = Connection::open(&path).unwrap();
-        file.pragma_update(None, "user_version", 7).unwrap();
-        drop(file);
-
-        let mut store = Store::open(&path, ME).unwrap();
-        let kept = store.load(ME).unwrap();
-        assert_eq!(kept.servers, [saved(1)]);
-        assert_eq!(kept.prefs, prefs);
-        assert_eq!(kept.lines, [(server, channel, line)]);
-        assert_eq!(kept.reads, [(server, channel, 7)]);
-        assert_eq!(kept.drafts, []);
-        let fresh = Store::open(":memory:".as_ref(), ME).unwrap();
-        assert_eq!(columns(&store.db, "draft"), columns(&fresh.db, "draft"));
-        let draft = Draft {
-            text: "later".into(),
-            command: None,
-            reply: None,
-        };
-        let write = Write::Draft {
-            server,
-            channel,
-            draft: Some(draft.clone()),
-        };
-        store.write(&[write]).unwrap();
-        assert_eq!(store.load(ME).unwrap().drafts, [(server, channel, draft)]);
-        let copy = dir.path().join(format!("{STORE_FILE}.schema-7.bak"));
-        assert!(copy.exists());
     }
 
     /// Each draft reads back whole, a later one of its channel takes its
