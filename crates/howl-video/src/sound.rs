@@ -22,7 +22,7 @@ use objc2_screen_capture_kit::{SCStream, SCStreamOutput, SCStreamOutputType};
 
 use crate::SOUND_RATE;
 #[cfg(target_os = "macos")]
-use crate::screen::{answer, filter_of};
+use crate::screen::{Stream, filter_of};
 #[cfg(target_os = "macos")]
 use crate::{Error, Source};
 
@@ -139,21 +139,8 @@ unsafe fn stereo(sample: &CMSampleBuffer, raw: &mut Vec<f32>, pcm: &mut Vec<f32>
 /// stop it.
 #[cfg(target_os = "macos")]
 pub struct Hearing {
-    stream: Retained<SCStream>,
-    /// The stream does not retain its output.
-    _tap: Retained<SoundTap>,
-}
-
-// SAFETY: a stream may be stopped from any thread.
-#[cfg(target_os = "macos")]
-unsafe impl Send for Hearing {}
-
-#[cfg(target_os = "macos")]
-impl Drop for Hearing {
-    fn drop(&mut self) {
-        // SAFETY: the stream is alive.
-        let _ = answer(|done| unsafe { self.stream.stopCaptureWithCompletionHandler(Some(done)) });
-    }
+    /// Held for its drop.
+    _stream: Stream<SoundTap>,
 }
 
 /// As `none::hears` says: where ScreenCaptureKit leaves this app's own
@@ -202,8 +189,7 @@ pub fn hear(source: &Source, out: impl FnMut(&[f32]) + Send + 'static) -> Result
                 )
                 .map_err(|e| Error::System(e.code() as i32))?;
         }
-        let started = answer(|done| stream.startCaptureWithCompletionHandler(Some(done)))?;
-        started.map(|()| Hearing { stream, _tap: tap })
+        Stream::start(stream, tap).map(|stream| Hearing { _stream: stream })
     }
 }
 

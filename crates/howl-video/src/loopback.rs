@@ -33,8 +33,8 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects};
 use windows::Win32::System::Variant::VT_BLOB;
-use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
-use windows::core::{HRESULT, Interface, Ref};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId};
+use windows::core::{HRESULT, Interface, Ref, w};
 use windows_core::implement;
 
 use crate::wgc_rules::hwnd_of;
@@ -111,6 +111,22 @@ fn supported() -> Result<(), Error> {
     }
 }
 
+/// The process that plays the sound of `window`; `None` once the window is
+/// gone. The window of a UWP app is a frame of ApplicationFrameHost.exe's,
+/// and holds one of the app's own process.
+fn player(window: HWND) -> Option<u32> {
+    let owner = |window| {
+        let mut pid = 0;
+        // SAFETY: `pid` lives for the call; a stale handle gives 0.
+        unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+        (pid != 0).then_some(pid)
+    };
+    let frame = owner(window)?;
+    // SAFETY: a plain call; a stale handle gives an error.
+    let app = unsafe { FindWindowExW(Some(window), None, w!("Windows.UI.Core.CoreWindow"), None) };
+    Some(app.ok().and_then(owner).unwrap_or(frame))
+}
+
 /// The process tree to hear, and whether it is all that is heard or all
 /// that is not.
 struct Target {
@@ -122,12 +138,7 @@ impl Target {
     fn of(source: &Source) -> Result<Self, Error> {
         match *source {
             Source::Window(id) => {
-                let mut pid = 0;
-                // SAFETY: `pid` lives for the call; a stale handle gives 0.
-                unsafe { GetWindowThreadProcessId(HWND(hwnd_of(id) as _), Some(&mut pid)) };
-                if pid == 0 {
-                    return Err(Error::NoWindow);
-                }
+                let pid = player(HWND(hwnd_of(id) as _)).ok_or(Error::NoWindow)?;
                 // A tree with this app in it would send the call's voices
                 // back to it.
                 if lineage()?.contains(&pid) {

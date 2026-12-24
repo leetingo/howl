@@ -20,7 +20,7 @@ impl Pacer {
         }
     }
 
-    /// Whether the picture from `time` goes to the encoder.
+    /// Whether the picture from `time` goes to the encoder now.
     pub(crate) fn admit(&mut self, time: Duration) -> bool {
         // How early a picture may come for its slot: a source's pictures
         // jitter around their slots, and one the system already holds to
@@ -43,6 +43,15 @@ impl Pacer {
         true
     }
 }
+
+#[cfg(any(target_vendor = "apple", target_os = "windows", test))]
+#[cfg_attr(
+    not(any(target_vendor = "apple", target_os = "windows")),
+    allow(dead_code, reason = "only its tests run here")
+)]
+mod gate;
+#[cfg(any(target_vendor = "apple", target_os = "windows", test))]
+pub(crate) use gate::Gate;
 
 // Android's relay keeps the pacer's state in Java.
 #[cfg(any(target_os = "android", test))]

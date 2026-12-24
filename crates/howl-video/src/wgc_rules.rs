@@ -1,14 +1,10 @@
 //! The rules of the Windows video that need no Windows, so that tests run
 //! them on any host: which windows a share may show, how a u32 names a
-//! window or a monitor, where the frames go, what a failure means, and
-//! which GPU the device goes on.
-
-use std::sync::Mutex;
-use std::time::Duration;
+//! window or a monitor, what a failure means, and which GPU the device
+//! goes on.
 
 use crate::Error;
-use crate::pace::Pacer;
-use crate::sink::Sink;
+use crate::resize::too_small;
 
 const WS_EX_TOOLWINDOW: u32 = 0x80;
 
@@ -123,9 +119,18 @@ pub(crate) fn app_of(image: &str) -> String {
     }
 }
 
+/// The size a share starts at whose source the system says is `said`:
+/// one that every encoder takes where that is too small. Unverified: a
+/// minimized window is said to be as small as its button, 160 x 28. Its
+/// share starts again at its own size once a picture tells that, and one of
+/// a window that is so small shows it scaled up.
+pub(crate) fn startable(said: (u32, u32)) -> (u32, u32) {
+    if too_small(said) { (1280, 720) } else { said }
+}
+
 /// The size to remake the frame pool at, when what it shows no longer
-/// fits its textures. A pool of no pixels fails, so an empty picture,
-/// as of a window being minimized, keeps the old pool.
+/// fits its textures. A pool of no pixels fails, so an empty picture keeps
+/// the old pool.
 pub(crate) fn regrow(pool: (i32, i32), content: (i32, i32)) -> Option<(i32, i32)> {
     (content != pool && content.0 > 0 && content.1 > 0).then_some(content)
 }
@@ -139,6 +144,16 @@ pub(crate) fn refused(hr: i32) -> Error {
         // the API; DXGI_ERROR_UNSUPPORTED: no GPU for it.
         0x8004_0154 | 0x8000_4002 | 0x887A_0004 => Error::Unsupported,
         _ => Error::System(hr),
+    }
+}
+
+/// What the end of a running share means, whose GPU device is `lost` or
+/// not. A loss, as by a driver update or a GPU timeout, starts the share
+/// again, on the device that takes the lost one's place.
+pub(crate) fn ended(error: Error, lost: bool) -> Error {
+    match error {
+        Error::System(_) if lost => Error::Turned,
+        error => error,
     }
 }
 
@@ -159,35 +174,6 @@ pub(crate) fn closed(kind: Kind, still_there: bool) -> Error {
         (_, false) => Error::NoWindow,
         (Kind::Monitor, true) => Error::Turned,
         (Kind::Window, true) => Error::Stopped,
-    }
-}
-
-/// Where a capture's frames go: the caller's sink, at most a frame rate.
-pub(crate) struct Outlet<T> {
-    pub sink: Sink<T>,
-    /// Held through each frame, so the frames reach the sink in order.
-    pacer: Mutex<Pacer>,
-}
-
-impl<T> Outlet<T> {
-    pub(crate) fn new(fps: u32, sink: impl FnMut(Result<T, Error>) + Send + 'static) -> Self {
-        Self {
-            sink: Sink::new(sink),
-            pacer: Mutex::new(Pacer::new(fps)),
-        }
-    }
-
-    /// Hands the frame from `time` to the sink, unless it came early or
-    /// the capture ended; `make` runs only for a frame that goes. A frame that fails to
-    /// make ends the capture with its error.
-    pub(crate) fn offer(&self, time: Duration, make: impl FnOnce() -> Result<T, Error>) {
-        let mut pacer = crate::lock(&self.pacer);
-        if self.sink.is_open() && pacer.admit(time) {
-            match make() {
-                Ok(frame) => self.sink.send(frame),
-                Err(e) => self.sink.fail(e),
-            }
-        }
     }
 }
 
@@ -227,8 +213,6 @@ pub(crate) fn device<D>(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
 
     fn window(title: &str) -> Facts<'_> {
@@ -377,6 +361,12 @@ mod tests {
         ));
         let removed = 0x887A_0005_u32 as i32;
         assert!(matches!(refused(removed), Error::System(hr) if hr == removed));
+        assert!(
+            matches!(ended(refused(removed), true), Error::Turned),
+            "a GPU that was reset shares again"
+        );
+        assert!(matches!(ended(refused(removed), false), Error::System(_)));
+        assert!(matches!(ended(Error::NoWindow, true), Error::NoWindow));
         assert!(matches!(closed(Kind::Window, false), Error::NoWindow));
         assert!(matches!(closed(Kind::Window, true), Error::Stopped));
         assert!(matches!(closed(Kind::Monitor, false), Error::NoWindow));
@@ -384,57 +374,6 @@ mod tests {
             matches!(closed(Kind::Monitor, true), Error::Turned),
             "a monitor still there captures again"
         );
-    }
-
-    #[test]
-    fn an_early_frame_is_dropped_before_it_is_made() {
-        let got = Arc::new(Mutex::new(Vec::new()));
-        let sink = got.clone();
-        let outlet = Outlet::new(30, move |f: Result<u64, Error>| {
-            sink.lock().unwrap().push(f.unwrap())
-        });
-        let mut made = Vec::new();
-        for t in (0..6).map(|i| i * 16_667) {
-            outlet.offer(Duration::from_micros(t), || {
-                made.push(t);
-                Ok(t)
-            });
-        }
-        assert_eq!(made, [0, 33_334, 66_668]);
-        assert_eq!(*got.lock().unwrap(), made);
-    }
-
-    #[test]
-    fn a_frame_that_fails_to_make_ends_the_capture() {
-        let errors = Arc::new(Mutex::new(0));
-        let count = errors.clone();
-        let outlet = Outlet::new(60, move |f: Result<u32, Error>| {
-            assert!(f.is_err(), "no frame was made");
-            *count.lock().unwrap() += 1;
-        });
-        outlet.offer(Duration::ZERO, || Err(Error::System(-1)));
-        outlet.offer(Duration::from_secs(1), || Ok(2));
-        outlet.sink.fail(Error::NoWindow);
-        assert_eq!(*errors.lock().unwrap(), 1);
-    }
-
-    #[test]
-    fn a_capture_that_ended_makes_no_more_frames() {
-        let ends: [fn(&Outlet<u32>); 3] = [
-            |o| o.sink.close(),
-            |o| o.sink.fail(Error::NoWindow),
-            |o| o.offer(Duration::ZERO, || Err(Error::System(-1))),
-        ];
-        for end in ends {
-            let outlet = Outlet::new(60, |_: Result<u32, Error>| {});
-            end(&outlet);
-            let mut made = false;
-            outlet.offer(Duration::from_secs(1), || {
-                made = true;
-                Ok(2)
-            });
-            assert!(!made);
-        }
     }
 
     /// A desktop PC whose screen hangs on its graphics card, and a CPU
