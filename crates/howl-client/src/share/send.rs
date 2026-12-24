@@ -305,17 +305,17 @@ impl Sending {
         self.rate.report(&reports, self.rtt, now);
     }
 
-    /// Takes the watcher's NACK: the datagrams it names go again first, as
+    /// Takes the watcher's NACK: the fragments it names go again first, as
     /// the pacer allows. False when the round trip is so long that a
     /// resend comes after the watcher gave its frame up, so the watcher
-    /// needs a keyframe.
+    /// needs a keyframe. It names every number that did not come, and a
+    /// lost punch or sound is part of no frame.
     pub fn nack(&mut self, nack: &Nack, now: Instant) -> bool {
+        let mut lost = nack.seqs().filter(|seq| self.find(*seq).is_some());
         if self.rtt.is_some_and(|rtt| rtt >= FRAME_DEADLINE) {
-            return false;
+            return lost.next().is_none();
         }
-        self.wake(now);
-        let again: Vec<u64> = (nack.seqs())
-            .filter(|seq| self.find(*seq).is_some())
+        let again: Vec<u64> = lost
             .filter(|seq| {
                 !self
                     .queue
@@ -323,6 +323,7 @@ impl Sending {
                     .any(|o| matches!(o, Out::Again(s) if s == seq))
             })
             .collect();
+        self.wake(now);
         for seq in again.into_iter().rev() {
             self.queue.push_front(Out::Again(seq));
         }

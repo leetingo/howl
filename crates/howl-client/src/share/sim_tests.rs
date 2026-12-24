@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use howl_server::testing::LaneRelay;
 
 use super::plane_tests::{lan, top_layer};
+use super::receive::FRAME_DEADLINE;
 use super::*;
 
 const MS: Duration = Duration::from_millis(1);
@@ -1388,6 +1389,36 @@ fn a_still_picture_shows_its_last_update_though_the_sharer_dropped_it() {
     sim.run(30.0);
     let shown = sim.last_shown();
     assert!(shown >= Some(last), "{shown:?}");
+}
+
+/// Over a round trip too long for a resend, a lost packet of the share's
+/// sound costs no keyframe: no picture misses it, nor a punch.
+#[test]
+fn a_lost_sound_packet_on_a_long_round_trip_makes_no_keyframe() {
+    let far = Uplink {
+        delay: 125 * MS,
+        ..FAST
+    };
+    let mut sim = Sim::new(far, false);
+    sim.hosts[1].up = far;
+    sim.run(5.0);
+    sim.still = true;
+    sim.run(1.0);
+    let End::Sharer(s) = &sim.hosts[0].plane.lanes[&LANE].end else {
+        panic!("the sharer's lane")
+    };
+    assert!(s.rtt() >= Some(FRAME_DEADLINE), "{:?}", s.rtt());
+    let keys = sim.keys.len();
+    for n in 0..8 {
+        let sound = |n| Ok(Item::Sound(n, vec![0x33; 320]));
+        let now = sim.now;
+        sim.hosts[0].plane.captured(sound(2 * n), now);
+        let lost = sim.hosts[0].plane.sent().count();
+        assert_eq!(lost, 1, "one datagram");
+        sim.hosts[0].plane.captured(sound(2 * n + 1), now);
+        sim.run(1.0);
+    }
+    assert_eq!(sim.keys.len(), keys);
 }
 
 /// The straight path dies while the share runs: the lane finds a path
