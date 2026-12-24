@@ -271,6 +271,20 @@ const MIGRATIONS: [&[&str]; VERSION as usize] = [
     &[DRAFT],
 ];
 
+/// The tables whose rows go with their `server`, by name.
+const OF_SERVER: [&str; 7] = [
+    "blob_face",
+    "blob_message",
+    "blob_set",
+    "draft",
+    "message",
+    "presence",
+    "read",
+];
+
+/// The tables whose rows go with their `blob`, by name.
+const OF_BLOB: [&str; 4] = ["blob_face", "blob_message", "blob_mine", "blob_set"];
+
 /// The microphone and the sound as one state, so sound off without mute
 /// cannot be stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1047,7 +1061,7 @@ impl Store {
                     tx.execute("DELETE FROM blob_mine WHERE blob = ?1", [blob.0])?
                 }
                 Write::ForgetBlob(blob) => {
-                    for table in ["blob_message", "blob_face", "blob_set", "blob_mine"] {
+                    for table in OF_BLOB {
                         let sql = format!("DELETE FROM {table} WHERE blob = ?1");
                         tx.execute(&sql, [blob.0])?;
                     }
@@ -1075,16 +1089,7 @@ fn sides(line: &Line) -> Option<(u16, u16)> {
 }
 
 fn clear_server(tx: &rusqlite::Transaction, key: ServerKey) -> rusqlite::Result<()> {
-    let tables = [
-        "read",
-        "message",
-        "presence",
-        "blob_message",
-        "blob_face",
-        "blob_set",
-        "draft",
-    ];
-    for table in tables {
+    for table in OF_SERVER {
         tx.execute(&format!("DELETE FROM {table} WHERE server = ?1"), [key.0])?;
     }
     Ok(())
@@ -1527,7 +1532,8 @@ mod tests {
                 db: -9,
                 muted: true,
             },
-            share_sound: false,
+            // Not as `notify`: the columns are read by place.
+            share_sound: true,
         };
         let picture = Picture {
             full: Hash([1; 32]),
@@ -1856,6 +1862,19 @@ mod tests {
         drop(db);
         let new = Store::open(":memory:".as_ref(), ME).unwrap();
         assert_eq!(columns(&moves_up(&path, 2)), columns(&new));
+    }
+
+    /// A server or a file that goes takes its rows from each table that
+    /// names it.
+    #[test]
+    fn no_table_of_a_server_or_a_file_is_left_out() {
+        let store = Store::open(":memory:".as_ref(), ME).unwrap();
+        let with = |name: &str| -> Vec<_> {
+            let of = columns(&store).into_iter().filter(|c| c.1 == name);
+            of.map(|c| c.0).collect()
+        };
+        assert_eq!(with("server"), OF_SERVER);
+        assert_eq!(with("blob"), OF_BLOB);
     }
 
     /// A presence line reads back as written, offline as no spot; a later
