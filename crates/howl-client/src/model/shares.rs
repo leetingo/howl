@@ -800,7 +800,6 @@ impl Lanes {
             id: s.id,
             channel: s.channel,
             kind: s.kind,
-            started_ms: s.started,
             paused: s.paused,
             full: s.full,
         })

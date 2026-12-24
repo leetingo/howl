@@ -159,7 +159,7 @@ pub enum UpdateStatus {
     Downloading {
         version: Version,
         received: u64,
-        total: Option<u64>,
+        total: u64,
     },
     Installing {
         version: Version,
@@ -277,7 +277,7 @@ pub struct Updater {
 }
 
 enum DownloadMsg {
-    Progress { received: u64, total: Option<u64> },
+    Progress { received: u64, total: u64 },
     Ready(PathBuf),
     Failed(UpdateFailure),
 }
@@ -400,7 +400,7 @@ impl Updater {
         self.status.set(UpdateStatus::Downloading {
             version,
             received: 0,
-            total: Some(avail.asset.size),
+            total: avail.asset.size,
         });
 
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -411,7 +411,7 @@ impl Updater {
                 &avail.asset.url,
                 &dest,
                 &avail.asset.sha256,
-                Some(avail.asset.size),
+                avail.asset.size,
                 proxy.as_deref(),
                 source.allow_local_http,
                 &mut |received, total| {

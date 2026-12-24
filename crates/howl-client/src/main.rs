@@ -1010,7 +1010,6 @@ mod tests {
                 id: ShareId(id.into()),
                 channel: ChannelId(1),
                 kind: howl_client::ShareKind::Screen,
-                started_ms: 0,
                 paused: false,
                 full: false,
             }),
