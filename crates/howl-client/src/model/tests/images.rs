@@ -52,6 +52,24 @@ fn images_are_made_one_at_a_time_and_a_later_change_wins() {
     assert_eq!(t.settings().avatar.map(|i| i.hash), Some(hash(5)));
 }
 
+/// The picture a server already has as this user's becomes the one of that
+/// server at once: nothing goes to it, so no answer would settle that.
+#[test]
+fn a_picture_the_server_already_has_becomes_its_own() {
+    let mut t = T::new();
+    online_with_avatar(&mut t);
+    let own = |t: &T| {
+        let servers = t.store.load(ME).unwrap().servers;
+        servers.iter().find(|s| s.key == A).unwrap().avatar
+    };
+    let out = t.act(set_avatar(Some(A)));
+    assert_eq!(t.made(&out, Ok(face(1))).1, []);
+    assert_eq!(own(&t), Some(hash(1)), "kept for the next start");
+    let out = t.act(set_avatar(None));
+    assert_eq!(t.made(&out, Ok(face(2))).1, [], "it has its own");
+    assert_eq!(t.settings().avatar.map(|i| i.hash), Some(hash(2)));
+}
+
 /// An avatar or icon that no server stored changes nothing, and the user
 /// learns it was not saved.
 #[test]
@@ -195,13 +213,17 @@ fn an_attachment_answers_with_what_went_or_why_not() {
         t.m.attach(A, ChannelId(9), "a".into(), Source::Bytes(vec![1]), None);
     assert_eq!(gone, Answer::Now(Err(NotSent::NotHere)), "no such channel");
     let out = t.ask();
-    let large = t.made(&out, Err(ImageError::TooLarge)).0;
+    let large = t.made(&out, Err(ImageError::FileTooLarge)).0;
     assert_eq!(
         large,
         Some(Err(NotSent::TooLarge {
             max: MAX_FILE as u64
         }))
     );
+    attach(&mut t, "photo", vec![1]);
+    let out = t.step();
+    let photo = t.made(&out, Err(ImageError::TooLarge)).0;
+    assert_eq!(photo, Some(Err(NotSent::ImageTooLarge)));
     attach(&mut t, "gone", vec![1]);
     let out = t.step();
     let gone = t.made(&out, Err(ImageError::Unreadable)).0;

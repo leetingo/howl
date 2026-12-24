@@ -1585,8 +1585,8 @@ pub struct Message {
     pub color: Color,
     /// As for a member, while another person present has the name.
     pub suffix: Option<String>,
-    /// Milliseconds since the Unix epoch: the server's stamp once sent, this
-    /// device's clock before.
+    /// Milliseconds since the Unix epoch: the server's stamp once sent;
+    /// before, this device's clock, but no earlier than the lines above it.
     pub at_ms: u64,
     /// Empty for a picture, a file or a sticker alone.
     pub text: String,
@@ -1710,6 +1710,8 @@ pub enum NotSent {
     /// Over `max` bytes, the most the server takes, and no picture the
     /// core can make.
     TooLarge { max: u64 },
+    /// An image over `MAX_PIXELS` whose metadata would go with it as a file.
+    ImageTooLarge,
     /// A file name of dots and spaces alone, which no device saves under.
     BadName,
     /// The file at the path the system gave could not be read, or the
@@ -1774,6 +1776,8 @@ pub enum ImageError {
     /// Over `MAX_PIXELS` or `MAX_IMAGE_BYTES`, or too detailed to fit a
     /// server's bound.
     TooLarge,
+    /// A chat file over `MAX_FILE`, of which no picture is made.
+    FileTooLarge,
     /// This device could not save what the core made of it, or the server
     /// would not keep it. An avatar, an icon or a set of stickers stays as
     /// it was.

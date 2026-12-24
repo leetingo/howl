@@ -1,16 +1,16 @@
 //! Chat files: what the user picked, pasted or dropped to send, which
-//! the core sends as a picture if it can make one of it, else as a file,
-//! as Discord sends any file and shows an image as a picture; the
-//! line a file shows in the chat; and a fetched file handed on: to the
-//! path a desktop's save dialog gave, or under its own name to another
-//! app on a phone.
+//! the core sends as a picture if it can make one of it, else mostly as a
+//! file, as `Client::attach` says; the line a file shows in the chat; and
+//! a fetched file handed on: to the path a desktop's save dialog gave, or
+//! under its own name to another app on a phone.
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use howl_client::{FileState, MAX_FILE, MAX_IMAGE_BYTES, MessageFile, Source};
+use howl_client::{FileState, MAX_FILE, MAX_IMAGE_BYTES, MAX_PIXELS, MessageFile, Source};
 use nsh_core::element::FileDropEvent;
+use nsh_core::geometry::DevicePixels;
 use nsh_core::picker::{FilePickRequest, PickRequest, PickedFile, PickedStatus};
 use nsh_core::{PasteEvent, PastedFile};
 
@@ -57,7 +57,16 @@ pub fn request() -> FilePickRequest {
 
 /// What the system's photo picker asks for: up to `AT_ONCE` pictures.
 pub fn photos() -> PickRequest {
-    PickRequest::new(true, AT_ONCE as u32)
+    pictures(AT_ONCE)
+}
+
+/// A pick of at most `most` pictures for the core. The core reads none over
+/// `MAX_PIXELS`, so the system shrinks a larger one, and keeps no EXIF of
+/// it. Windows shrinks none, and the core refuses such a photo.
+pub(crate) fn pictures(most: usize) -> PickRequest {
+    let mut request = PickRequest::new(most > 1, most as u32);
+    request.max_dimension = Some(DevicePixels(MAX_PIXELS.isqrt() as i32));
+    request
 }
 
 /// The first `most` of what the user chose, then that there were more.

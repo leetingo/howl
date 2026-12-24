@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use howl_proto::{
-    ChannelRead, Chat as Said, ChatFile, ClientMsg, Invoke, KEPT_MENTIONS, Mention, Picture,
+    ChannelRead, Chat as Said, ChatFile, ClientMsg, Invoke, KEPT_MENTIONS, Mention, PAGE, Picture,
     Posted, Presence, Quote, Recall, RecalledBy, SayId, ServerMsg, Sticker, User, now_ms,
     safe_file_name, valid_say,
 };
@@ -104,8 +104,11 @@ pub(super) struct Sent {
     /// This user's messages that the server answered `NotSaid` or
     /// `SayBusy` once on this link: the next such answer fails them.
     retried: HashSet<SayId>,
+    /// The channels of which a `History` or a page came on this link.
+    brought: HashSet<ChannelId>,
     /// By channel: the `before` of the last page `Messages::fill` asked
-    /// for on this link, and how many it asked for.
+    /// for on this link, and how many it asked for; none once a page was
+    /// dropped, as it brought no line.
     filled: HashMap<ChannelId, (u64, usize)>,
     /// The read marks the server holds, by channel, once its `Unread`
     /// told them; marks newer than these go to it.
@@ -126,6 +129,7 @@ impl Sent {
         Self {
             paging: None,
             retried: HashSet::new(),
+            brought: HashSet::new(),
             filled: HashMap::new(),
             sent_reads: None,
             unread_news: None,
@@ -287,9 +291,12 @@ impl Messages {
     /// its lines stopped short of its newest, asks for its newest lines;
     /// one with presence lines alone, which a `History`, a page or a live
     /// line brings, pages back from them. A `History` brings only the
-    /// user's own channel. Each page goes back from the one before it, so
-    /// one the server answers with nothing is not asked for again, and at
-    /// most `FILL_PAGES` go on one link.
+    /// user's own channel, which asks for nothing before it. So the lines of any other may be a few that came
+    /// live after a cut: until this link brought a page of it, one with
+    /// less than a page of messages asks for what is before them, too. Each
+    /// page goes back from the one before it, so one the server answers
+    /// with nothing is not asked for again, and at most `FILL_PAGES` go on
+    /// one link.
     pub(super) fn fill(&self, key: ServerKey, channel: ChannelId, sent: &mut Sent, fx: &mut Fx) {
         let held = self.chats.oldest(channel);
         let told = match held {
@@ -297,8 +304,14 @@ impl Messages {
             Some(_) => self.last(channel) > 0,
         };
         let told = told && sent.sent_reads.is_some();
-        let whole = self.chats.newest(channel).is_some() || self.chats.start(channel);
-        if !told || whole || sent.paging.is_some() {
+        let enough = match sent.brought.contains(&channel) {
+            true => 1,
+            false => PAGE,
+        };
+        let numbered = self.lines(channel).filter(|l| l.seq.is_some());
+        let whole = self.chats.start(channel) || numbered.take(enough).count() == enough;
+        let coming = self.viewing.is_none() && !sent.brought.contains(&channel);
+        if !told || whole || coming || sent.paging.is_some() {
             return;
         }
         let before = held.unwrap_or(u64::MAX);
@@ -409,6 +422,7 @@ impl Messages {
         outbox: Option<&mut Outbox>,
         fx: &mut Fx,
     ) {
+        line.at = line.at.max(self.chats.latest(channel));
         if let Some(outbox) = outbox {
             outbox.line(line.id, line.uploads());
             line.delivery = Delivery::Sending;
@@ -449,7 +463,7 @@ impl Messages {
         s.messages.retried.remove(&line.say_id);
         let (channel, mut line) = self.chats.take(id).unwrap();
         line.delivery = Delivery::Sending;
-        line.at = now_ms();
+        line.at = now_ms().max(self.chats.latest(channel));
         s.outbox.line(id, line.uploads());
         self.add_line(key, channel, line, fx);
         Ok(true)
@@ -569,8 +583,8 @@ impl Messages {
     /// tells it after the `History`. A mark that another device moved on
     /// counts here too; one this device moved past the server's goes to
     /// it. A channel whose lines held stop before its newest line of
-    /// either kind has a gap after them, so they go, and pages bring them
-    /// back. A server before wire revision 5 tells no presence line: its
+    /// either kind, or that was empty, has a gap after them, so they go,
+    /// and pages bring them back. A server before wire revision 5 tells no presence line: its
     /// newest message is its newest line.
     fn unread(
         &mut self,
@@ -586,7 +600,7 @@ impl Messages {
             self.lasts.insert(r.channel, r.last);
             let tail = r.tail.max(r.last);
             self.tails.insert(r.channel, tail);
-            if self.chats.tail(r.channel).is_some_and(|n| n < tail) {
+            if self.chats.tail(r.channel).unwrap_or(0) < tail {
                 let gone = self.chats.cut(r.channel, tail);
                 fx.writes(removes(key, gone));
             }
@@ -987,6 +1001,7 @@ impl Entry {
                 chats,
                 events,
             } => {
+                s.messages.brought.insert(channel);
                 let tail = (messages.followed).and_then(|(c, tail)| (c == channel).then_some(tail));
                 // After a login to a server before wire revision 5, the
                 // move back to the channel shown is on its way.
@@ -1034,9 +1049,9 @@ impl Entry {
             } => {
                 // The page asked for. One that no longer adjoins the
                 // oldest line held, as a `History` cut the lines it went
-                // before, is dropped: the user may ask again. So is one for
-                // a channel the user left, as only the open channel holds
-                // lines past the window.
+                // before, is dropped: `fill` or the user may ask again. So
+                // is one for a channel the user left, as only the open
+                // channel holds lines past the window.
                 if s.messages.paging != Some((channel, before)) {
                     return false;
                 }
@@ -1046,8 +1061,10 @@ impl Entry {
                 let open = messages.chats.is_open(channel);
                 fx.chat_changed(key);
                 if !known || !adjoins || !open {
+                    s.messages.filled.remove(&channel);
                     return false;
                 }
+                s.messages.brought.insert(channel);
                 // Newest first, of both kinds, so each line is the oldest
                 // held as it comes, and one that leaves the window goes to
                 // the older pages.

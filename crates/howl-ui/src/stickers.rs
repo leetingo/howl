@@ -15,7 +15,7 @@ use nsh_core::{ResizeMode, prelude::Position};
 use crate::core::Set;
 use crate::files::READ_MAX;
 use crate::language::Word;
-use crate::{images, strings, theme};
+use crate::{files, images, strings, theme};
 
 /// One pick adds at most this many to a set. Their bytes are all in memory
 /// at once, as the system's picker gives them.
@@ -120,7 +120,7 @@ pub fn files() -> FilePickRequest {
 
 /// What the system's photo picker asks for, to add to a set.
 pub fn photos() -> PickRequest {
-    PickRequest::new(true, AT_ONCE as u32)
+    files::pictures(AT_ONCE)
 }
 
 /// What became of the images the user chose for a set, from the last pick on.
@@ -304,7 +304,7 @@ pub fn art(
 
 #[cfg(test)]
 mod tests {
-    use howl_client::ImageError;
+    use howl_client::{ImageError, MAX_PIXELS};
 
     use super::*;
     use crate::fixture;
@@ -313,6 +313,33 @@ mod tests {
         ShownSticker {
             state,
             ..fixture::sticker(width, height)
+        }
+    }
+
+    /// A photo of any shape comes from the system's picker with no more
+    /// pixels than the core reads; one within that comes as it is.
+    #[test]
+    fn the_system_shrinks_a_photo_the_core_would_not_read() {
+        let avatar = images::Target::Avatar(None).request();
+        assert_eq!(avatar.limit, 1);
+        for request in [files::photos(), photos(), avatar] {
+            let sized = |w, h| request.scaled_size(Size::new(DevicePixels(w), DevicePixels(h)));
+            for (w, h) in [
+                (12_000, 9_000),
+                (12_240, 16_320),
+                (9_000, 9_000),
+                (30_000, 4_000),
+            ] {
+                let to = sized(w, h);
+                assert!(
+                    to.width.0 as u64 * to.height.0 as u64 <= MAX_PIXELS,
+                    "{to:?}"
+                );
+            }
+            assert_eq!(
+                sized(4032, 3024),
+                Size::new(DevicePixels(4032), DevicePixels(3024))
+            );
         }
     }
 

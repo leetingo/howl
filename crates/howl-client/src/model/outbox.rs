@@ -178,6 +178,13 @@ impl Outbox {
         }
     }
 
+    /// Whether the server already has `avatar` as this user's, so nothing is
+    /// sent for it.
+    pub(super) fn has_avatar(&self, avatar: Hash) -> bool {
+        let queued = |q: &Queued| matches!(q.msg, Queue::Image(Setting::Avatar, _));
+        self.sent_avatar == Some(avatar) && !self.queue.iter().any(queued)
+    }
+
     /// The blobs the queued messages name.
     pub(super) fn blobs(&self) -> impl Iterator<Item = Hash> + '_ {
         self.queue.iter().flat_map(|q| q.blobs.iter().copied())
