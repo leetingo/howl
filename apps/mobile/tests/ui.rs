@@ -4732,6 +4732,8 @@ fn the_fullscreen_chat_stands_beside_the_picture() {
         let (link, _) = server("杭州");
         let (mut app, xu, _) = watching(os, dir, &link);
         let portrait = place(&app, "id:page-watch");
+        choose(&mut app, "id:more", "stats");
+        until(&mut app, "the plate", |a| a.count("id:stats") == 1);
         watch_key(&mut app, "全屏");
         app.set_viewport(size(px(844.0), px(390.0))).unwrap();
         app.set_environment("the camera housing", |e| {
@@ -4747,6 +4749,8 @@ fn the_fullscreen_chat_stands_beside_the_picture() {
             mic.0 + mic.2 <= 844.0 - 59.0,
             "{os:?}: clear of the housing"
         );
+        let plate = place(&app, "id:stats");
+        assert!(plate.0 > 59.0, "{os:?}: {plate:?} clear of the housing");
 
         // The keys stay up while the watch is paused.
         watch_key(&mut app, "暂停");

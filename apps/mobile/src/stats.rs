@@ -13,12 +13,24 @@ use crate::look::label;
 use crate::state::{State, seen};
 
 /// The plate of `overlay`, placed at the top left of the picture it is
-/// in. The stats come while a plate shows and is seen.
-pub fn plate(state: State, overlay: impl Fn() -> Overlay + Copy + 'static) -> impl IntoElement {
-    motion::readout(move || state.stats.get(), move || numbers(state, overlay))
+/// in, clear of what `insets` takes from the picture. The stats come while
+/// a plate shows and is seen.
+pub fn plate(
+    state: State,
+    insets: impl Fn() -> EdgeInsets + Copy + 'static,
+    overlay: impl Fn() -> Overlay + Copy + 'static,
+) -> impl IntoElement {
+    motion::readout(
+        move || state.stats.get(),
+        move || numbers(state, insets, overlay),
+    )
 }
 
-fn numbers(state: State, overlay: impl Fn() -> Overlay + Copy + 'static) -> View {
+fn numbers(
+    state: State,
+    insets: impl Fn() -> EdgeInsets + Copy + 'static,
+    overlay: impl Fn() -> Overlay + Copy + 'static,
+) -> View {
     state
         .live
         .shows(Feed::Stats, move || state.stats.get() && seen());
@@ -33,8 +45,8 @@ fn numbers(state: State, overlay: impl Fn() -> Overlay + Copy + 'static) -> View
     };
     view()
         .absolute()
-        .top(px(l.tile_inset))
-        .left(px(l.tile_inset))
+        .top(move || px(insets().top.0 + l.tile_inset))
+        .left(move || px(insets().left.0 + l.tile_inset))
         .p(px(l.stats_pad))
         .gap(px(l.stats_gap))
         .rounded(px(l.stats_radius))

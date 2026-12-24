@@ -158,11 +158,15 @@ fn made(
                             false => s.flex_1(),
                         })
                         .child(picture(controls))
-                        .child(crate::stats::plate(state, move || {
-                            let server = state.live.server().map(|s| s.key);
-                            let overlay = server.map(|k| state.live.watch_overlay(k));
-                            overlay.unwrap_or_else(|| stats::watched(None, &Default::default()))
-                        }))
+                        .child(crate::stats::plate(
+                            state,
+                            move || at.get().insets(),
+                            move || {
+                                let server = state.live.server().map(|s| s.key);
+                                let overlay = server.map(|k| state.live.watch_overlay(k));
+                                overlay.unwrap_or_else(|| stats::watched(None, &Default::default()))
+                            },
+                        ))
                         .child(when(
                             move || visible.mounted(),
                             move || keys(controls, visible),

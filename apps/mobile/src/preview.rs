@@ -46,7 +46,7 @@ pub fn page(state: State) -> impl IntoElement {
                                     || colors().surface_stage,
                                 )),
                         )
-                        .child(crate::stats::plate(state, move || {
+                        .child(crate::stats::plate(state, EdgeInsets::default, move || {
                             state.live.send_overlay()
                         })),
                 )
