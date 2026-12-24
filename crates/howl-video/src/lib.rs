@@ -18,9 +18,9 @@
 //! reads the stamps back. No product build turns it on.
 
 // Each platform uses its own part: only the Apple codecs convert, and only
-// the Mac's encoder both ways; Android takes Annex B as it comes and only
-// finds the parameter sets; Windows only adds them to a keyframe that
-// lacks them.
+// the Mac's encoder both ways; Android and Windows take Annex B as it
+// comes, find the parameter sets, and add them to a keyframe that lacks
+// them.
 #[cfg_attr(not(test), allow(dead_code))]
 mod annexb;
 #[cfg(any(target_vendor = "apple", target_os = "windows", test))]
@@ -130,7 +130,11 @@ pub use sound::hears;
 #[cfg(target_os = "macos")]
 pub use sound::{Hearing, hear};
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(target_os = "android", target_os = "windows", test))]
+#[cfg_attr(
+    target_os = "windows",
+    allow(dead_code, reason = "only `seal` runs there")
+)]
 mod framer;
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)]

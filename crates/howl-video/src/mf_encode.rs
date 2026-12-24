@@ -38,12 +38,13 @@ use windows::Win32::Media::MediaFoundation::{
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{GUID, Interface};
 
+use crate::framer::seal;
 use crate::layers::Make;
 use crate::mf::{Blitter, Gpu, gpu, kind, made};
 use crate::output::Output;
 use crate::rate::within;
 use crate::wgc_rules::refused;
-use crate::{Codec, Error, Frame, annexb, obu};
+use crate::{Codec, Error, Frame};
 
 /// Pictures the encoder may hold at once, and the last one kept for a
 /// keyframe. A capture that gets ahead of it drops its newest picture.
@@ -723,17 +724,7 @@ fn frame_of(
         let keyframe = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
         (data?, keyframe)
     };
-    let data = annexb::without_filler(codec, data);
-    let data = match (keyframe, codec) {
-        (false, _) => data,
-        (true, Codec::Av1) => obu::with_sequence_header(data, header)?,
-        (true, _) => annexb::with_parameter_sets(codec, data, header),
-    };
-    Some(Frame {
-        codec,
-        keyframe,
-        data,
-    })
+    Some(seal(codec, keyframe, data, header))
 }
 
 /// The parameter sets or sequence header an output type carries.
