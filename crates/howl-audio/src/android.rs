@@ -683,16 +683,19 @@ impl AndroidBridge {
             };
             let mic = notice.mic.map(|m| (m.muted, control_code(m.press())));
             let (muted, mic_press) = mic.unwrap_or((false, -1));
+            // Android shows no time for a `when` of 0.
+            let since = notice.since.map_or(0, |ms| ms as i64);
             env.call_static_method(
                 <&JClass<'_>>::from(cls.as_obj()),
                 "setNotice",
                 "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;\
-                 Ljava/lang/String;Ljava/lang/String;ZILjava/lang/String;I)V",
+                 Ljava/lang/String;JLjava/lang/String;ZILjava/lang/String;I)V",
                 &[
                     JValue::Object(self.context.as_obj()),
                     JValue::Object(&title),
                     JValue::Object(&category),
                     JValue::Object(&channel),
+                    JValue::Long(since),
                     JValue::Object(&mic_label),
                     JValue::Bool(muted.into()),
                     JValue::Int(mic_press),

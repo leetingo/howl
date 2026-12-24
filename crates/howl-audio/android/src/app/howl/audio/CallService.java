@@ -39,17 +39,20 @@ public final class CallService extends Service {
         final String title;
         final String category;
         final String channel;
+        /** The call's start, ms since the Unix epoch; 0 without a call, for which Android shows no time. */
+        final long since;
         final String micLabel;
         final boolean micMuted;
         final int micPress;
         final String leaveLabel;
         final int leavePress;
 
-        Notice(String title, String category, String channel, String micLabel,
+        Notice(String title, String category, String channel, long since, String micLabel,
                 boolean micMuted, int micPress, String leaveLabel, int leavePress) {
             this.title = (title != null) ? title : "";
             this.category = (category != null) ? category : "";
             this.channel = (channel != null) ? channel : "";
+            this.since = since;
             this.micLabel = micLabel;
             this.micMuted = micMuted;
             this.micPress = micPress;
@@ -60,7 +63,7 @@ public final class CallService extends Service {
 
     // One object, so a notification built on the main thread never mixes
     // two of Rust's notices.
-    private static volatile Notice notice = new Notice("", "", "", null, false, -1, null, -1);
+    private static volatile Notice notice = new Notice("", "", "", 0, null, false, -1, null, -1);
     private static volatile boolean running = false;
     // Whether the running service has the microphone's type.
     private static volatile boolean records = false;
@@ -69,30 +72,22 @@ public final class CallService extends Service {
     // startForegroundService, stops before it is in the foreground, so a
     // stop waits for the start. Both are read and set under the class's lock.
     private static boolean pending, cancelled;
-    // When the call began. Android's status-bar call timer counts from the
-    // notification's `when`, so every update of one call keeps it.
-    private static volatile long since = System.currentTimeMillis();
 
     /** Registered by howl-audio via JNI RegisterNatives. */
     private static native void nativeControl(int control);
 
     /**
      * Sets the ongoing notification's title, its category's name in the
-     * system's settings, the call's channel, and its buttons. If the
-     * service is already running, refreshes the live notification in place.
+     * system's settings, the call's channel and start, and its buttons. If
+     * the service is already running, refreshes the live notification in
+     * place.
      */
     public static void setNotice(
-            Context context, String title, String category, String channel,
+            Context context, String title, String category, String channel, long since,
             String micLabel, boolean micMuted, int micPress,
             String leaveLabel, int leavePress) {
-        Notice next = new Notice(
-                title, category, channel, micLabel, micMuted, micPress, leaveLabel, leavePress);
-        // Rust gives a leave key exactly while there is a call, so one
-        // that comes back is a new call in the same run of the service.
-        if (notice.leaveLabel == null && next.leaveLabel != null) {
-            since = System.currentTimeMillis();
-        }
-        notice = next;
+        notice = new Notice(
+                title, category, channel, since, micLabel, micMuted, micPress, leaveLabel, leavePress);
         if (context != null) {
             show(context);
         }
@@ -189,10 +184,6 @@ public final class CallService extends Service {
             }
             return START_NOT_STICKY;
         }
-        // A run of the service is one open device: a new call.
-        if (!running) {
-            since = System.currentTimeMillis();
-        }
         Notice shown = notice;
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm != null) {
@@ -253,7 +244,8 @@ public final class CallService extends Service {
                 .setContentTitle(n.title)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
-                .setWhen(since)
+                // Android's status-bar call timer counts from it.
+                .setWhen(n.since)
                 .setCategory(Notification.CATEGORY_CALL)
                 // The buttons work on the lock screen, as a call app's do.
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
