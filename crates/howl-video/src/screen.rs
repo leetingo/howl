@@ -154,8 +154,8 @@ pub(crate) fn refused(error: Option<&NSError>) -> Error {
         Some(-3801) => Error::Permission,
         // NoCaptureSource: no display or window left to capture.
         Some(-3815) => Error::NoWindow,
-        // UserStopped
-        Some(-3817) => Error::Stopped,
+        // UserStopped, and SystemStoppedStream
+        Some(-3817 | -3821) => Error::Stopped,
         Some(code) => Error::System(code as i32),
         None => Error::System(-1),
     }
@@ -584,6 +584,8 @@ pub(crate) fn listed() -> Result<Vec<crate::Shareable>, Error> {
 mod tests {
     use std::sync::Arc;
 
+    use objc2_foundation::ns_string;
+
     use super::*;
     use crate::encode::Compressor;
     use crate::resize::Resize;
@@ -603,6 +605,15 @@ mod tests {
                 assert_eq!(s.size, size_of(&filter.0), "{s:?}");
                 assert!(s.size.0 > 0 && s.size.1 > 0, "{s:?}");
             }
+        }
+    }
+
+    #[test]
+    fn a_stream_that_the_user_or_the_system_stops_did_not_fail() {
+        for code in [-3817, -3821] {
+            let error = NSError::new(code, ns_string!("SCStreamErrorDomain"));
+            let means = refused(Some(&error));
+            assert!(matches!(means, Error::Stopped), "{code}: {means:?}");
         }
     }
 
