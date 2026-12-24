@@ -178,28 +178,47 @@ pub struct Recalled {
     pub unnamed: Vec<Hash>,
 }
 
-/// What the disk made of the writes whose end the hub waits for, until the
-/// hub takes it. Each is one the hub holds, so at most its `WRITES`.
-#[derive(Default)]
-pub struct Ends {
-    /// The seqs of the chat messages and presence lines, and the numbers of
-    /// the recalls, that failed on their own: dropped, as one may fail every
-    /// time.
-    pub dropped: Vec<u64>,
-    /// The quote of each reply, by the reply's seq: `None` when its channel
-    /// has no such message.
-    pub quotes: Vec<(u64, Option<Quote>)>,
-    /// By number.
-    pub recalls: Vec<(u64, RecallEnd)>,
+/// A write whose end the hub waits for. All three kinds take their numbers
+/// from the one count of seqs, and queue, land and end in that order.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "at most the `WRITES` of the hub wait"
+)]
+pub enum Line {
+    /// Of a reply, `Chat::reply` gives the original's seq alone: the disk
+    /// has the original, so its quote comes with the end.
+    Chat(ChannelId, Chat),
+    Presence(ChannelId, Presence),
+    Recall(RecallWrite),
+}
+
+impl Line {
+    fn seq(&self) -> u64 {
+        match self {
+            Self::Chat(_, chat) => chat.seq,
+            Self::Presence(_, presence) => presence.seq,
+            Self::Recall(recall) => recall.number,
+        }
+    }
+}
+
+/// What the disk made of a line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LineEnd {
+    /// It holds the chat message or the presence line. A reply has its
+    /// quote, unless its channel has no such message.
+    Kept(Option<Quote>),
+    Recall(RecallEnd),
+    /// It failed on its own: dropped, as it may fail every time.
+    Dropped,
 }
 
 /// What waits for the disk but the blob writes, and what the writer takes
 /// at once. A write the disk refused stays first, in order, until it lands.
 #[derive(Default)]
 pub struct Batch {
-    pub chats: VecDeque<(ChannelId, Chat)>,
-    pub events: VecDeque<(ChannelId, Presence)>,
-    pub recalls: VecDeque<RecallWrite>,
+    /// In seq order.
+    pub lines: VecDeque<Line>,
     /// The newest read mark of each member in each channel.
     pub reads: HashMap<(UserId, ChannelId), u64>,
     pub book: Option<Book>,
@@ -213,20 +232,8 @@ pub struct Batch {
 }
 
 impl Batch {
-    /// The seq of the newest chat message or presence line queued, or the
-    /// number of the newest recall: the hub queues all three in the order of
-    /// these.
-    fn last_seq(&self) -> Option<u64> {
-        let chat = self.chats.back().map(|(_, c)| c.seq);
-        let event = self.events.back().map(|(_, e)| e.seq);
-        let recall = self.recalls.back().map(|r| r.number);
-        chat.max(event).max(recall)
-    }
-
     fn is_empty(&self) -> bool {
-        self.chats.is_empty()
-            && self.events.is_empty()
-            && self.recalls.is_empty()
+        self.lines.is_empty()
             && self.reads.is_empty()
             && self.book.is_none()
             && self.used.is_empty()
@@ -242,12 +249,8 @@ impl Batch {
         if self.book.is_none() {
             self.book = taken.book;
         }
-        taken.chats.append(&mut self.chats);
-        self.chats = taken.chats;
-        taken.events.append(&mut self.events);
-        self.events = taken.events;
-        taken.recalls.append(&mut self.recalls);
-        self.recalls = taken.recalls;
+        taken.lines.append(&mut self.lines);
+        self.lines = taken.lines;
         taken.gets.append(&mut self.gets);
         self.gets = taken.gets;
         for (hash, at) in taken.used {
@@ -264,9 +267,8 @@ impl Batch {
 pub struct Saved {
     /// The number of the newest book on the disk.
     pub book: u64,
-    /// The seq of the newest chat message or presence line, or the number
-    /// of the newest recall, that the disk is done with: `Writes::take_ends`
-    /// says what became of each queued up to it.
+    /// The seq of the newest line that the disk is done with:
+    /// `Writes::take_ends` says what became of each queued up to it.
     pub chat: u64,
     /// How many puts the disk took or refused.
     pub puts: u64,
@@ -281,7 +283,9 @@ struct Queue {
     /// How many books were ever queued: the last one's number.
     queued: u64,
     saved: watch::Sender<Saved>,
-    ends: Ends,
+    /// The end of each line the disk is done with, in seq order, until the
+    /// hub takes it. The hub holds each, so at most its `WRITES`.
+    ends: Vec<(u64, LineEnd)>,
     /// What became of the last put, until the hub takes it.
     put_end: Option<PutEnd>,
     closed: bool,
@@ -290,16 +294,15 @@ struct Queue {
 }
 
 impl Queue {
-    /// Notes what a committed transaction kept: the writes up to the seq
-    /// `chat`, each with its end, and the book numbered `book`.
-    fn landed(&mut self, chat: Option<u64>, book: Option<u64>, ends: Ends) {
+    /// Notes what a committed transaction kept: the lines that have `ends`,
+    /// and the book numbered `book`.
+    fn landed(&mut self, ends: Vec<(u64, LineEnd)>, book: Option<u64>) {
+        let last = ends.last().map(|(seq, _)| *seq);
         // Before `saved` moves, which wakes the hub.
-        self.ends.dropped.extend(ends.dropped);
-        self.ends.quotes.extend(ends.quotes);
-        self.ends.recalls.extend(ends.recalls);
+        self.ends.extend(ends);
         self.saved.send_if_modified(|saved| {
             let before = *saved;
-            saved.chat = chat.unwrap_or(saved.chat);
+            saved.chat = last.unwrap_or(saved.chat);
             saved.book = book.unwrap_or(saved.book);
             *saved != before
         });
@@ -347,43 +350,20 @@ impl Writes {
         let mut q = self.shared.0.lock().unwrap();
         let batch = std::mem::take(&mut q.waiting);
         q.blobs.clear();
-        let chat = batch.last_seq();
-        let book = q.queued;
-        let replies = batch.chats.iter().filter(|(_, c)| c.reply.is_some());
-        let ends = Ends {
-            dropped: Vec::new(),
-            quotes: replies.map(|(_, c)| (c.seq, None)).collect(),
-            recalls: (batch.recalls.iter())
-                .map(|r| (r.number, RecallEnd::Nothing))
-                .collect(),
+        let end = |line: &Line| match line {
+            Line::Chat(..) | Line::Presence(..) => LineEnd::Kept(None),
+            Line::Recall(_) => LineEnd::Recall(RecallEnd::Nothing),
         };
-        q.landed(chat, Some(book), ends);
+        let ends = batch.lines.iter().map(|l| (l.seq(), end(l))).collect();
+        let book = q.queued;
+        q.landed(ends, Some(book));
     }
 
-    /// Queues a chat message, which the hub posts once `saved` passes its
-    /// seq: the hub queues them in seq order and holds at most its
-    /// `WRITES`. Of a reply, `chat.reply` gives the original's seq alone:
-    /// the disk has the original, so its quote comes with `take_ends`.
-    pub fn send_chat(&self, channel: ChannelId, chat: Chat) {
+    /// Queues a line, whose news the hub holds until `take_ends` gives its
+    /// end: the hub queues them in seq order and holds at most its `WRITES`.
+    pub fn send(&self, line: Line) {
         let mut q = self.shared.0.lock().unwrap();
-        q.waiting.chats.push_back((channel, chat));
-        self.shared.1.notify_one();
-    }
-
-    /// Queues a presence line, as `send_chat` a message: the two share
-    /// their seqs and the hub's `WRITES`.
-    pub fn send_presence(&self, channel: ChannelId, presence: Presence) {
-        let mut q = self.shared.0.lock().unwrap();
-        q.waiting.events.push_back((channel, presence));
-        self.shared.1.notify_one();
-    }
-
-    /// Queues a recall, whose number is one of the seqs `send_chat`'s
-    /// messages take: so a recall lands after every message queued before
-    /// it.
-    pub fn send_recall(&self, recall: RecallWrite) {
-        let mut q = self.shared.0.lock().unwrap();
-        q.waiting.recalls.push_back(recall);
+        q.waiting.lines.push_back(line);
         self.shared.1.notify_one();
     }
 
@@ -422,9 +402,9 @@ impl Writes {
         self.shared.0.lock().unwrap().saved.subscribe()
     }
 
-    /// What became of the writes done since the last call. Each is here
-    /// before `saved` passes it.
-    pub fn take_ends(&self) -> Ends {
+    /// The end of each line the disk was done with since the last call, by
+    /// seq and in that order. Each is here before `saved` passes it.
+    pub fn take_ends(&self) -> Vec<(u64, LineEnd)> {
         std::mem::take(&mut self.shared.0.lock().unwrap().ends)
     }
 
@@ -1584,12 +1564,11 @@ pub fn writer(mut db: Connection, lock: DbLock) -> (Writes, thread::JoinHandle<i
             let mut batch = std::mem::take(&mut q.waiting);
             // The writer takes the last book queued.
             let last = q.queued;
-            let last_chat = batch.last_seq();
             drop(q);
             let mut error = match write_batch(&mut db, &mut batch) {
                 Ok(Landed { ends, book }) => {
                     let mut q = queue.lock().unwrap();
-                    q.landed(last_chat, book.is_ok().then_some(last), ends);
+                    q.landed(ends, book.is_ok().then_some(last));
                     book.err()
                 }
                 Err(e) => Some(e),
@@ -1618,11 +1597,17 @@ pub fn writer(mut db: Connection, lock: DbLock) -> (Writes, thread::JoinHandle<i
                 } else {
                     ""
                 };
+                let (mut chats, mut events, mut recalls) = (0, 0, 0);
+                for line in &w.lines {
+                    *match line {
+                        Line::Chat(..) => &mut chats,
+                        Line::Presence(..) => &mut events,
+                        Line::Recall(_) => &mut recalls,
+                    } += 1;
+                }
                 let waiting = format!(
-                    "{book}{} chat messages, {} presence lines, {} recalls and {} blob writes",
-                    w.chats.len(),
-                    w.events.len(),
-                    w.recalls.len(),
+                    "{book}{chats} chat messages, {events} presence lines, {recalls} recalls \
+                     and {} blob writes",
                     q.blobs.len()
                 );
                 if q.closed && !settled {
@@ -1664,7 +1649,8 @@ pub fn writer(mut db: Connection, lock: DbLock) -> (Writes, thread::JoinHandle<i
 
 /// What a committed transaction made of its batch.
 pub struct Landed {
-    pub ends: Ends,
+    /// Of each line, in seq order.
+    pub ends: Vec<(u64, LineEnd)>,
     /// Why the book did not land, if it did not: it stays in the batch.
     pub book: rusqlite::Result<()>,
 }
@@ -1676,69 +1662,13 @@ fn is_locked(e: &rusqlite::Error) -> bool {
 }
 
 /// Writes what waits in one transaction, as a commit costs far more than a
-/// row. Each chat and presence row and each recall fails on its own, and the
-/// book lands whole or not at all. What did not land stays in `batch`, but for the
-/// rows dropped: all of it with an error when the transaction failed.
+/// row. Each line fails on its own, and the book lands whole or not at all.
+/// What did not land stays in `batch`, but for the lines dropped: all of it
+/// with an error when the transaction failed.
 pub fn write_batch(db: &mut Connection, batch: &mut Batch) -> rusqlite::Result<Landed> {
     let mut write = || -> rusqlite::Result<Landed> {
         let mut tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut ends = Ends::default();
-        for (channel, chat) in &batch.chats {
-            let saved = tx.savepoint().and_then(|sp| {
-                apply_chat(&sp, *channel, chat)?;
-                sp.commit()
-            });
-            if let Err(e) = saved {
-                // SQLite ended the whole transaction with it, as it may on a
-                // full disk: the writes before it are undone, and any after
-                // it would land on its own.
-                if tx.is_autocommit() {
-                    return Err(e);
-                }
-                log(format_args!("a chat message was not saved: {e}"));
-                ends.dropped.push(chat.seq);
-            }
-        }
-        for (channel, event) in &batch.events {
-            let saved = tx.savepoint().and_then(|sp| {
-                apply_presence(&sp, *channel, event)?;
-                sp.commit()
-            });
-            if let Err(e) = saved {
-                if tx.is_autocommit() {
-                    return Err(e);
-                }
-                log(format_args!("a presence line was not saved: {e}"));
-                ends.dropped.push(event.seq);
-            }
-        }
-        // After the messages: one of them may be recalled already, or name a
-        // blob that a recalled one named.
-        for recall in &batch.recalls {
-            let saved = tx.savepoint().and_then(|sp| {
-                let end = apply_recall(&sp, recall)?;
-                sp.commit()?;
-                Ok(end)
-            });
-            match saved {
-                Ok(end) => ends.recalls.push((recall.number, end)),
-                Err(e) if tx.is_autocommit() => return Err(e),
-                Err(e) => {
-                    log(format_args!("a recall was not saved: {e}"));
-                    ends.dropped.push(recall.number);
-                }
-            }
-        }
-        // After the recalls, so no quote holds what one took away.
-        for (_, chat) in &batch.chats {
-            if chat.reply.is_some() {
-                let quote = quote_of(&tx, chat.seq).unwrap_or_else(|e| {
-                    log(format_args!("the original of a reply was not read: {e}"));
-                    None
-                });
-                ends.quotes.push((chat.seq, quote));
-            }
-        }
+        let ends = write_lines(&mut tx, &batch.lines)?;
         // Before the book, which drops the marks of those no longer
         // members.
         for ((user, channel), seq) in &batch.reads {
@@ -1773,15 +1703,68 @@ pub fn write_batch(db: &mut Connection, batch: &mut Batch) -> rusqlite::Result<L
         })
     };
     write().inspect(|landed| {
-        batch.chats.clear();
-        batch.events.clear();
-        batch.recalls.clear();
+        batch.lines.clear();
         batch.reads.clear();
         batch.used.clear();
         if landed.book.is_ok() {
             batch.book = None;
         }
     })
+}
+
+/// Writes each line in a savepoint of its own, in seq order: so a recall
+/// comes after the message it takes away. Gives the end of each, in order.
+fn write_lines(
+    tx: &mut Transaction,
+    lines: &VecDeque<Line>,
+) -> rusqlite::Result<Vec<(u64, LineEnd)>> {
+    let mut ends = Vec::with_capacity(lines.len());
+    for line in lines {
+        let saved = tx.savepoint().and_then(|sp| {
+            let end = match line {
+                Line::Chat(channel, chat) => {
+                    apply_chat(&sp, *channel, chat)?;
+                    LineEnd::Kept(None)
+                }
+                Line::Presence(channel, presence) => {
+                    apply_presence(&sp, *channel, presence)?;
+                    LineEnd::Kept(None)
+                }
+                Line::Recall(recall) => LineEnd::Recall(apply_recall(&sp, recall)?),
+            };
+            sp.commit()?;
+            Ok(end)
+        });
+        let end = match saved {
+            Ok(end) => end,
+            // SQLite ended the whole transaction with it, as it may on a full
+            // disk: the lines before it are gone, and any after it would land
+            // on its own.
+            Err(e) if tx.is_autocommit() => return Err(e),
+            Err(e) => {
+                let what = match line {
+                    Line::Chat(..) => "a chat message",
+                    Line::Presence(..) => "a presence line",
+                    Line::Recall(_) => "a recall",
+                };
+                log(format_args!("{what} was not saved: {e}"));
+                LineEnd::Dropped
+            }
+        };
+        ends.push((line.seq(), end));
+    }
+    // After the recalls, so no quote holds what one took away.
+    for (line, (seq, end)) in lines.iter().zip(&mut ends) {
+        if let (Line::Chat(_, chat), LineEnd::Kept(quote)) = (line, end)
+            && chat.reply.is_some()
+        {
+            *quote = quote_of(tx, *seq).unwrap_or_else(|e| {
+                log(format_args!("the original of a reply was not read: {e}"));
+                None
+            });
+        }
+    }
+    Ok(ends)
 }
 
 /// Writes the first blob write that waits, in a transaction of its own, so
@@ -2363,13 +2346,15 @@ mod tests {
              BEGIN SELECT RAISE(FAIL, 'refused by the test'); END;",
         )
         .unwrap();
-        let lobby = |seq, text| (LOBBY, chat(seq, text));
+        let lobby = |seq, text| Line::Chat(LOBBY, chat(seq, text));
         let mut batch = Batch {
-            chats: VecDeque::from([lobby(1, "before"), lobby(2, "lost"), lobby(3, "after")]),
+            lines: [lobby(1, "before"), lobby(2, "lost"), lobby(3, "after")].into(),
             ..Batch::default()
         };
         let landed = write_batch(&mut db, &mut batch).unwrap();
-        assert_eq!(landed.ends.dropped, [2], "the hub hears which");
+        let kept = |seq| (seq, LineEnd::Kept(None));
+        let ends = [kept(1), (2, LineEnd::Dropped), kept(3)];
+        assert_eq!(landed.ends, ends, "the hub hears which");
         let saved = recent(&db).unwrap().0.remove(&LOBBY).unwrap();
         let texts: Vec<_> = saved.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(texts, ["before", "after"]);
@@ -2546,11 +2531,12 @@ mod tests {
             ..chat(2, "")
         };
         let mut batch = Batch {
-            chats: VecDeque::from([
-                (LOBBY, pictured.clone()),
-                (LOBBY, filed.clone()),
-                (ChannelId(2), chat(3, "side")),
-            ]),
+            lines: [
+                Line::Chat(LOBBY, pictured.clone()),
+                Line::Chat(LOBBY, filed.clone()),
+                Line::Chat(ChannelId(2), chat(3, "side")),
+            ]
+            .into(),
             ..Batch::default()
         };
         write_batch(&mut db, &mut batch).unwrap();
@@ -2579,9 +2565,11 @@ mod tests {
     fn older_pages_reach_the_first_message() {
         let dir = tempfile::tempdir().unwrap();
         let (mut db, _lock) = open(&dir.path().join("chat.db")).unwrap();
-        let chats = (1..=7).map(|seq| (LOBBY, chat(seq * 10, "hi")));
+        let chats = (1..=7).map(|seq| Line::Chat(LOBBY, chat(seq * 10, "hi")));
         let mut batch = Batch {
-            chats: chats.chain([(ChannelId(2), chat(5, "side"))]).collect(),
+            lines: chats
+                .chain([Line::Chat(ChannelId(2), chat(5, "side"))])
+                .collect(),
             ..Batch::default()
         };
         write_batch(&mut db, &mut batch).unwrap();
@@ -2629,12 +2617,11 @@ mod tests {
         let online = Some((1, true));
         let events = (11..=15)
             .chain([31])
-            .map(|seq| (LOBBY, line(seq, None, online)));
+            .map(|seq| Line::Presence(LOBBY, line(seq, None, online)));
+        let chats = (1..=3).map(|n| Line::Chat(LOBBY, chat(n * 10, "hi")));
+        let side = Line::Presence(SIDE, line(16, None, Some((2, false))));
         let mut batch = Batch {
-            chats: (1..=3).map(|n| (LOBBY, chat(n * 10, "hi"))).collect(),
-            events: events
-                .chain([(SIDE, line(16, None, Some((2, false))))])
-                .collect(),
+            lines: chats.chain(events).chain([side]).collect(),
             ..Batch::default()
         };
         write_batch(&mut db, &mut batch).unwrap();
@@ -2673,7 +2660,7 @@ mod tests {
         let (mut db, _lock) = open(&dir.path().join("chat.db")).unwrap();
         let mut book = book(&db, 0).unwrap();
         let mut batch = Batch {
-            events: [(SIDE, line(5, None, Some((2, true))))].into(),
+            lines: [Line::Presence(SIDE, line(5, None, Some((2, true))))].into(),
             ..Batch::default()
         };
         write_batch(&mut db, &mut batch).unwrap();
@@ -2913,11 +2900,11 @@ mod tests {
         side.execute_batch("BEGIN IMMEDIATE").unwrap();
         let (writes, thread) = writer(db, lock);
         let (small, large, last) = (Hash([1; 32]), Hash([2; 32]), Hash([3; 32]));
-        writes.send_chat(LOBBY, chat(1, "before"));
+        writes.send(Line::Chat(LOBBY, chat(1, "before")));
         let before = queue_put(&writes, small, vec![1; PART]);
         let refused = queue_put(&writes, large, vec![2; 4 << 20]);
         let after = queue_put(&writes, last, vec![3; PART]);
-        writes.send_chat(LOBBY, chat(2, "after"));
+        writes.send(Line::Chat(LOBBY, chat(2, "after")));
         let (id, member) = bob();
         live.members.insert(id, member);
         writes.send_book(live);
@@ -2926,7 +2913,7 @@ mod tests {
         assert!(refused.blocking_recv().is_err());
         assert_eq!(after.blocking_recv(), Ok(()));
         let refused = queue_put(&writes, large, vec![2; 4 << 20]);
-        writes.send_chat(SIDE, chat(3, "at the stop"));
+        writes.send(Line::Chat(SIDE, chat(3, "at the stop")));
         drop(writes);
         thread.join().unwrap().unwrap();
         assert!(refused.blocking_recv().is_err());
@@ -2941,6 +2928,53 @@ mod tests {
         assert_eq!(chats, 3);
     }
 
+    /// A batch the disk refuses whole waits, first, for the next try: each of
+    /// its lines and of those queued meanwhile lands once, in seq order. A
+    /// server that stops while it waits says how many lines were lost.
+    #[test]
+    fn a_refused_batch_of_every_kind_lands_once_and_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.db");
+        let (db, lock) = open(&path).unwrap();
+        let side = Connection::open(&path).unwrap();
+        // The marks come after the lines, in their transaction.
+        let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON read
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;";
+        side.execute_batch(refuse).unwrap();
+        let (writes, thread) = writer(db, lock);
+        let send = |seq| {
+            writes.send(Line::Chat(LOBBY, chat(seq, "hi")));
+            writes.send(Line::Presence(LOBBY, line(seq + 1, None, Some((1, true)))));
+            writes.send(Line::Recall(recall_of(seq + 2, seq)));
+        };
+        send(1);
+        writes.send_read(bob().0, LOBBY, 1);
+        thread::sleep(RETRY / 2);
+        send(4);
+        assert_eq!(writes.take_ends(), [], "not on the disk yet");
+        side.execute_batch("DROP TRIGGER refuse").unwrap();
+        let mut saved = writes.saved();
+        while saved.borrow_and_update().chat < 6 {
+            thread::sleep(Duration::from_millis(1));
+        }
+        let ends = writes.take_ends();
+        assert!(ends.iter().map(|(seq, _)| *seq).eq(1..=6), "{ends:?}");
+        for (seq, end) in ends {
+            match end {
+                LineEnd::Recall(RecallEnd::Done(_)) => assert_eq!(seq % 3, 0),
+                end => assert_eq!((end, seq % 3 != 0), (LineEnd::Kept(None), true)),
+            }
+        }
+
+        side.execute_batch(refuse).unwrap();
+        writes.send_read(bob().0, LOBBY, 7);
+        send(7);
+        drop(writes);
+        let lost = thread.join().unwrap().unwrap_err().to_string();
+        let lines = "1 chat messages, 1 presence lines, 1 recalls and 0 blob writes were not saved";
+        assert!(lost.starts_with(lines), "{lost}");
+    }
+
     /// SQLite may end the whole transaction with the statement that found no
     /// room, not that statement alone. The lines before it wait with it then,
     /// and those after it do not land apart.
@@ -2949,17 +2983,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut db, _lock) = open(&dir.path().join("chat.db")).unwrap();
         let mut batch = Batch::default();
-        batch.chats.push_back((LOBBY, chat(1, "recalled below")));
+        let say = |seq, text: &str| Line::Chat(LOBBY, chat(seq, text));
+        batch.lines.push_back(say(1, "recalled below"));
         write_batch(&mut db, &mut batch).unwrap();
         leave_room(&db, 16 << 10).unwrap();
-        let large = "x".repeat(64 << 10);
-        for (seq, text) in [(2, "before"), (4, &large), (6, "after")] {
-            batch.chats.push_back((LOBBY, chat(seq, text)));
-        }
-        batch
-            .events
-            .push_back((LOBBY, line(3, None, Some((1, true)))));
-        batch.recalls.push_back(recall_of(5, 1));
+        batch.lines.extend([
+            say(2, "before"),
+            Line::Presence(LOBBY, line(3, None, Some((1, true)))),
+            say(4, &"x".repeat(64 << 10)),
+            Line::Recall(recall_of(5, 1)),
+            say(6, "after"),
+        ]);
         assert!(write_batch(&mut db, &mut batch).is_err());
         let seqs = |db: &Connection| {
             let page = page(db, LOBBY, u64::MAX, (9, 9), WIRE_REV).unwrap();
@@ -2971,8 +3005,8 @@ mod tests {
 
         leave_room(&db, 1 << 20).unwrap();
         let ends = write_batch(&mut db, &mut batch).unwrap().ends;
-        assert!(ends.dropped.is_empty());
-        assert!(matches!(&ends.recalls[..], [(5, RecallEnd::Done(_))]));
+        assert!(ends.iter().map(|(seq, _)| *seq).eq(2..=6));
+        assert!(ends.iter().all(|(_, end)| *end != LineEnd::Dropped));
         let all = vec![(1, true), (2, false), (4, false), (6, false)];
         assert_eq!(seqs(&db), (all, vec![3]));
     }
@@ -2988,18 +3022,18 @@ mod tests {
         let many = (0..=u8::MAX).map(|n| (UserId([n; 32]), member.clone()));
         live.members.extend(many);
         let mut batch = Batch {
-            chats: [(LOBBY, chat(1, "waits"))].into(),
+            lines: [Line::Chat(LOBBY, chat(1, "waits"))].into(),
             book: Some(live),
             ..Batch::default()
         };
         leave_room(&db, 4 << 10).unwrap();
         let e = write_batch(&mut db, &mut batch).err().unwrap();
         assert_eq!(e.sqlite_error_code(), Some(ErrorCode::DiskFull), "{e}");
-        assert_eq!((batch.chats.len(), batch.book.is_some()), (1, true));
+        assert_eq!((batch.lines.len(), batch.book.is_some()), (1, true));
 
         leave_room(&db, 1 << 20).unwrap();
         let landed = write_batch(&mut db, &mut batch).unwrap();
-        assert!(landed.ends.dropped.is_empty());
+        assert_eq!(landed.ends, [(1, LineEnd::Kept(None))]);
         assert!(landed.book.is_ok());
         assert!(holds(&db, bob().0));
     }
@@ -3089,7 +3123,7 @@ mod tests {
         let side = Connection::open(&path).unwrap();
         side.execute_batch("BEGIN EXCLUSIVE").unwrap();
         let (writes, thread) = writer(db, lock);
-        writes.send_chat(LOBBY, chat(1, "kept"));
+        writes.send(Line::Chat(LOBBY, chat(1, "kept")));
         let mut stored = queue_put(&writes, Hash([7; 32]), vec![1]);
         thread::sleep(RETRY + RETRY / 2);
         assert!(stored.try_recv().is_err(), "not on the disk yet");
@@ -3388,16 +3422,19 @@ mod tests {
             ..with_file(2, 9)
         };
         let mut batch = Batch {
-            chats: VecDeque::from([
-                (LOBBY, with_file(1, 9)),
-                (LOBBY, reply.clone()),
-                (LOBBY, with_file(3, 8)),
-            ]),
-            recalls: VecDeque::from([recall_of(4, 1), recall_of(5, 3), recall_of(6, 3)]),
+            lines: [
+                Line::Chat(LOBBY, with_file(1, 9)),
+                Line::Chat(LOBBY, reply.clone()),
+                Line::Chat(LOBBY, with_file(3, 8)),
+                Line::Recall(recall_of(4, 1)),
+                Line::Recall(recall_of(5, 3)),
+                Line::Recall(recall_of(6, 3)),
+            ]
+            .into(),
             ..Batch::default()
         };
         let ends = write_batch(&mut db, &mut batch).unwrap().ends;
-        assert_eq!(ends.quotes, [(2, Some(Quote { seq: 1, said: None }))]);
+        let quote = Some(Quote { seq: 1, said: None });
         // What the messages before each recall leave an older peer.
         let done = |mut chat: Chat, last, plain: &[Chat], unnamed| {
             chat.recall(RecalledBy::Author);
@@ -3405,16 +3442,19 @@ mod tests {
                 channel: LOBBY,
                 chat,
             };
-            RecallEnd::Done(Box::new(Recalled {
+            LineEnd::Recall(RecallEnd::Done(Box::new(Recalled {
                 posted,
                 last,
                 plain: plain.iter().cloned().collect(),
                 unnamed,
-            }))
+            })))
         };
         assert_eq!(
-            ends.recalls,
+            ends,
             [
+                (1, LineEnd::Kept(None)),
+                (2, LineEnd::Kept(quote)),
+                (3, LineEnd::Kept(None)),
                 (
                     4,
                     done(
@@ -3425,7 +3465,7 @@ mod tests {
                     )
                 ),
                 (5, done(with_file(3, 8), 2, &[reply], vec![Hash([8; 32])])),
-                (6, RecallEnd::Nothing),
+                (6, LineEnd::Recall(RecallEnd::Nothing)),
             ]
         );
         assert_eq!(next_seq(&db, 0).unwrap(), 6);
@@ -3448,28 +3488,28 @@ mod tests {
                 thread::sleep(Duration::from_millis(1));
             }
         };
-        writes.send_chat(LOBBY, chat(1, "one"));
-        writes.send_chat(LOBBY, chat(2, "two"));
+        writes.send(Line::Chat(LOBBY, chat(1, "one")));
+        writes.send(Line::Chat(LOBBY, chat(2, "two")));
         until(2);
+        assert_eq!(writes.take_ends().len(), 2);
         side.execute_batch("BEGIN EXCLUSIVE").unwrap();
-        writes.send_recall(recall_of(3, 1));
+        writes.send(Line::Recall(recall_of(3, 1)));
         thread::sleep(RETRY / 2);
-        assert_eq!(writes.take_ends().recalls, [], "not on the disk yet");
+        assert_eq!(writes.take_ends(), [], "not on the disk yet");
         side.execute_batch("COMMIT").unwrap();
         until(3);
         assert!(matches!(
-            writes.take_ends().recalls[..],
-            [(3, RecallEnd::Done(_))]
+            writes.take_ends()[..],
+            [(3, LineEnd::Recall(RecallEnd::Done(_)))]
         ));
         side.execute_batch(
             "CREATE TRIGGER refuse BEFORE UPDATE ON chat
              BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;",
         )
         .unwrap();
-        writes.send_recall(recall_of(4, 2));
+        writes.send(Line::Recall(recall_of(4, 2)));
         until(4);
-        let ends = writes.take_ends();
-        assert_eq!((ends.dropped, ends.recalls), (vec![4], vec![]));
+        assert_eq!(writes.take_ends(), [(4, LineEnd::Dropped)]);
         drop(writes);
         thread.join().unwrap().unwrap();
         let (chats, _) = older(&side, LOBBY, u64::MAX, 1, WIRE_REV).unwrap();
@@ -3524,10 +3564,11 @@ mod tests {
         };
         let mut batch = Batch {
             book: Some(live),
-            chats: VecDeque::from([
-                (ChannelId(1), said.clone()),
-                (ChannelId(1), invoking.clone()),
-            ]),
+            lines: [
+                Line::Chat(ChannelId(1), said.clone()),
+                Line::Chat(ChannelId(1), invoking.clone()),
+            ]
+            .into(),
             ..Batch::default()
         };
         write_batch(&mut db, &mut batch).unwrap();
@@ -3591,11 +3632,11 @@ mod tests {
         let mut own = to_bob(3, "own");
         own.from = bob;
         let mut batch = Batch::default();
-        batch.chats.extend([
-            (LOBBY, to_bob(1, "read")),
-            (SIDE, to_bob(2, "side")),
-            (LOBBY, own),
-            (ChannelId(3), to_bob(4, "gone")),
+        batch.lines.extend([
+            Line::Chat(LOBBY, to_bob(1, "read")),
+            Line::Chat(SIDE, to_bob(2, "side")),
+            Line::Chat(LOBBY, own),
+            Line::Chat(ChannelId(3), to_bob(4, "gone")),
         ]);
         write_batch(&mut db, &mut batch).unwrap();
         let read = |db: &mut Connection, batch: &mut Batch, marks: &[(ChannelId, u64)]| {
@@ -3620,20 +3661,23 @@ mod tests {
              BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;",
         )
         .unwrap();
-        batch.chats.push_back((LOBBY, to_bob(5, "queued")));
+        batch
+            .lines
+            .push_back(Line::Chat(LOBBY, to_bob(5, "queued")));
         batch.reads.insert((bob, LOBBY), 1);
         let (found, seqs) = read(&mut db, &mut batch, &[(LOBBY, 1), (SIDE, 0)]);
         assert_eq!(seqs, [2]);
         assert_eq!(found[0].channel, SIDE);
         assert_eq!(found[0].chat, to_bob(2, "side"), "with its mentions");
-        assert_eq!(batch.chats.len(), 1, "still queued");
+        assert_eq!(batch.lines.len(), 1, "still queued");
         db.execute_batch("DROP TRIGGER refuse").unwrap();
 
         let (_, seqs) = read(&mut db, &mut batch, &[(LOBBY, 1), (SIDE, 0)]);
         assert_eq!(seqs, [2, 5], "once it lands");
 
         let newest = 6..6 + KEPT_MENTIONS as u64;
-        (batch.chats).extend(newest.clone().map(|seq| (LOBBY, to_bob(seq, "lobby"))));
+        let to_lobby = |seq| Line::Chat(LOBBY, to_bob(seq, "lobby"));
+        batch.lines.extend(newest.clone().map(to_lobby));
         write_batch(&mut db, &mut batch).unwrap();
         let (_, seqs) = read(&mut db, &mut batch, &[(LOBBY, 0), (SIDE, 0)]);
         assert_eq!(seqs, newest.collect::<Vec<_>>());
@@ -3664,7 +3708,7 @@ mod tests {
         {
             // In one batch, as the writer takes all that waits.
             let mut q = queue.lock().unwrap();
-            q.waiting.chats.push_back((LOBBY, said));
+            q.waiting.lines.push_back(Line::Chat(LOBBY, said));
             q.waiting.mentions.push(MentionRead {
                 user: bob,
                 rev: WIRE_REV,
@@ -3727,8 +3771,8 @@ mod tests {
         }];
 
         let mut batch = Batch::default();
-        batch.chats.push_back((LOBBY, bad));
-        batch.chats.push_back((LOBBY, good));
+        batch.lines.push_back(Line::Chat(LOBBY, bad));
+        batch.lines.push_back(Line::Chat(LOBBY, good));
         write_batch(&mut db, &mut batch).unwrap();
 
         let chats: Vec<i64> = db
