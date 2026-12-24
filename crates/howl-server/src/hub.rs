@@ -650,16 +650,18 @@ impl Hub {
             let _ = out.close.send(reason);
             return;
         }
-        // A new member has read what came before them.
+        let members = &self.book.members;
+        self.last_ips.retain(|m, _| members.contains_key(m));
+        self.last_ips.insert(id, ip);
+        let kept = self.keep_place(id, new || self.book.is_admin(id) != was_admin);
+        // A new member has read what came before them. Queued after the book
+        // that has them: an older book on the disk drops the marks of anyone
+        // it lacks.
         if new {
             for (channel, last, _) in self.lasts(WIRE_REV) {
                 self.mark(id, channel, last);
             }
         }
-        let members = &self.book.members;
-        self.last_ips.retain(|m, _| members.contains_key(m));
-        self.last_ips.insert(id, ip);
-        let kept = self.keep_place(id, new || self.book.is_admin(id) != was_admin);
         // The session this login replaces, or one lost within the grace,
         // makes no presence line: the login makes one only when its whole
         // spot differs, as a login to the same channel may come in or out
@@ -2805,6 +2807,43 @@ mod tests {
         assert_eq!(got[6..], [ServerMsg::Left(slow.id)]);
         assert_eq!(slow.closed.try_recv(), Ok(CloseReason::TooSlow));
         assert!(!hub.online.contains_key(&slow.id));
+    }
+
+    /// The writer may take its batch at any moment of a login, and a book
+    /// without the new member drops their marks on the disk. More channels
+    /// make the moment longer.
+    #[test]
+    fn a_new_members_marks_never_wait_without_the_book_that_has_them() {
+        let (mut hub, _voice) = hub();
+        hub.book.info.channels = (1..=MAX_CHANNELS as u32)
+            .map(|n| ChannelInfo::new(ChannelId(n), n.to_string()))
+            .collect();
+        let ann = join(&mut hub, [1; 32], 1, 1024);
+        for n in 1..=MAX_CHANNELS as u32 {
+            let say_id = SayId([n as u8; 6]);
+            hub.act(ann.id, 1, say_to(Some(ChannelId(n)), say_id));
+        }
+        land(&mut hub);
+        // Ann's own marks, of what she said.
+        hub.writes.land();
+        let disk = hub.writes.disk();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let done = &done;
+        std::thread::scope(|s| {
+            let writer = s.spawn(move || {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    assert!(disk.marks_have_members(), "marks before their book");
+                }
+            });
+            for n in 2..=100 {
+                join(&mut hub, [n; 32], n.into(), 1024);
+                hub.leave(n.into(), Ending::HungUp);
+            }
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            writer.join().unwrap();
+        });
+        let last = hub.recent[&ChannelId(1)][0].seq;
+        assert_eq!(hub.reads.mark_of(UserId([100; 32]), ChannelId(1)), last);
     }
 
     #[test]

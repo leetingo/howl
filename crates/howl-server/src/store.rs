@@ -478,6 +478,15 @@ impl Writes {
 }
 
 impl Disk {
+    /// Whether the book that waits has everyone whose read marks wait, for
+    /// hub unit tests.
+    #[cfg(test)]
+    pub fn marks_have_members(&self) -> bool {
+        let q = self.shared.0.lock().unwrap();
+        let has = |id| (q.waiting.book.iter()).any(|b| b.members.contains_key(id));
+        q.waiting.reads.keys().all(|(user, _)| has(user))
+    }
+
     pub fn get(&self, get: Get) {
         let mut q = self.shared.0.lock().unwrap();
         if !q.ended {
