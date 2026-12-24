@@ -39,8 +39,12 @@ pub const IDENTITY_FILE: &str = "identity.key";
 /// Held locked while a client runs, so a second client on the same
 /// directory fails at its start instead of overwriting the first's state.
 const LOCK_FILE: &str = "howl.lock";
-/// How often the store thread retries transient SQLite lock/busy errors.
+/// How soon the store thread first tries again to save what the store,
+/// locked or on a full disk, did not take.
 const STORE_RETRY: Duration = Duration::from_millis(200);
+/// The longest it waits between two tries: each writes all that waits,
+/// which grows for as long as the disk stays full.
+const STORE_RETRY_MAX: Duration = Duration::from_secs(5);
 /// Upper bound on SQLite's wait during final flush on `Client::drop`, keeping
 /// teardown within the documented 5 s budget.
 const STORE_SHUTDOWN_WAIT: Duration = Duration::from_secs(4);
@@ -517,9 +521,10 @@ impl Drop for Client {
     }
 }
 
-/// Keeps writing queued batches, retrying transient SQLite lock/busy errors
-/// without dropping pending settings or state. On disconnect, tries one last
-/// flush bounded by `shutdown_wait` and exits so client teardown stays bounded.
+/// Writes the batches as they come. While the store is locked or the disk
+/// full, they wait in order: the first try again comes after `retry`, and
+/// the wait doubles up to `STORE_RETRY_MAX`. Once the core is gone, one last
+/// try waits for a lock at most `shutdown_wait`.
 fn run_store(
     mut store: Store,
     batches: std::sync::mpsc::Receiver<Vec<Write>>,
@@ -527,45 +532,44 @@ fn run_store(
     shutdown_wait: Duration,
 ) {
     use std::sync::mpsc::RecvTimeoutError;
+    use std::time::Instant;
 
     let _ = store.set_busy_timeout(retry);
     let mut pending: Vec<Vec<Write>> = Vec::new();
-    let mut deferred = false;
+    // While batches wait: when the next try is due, and the wait before it.
+    let mut held: Option<(Instant, Duration)> = None;
     loop {
-        if pending.is_empty() {
-            let Ok(first) = batches.recv() else {
-                break;
-            };
-            pending.push(first);
+        let next = match held {
+            None => batches.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some((due, _)) => batches.recv_timeout(due.saturating_duration_since(Instant::now())),
+        };
+        let last = matches!(next, Err(RecvTimeoutError::Disconnected));
+        if let Ok(batch) = next {
+            pending.push(batch);
             pending.extend(batches.try_iter());
-        } else {
-            match batches.recv_timeout(retry) {
-                Ok(first) => {
-                    pending.push(first);
-                    pending.extend(batches.try_iter());
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => {
-                    let _ = store.set_busy_timeout(shutdown_wait);
-                    pending = store.save_or_defer(pending);
-                    if !pending.is_empty() {
-                        let count: usize = pending.iter().map(Vec::len).sum();
-                        eprintln!(
-                            "howl: {count} changes were not saved before exit: the store is busy"
-                        );
-                    }
-                    break;
-                }
-            }
+        }
+        if last {
+            let _ = store.set_busy_timeout(shutdown_wait);
+        } else if held.is_some_and(|(due, _)| Instant::now() < due) {
+            continue;
         }
         pending = store.save_or_defer(pending);
-        if pending.is_empty() {
-            deferred = false;
-        } else if !deferred {
-            let count: usize = pending.iter().map(Vec::len).sum();
-            eprintln!("howl: {count} changes wait for the store");
-            deferred = true;
+        let count: usize = pending.iter().map(Vec::len).sum();
+        if last {
+            if count > 0 {
+                eprintln!(
+                    "howl: {count} changes were not saved before exit: the store is locked or the disk is full"
+                );
+            }
+            break;
         }
+        if count > 0 && held.is_none() {
+            eprintln!("howl: {count} changes wait for the store");
+        }
+        held = (count > 0).then(|| {
+            let wait = held.map_or(retry, |(_, wait)| (wait * 2).min(STORE_RETRY_MAX));
+            (Instant::now() + wait, wait)
+        });
     }
 }
 

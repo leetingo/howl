@@ -740,8 +740,10 @@ impl Store {
 
     /// Writes the steps that wait in one transaction, as a commit costs far
     /// more than a row. Should that fail, each step goes in one of its own,
-    /// so a step that fails loses no other. A transient lock error keeps that
-    /// step and those after it in order for a later try.
+    /// so a step that fails loses no other. While the store is locked or the
+    /// disk full, that step and those after it are returned in order for a
+    /// later try: a later step may build on it, as a server's `recalled`
+    /// does on the lines blanked.
     pub fn save_or_defer(&mut self, steps: Vec<Vec<Write>>) -> Vec<Vec<Write>> {
         if steps.len() > 1 {
             match self.write(steps.iter().flatten()) {
@@ -1319,14 +1321,14 @@ code_enum!(
     => Delivery::Failed
 );
 
+/// Whether the same step may be saved later. A failed read or write of the
+/// disk is not one of these: a damaged page fails each try, and would hold
+/// back every later step.
 fn is_transient(err: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked, DiskFull};
     matches!(
-        err,
-        rusqlite::Error::SqliteFailure(e, _)
-            if matches!(
-                e.code,
-                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
-            )
+        err.sqlite_error_code(),
+        Some(DatabaseBusy | DatabaseLocked | DiskFull)
     )
 }
 
@@ -2469,6 +2471,77 @@ mod tests {
             Some(Hotkey::Mute)
         );
         assert_eq!(keys.get(Hotkey::Talk), None);
+    }
+
+    /// Nothing of what came while the disk was full is lost once it has
+    /// room: a recall takes the text it recalled, and the number that tells
+    /// the server so never goes to the disk without it.
+    #[test]
+    fn a_full_disk_holds_the_steps_until_it_has_room() {
+        let mut store = Store::open(":memory:".as_ref(), ME).unwrap();
+        let server = ServerKey([1; 32]);
+        let line = |id: i64, text: String, recalled| Write::Line {
+            server,
+            channel: ChannelId(1),
+            line: Line {
+                id,
+                seq: Some(id as u64),
+                say_id: SayId([id as u8; 6]),
+                author: UserId([2; 32]),
+                name: "Bob".into(),
+                color: Color::default(),
+                at: id as u64,
+                text,
+                mentions: Vec::new(),
+                image: None,
+                file: None,
+                delivery: Delivery::Sent,
+                bot: false,
+                command: None,
+                reply: None,
+                recalled,
+                live: false,
+                sticker: None,
+            },
+        };
+        let at = |recalled, connect| {
+            Write::Server(Saved {
+                recalled,
+                connect,
+                ..saved(1)
+            })
+        };
+        store
+            .write(&[at(0, false), line(1, "secret".into(), None)])
+            .unwrap();
+        let limit = |store: &Store, pages: i64| {
+            let set = format!("PRAGMA max_page_count = {pages}");
+            (store.db)
+                .query_row(&set, [], |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        let full = limit(&store, 1);
+        let recall = vec![
+            line(2, "x".repeat(20_000), None),
+            line(1, String::new(), Some(RecalledBy::Author)),
+            at(7, false),
+        ];
+        let held = store.save_or_defer(vec![recall]);
+        assert_eq!(held.len(), 1);
+        let steps = held.into_iter().chain([vec![at(7, true)]]).collect();
+        let held = store.save_or_defer(steps);
+        assert_eq!(held.len(), 2);
+
+        limit(&store, full + 100);
+        assert!(store.save_or_defer(held).is_empty());
+        let kept = store.load(ME).unwrap();
+        assert_eq!(kept.servers.len(), 1);
+        assert_eq!(
+            (kept.servers[0].recalled, kept.servers[0].connect),
+            (7, true)
+        );
+        let texts: Vec<_> = kept.lines.iter().map(|(_, _, l)| l.text.len()).collect();
+        assert_eq!(texts, [0, 20_000]);
     }
 
     #[test]
