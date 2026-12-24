@@ -384,6 +384,8 @@ pub struct Live {
     /// asked for, went nowhere, and in which chat, until the time in ms
     /// since the Unix epoch.
     chat_problem: Signal<Option<((Place, ChatProblem), u64)>>,
+    /// The core died, for good: the app shows `NoCore::Died`.
+    pub died: Signal<bool>,
     /// The files the user asked to save or open, until they are here.
     handing: Signal<Vec<Handing>>,
     /// Where 导出身份 or 导入身份 stands.
@@ -442,6 +444,7 @@ impl Default for Live {
             bad_image: signal(None),
             viewing: signal(None),
             chat_problem: signal(None),
+            died: signal(false),
             handing: signal(Vec::new()),
             transfer: signal(Transfer::default()),
             feeds: Feeds::new(),
@@ -559,31 +562,34 @@ impl Reach {
     }
 }
 
-/// Why `start` started no core. The app then shows one page, which says
-/// `lines`.
+/// Why no core runs: `start` started none, or it died. The app then shows
+/// one page, which says `lines`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NotStarted {
+pub enum NoCore {
     /// A later build of Howl wrote the client's data. The core reads none
     /// of it and leaves it as it is; only an update gets past it.
     NewerData,
     /// The client's data does not open: a full disk is enough, as is a
     /// damaged file, which the core never replaces.
     Unreadable,
+    /// The core started and died: `Live::died`.
+    Died,
 }
 
-impl NotStarted {
-    /// What is wrong with the data, then what to do about it.
+impl NoCore {
+    /// What is wrong, then what to do about it.
     pub fn lines(self) -> (Word, Word) {
         match self {
-            NotStarted::NewerData => (strings::NEWER_DATA, strings::UPDATE_HOWL),
-            NotStarted::Unreadable => (strings::UNREADABLE_DATA, strings::CHECK_STORAGE),
+            NoCore::NewerData => (strings::NEWER_DATA, strings::UPDATE_HOWL),
+            NoCore::Unreadable => (strings::UNREADABLE_DATA, strings::CHECK_STORAGE),
+            NoCore::Died => (strings::CORE_DIED, strings::RESTART_HOWL),
         }
     }
 
     /// An update gets past it, so the page has 打开发布页: the updater in
     /// the settings is out of reach.
     pub fn needs_update(self) -> bool {
-        self == NotStarted::NewerData
+        self == NoCore::NewerData
     }
 }
 
@@ -597,14 +603,14 @@ pub fn start(
     dir: &Path,
     media: Box<dyn Media>,
     video: Arc<dyn Video>,
-) -> Result<(), NotStarted> {
+) -> Result<(), NoCore> {
     let live = shell.live();
     let (started, mut updates) =
         Core::start(dir, media, video).map_err(|e| match NewerStore::of(&e) {
-            Some(_) => NotStarted::NewerData,
+            Some(_) => NoCore::NewerData,
             None => {
                 howl_client::log(format_args!("howl: the data does not open: {e}"));
-                NotStarted::Unreadable
+                NoCore::Unreadable
             }
         })?;
     CORE.set(Some(started));
@@ -708,6 +714,15 @@ pub fn start(
             }
             notes.settle(false);
             live.open_pressed(shell);
+        }
+        // `end_core` takes the core before it ends it, so one still here
+        // died. What is left of it ends, and with the servers the call goes
+        // from the tray and from the phone's notification.
+        if CORE.take().is_some() {
+            batch(|| {
+                live.servers.set(Vec::new());
+                live.died.set(true);
+            });
         }
     });
     effect(move || {

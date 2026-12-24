@@ -285,7 +285,9 @@ impl Client {
     /// and must return at once, as the same thread carries the voice. After
     /// each step it gets the blocks whose value changed: the servers and
     /// the settings at the start, and a server's chat once it has a room
-    /// and again, as `None`, once it has none.
+    /// and again, as `None`, once it has none. A `sink` dropped before the
+    /// client is tells that the client's thread died, or ended because the
+    /// store's did: nothing it is asked from then on is done.
     pub fn start(
         dir: &Path,
         media: Box<dyn Media>,
@@ -332,7 +334,12 @@ impl Client {
                     media,
                     video,
                 };
-                runtime.block_on(run(model, parts, rx, stopped, to_store, sink));
+                let video = parts.video.clone();
+                let ended = survive(run(model, parts, rx, stopped, to_store, sink));
+                if runtime.block_on(ended).is_none() {
+                    // As at the end of `run`, which the panic skipped.
+                    video.hold(None, Box::new(|_| {}));
+                }
                 // A link may still be resolving its address on a blocking
                 // thread, which nothing can cancel.
                 runtime.shutdown_background();
@@ -469,7 +476,7 @@ impl Client {
     pub fn resend(&self, id: i64) -> impl Future<Output = Sent> + Send + use<> {
         let (kept, answer) = oneshot::channel();
         let _ = self.actions.send(Request::Resend { id, kept });
-        async move { answer.await.unwrap_or(Ok(())) }
+        async move { answer.await.unwrap_or(Err(NotSent::NotHere)) }
     }
 
     /// Plays cues from where the front end watches the state.
@@ -867,8 +874,10 @@ async fn run(
         }
         media.events(&mut |event| model.on_audio(event));
         let writes = model.take_writes();
-        if !writes.is_empty() {
-            let _ = to_store.send(writes);
+        // The store's thread died: changes no one keeps would go on without
+        // a word.
+        if !writes.is_empty() && to_store.send(writes).is_err() {
+            break;
         }
         let updates = model.updates();
         if !updates.is_empty() {
@@ -938,8 +947,9 @@ async fn run(
             }
         }
     }
-    // The user quit: each server ends their share for good. A link that
-    // cannot say so within `BYE_WAIT` ends as one that dropped.
+    // The user quit, or the store died: each server ends their
+    // share for good. A link that cannot say so within `BYE_WAIT` ends as
+    // one that dropped.
     let byes: Vec<_> = (model.online())
         .filter_map(|server| links.remove(&server))
         .map(Handle::bye)
@@ -1138,8 +1148,11 @@ mod tests {
         assert_eq!(after(true, 0), Some(u32::MAX), "across a wrap");
     }
 
-    /// Runs the loop on `polls`, until either sender drops.
-    fn run_on(polls: &Polls) -> (mpsc::UnboundedSender<Request>, oneshot::Sender<()>) {
+    type Batches = std::sync::mpsc::Receiver<Vec<Write>>;
+
+    /// Runs the loop on `polls`, until either sender drops; what it gives
+    /// the store comes out of the receiver.
+    fn run_on(polls: &Polls) -> (mpsc::UnboundedSender<Request>, oneshot::Sender<()>, Batches) {
         let (actions, rx) = mpsc::unbounded_channel();
         let me = Keypair::generate();
         let user = UserId(*me.public());
@@ -1148,7 +1161,7 @@ mod tests {
             .load(user)
             .unwrap();
         let model = Model::new(user, kept, Cache::empty("/".into()));
-        let (to_store, _) = std::sync::mpsc::channel();
+        let (to_store, batches) = std::sync::mpsc::channel();
         let (stop, stopped) = oneshot::channel();
         let parts = Parts {
             me,
@@ -1157,7 +1170,7 @@ mod tests {
             video: Arc::new(()),
         };
         tokio::spawn(run(model, parts, rx, stopped, to_store, |_| {}));
-        (actions, stop)
+        (actions, stop, batches)
     }
 
     async fn run_for(ms: u32) {
@@ -1228,7 +1241,7 @@ mod tests {
     async fn idle_media_is_polled_4_times_a_second_until_a_device_opens() {
         let polls = Polls::default();
         polls.idle.store(true, SeqCst);
-        let (actions, _stop) = run_on(&polls);
+        let (actions, _stop, _batches) = run_on(&polls);
         run_for(1).await;
         polls.at.lock().unwrap().clear();
         run_for(1000).await;
@@ -1239,6 +1252,19 @@ mod tests {
         let _ = actions.send(Request::Act(Action::Meter(true)));
         run_for(100).await;
         assert_eq!(polls.at.lock().unwrap().len(), 100 / 10);
+    }
+
+    /// A client whose store died ends, which its sink's end tells.
+    #[tokio::test(start_paused = true)]
+    async fn the_loop_ends_once_the_store_died() {
+        let polls = Polls::default();
+        let (actions, _stop, batches) = run_on(&polls);
+        run_for(20).await;
+        assert!(!actions.is_closed());
+        drop(batches);
+        let _ = actions.send(Request::Act(Action::SetMuted(true)));
+        run_for(20).await;
+        assert!(actions.is_closed());
     }
 
     #[test]

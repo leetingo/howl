@@ -239,6 +239,8 @@ pub struct Device {
     pub collected: Option<Instant>,
     /// The longest time between two collects.
     pub longest_wait: Duration,
+    /// The next collect panics, on the client's own thread.
+    pub dies: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -289,6 +291,10 @@ impl FakeMedia {
         read(&self.0.lock().unwrap())
     }
 
+    pub fn die(&self) {
+        self.0.lock().unwrap().dies = true;
+    }
+
     pub fn push_event(&self, event: AudioEvent) {
         self.0.lock().unwrap().events.push(event);
     }
@@ -316,7 +322,9 @@ impl Media for FakeMedia {
             device.longest_wait = device.longest_wait.max(now - last);
         }
         let said = std::mem::take(&mut device.said);
+        let dies = device.dies;
         drop(device);
+        assert!(!dies, "the fake device's own panic");
         for (frame, packet) in said {
             send(frame, &packet);
         }
@@ -519,6 +527,14 @@ impl User {
                 Err(_) => return,
             }
         }
+    }
+
+    /// Waits until the client lets go of its sink, as it does once its
+    /// thread ended.
+    pub fn ended(&self) {
+        while self.updates.recv_timeout(WAIT).is_ok() {}
+        let left = self.updates.try_recv();
+        assert!(matches!(left, Err(mpsc::TryRecvError::Disconnected)));
     }
 
     fn apply(&mut self, update: Update) {

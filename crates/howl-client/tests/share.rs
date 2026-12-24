@@ -767,6 +767,19 @@ fn a_client_that_stops_lets_go_of_the_held_capture() {
     assert_eq!(ann_video.log(|l| l.goals.clone()), [Some(WINDOW), None]);
 }
 
+/// A client that panics lets go of it too.
+#[test]
+fn a_client_that_panics_lets_go_of_the_held_capture() {
+    let video = FakeVideo::new(&[Codec::H264], &[Codec::H264]);
+    let bob_video = FakeVideo::new(&[], &[]);
+    let mut t = two(&video, &bob_video);
+    t.share();
+    t.ann.media.die();
+    until("the capture's end", || {
+        video.log(|l| l.goals.last() == Some(&None))
+    });
+}
+
 /// A sharer who disconnects or quits says so to the server, so the watch
 /// ends at once, with the word whose share stopped: within `WAIT`, well
 /// before the wait for a sharer whose link dropped.

@@ -13,7 +13,7 @@ mod support;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use howl_client::harness::{Extension, Wants};
+use howl_client::harness::{Dying, Extension, Wants};
 use howl_client::{
     Action, AudioDevice, AudioError, AudioEvent, CallControl, Choice, Client, Cue, DeviceName,
     Game, Lens, Media, ShareKind, ShareSource, host_of,
@@ -2803,6 +2803,11 @@ fn share(app: &mut Headless, video: &FakeVideo, xu: &Peer) {
 }
 
 #[test]
+fn a_dead_core_shows_a_page() {
+    both_os(|os, _| core_died(os));
+}
+
+#[test]
 fn every_flow_on_an_iphone() {
     every_flow(Os::Ios);
 }
@@ -2819,6 +2824,8 @@ fn every_flow(os: Os) {
     covered.push(flows::NEWER_DATA);
     unreadable_data(os);
     covered.push(flows::UNREADABLE_DATA);
+    core_died(os);
+    covered.push(flows::CORE_DIED);
     language(os);
     covered.push(flows::LANGUAGE);
     check_update(os);
@@ -5784,6 +5791,24 @@ fn unreadable_data(os: Os) {
     drop(app);
     let after = std::fs::read(&store).unwrap();
     assert_eq!(after, damaged, "{os:?}: left as it was");
+}
+
+/// The core dies in a call: one page says so and what to do, in place of
+/// the call and the server.
+fn core_died(os: Os) {
+    let (link, _) = server("杭州");
+    let dirs = tempfile::tempdir().unwrap();
+    let media = Dying::default();
+    let mut app = start_on(os, &dirs.path().join("me"), Box::new(media.clone()));
+    welcome(&mut app, &link);
+    open_my_channel(&mut app);
+    until(&mut app, "the call", |a| a.count("id:call") == 1);
+    media.die();
+    until(&mut app, "what happened", |a| {
+        named(a, "Howl 出错，通话和消息已停止").is_some() && named(a, "请重新启动 Howl").is_some()
+    });
+    let rest = app.count("id:page-home") + app.count("id:call");
+    assert_eq!(rest, 0, "{os:?}: nothing else shows");
 }
 
 /// The words of this test's people, server and channels, which stay as

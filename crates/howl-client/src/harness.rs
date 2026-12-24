@@ -42,6 +42,24 @@ impl Media for Talking {
     }
 }
 
+/// Media that panics on the client's own thread once told to.
+#[derive(Clone, Default)]
+pub struct Dying(Arc<AtomicBool>);
+
+impl Dying {
+    pub fn die(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Media for Dying {
+    fn idle(&self) -> bool {
+        let dies = self.0.load(Ordering::Relaxed);
+        assert!(!dies, "the fake device's own panic");
+        true
+    }
+}
+
 /// A round face of `side` pixels, clear around it, its color and look by
 /// `seed`; `tilt` moves its eyes.
 fn drawn_face(seed: u8, side: u32, tilt: f32) -> image::RgbaImage {

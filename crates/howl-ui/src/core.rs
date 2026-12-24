@@ -138,7 +138,7 @@ pub enum Event {
 }
 
 impl Updates {
-    /// The next event; `None` once the core has stopped.
+    /// The next event; `None` once the core has stopped or died.
     pub async fn next(&mut self) -> Option<Event> {
         std::future::poll_fn(|cx| self.poll(cx)).await
     }
