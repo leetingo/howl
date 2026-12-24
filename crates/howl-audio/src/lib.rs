@@ -6,6 +6,17 @@
 //! It also holds the push-to-talk trigger, the global key or button that
 //! opens the microphone, as the one other device input Howl reads.
 
+// The unit tests share the helpers of the test binaries, which name this
+// crate from outside.
+#[cfg(test)]
+extern crate self as howl_audio;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: common::Counting = common::Counting;
+
 mod agc;
 #[cfg(any(target_os = "android", test))]
 mod android_focus;

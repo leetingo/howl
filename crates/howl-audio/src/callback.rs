@@ -373,7 +373,9 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::backlog::Backlog;
     use crate::canceller::{BLANK, CHUNK};
+    use crate::common::counting;
 
     const FRAMES: usize = 4;
 
@@ -1020,5 +1022,44 @@ mod tests {
             let _ = closed.send(());
         });
         assert_eq!(close.recv_timeout(Duration::from_secs(1)), Ok(()));
+    }
+
+    /// All that runs in a period, over a real Media, but for the one buffer
+    /// the canceller frees some 4 s in: mixed lengths, a mute, a failed
+    /// microphone, and a unit that takes over.
+    #[test]
+    fn a_period_never_touches_the_heap() {
+        let (mut media, mut port) = crate::media().unwrap();
+        port.talk().set(Some(true));
+        port.set_loopback(true);
+        let shared = Arc::new(Shared::new(
+            port.boundary(),
+            move |input, mic, output, own| media.process(input, mic, output, own),
+        ));
+        let mic = microphone();
+        for echo in [Echo::Software, Echo::Off { levels: false }, Echo::Software] {
+            let feed = Feed::new(&shared, 1024, Channels::Stereo, echo);
+            let mut backlog = Backlog::new(8192, 1024);
+            let (mut at, mut allocs, mut frees) = (0, 0, 0);
+            for (i, len) in PERIODS.into_iter().cycle().take(600).enumerate() {
+                port.mute().set((300..310).contains(&i));
+                let mut out = [0.0; 2048];
+                let ((), heap) = counting(|| {
+                    feed.run(&mut out[..2 * len], |input, epoch| {
+                        backlog.push(mic[at..at + len].iter().copied());
+                        backlog.pull(input, epoch);
+                        i % 50 != 7
+                    })
+                });
+                (allocs, frees) = (allocs + heap.allocs, frees + heap.frees);
+                at = (at + len) % (mic.len() - 1024);
+                port.collect(|_, _| {});
+            }
+            let canceller = usize::from(echo == Echo::Software);
+            assert!(
+                allocs == 0 && frees <= canceller,
+                "{echo:?}: {allocs}, {frees}"
+            );
+        }
     }
 }
