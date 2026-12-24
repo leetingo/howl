@@ -1325,7 +1325,6 @@ fn status_field(state: State) -> impl IntoElement {
     let at = element_ref();
     effect(move || {
         if state.note_asked.get() {
-            state.note_asked.set(false);
             task::owned(async move {
                 next_frame().await;
                 at.focus();
@@ -1333,6 +1332,9 @@ fn status_field(state: State) -> impl IntoElement {
         }
     });
     let note = move || {
+                // Last: the write runs the effect again, which ends the
+                // task of the run before.
+                state.note_asked.set(false);
         let settings = state.live.settings.get();
         settings.and_then(|s| s.note).unwrap_or_default()
     };
