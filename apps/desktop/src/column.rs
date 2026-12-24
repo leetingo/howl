@@ -444,21 +444,27 @@ fn channel(
         face.picture.map(|p| p.to_string_lossy().into_owned())
     };
     let current = move || highlight.is_selected(id);
-    let in_call = move || {
+    // Each read of the room or the server copies it, and the row has many
+    // properties, so what they ask is asked once for each change.
+    let in_call = computed(move || {
         let mine = state.live.room().and_then(|r| scene::destination(&r));
         mine == Some(id) && state.call_here()
-    };
-    let can_join = move || state.live.can_join_channel();
-    let unread = move || {
+    });
+    let in_call = move || in_call.get();
+    let can_join = computed(move || state.live.can_join_channel());
+    let can_join = move || can_join.get();
+    let unread = computed(move || {
         let server = state.live.server();
         server.is_some_and(|s| state.live.channel_unread(&s, id))
-    };
+    });
+    let unread = move || unread.get();
     let members = move || {
         (state.live.room())
             .map(|r| scene::people_in(&r, id))
             .unwrap_or_default()
     };
-    let people = move || !members().is_empty();
+    let people = computed(move || !members().is_empty());
+    let people = move || people.get();
     let ink = move || {
         if in_call() {
             colors().accent_text
@@ -638,14 +644,18 @@ fn group(
 /// A drag takes them to another channel, as `drag` allows.
 fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
     let at = element_ref();
-    let status = move || {
+    // As in `channel`: each read of the room copies it.
+    let status = computed(move || {
         let room = state.live.room();
         room.filter(|r| r.presence)
             .and_then(|_| scene::status_line(&m.get()))
-    };
-    let mark = move || state.mark(&m.get());
+    });
+    let status = move || status.get();
+    let mark = computed(move || state.mark(&m.get()));
+    let mark = move || mark.get();
     let speaking = move || mark() == Mark::Speaking;
-    let mine = move || state.live.room().is_some_and(|r| r.me == m.get().id);
+    let mine = computed(move || state.live.room().is_some_and(|r| r.me == m.with(|m| m.id)));
+    let mine = move || mine.get();
     let open = move || {
         let id = m.with(|m| m.id);
         state.volume.get().is_some_and(|(u, _)| u == id)

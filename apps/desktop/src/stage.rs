@@ -237,10 +237,15 @@ fn card(
 ) -> impl IntoElement {
     let at = element_ref();
     let source = element_ref();
-    let mark = move || state.mark(&m.get());
+    // Each read of the room or the server copies it, and the card has many
+    // properties, so what they ask is asked once for each change.
+    let mark = computed(move || state.mark(&m.get()));
+    let mark = move || mark.get();
     let speaking = move || mark() == Mark::Speaking;
-    let mine = move || state.live.room().is_some_and(|r| r.me == m.with(|m| m.id));
-    let preview = move || mine() && share::previews(state) && !state.preview_big.get();
+    let mine = computed(move || state.live.room().is_some_and(|r| r.me == m.with(|m| m.id)));
+    let mine = move || mine.get();
+    let preview = computed(move || mine() && share::previews(state) && !state.preview_big.get());
+    let preview = move || preview.get();
     let label = move || {
         let label = scene::spoken_person(&m.get(), mine(), mark());
         if preview() {
