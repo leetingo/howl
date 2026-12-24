@@ -1497,9 +1497,10 @@ fn notice_strip(state: State) -> impl IntoElement {
         .child(each(lines, NoticeLine::key, move |line, _| {
             motion::enter(notice(line, card_tertiary), theme::SPACE_2, 1.0)
         }))
-        .child(dynamic(move || {
-            why().map(|_| motion::enter(problem(why), theme::SPACE_2, 1.0))
-        }))
+        .child(when(
+            move || why().is_some(),
+            move || motion::enter(problem(why), theme::SPACE_2, 1.0),
+        ))
 }
 
 /// The room's notices while the chat is closed, which would hold them:
