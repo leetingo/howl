@@ -33,8 +33,8 @@ pub(crate) struct Shared {
     callback: UnsafeCell<Option<Callback>>,
     /// A closer has taken the callback.
     dropped: AtomicBool,
-    /// The speaker that runs plays at the ear.
-    at_ear: AtomicBool,
+    /// The speaker that runs plays into the room, or none was told yet.
+    loud: AtomicBool,
     /// The speaker that runs has one channel, whatever its unit takes.
     one_channel: AtomicBool,
 }
@@ -52,27 +52,34 @@ impl Shared {
             boundary,
             callback: UnsafeCell::new(Some(Box::new(callback))),
             dropped: AtomicBool::new(false),
-            at_ear: AtomicBool::new(false),
+            loud: AtomicBool::new(true),
             one_channel: AtomicBool::new(false),
         }
     }
 
-    /// Takes in what the follower knows of the speaker that runs, which
-    /// can change under a unit: a jack takes headphones, or an iPhone's
-    /// route changes. `one_channel` is for a unit that takes stereo there.
-    pub(crate) fn plays_on(&self, playback: Playback, one_channel: bool) {
-        self.at_ear.store(playback == Playback::Ear, Relaxed);
-        self.one_channel.store(one_channel, Relaxed);
+    /// Takes in where the speaker that runs plays, which can change under a
+    /// unit: a jack takes headphones, or an iPhone's route changes.
+    pub(crate) fn plays_on(&self, playback: Playback) {
+        self.loud.store(playback == Playback::Loudspeaker, Relaxed);
     }
 
-    /// Whether both sides play their mix. VPIO cancels only what the two
-    /// have in common (measured on a Mac), and what Android's canceller
-    /// does is unverified: with the sides apart, the others would hear a
-    /// share from this microphone. At the ear, it hears none. A route with
-    /// one channel may play one side alone (unverified).
+    /// Takes in whether the speaker that runs has one channel, for a unit
+    /// that takes stereo there.
+    #[cfg(any(target_vendor = "apple", test))]
+    pub(crate) fn has_one_channel(&self, one: bool) {
+        self.one_channel.store(one, Relaxed);
+    }
+
+    /// Whether both sides play their mix, by one rule on every platform.
+    /// VPIO cancels only that (measured on a Mac), and what Android's
+    /// canceller does is unverified: from a loudspeaker, the others would
+    /// hear what the sides do not share. A speaker of unknown kind plays
+    /// them apart all the same: it is mostly a USB or Bluetooth headset,
+    /// and plain stereo music left no echo. One channel may play one side
+    /// alone (unverified).
     fn mixes(&self, echo: Echo) -> bool {
-        self.one_channel.load(Relaxed)
-            || matches!(echo, Echo::Platform { .. }) && !self.at_ear.load(Relaxed)
+        let cancels = !matches!(echo, Echo::Off { .. });
+        self.one_channel.load(Relaxed) || cancels && self.loud.load(Relaxed)
     }
 
     /// Waits until no call is inside, keeps every later call out, and drops
@@ -120,6 +127,16 @@ pub(crate) enum Channels {
 impl Channels {
     pub(crate) fn count(self) -> usize {
         self as usize
+    }
+
+    /// What `open` makes with these channels, or with one where the speaker
+    /// takes no stereo, at whatever step it refuses it: no user may lose
+    /// the call's sound for it.
+    pub(crate) fn or_mono<T, E>(self, mut open: impl FnMut(Self) -> Result<T, E>) -> Result<T, E> {
+        match self {
+            Self::Stereo => open(Self::Stereo).or_else(|_| open(Self::Mono)),
+            Self::Mono => open(Self::Mono),
+        }
     }
 
     /// Writes `played` to `output`, which has room for it in these
@@ -803,7 +820,7 @@ mod tests {
         device_on(Playback::Unknown, false, channels, share, echo)
     }
 
-    /// `device`, on a speaker that `plays_on` says this of.
+    /// `device`, on a speaker of which `Shared` knows this.
     fn device_on(
         playback: Playback,
         one_channel: bool,
@@ -817,7 +834,8 @@ mod tests {
             port.boundary(),
             move |input, mic, output, own| media.process(input, mic, output, own),
         ));
-        shared.plays_on(playback, one_channel);
+        shared.plays_on(playback);
+        shared.has_one_channel(one_channel);
         let feed = Feed::new(&shared, FRAME, channels, echo);
         let mut encoder = match share {
             true => Encoder::share().unwrap(),
@@ -883,18 +901,19 @@ mod tests {
         assert_eq!(device(Channels::Mono, true, Echo::Software), mix);
     }
 
-    /// Where the platform removes the echo, the sides play apart at the
-    /// ear alone. A route with one channel gets the mix anyhow.
+    /// While its echo is cancelled, a loudspeaker plays the mix. One
+    /// channel gets it anyhow.
     #[test]
-    fn a_platform_that_removes_the_echo_gets_the_mix_unless_it_plays_at_the_ear() {
+    fn a_loudspeaker_whose_echo_is_cancelled_plays_the_mix_on_both_sides() {
         let platform = Echo::Platform { levels: true };
         let off = Echo::Off { levels: false };
         for (playback, one_channel, echo, apart) in [
             (Playback::Loudspeaker, false, platform, false),
-            (Playback::Unknown, false, platform, false),
+            (Playback::Unknown, false, platform, true),
             (Playback::Ear, false, platform, true),
             (Playback::Ear, true, platform, false),
-            (Playback::Loudspeaker, false, Echo::Software, true),
+            (Playback::Loudspeaker, false, Echo::Software, false),
+            (Playback::Unknown, false, Echo::Software, true),
             (Playback::Loudspeaker, false, off, true),
             (Playback::Unknown, true, off, false),
         ] {
@@ -907,6 +926,27 @@ mod tests {
                 assert!((0.09..0.12).contains(&rms(&left)), "{what}");
                 assert_eq!(left, right, "{what}");
             }
+        }
+    }
+
+    #[test]
+    fn a_speaker_that_refuses_stereo_opens_in_mono() {
+        use Channels::{Mono, Stereo};
+        for (wanted, takes, tried, got) in [
+            (Stereo, &[Stereo, Mono][..], &[Stereo][..], Ok(Stereo)),
+            (Stereo, &[Mono], &[Stereo, Mono], Ok(Mono)),
+            (Stereo, &[], &[Stereo, Mono], Err(Mono)),
+            (Mono, &[Stereo, Mono], &[Mono], Ok(Mono)),
+        ] {
+            let mut opens = Vec::new();
+            let opened = wanted.or_mono(|channels| {
+                opens.push(channels);
+                takes
+                    .contains(&channels)
+                    .then_some(channels)
+                    .ok_or(channels)
+            });
+            assert_eq!((opened, &opens[..]), (got, tried), "{wanted:?} {takes:?}");
         }
     }
 

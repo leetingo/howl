@@ -22,7 +22,7 @@ use objc2_core_audio::{
 };
 use objc2_core_foundation::{CFRetained, CFString};
 
-use crate::callback::Shared;
+use crate::callback::{Channels, Shared};
 use crate::control::{Backend, Control, Emit};
 use crate::follow::{Follower, Plan, Platform};
 use crate::vpio::{self, check};
@@ -644,8 +644,8 @@ impl Unit {
         shared: &Arc<Shared>,
     ) -> Result<Self, DeviceError> {
         lock(&ECHOES).before = Some(speakers());
-        let devices = Some((input, output));
-        let vpio = vpio::Unit::open(devices, MIN_INPUT, cancel_echo, true, shared);
+        let (devices, stereo) = (Some((input, output)), Channels::Stereo);
+        let vpio = vpio::Unit::open(devices, MIN_INPUT, cancel_echo, true, stereo, shared);
         let echoes = lock(&ECHOES).learn(speakers());
         match vpio {
             Ok(mut vpio) => {

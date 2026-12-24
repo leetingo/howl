@@ -216,7 +216,7 @@ impl<P: Platform> Follower<P> {
             Ok((input, output, opened, allowed)) => {
                 self.hears = input.is_ok();
                 self.unallowed = self.hears && allowed != Some(true);
-                self.shared.plays_on(output.playback, false);
+                self.shared.plays_on(output.playback);
                 self.report.clear_failed();
                 let running = match input {
                     Ok(input) => DeviceEvent::Switched { input, output },

@@ -70,21 +70,26 @@ impl Unit {
     /// takes some other device (the iPhone's microphone, tested). On iOS
     /// the session routes, so it is None. Without `cancel_echo` the unit
     /// bypasses its voice processing. `held` starts it as `hold` does.
+    /// `wanted` is what the speaker gets, if it takes it.
     pub(crate) fn open(
         devices: Option<(u32, u32)>,
         min_input: usize,
         cancel_echo: bool,
         held: bool,
+        wanted: Channels,
         shared: &Arc<Shared>,
     ) -> Result<Self, DeviceError> {
-        Self::started(held, |channels| {
+        Self::started(held, wanted, |channels| {
             let unit = instance(kAudioUnitSubType_VoiceProcessingIO)?;
             // SAFETY: `unit` is a new VPIO instance.
-            let (frames, echo, channels) =
-                unsafe { configure(unit, devices, cancel_echo, channels) }.inspect_err(|_| {
+            let (frames, echo) = unsafe { configure(unit, devices, cancel_echo, channels) }
+                .inspect_err(|_| {
                     // SAFETY: `unit` has no callback, and nothing uses it after this.
                     unsafe { dispose(unit) };
                 })?;
+            #[cfg(target_os = "macos")]
+            // SAFETY: `unit` is live.
+            shared.has_one_channel(unsafe { one_channel(unit) });
             let frames = (frames as usize).max(min_input);
             Self::over(unit, frames, Some(echo), channels, shared).rendering()
         })
@@ -99,31 +104,33 @@ impl Unit {
         frames: usize,
         shared: &Arc<Shared>,
     ) -> Result<Self, DeviceError> {
-        Self::started(false, |channels| {
+        Self::started(false, Channels::Stereo, |channels| {
             let unit = instance(kAudioUnitSubType_HALOutput)?;
             // SAFETY: `unit` is a new output unit.
-            let channels = unsafe { configure_speaker(unit, speaker, frames as u32, channels) }
-                .inspect_err(|_| {
+            unsafe { configure_speaker(unit, speaker, frames as u32, channels) }.inspect_err(
+                |_| {
                     // SAFETY: `unit` has no callback, and nothing uses it after this.
                     unsafe { dispose(unit) };
-                })?;
+                },
+            )?;
+            // SAFETY: `unit` is live.
+            shared.has_one_channel(unsafe { one_channel(unit) });
             Self::over(unit, frames, None, channels, shared).rendering()
         })
     }
 
-    /// Starts the unit that `make` sets up, in stereo, or in mono where
-    /// the speaker takes no stereo, at whatever step it refuses it.
+    /// Starts the unit that `make` sets up, `wanted` or mono.
     fn started(
         held: bool,
+        wanted: Channels,
         make: impl Fn(Channels) -> Result<Self, DeviceError>,
     ) -> Result<Self, DeviceError> {
-        let start = |channels| {
+        wanted.or_mono(|channels| {
             let unit = make(channels)?;
             unit.io().held.store(held, Relaxed);
             unit.start()?;
             Ok(unit)
-        };
-        start(Channels::Stereo).or_else(|_| start(Channels::Mono))
+        })
     }
 
     /// Has the unit call `render` once it starts.
@@ -289,57 +296,35 @@ fn format(channels: Channels) -> AudioStreamBasicDescription {
     }
 }
 
-/// Sets the format of `unit`'s speaker side, whose device is set, to
-/// `wanted`, or to mono on a Mac's device with one channel: whether the
-/// system mixes both sides for it, or drops one, is unverified. Returns
-/// which it is. An iPhone's route changes under a unit, so there
-/// `Shared::plays_on` does this.
+/// Whether the device of `unit`'s speaker side has one channel. VPIO and
+/// an output unit both take stereo there, and whether they mix it or drop a
+/// side is unverified.
 ///
 /// # Safety
 ///
-/// `unit` is a live output unit that is not initialized.
-unsafe fn set_speaker_format(unit: AudioUnit, wanted: Channels) -> Result<Channels, DeviceError> {
-    let id = kAudioUnitProperty_StreamFormat;
-    let mut channels = wanted;
-    if cfg!(target_os = "macos") {
-        let mut device = format(wanted);
-        let mut size = size_of_val(&device) as u32;
-        // SAFETY: `unit` is live, the property is a stream description, and
-        // `device` and `size` outlive the call.
-        let status = unsafe {
-            AudioUnitGetProperty(
-                unit,
-                id,
-                kAudioUnitScope_Output,
-                SPEAKER,
-                NonNull::from(&mut device).cast(),
-                NonNull::from(&mut size),
-            )
-        };
-        if status == 0 && device.mChannelsPerFrame == 1 {
-            channels = Channels::Mono;
-        }
-    }
-    let format = format(channels);
-    // SAFETY: `unit` is live, and the value is the property's type and
-    // holds no pointer.
-    unsafe {
-        set(
+/// `unit` is a live output unit.
+#[cfg(target_os = "macos")]
+unsafe fn one_channel(unit: AudioUnit) -> bool {
+    let mut device = format(Channels::Stereo);
+    let mut size = size_of_val(&device) as u32;
+    // SAFETY: `unit` is live, the property is a stream description, and
+    // `device` and `size` outlive the call.
+    let status = unsafe {
+        AudioUnitGetProperty(
             unit,
-            "speaker StreamFormat",
-            id,
-            kAudioUnitScope_Input,
+            kAudioUnitProperty_StreamFormat,
+            kAudioUnitScope_Output,
             SPEAKER,
-            &format,
-        )?;
-    }
-    Ok(channels)
+            NonNull::from(&mut device).cast(),
+            NonNull::from(&mut size),
+        )
+    };
+    status == 0 && device.mChannelsPerFrame == 1
 }
 
-/// Sets `unit` up for 48 kHz f32 on `speaker`, in `channels` if it takes
-/// them, initializes it, and returns the channels it plays. A device plays
-/// mono on both sides (its default channel map, probed on a 96 kHz stereo
-/// device).
+/// Sets `unit` up for 48 kHz f32 in `channels` on `speaker`, and
+/// initializes it. A device plays mono on both sides (its default channel
+/// map, probed on a 96 kHz stereo device).
 ///
 /// # Safety
 ///
@@ -350,7 +335,7 @@ unsafe fn configure_speaker(
     speaker: u32,
     frames: u32,
     channels: Channels,
-) -> Result<Channels, DeviceError> {
+) -> Result<(), DeviceError> {
     // Unset, a period is at most as long as the device's buffer was here,
     // which another app can lengthen.
     let slice = kAudioUnitProperty_MaximumFramesPerSlice;
@@ -365,7 +350,14 @@ unsafe fn configure_speaker(
             SPEAKER,
             &speaker,
         )?;
-        let channels = set_speaker_format(unit, channels)?;
+        set(
+            unit,
+            "speaker StreamFormat",
+            kAudioUnitProperty_StreamFormat,
+            kAudioUnitScope_Input,
+            SPEAKER,
+            &format(channels),
+        )?;
         set(
             unit,
             "MaximumFramesPerSlice",
@@ -374,16 +366,15 @@ unsafe fn configure_speaker(
             0,
             &frames,
         )?;
-        check("AudioUnitInitialize", AudioUnitInitialize(unit))?;
-        Ok(channels)
+        check("AudioUnitInitialize", AudioUnitInitialize(unit))
     }
 }
 
 /// Sets `unit` up for 48 kHz f32, in mono from the microphone and in
-/// `channels` to the speaker if it takes them, on `devices` if given, with
-/// its voice processing bypassed unless `cancel_echo`, initializes it, and
-/// returns the most frames VPIO says a period will have, what the unit is
-/// and the channels it plays. VPIO levels the voice it processes, and Howl
+/// `channels` to the speaker, on `devices` if given, with its voice
+/// processing bypassed unless `cancel_echo`, initializes it, and returns
+/// the most frames VPIO says a period will have and what the unit is. VPIO
+/// levels the voice it processes, and Howl
 /// the voice it bypasses. It plays both sides apart either way, and a sound
 /// on both as loud as in mono (measured on macOS).
 ///
@@ -395,7 +386,7 @@ unsafe fn configure(
     devices: Option<(u32, u32)>,
     cancel_echo: bool,
     channels: Channels,
-) -> Result<(u32, Echo, Channels), DeviceError> {
+) -> Result<(u32, Echo), DeviceError> {
     // Apple's headers: unless set, VPIO ducks other apps' audio, a game's
     // included, at its default level.
     let ducking = AUVoiceIOOtherAudioDuckingConfiguration {
@@ -409,7 +400,7 @@ unsafe fn configure(
     // periods lumpy on macOS.
     // SAFETY: `unit` is live, and each value is its property's type and
     // holds no pointer.
-    let channels = unsafe {
+    unsafe {
         set(
             unit,
             "mic EnableIO",
@@ -441,7 +432,14 @@ unsafe fn configure(
             MIC,
             &format(Channels::Mono),
         )?;
-        let channels = set_speaker_format(unit, channels)?;
+        set(
+            unit,
+            "speaker StreamFormat",
+            kAudioUnitProperty_StreamFormat,
+            kAudioUnitScope_Input,
+            SPEAKER,
+            &format(channels),
+        )?;
         set(
             unit,
             "OtherAudioDuckingConfiguration",
@@ -459,8 +457,7 @@ unsafe fn configure(
             &u32::from(!cancel_echo),
         )?;
         check("AudioUnitInitialize", AudioUnitInitialize(unit))?;
-        channels
-    };
+    }
     // VPIO sets MaximumFramesPerSlice in Initialize: 512 before, 880 after
     // on a built-in Mac device.
     // SAFETY: `unit` is live, and the property is a UInt32.
@@ -483,7 +480,7 @@ unsafe fn configure(
     let agc = unsafe { set(unit, step, id, kAudioUnitScope_Global, 0, &on) }
         .and_then(|()| unsafe { get(unit, step, id) });
     let echo = echo(cancel_echo, agc.ok().map(|agc| agc != 0));
-    Ok((frames, echo, channels))
+    Ok((frames, echo))
 }
 
 /// A global UInt32 property of `unit`.
@@ -770,7 +767,7 @@ pub(crate) mod tests {
         for cancel_echo in [true, false, true] {
             let unit = instance(kAudioUnitSubType_VoiceProcessingIO).unwrap();
             // SAFETY: `unit` is a new VPIO instance.
-            let (_, said, _) =
+            let (_, said) =
                 unsafe { configure(unit, None, cancel_echo, Channels::Stereo) }.unwrap();
             let id = kAUVoiceIOProperty_VoiceProcessingEnableAGC;
             // SAFETY: `unit` is live, and the property is a UInt32.
@@ -861,24 +858,6 @@ pub(crate) mod tests {
         let unit = Unit::over(ptr::null_mut(), FRAMES, echo, Channels::Stereo, &shared);
         let apart = [1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0];
         assert_eq!(period(unit.io(), FRAMES as u32), apart);
-    }
-
-    /// A speaker that refuses stereo at any step gets a unit in mono, and
-    /// the error is that of the mono one.
-    #[test]
-    fn a_unit_that_does_not_start_in_stereo_is_made_again_in_mono() {
-        let tried = std::cell::RefCell::new(Vec::new());
-        let failed = Unit::started(false, |channels| {
-            tried.borrow_mut().push(channels.count());
-            let status = -(channels.count() as i32);
-            Err(DeviceError::Os { step: "", status })
-        });
-        let error = failed.err().unwrap();
-        let mono = DeviceError::Os {
-            step: "",
-            status: -1,
-        };
-        assert_eq!((error, &*tried.borrow()), (mono, &vec![2, 1]));
     }
 
     #[test]

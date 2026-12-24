@@ -394,7 +394,7 @@ impl<S: Pair> Follower<S> {
         match result {
             Ok((ids, None)) => {
                 let route = route(ids);
-                self.shared.plays_on(route.1.playback, false);
+                self.shared.plays_on(route.1.playback);
                 let cleared_error = self.report.clear_failed();
                 self.report.emit_switched(route, chosen || cleared_error);
                 if let Some(event) = self.permission.report(allowed, chosen) {
@@ -405,7 +405,7 @@ impl<S: Pair> Follower<S> {
                 // Not denied, or no microphone would have been tried.
                 self.report.clear_failed();
                 let (_, output) = route(ids);
-                self.shared.plays_on(output.playback, false);
+                self.shared.plays_on(output.playback);
                 let error = mic_error;
                 let alone = DeviceEvent::SpeakerOnly { output, error };
                 self.report.emit_running(alone, chosen);
@@ -1221,9 +1221,8 @@ impl Streams {
         Ok(streams)
     }
 
-    /// In stereo, or in mono where the speaker takes no stereo, at whatever
-    /// step it refuses it: only the speaker makes an open fail. The second
-    /// try has a generation of its own, so a period that the stereo speaker
+    /// Only the speaker makes an open fail, so a second try is for it. It
+    /// has a generation of its own, so a period that the stereo speaker
     /// still calls never reaches it.
     fn open(
         speaker: i32,
@@ -1232,12 +1231,10 @@ impl Streams {
         shared: &Arc<Shared>,
         health: &Arc<Health>,
     ) -> Result<(Self, Option<DeviceError>), DeviceError> {
-        let open =
-            |channels| Self::open_as(channels, speaker, want_mic, cancel_echo, shared, health);
-        open(Channels::Stereo).or_else(|_| {
-            // What the stereo speaker reported on its way out.
+        Channels::Stereo.or_mono(|channels| {
+            // What a stereo speaker reported on its way out.
             health.broken.store(false, SeqCst);
-            open(Channels::Mono)
+            Self::open_as(channels, speaker, want_mic, cancel_echo, shared, health)
         })
     }
 

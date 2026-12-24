@@ -399,9 +399,10 @@ fn game(length: f32, seed: u32) -> Vec<f32> {
 }
 
 /// The echo of a share's sound falls wherever it plays from: on the left
-/// alone, with nothing in common between the sides, and under a voice in
-/// the centre. The floor sits 3 dB under the least of them. A canceller
-/// that heard only the mix of both sides left the second at 13 dB.
+/// alone, with nothing in common between the sides, with one side the
+/// other turned over, and under a voice in the centre. The floor sits 3 dB
+/// under the least of them. A canceller that heard only the mix of both
+/// sides left the second at 13 dB and the third whole.
 #[test]
 fn the_echo_of_a_share_in_stereo_falls() {
     let voice = talker(110.0, 8.0, 1);
@@ -414,6 +415,11 @@ fn the_echo_of_a_share_in_stereo_falls() {
     for (what, voice, share) in [
         ("on the left", &silence, share(0.0)),
         ("two sides", &silence, share(1.0)),
+        (
+            "opposite sides",
+            &silence,
+            sides[0].iter().map(|&s| [s, -s]).collect(),
+        ),
         ("two sides and a voice", &voice, share(1.0)),
     ] {
         let run = run_with_share(voice, &share, &silence, &wide_room(0.09), &PERIODS);

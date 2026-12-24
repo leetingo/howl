@@ -643,8 +643,6 @@ struct Streams {
 unsafe impl Send for Streams {}
 
 impl Streams {
-    /// In stereo, or in mono where the speaker takes no stereo, at whatever
-    /// step it refuses it.
     fn open(
         enumerator: &IMMDeviceEnumerator,
         input: Option<&str>,
@@ -654,8 +652,8 @@ impl Streams {
     ) -> Result<Self, DeviceError> {
         #[cfg(test)]
         fault::OPENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let open = |channels| Self::open_as(channels, enumerator, input, output, echo, shared);
-        open(Channels::Stereo).or_else(|_| open(Channels::Mono))
+        Channels::Stereo
+            .or_mono(|channels| Self::open_as(channels, enumerator, input, output, echo, shared))
     }
 
     fn open_as(
