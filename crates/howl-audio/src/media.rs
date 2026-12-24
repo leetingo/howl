@@ -773,9 +773,10 @@ impl LoopbackStop {
 /// One call's capture boundary, which every layer reads, so nothing
 /// captured before it goes out after it: `Media` drops its half frame and
 /// resets the encoder, denoiser and VAD, `Port::collect` drops older packets,
-/// and a Duplex drops the microphone samples it buffered. Mute, an uplink
-/// change, an outbox overflow, a stall, each new device unit, a press of
-/// the talk key and a switch between the voice gate and the key cross it.
+/// and a Duplex drops the microphone samples it buffered. Mute, a change of
+/// server or channel, an outbox overflow, a stall, each new device unit, a
+/// press of the talk key and a switch between the voice gate and the key
+/// cross it.
 /// Any thread may cross it, without a lock.
 #[derive(Clone, Default)]
 pub struct Boundary(Arc<AtomicU64>);
