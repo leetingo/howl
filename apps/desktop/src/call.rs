@@ -14,7 +14,7 @@ use howl_ui::language::Word;
 use howl_ui::live::core;
 use howl_ui::motion::{self, Feedback, Presence};
 use howl_ui::scene::{
-    self, DeviceControl, MicButton, Phase, PhaseAction, TalkLine, shows_talk_button,
+    self, DeviceControl, Leave, MicButton, Phase, PhaseAction, TalkLine, shows_talk_button,
 };
 use howl_ui::share::{self, ShareButton};
 use howl_ui::strings;
@@ -125,7 +125,7 @@ fn foot(state: State, s: ReadSignal<Server>) -> impl IntoElement {
                 .child(mic_key(state, on_bar()))
                 .child(sound_key(state, on_bar()))
                 .child(live_key(state, s))
-                .child(leave_key(s))
+                .child(leave_key(state, s))
                 .child(
                     view()
                         .w(px(theme::SPACE_HAIRLINE))
@@ -136,33 +136,23 @@ fn foot(state: State, s: ReadSignal<Server>) -> impl IntoElement {
         )
 }
 
-/// 离开语音 where the server knows voice apart from being online: the
-/// link stays for the chat, and the server menu disconnects. Elsewhere,
-/// and on the way to a room, 离开 disconnects.
-fn leave_key(s: ReadSignal<Server>) -> View {
-    let voice = move || scene::can_leave_voice(&s.get());
-    let word = move || {
-        if voice() {
-            strings::LEAVE_VOICE
-        } else {
-            strings::LEAVE
-        }
-    };
+/// 离开语音 or 离开, by `Leave::of`.
+fn leave_key(state: State, s: ReadSignal<Server>) -> View {
+    let leave = move || s.with(Leave::of);
+    let word = move || leave().label().get();
     key(
         on_bar(),
-        move || if voice() { "hang-up" } else { "leave" },
+        move || match leave() {
+            Leave::Voice => "hang-up",
+            Leave::Server => "leave",
+        },
         || (colors().danger, colors().danger_on),
-        move || word().get().to_owned(),
+        move || word().to_owned(),
     )
-    .tooltip(tip(move || word().get()))
+    .tooltip(tip(word))
     .test_id("leave")
     .on_press(move || {
-        let (key, voice) = s.with_untracked(|s| (s.key, scene::can_leave_voice(s)));
-        if voice {
-            core(|c| c.leave_voice(key));
-        } else {
-            core(|c| c.leave(key));
-        }
+        state.live.leave_call();
     })
 }
 

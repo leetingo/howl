@@ -15,8 +15,8 @@ use howl_ui::mention::{Picker, Row};
 use howl_ui::motion::{self, Feedback};
 use howl_ui::picker::{self, Field};
 use howl_ui::scene::{
-    ChatPowers, FoldRow, Head, MessageAction, MessageItem, NoticeLine, Original, PresenceRow,
-    Quoted,
+    ChatPowers, FoldRow, Head, MessageAction, MessageItem, NoticeLine, Original, Phase,
+    PresenceRow, Quoted,
 };
 use howl_ui::theme::{self, box_shadow, colors, shadows};
 use howl_ui::widgets::{InView, Timeline, a11y_expanded, a11y_selected, presence_did};
@@ -1017,7 +1017,9 @@ fn composer(state: State) -> impl IntoElement {
             state.live.pick_photos(at);
         }
     };
-    let online = move || state.live.online() && Shell::chat_shown(state).is_some();
+    let open = move || Shell::chat_shown(state).is_some();
+    let online = move || state.live.online() && open();
+    let dims = move || state.live.phase() != Phase::Online || !open();
     let original = move || replies_to(state);
     let drop_reply = move || {
         if let Some(at) = untracked(|| state.conversation()) {
@@ -1101,7 +1103,7 @@ fn composer(state: State) -> impl IntoElement {
         })
         .pb(px(theme::SPACE_8))
         .gap(px(theme::SPACE_2))
-        .opacity(move || theme::dimmed(!online()))
+        .opacity(move || theme::dimmed(dims()))
         .test_id("composer")
         .child(when(
             move || original().is_some(),
@@ -1497,9 +1499,10 @@ fn notice_strip(state: State) -> impl IntoElement {
         .child(each(lines, NoticeLine::key, move |line, _| {
             motion::enter(notice(line, card_tertiary), theme::SPACE_2, 1.0)
         }))
-        .child(dynamic(move || {
-            why().map(|_| motion::enter(problem(why), theme::SPACE_2, 1.0))
-        }))
+        .child(when(
+            move || why().is_some(),
+            move || motion::enter(problem(why), theme::SPACE_2, 1.0),
+        ))
 }
 
 /// The room's notices while the chat is closed, which would hold them:

@@ -14,6 +14,7 @@ use howl_ui::language::Word;
 use howl_ui::live::{confirmed, core};
 use howl_ui::motion::{self, Feedback, Highlight};
 use howl_ui::scene::{self, ChannelAction, Mark, StatusLine};
+use howl_ui::task::owned;
 use howl_ui::theme::{self, colors};
 use howl_ui::update::AvailableUpdate;
 use howl_ui::{images, share, strings};
@@ -210,8 +211,9 @@ fn channel_menu(
 }
 
 /// The channel's icon and its name in a field, which Return or a click
-/// away saves; why the name was refused under it. Saved, or left with
-/// the name as it was, the column shows the channel again.
+/// away saves, and Escape leaves as it was; why the name was refused under
+/// it. Saved, or left with the name as it was, the column shows the
+/// channel again.
 fn name_editor(
     state: State,
     editing: Signal<Option<Editing>>,
@@ -220,11 +222,19 @@ fn name_editor(
 ) -> View {
     let draft = signal(name.clone());
     let problem = signal(None::<Word>);
+    // The dock covers the column's foot, which the scroll that a field
+    // gets with the focus does not count. This box counts it.
+    let above_dock = element_ref();
+    owned(async move {
+        next_frame().await;
+        above_dock.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
+    });
     let close = move || {
         if editing.get_untracked() == Some(what) {
             editing.set(None);
         }
     };
+    let was = name.clone();
     // A click away leaves an empty name as it was; Return says why.
     let commit = move |away: bool| {
         let next = draft.get_untracked();
@@ -247,7 +257,16 @@ fn name_editor(
         Editing::New => "new-channel".to_owned(),
     };
     view()
+        .relative()
         .gap(px(theme::SPACE_1))
+        .child(
+            view()
+                .absolute()
+                .inset_0()
+                .bottom(px(-theme::COLUMN_FOOT))
+                .pointer_events(PointerEvents::None)
+                .element_ref(&above_dock),
+        )
         .child(
             view()
                 .flex_row()
@@ -261,6 +280,13 @@ fn name_editor(
                         .on_change(move |v: &str| {
                             draft.set(v.to_owned());
                             problem.set(None);
+                        })
+                        // The field loses the focus next, which would save
+                        // what stands in it.
+                        .on_key_press(move |key: &str| {
+                            if key == "Escape" {
+                                draft.set(was.clone());
+                            }
                         })
                         .on_blur({
                             let commit = commit.clone();
@@ -343,8 +369,9 @@ fn header(state: State) -> impl IntoElement {
 /// shows, then the invite key while the server gives invites.
 fn server_title(state: State, s: ReadSignal<Server>) -> impl IntoElement {
     let title = move || scene::column_title(Some(&s.get()));
-    let invites = move || scene::server_menu(Some(&s.get())).copy_invite;
-    let joins = move || scene::can_join_voice(&state.live.shown(s.get()));
+    let shown = move || state.live.shown(s.get());
+    let invites = move || scene::server_menu(Some(&shown())).copy_invite;
+    let joins = move || scene::can_join_voice(&shown());
     view()
         .flex_1()
         .min_w(px(0.0))
@@ -390,6 +417,7 @@ fn server_title(state: State, s: ReadSignal<Server>) -> impl IntoElement {
         }))
         .child(when(invites, move || {
             header_key(|| "user-plus", || strings::COPY_INVITE, || false)
+                .disabled(move || !state.live.online())
                 .test_id("invite")
                 .on_press(move || rail::copy_invite(state, s.with_untracked(|s| s.key), false))
         }))
@@ -416,21 +444,27 @@ fn channel(
         face.picture.map(|p| p.to_string_lossy().into_owned())
     };
     let current = move || highlight.is_selected(id);
-    let in_call = move || {
+    // Each read of the room or the server copies it, and the row has many
+    // properties, so what they ask is asked once for each change.
+    let in_call = computed(move || {
         let mine = state.live.room().and_then(|r| scene::destination(&r));
         mine == Some(id) && state.call_here()
-    };
-    let can_join = move || state.live.can_join_channel();
-    let unread = move || {
+    });
+    let in_call = move || in_call.get();
+    let can_join = computed(move || state.live.can_join_channel());
+    let can_join = move || can_join.get();
+    let unread = computed(move || {
         let server = state.live.server();
         server.is_some_and(|s| state.live.channel_unread(&s, id))
-    };
+    });
+    let unread = move || unread.get();
     let members = move || {
         (state.live.room())
             .map(|r| scene::people_in(&r, id))
             .unwrap_or_default()
     };
-    let people = move || !members().is_empty();
+    let people = computed(move || !members().is_empty());
+    let people = move || people.get();
     let ink = move || {
         if in_call() {
             colors().accent_text
@@ -610,14 +644,18 @@ fn group(
 /// A drag takes them to another channel, as `drag` allows.
 fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
     let at = element_ref();
-    let status = move || {
+    // As in `channel`: each read of the room copies it.
+    let status = computed(move || {
         let room = state.live.room();
         room.filter(|r| r.presence)
             .and_then(|_| scene::status_line(&m.get()))
-    };
-    let mark = move || state.mark(&m.get());
+    });
+    let status = move || status.get();
+    let mark = computed(move || state.mark(&m.get()));
+    let mark = move || mark.get();
     let speaking = move || mark() == Mark::Speaking;
-    let mine = move || state.live.room().is_some_and(|r| r.me == m.get().id);
+    let mine = computed(move || state.live.room().is_some_and(|r| r.me == m.with(|m| m.id)));
+    let mine = move || mine.get();
     let open = move || {
         let id = m.with(|m| m.id);
         state.volume.get().is_some_and(|(u, _)| u == id)

@@ -124,3 +124,42 @@ fn the_preview_stops_while_the_window_is_hidden_and_keeps_its_place() {
         !video.previewing()
     });
 }
+
+/// 全屏 of the watched share covers the card, so the preview under it does
+/// not decode, and comes back with the card.
+#[test]
+fn the_preview_stops_under_a_full_screen_watch() {
+    let (addr, key) = server();
+    let dirs = tempfile::tempdir().unwrap();
+    let _xu = Peer::sharing(
+        &dirs.path().join("xu"),
+        addr,
+        key,
+        "老许",
+        0,
+        FakeVideo::default(),
+        ShareSource::Screen(1),
+    );
+    let video = FakeVideo::default();
+    let mut app = start(config(dirs.path(), addr, key, &video));
+    until(&mut app, "the room", |a| {
+        named(a, "共享屏幕").is_some_and(|n| !n.disabled)
+    });
+    app.press("id:share").unwrap();
+    app.press("id:start-share").unwrap();
+    until(&mut app, "the picker", |_| video.picking());
+    video.answer(Ok(Some(ShareSource::Screen(1))));
+    app.press("id:tree >> role:button[观看老许的屏幕]").unwrap();
+    until(&mut app, "the watch beside the preview", |a| {
+        count(a, "share-view") == 1 && count(a, "preview") == 1 && video.previewing()
+    });
+
+    app.press_key("f").unwrap();
+    until(&mut app, "no preview under the picture", |a| {
+        count(a, "fullscreen") == 1 && !video.previewing()
+    });
+    app.press_key("escape").unwrap();
+    until(&mut app, "the preview back in the card", |a| {
+        count(a, "fullscreen") == 0 && video.previewing()
+    });
+}

@@ -2,12 +2,19 @@
 //! its name and size; a press on someone else's saves it where the save
 //! dialog says, once fetched.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime};
+
 use crate::support::Peer;
-use crate::support::drive::{named, open_chat, start, until};
+use crate::support::drive::{Driver, engine, named, open_chat, sends, start, until};
 use crate::support::pictures::url;
 use howl_ui::strings;
-use nsh_core::ImageData;
+use nsh_core::animation::AnimationOp;
 use nsh_core::picker::{Pick, PickedFile};
+use nsh_core::platform::Os;
+use nsh_core::time::Clock;
+use nsh_core::{ImageData, MountItem};
 
 fn files(app: &nsh_testing::Headless) -> usize {
     app.screen().count("id:file").unwrap()
@@ -73,6 +80,37 @@ fn a_file_goes_by_pick_and_drop_and_saves_where_the_user_chooses() {
     until(&mut app, "the saved file", |_| {
         std::fs::read(&to).is_ok_and(|b| b == bytes)
     });
+}
+
+/// The line that says why a file did not go enters once, and then stands
+/// still while the clock that ends it ticks.
+#[test]
+fn why_a_file_did_not_go_enters_once() {
+    let (addr, key) = crate::support::server();
+    let dirs = tempfile::tempdir().unwrap();
+    let token = Some(crate::support::invite(addr));
+    let config = crate::support::config(dirs.path().join("me"), addr, key, token);
+    let mut engine = engine(Os::MacOs, config);
+    engine.clock = Clock::manual(SystemTime::now());
+    let mut app = Driver::launch(engine);
+    open_chat(&mut app);
+    until(&mut app, "online", sends);
+    let empty = dirs.path().join("empty.txt");
+    std::fs::write(&empty, b"").unwrap();
+    app.drop_files("id:chat", vec![url(&empty)]).unwrap();
+    app.wait_id("id:bad-image");
+    app.settle();
+
+    let starts = Arc::new(AtomicUsize::new(0));
+    let seen = starts.clone();
+    app.observe(move |_, batch| {
+        let start = |i: &&MountItem| matches!(i, MountItem::Animation(AnimationOp::Start { .. }));
+        let new = batch.items.iter().filter(start).count();
+        seen.fetch_add(new, Ordering::Relaxed);
+    });
+    app.run_for(Duration::from_secs(1)).unwrap();
+    assert_eq!(app.count("id:bad-image"), 1, "the line stands");
+    assert_eq!(starts.load(Ordering::Relaxed), 0, "it entered again");
 }
 
 /// Every kind of message, a long text, a wide picture and a file, ends

@@ -40,7 +40,7 @@ use crate::popup::{ActionMenu, MenuItem, ValueMenu, value_menu};
 use crate::settings::least_size;
 use crate::state::State;
 use crate::stickers;
-use crate::volume::{ask, in_order};
+use crate::volume::ask;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
@@ -713,7 +713,7 @@ fn member_row(state: State, row: ReadSignal<MemberRow>) -> impl IntoElement {
         };
         let r = row.get();
         let all = scene::person_menu(&server, r.id, r.admin, r.silenced);
-        in_order(all).into_iter().map(|a| (server.key, a)).collect()
+        all.into_iter().map(|a| (server.key, a)).collect()
     };
     let more = move || {
         let mut items = Vec::new();

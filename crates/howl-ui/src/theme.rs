@@ -282,6 +282,11 @@ pub fn widescreen(height: f32) -> f32 {
     height * 16.0 / 9.0
 }
 
+/// The height of a 16:9 picture of this width.
+pub fn widescreen_height(width: f32) -> f32 {
+    width * 9.0 / 16.0
+}
+
 /// A length with a ring of `ring` around it: on both sides.
 pub fn ringed(length: f32, ring: f32) -> f32 {
     length + 2.0 * ring
