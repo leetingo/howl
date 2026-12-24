@@ -212,11 +212,12 @@ fn made(
         )
 }
 
-/// The least height of the chat under the picture: its composer, whole over
-/// the keyboard, and enough of the messages to read the newest, as those
-/// count as read.
+/// The least height of the chat under the picture: its composer with the
+/// reply's bar, whole over the keyboard, and enough of the messages to read
+/// the newest, as those count as read.
 fn chat_least(state: State) -> f32 {
-    crate::dock::page_end(state) + PHONE.bar_stack_gap + PHONE.touch + PHONE.watch_list_min
+    let composer = PHONE.touch + state.reply_height();
+    crate::dock::page_end(state) + PHONE.bar_stack_gap + composer + PHONE.watch_list_min
 }
 
 fn chat_fit(fullscreen: bool) -> Fit {

@@ -95,11 +95,14 @@ pub fn page_end(state: State) -> f32 {
 }
 
 /// Where floating notes stand: over the bars, and on a page with a chat
-/// over its field too, so a note never covers what the user types.
+/// over its field and the reply's bar too, so a note never covers what the
+/// user types.
 pub fn notes_end(state: State) -> f32 {
     let l = &PHONE;
     if state.route.get().shows_chat() {
-        page_end(state) + l.hit + l.bar_stack_gap
+        // One gap under the composer, one over it.
+        let composer = l.hit + state.reply_height();
+        page_end(state) + composer + 2.0 * l.bar_stack_gap
     } else {
         room(state, state.top())
     }

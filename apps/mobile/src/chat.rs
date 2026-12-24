@@ -868,7 +868,7 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
                 .ease_out()
                 .child(icon("send", l.icon)),
         );
-    let original = move || replies_to(state);
+    let original = move || state.replies_to();
     let surface = floating(
         view()
             .flex_1()
@@ -945,21 +945,6 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
         )
 }
 
-/// The message the draft of the chat answers.
-fn replies_to(state: State) -> Option<Original> {
-    let at = state.chat_place()?;
-    (state.live.drafts).with(|d| d.reply(&at).cloned())
-}
-
-/// How much higher the composer is while its draft is a reply: what
-/// floats over it stands on the bar.
-fn reply_height(state: State) -> f32 {
-    match replies_to(state) {
-        Some(_) => PHONE.reply_bar,
-        None => 0.0,
-    }
-}
-
 /// Over the field while the user writes a reply: whose message it answers,
 /// what that says, and the key that drops it.
 fn reply_bar(
@@ -1024,7 +1009,7 @@ fn mention_list(state: State, picker: Picker, fit: Fit) -> impl IntoElement {
                     .absolute()
                     .left(px(l.room_x))
                     .right(px(l.room_x))
-                    .bottom(move || px(l.touch + reply_height(state) + l.bar_stack_gap))
+                    .bottom(move || px(l.touch + state.reply_height() + l.bar_stack_gap))
                     .pt(px(l.mention_top))
                     .pb(px(l.bar_stack_gap))
                     .rounded(px(l.mention_radius))
@@ -1069,7 +1054,7 @@ fn list_room(state: State, fit: Fit) -> f32 {
     let taken = (fit.above)(state)
         + crate::dock::page_end(state)
         + l.touch
-        + reply_height(state)
+        + state.reply_height()
         + 3.0 * l.bar_stack_gap
         + l.mention_top
         + l.bar_stack_gap;
@@ -1152,7 +1137,7 @@ fn command_list(state: State, picker: slash::Picker, fit: Fit) -> impl IntoEleme
                     .absolute()
                     .left(px(l.room_x))
                     .right(px(l.room_x))
-                    .bottom(move || px(l.touch + reply_height(state) + l.bar_stack_gap))
+                    .bottom(move || px(l.touch + state.reply_height() + l.bar_stack_gap))
                     .pt(px(l.mention_top))
                     .pb(px(l.bar_stack_gap))
                     .rounded(px(l.mention_radius))
@@ -1261,7 +1246,7 @@ fn unsent(state: State) -> impl IntoElement {
                 .absolute()
                 .left(px(0.0))
                 .right(px(0.0))
-                .bottom(move || px(l.hit + reply_height(state) + l.bar_stack_gap))
+                .bottom(move || px(l.hit + state.reply_height() + l.bar_stack_gap))
                 .items_center()
                 .child(
                     floating(

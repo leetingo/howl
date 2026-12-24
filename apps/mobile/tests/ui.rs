@@ -7306,20 +7306,21 @@ fn the_chat_moves_for_new_rows_not_for_the_rooms_other_changes() {
     });
 }
 
-/// A note over a chat page floats above its field: above the bars, or
-/// above the keyboard while it is up. The chat of another channel holds no
-/// presence row of this user's call, so who comes into the call shows as
-/// a note over it.
+/// A note over a chat page floats above its field, and above the bar of a
+/// reply: above the bars, or above the keyboard while it is up. The chat
+/// of another channel holds no presence row of this user's call, so who
+/// comes into the call shows as a note over it.
 #[test]
 fn a_note_on_a_room_page_floats_above_the_field() {
     let Some(_one) = own_app() else { return };
-    for keyboard in [0.0, 300.0] {
+    for (keyboard, replies) in [(0.0, false), (300.0, false), (0.0, true), (300.0, true)] {
         let (link, _) = server("杭州");
         let dirs = tempfile::tempdir().unwrap();
         let device = Device {
             keyboard,
             ..Device::default()
         };
+        let lan = Peer::join(&dirs.path().join("lan"), &link, "阿岚", 1, false);
         let mut app = boot(Os::Android, &dirs.path().join("me"), device);
         welcome(&mut app, &link);
         to_channels(&mut app);
@@ -7327,12 +7328,21 @@ fn a_note_on_a_room_page_floats_above_the_field() {
         choose_held(&mut app, &game, "view-messages");
         app.wait_id("id:page-chat");
         app.wait_id("id:message");
+        let field = if replies {
+            lan.say("人齐了吗？");
+            let asked = said(&mut app, "人齐了吗？");
+            choose_held(&mut app, &asked, "reply");
+            app.wait_id("id:reply-bar");
+            "id:reply-bar"
+        } else {
+            "id:message"
+        };
         let _deer = Peer::join(&dirs.path().join("lu"), &link, "小鹿", 0, false);
         until(&mut app, "小鹿's note", |a| a.count("id:note") == 1);
-        let (note, field) = (place(&app, "id:note"), place(&app, "id:message"));
+        let (note, at) = (place(&app, "id:note"), place(&app, field));
         assert!(
-            note.1 + note.3 <= field.1,
-            "keyboard {keyboard}: the note {note:?} covers the field {field:?}"
+            note.1 + note.3 <= at.1,
+            "keyboard {keyboard}: the note {note:?} covers {field} {at:?}"
         );
     }
 }

@@ -21,11 +21,11 @@ use howl_ui::language::Word;
 use howl_ui::live::{self, Kept, Live, Shell, core};
 use howl_ui::media::Voice;
 use howl_ui::onboarding::Guide;
-use howl_ui::scene::{self, Phase};
+use howl_ui::scene::{self, Original, Phase};
 use howl_ui::share::{self, Watch};
 use howl_ui::stickers::Tab;
 use howl_ui::task::outlive;
-use howl_ui::theme::DURATION_NOTICE;
+use howl_ui::theme::{DURATION_NOTICE, PHONE};
 use howl_ui::update::Updater;
 
 use crate::corner::Corner;
@@ -829,6 +829,21 @@ impl State {
     /// the channel there.
     pub fn chat_place(&self) -> Option<Place> {
         Place::of(&self.chat_server()?)
+    }
+
+    /// The message that the draft of the chat answers.
+    pub fn replies_to(&self) -> Option<Original> {
+        let at = self.chat_place()?;
+        (self.live.drafts).with(|d| d.reply(&at).cloned())
+    }
+
+    /// How much higher the composer is while its draft is a reply: what
+    /// floats over it stands on the bar.
+    pub fn reply_height(&self) -> f32 {
+        match self.replies_to() {
+            Some(_) => PHONE.reply_bar,
+            None => 0.0,
+        }
     }
 
     pub fn chat(&self) -> Option<Chat> {
