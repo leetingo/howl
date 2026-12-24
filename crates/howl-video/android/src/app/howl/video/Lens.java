@@ -37,7 +37,7 @@ public final class Lens {
     private final Context context;
     private final String id;
     private final Range<Integer> fps;
-    /** The native side's hold on the sink, given back with `failed`. */
+    /** The native side's hold on the sink, given back with `failed` and `reshape`, on the relay's thread. */
     private final long handle;
     private final Relay relay;
     private final Handler handler;
@@ -100,10 +100,9 @@ public final class Lens {
         String id = find(context, front);
         if (id == null) return null;
         Lens lens = new Lens(context, id, output, width, height, rate, handle);
-        if (lens.relay == null) {
-            lens.tilt.disable();
-            return null;
-        }
+        if (lens.relay == null) return null;
+        // Not before the relay's thread runs, which hears of a turn.
+        if (lens.tilt.canDetectOrientation()) lens.tilt.enable();
         lens.handler.post(lens::openCamera);
         return lens;
     }
@@ -127,13 +126,16 @@ public final class Lens {
                 if (degrees == ORIENTATION_UNKNOWN) return;
                 turned = quarter(degrees, turned);
                 lastTurned = turned;
-                if (!told && !closed && (turn(sensor, front, turned) % 180 != 0) != portrait) {
+                if (!told && (turn(sensor, front, turned) % 180 != 0) != portrait) {
                     told = true;
-                    reshape(handle);
+                    // `close` waits for the relay's thread, not for this
+                    // one, before the native side frees the handle.
+                    handler.post(() -> {
+                        if (!closed) reshape(handle);
+                    });
                 }
             }
         };
-        if (tilt.canDetectOrientation()) tilt.enable();
         relay = Relay.start(output, width, height, size.getWidth(), size.getHeight(), rate,
                 () -> turn(sensor, front, turned));
         handler = relay == null ? null : relay.handler;
