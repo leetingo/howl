@@ -1944,17 +1944,7 @@ impl ServerMsg {
         };
         let users = |users: &[User]| users.iter().map(user).collect();
         let off = |users: &[User]| users.iter().any(|u| u.state.off);
-        Some(match self {
-            ServerMsg::Extensions(_) | ServerMsg::ExtensionLink { .. } if rev < EXTENSIONS_REV => {
-                return None;
-            }
-            ServerMsg::Availability { .. } if rev < 3 => return None,
-            ServerMsg::Presence { .. } if rev < PRESENCE_REV => return None,
-            ServerMsg::Playing { .. } if rev < PLAYING_REV => return None,
-            ServerMsg::Still { .. } if rev < STILL_REV => return None,
-            ServerMsg::Recalled { .. } if rev < RECALL_REV => return None,
-            ServerMsg::Stickers(_) if rev < STICKERS_REV => return None,
-            ServerMsg::Redeemed { .. } if rev < REDEEMED_REV => return None,
+        let read = match self {
             ServerMsg::State { id, state } if rev < 3 && state.off => {
                 Cow::Owned(ServerMsg::State {
                     id: *id,
@@ -2040,7 +2030,8 @@ impl ServerMsg {
                 })
             }
             _ => Cow::Borrowed(self),
-        })
+        };
+        read.holds(rev).then_some(read)
     }
 
     /// The `Unread` messages of a login at `rev`, oldest mentions first,

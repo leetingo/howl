@@ -126,6 +126,11 @@ pub(crate) fn from_prefix<T: Wire>(bytes: &[u8], rev: u16) -> Result<T, WireErro
 
 pub trait Wire: Sized {
     fn encode(&self, w: &mut Writer) -> Result<(), WireError>;
+    /// Whether revision `rev` has every variant in the value: false exactly
+    /// where `encode` gives `NotInRev`.
+    fn holds(&self, _rev: u16) -> bool {
+        true
+    }
     fn decode(r: &mut Reader<'_>) -> Result<Self, WireError>;
     /// Defines the type in `s` at `s.rev()`, and names it.
     fn schema(s: &mut Schema) -> String;
@@ -298,6 +303,9 @@ impl<T: Wire> Wire for Option<T> {
             }
         }
     }
+    fn holds(&self, rev: u16) -> bool {
+        self.iter().all(|v| v.holds(rev))
+    }
     fn decode(r: &mut Reader<'_>) -> Result<Self, WireError> {
         match r.byte()? {
             0 => Ok(None),
@@ -314,6 +322,9 @@ impl<T: Wire> Wire for Vec<T> {
     fn encode(&self, w: &mut Writer) -> Result<(), WireError> {
         w.varint(self.len() as u64);
         T::encode_seq(self, w)
+    }
+    fn holds(&self, rev: u16) -> bool {
+        self.iter().all(|v| v.holds(rev))
     }
     fn decode(r: &mut Reader<'_>) -> Result<Self, WireError> {
         let n = r.varint(10)?;

@@ -1539,6 +1539,36 @@ fn a_revision_2_value_does_not_encode_at_revision_1() {
         });
     }
     assert_eq!(to_vec(&nested, 1), refused("Kind", "Italic"));
+    assert!(nested.holds(2) && !nested.holds(1));
+}
+
+/// What the server sends a session is on the wire at its revision: it
+/// leaves out a message of a later one. A message of the session's own
+/// revision goes only for one of `ANSWERS`, which no request that the
+/// session can make waits for; any other gets an older value.
+#[test]
+fn a_server_message_an_old_peer_lacks_is_left_out() {
+    const ANSWERS: [ServerMsg; 4] = [
+        ServerMsg::Denied(Denied::NoScope),
+        ServerMsg::Denied(Denied::Busy),
+        ServerMsg::Denied(Denied::TooManyStickers),
+        ServerMsg::Closed(CloseReason::Disabled),
+    ];
+    for (name, sample, _) in samples() {
+        let Sample::Server(msg) = sample else {
+            continue;
+        };
+        for rev in MIN_PEER_REV..=WIRE_REV {
+            assert_eq!(msg.holds(rev), to_vec(&msg, rev).is_ok(), "{name} at {rev}");
+            if let Some(read) = msg.readable_at(rev) {
+                let sent = to_vec(&*read, rev);
+                assert!(sent.is_ok(), "{name} at {rev}: {msg:?}: {sent:?}");
+            } else if let Err(WireError::NotInRev { ty, .. }) = to_vec(&msg, rev) {
+                let known = ty == "ServerMsg" || ANSWERS.contains(&msg);
+                assert!(known, "{name} at {rev}: {msg:?} is left out");
+            }
+        }
+    }
 }
 
 #[test]
