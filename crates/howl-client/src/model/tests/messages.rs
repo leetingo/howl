@@ -1900,6 +1900,35 @@ fn a_channel_with_a_few_live_messages_asks_for_those_before_them() {
     assert_eq!(view(&mut t, Some(SIDE)), [], "the rest as the user asks");
 }
 
+/// A page that brings no line to the chat, as the user left it or a line
+/// came live since the ask, does not count as the answer: the chat asks
+/// again as it shows.
+#[test]
+fn a_channel_whose_first_page_was_dropped_asks_again() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    let bob = UserId([2; 32]);
+    let view = |t: &mut T, channel| pages(&t.act(Action::ViewChat { server: A, channel }));
+    let page = |before| ServerMsg::Page {
+        channel: SIDE,
+        before,
+        chats: (7..=9).map(|n| chat(bob, n, "side")).collect(),
+        events: Vec::new(),
+        start: false,
+    };
+    t.msg(A, link, unread([0, 9], [0, 9], Vec::new()));
+    assert_eq!(view(&mut t, Some(SIDE)), [(SIDE, u64::MAX)]);
+    assert_eq!(view(&mut t, None), []);
+    assert_eq!(pages(&t.msg(A, link, page(u64::MAX))), [], "no one looks");
+    assert_eq!(view(&mut t, Some(SIDE)), [(SIDE, u64::MAX)]);
+    let live = t.msg(A, link, heard(2, chat(bob, 10, "live")));
+    assert_eq!(pages(&live), [], "one at a time");
+    let out = t.msg(A, link, page(u64::MAX));
+    assert_eq!(pages(&out), [(SIDE, 10)]);
+    assert_eq!(pages(&t.msg(A, link, page(10))), []);
+    assert_eq!(t.chat(A).unwrap().messages.len(), 4);
+}
+
 /// The server took presence lines before this client did: the cache an
 /// older build kept holds messages with presence lines missing between
 /// them, as its link read none. The store drops that cache as it moves

@@ -107,7 +107,8 @@ pub(super) struct Sent {
     /// The channels of which a `History` or a page came on this link.
     brought: HashSet<ChannelId>,
     /// By channel: the `before` of the last page `Messages::fill` asked
-    /// for on this link, and how many it asked for.
+    /// for on this link, and how many it asked for; none once a page was
+    /// dropped, as it brought no line.
     filled: HashMap<ChannelId, (u64, usize)>,
     /// The read marks the server holds, by channel, once its `Unread`
     /// told them; marks newer than these go to it.
@@ -1047,9 +1048,9 @@ impl Entry {
             } => {
                 // The page asked for. One that no longer adjoins the
                 // oldest line held, as a `History` cut the lines it went
-                // before, is dropped: the user may ask again. So is one for
-                // a channel the user left, as only the open channel holds
-                // lines past the window.
+                // before, is dropped: `fill` or the user may ask again. So
+                // is one for a channel the user left, as only the open
+                // channel holds lines past the window.
                 if s.messages.paging != Some((channel, before)) {
                     return false;
                 }
@@ -1059,6 +1060,7 @@ impl Entry {
                 let open = messages.chats.is_open(channel);
                 fx.chat_changed(key);
                 if !known || !adjoins || !open {
+                    s.messages.filled.remove(&channel);
                     return false;
                 }
                 s.messages.brought.insert(channel);
