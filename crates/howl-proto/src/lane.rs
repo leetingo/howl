@@ -770,7 +770,7 @@ mod tests {
             (Want::Nothing, 254),
         ] {
             let plain = written(Packet::Want(want));
-            assert_eq!(plain, [WANT, byte], "as each release reads it");
+            assert_eq!(plain, [WANT, byte], "its byte on the lane");
             assert_eq!(Packet::parse(&plain), Some(Packet::Want(want)));
         }
         let mut past = written(Packet::Offer(Offer::new(Some(0), None, &layers[..2])));

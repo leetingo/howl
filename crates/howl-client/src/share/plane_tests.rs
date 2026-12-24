@@ -1882,6 +1882,34 @@ async fn a_watcher_who_wants_no_picture_gets_the_sound_alone() {
     assert_eq!((marks, offer.and_then(|o| o.on)), (vec![1], Some(1)));
 }
 
+/// The rest of a picture on its way out is not sent to a watcher who wants
+/// no picture any more.
+#[tokio::test]
+async fn a_picture_on_its_way_out_stops_with_the_want() {
+    let t = Instant::now();
+    let (mut p, [mut one, _]) = layered(t, original()).await;
+    cap_lane(&mut p, 1, 1_000_000, t);
+    let frame = VideoFrame {
+        codec: Codec::H264,
+        keyframe: true,
+        data: vec![0; 60_000],
+    };
+    for (n, size) in SIZES.into_iter().enumerate() {
+        let (layer, frame) = (n as u8, frame.clone());
+        let frame = LayerFrame { layer, size, frame };
+        p.captured(Ok(Item::Frame(0, frame)), t);
+    }
+    p.tick(t + MS);
+    assert!(!got(&mut one).await.0.is_empty(), "it started");
+    one.send(0, &p, Packet::Want(Want::Nothing)).await;
+    take(&mut p, t + MS).await;
+    got(&mut one).await;
+    for n in 1..100 {
+        p.tick(t + n * 20 * MS);
+    }
+    assert_eq!(got(&mut one).await.0, [0; 0]);
+}
+
 /// A chosen bitrate is the top layer's ceiling, and each layer below gets
 /// its share by its pixels, however fast the paths.
 #[tokio::test]
