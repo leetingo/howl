@@ -182,7 +182,6 @@ pub fn server(key: ServerKey, status: Status, room: Option<Room>) -> Server {
     }
 }
 
-/// This user leaves the voice of `server`.
 pub fn leave_voice(server: &mut Server) {
     server.voice = false;
     let room = server.room.as_mut();

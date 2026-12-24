@@ -403,7 +403,6 @@ impl ExtensionSwitches {
         Self { chosen, on }
     }
 
-    /// The scopes switched on.
     pub fn chosen(self) -> Scopes {
         self.chosen.get()
     }

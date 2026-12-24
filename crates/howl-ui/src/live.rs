@@ -1093,7 +1093,6 @@ impl Live {
         here
     }
 
-    /// Adds a sticker of the chat at `at` to 我的表情.
     fn keep_sticker(self, at: &Place, sticker: Sticker) {
         let Some(added) = core(|c| c.keep_sticker(sticker)) else {
             return;
@@ -1630,8 +1629,6 @@ impl Live {
         self.extension_link.set(core(|c| c.add_extension(server)));
     }
 
-    /// The user turned the switch of `scope` on the page of an extension on
-    /// `server`, whose switches are `switches`.
     pub fn extension_switch(
         self,
         server: ServerKey,
@@ -2081,7 +2078,6 @@ mod tests {
         fixture::server(key, Status::Online, Some(fixture::room(vec![member(1, 1)])))
     }
 
-    /// The audio while a call holds the device.
     fn in_voice() -> Audio {
         Audio {
             call: true,
