@@ -163,7 +163,7 @@ trait Opener<S: Pair> {
 
     /// Tries to add a microphone to a running speaker-only pair without
     /// dropping `current` if the microphone fails. Returns `Ok(Err(e))`
-    /// when the microphone failed and `current` stayed alive, `Ok(Ok(()))`
+    /// when the microphone failed and a speaker plays on alone, `Ok(Ok(()))`
     /// when `current` was replaced with a full pair, or `Err(e)` if
     /// replacing the speaker itself failed (leaving `current` as `None`).
     fn add_mic(
@@ -393,9 +393,10 @@ impl<S: Pair> Follower<S> {
         };
         match result {
             Ok((ids, None)) => {
+                let route = route(ids);
+                self.shared.plays_on(route.1.playback, false);
                 let cleared_error = self.report.clear_failed();
-                self.report
-                    .emit_switched(route(ids), chosen || cleared_error);
+                self.report.emit_switched(route, chosen || cleared_error);
                 if let Some(event) = self.permission.report(allowed, chosen) {
                     self.report.emit(event);
                 }
@@ -404,6 +405,7 @@ impl<S: Pair> Follower<S> {
                 // Not denied, or no microphone would have been tried.
                 self.report.clear_failed();
                 let (_, output) = route(ids);
+                self.shared.plays_on(output.playback, false);
                 let error = mic_error;
                 let alone = DeviceEvent::SpeakerOnly { output, error };
                 self.report.emit_running(alone, chosen);
@@ -970,11 +972,12 @@ fn mic_allowed() -> Option<bool> {
 struct Builder(NonNull<ffi::AAudioStreamBuilder>);
 
 impl Builder {
-    /// 48 kHz mono f32, shared, low latency, for voice communication, with
-    /// its own audio session. A microphone has a `preset`, a speaker none.
-    /// Errors reach `failed` with `generation`.
+    /// 48 kHz f32 in `channels`, shared, low latency, for voice
+    /// communication, with its own audio session. A microphone has a
+    /// `preset`, a speaker none. Errors reach `failed` with `generation`.
     fn new(
         preset: Option<ffi::aaudio_input_preset_t>,
+        channels: Channels,
         device: i32,
         generation: usize,
     ) -> Result<Self, DeviceError> {
@@ -1014,7 +1017,7 @@ impl Builder {
         unsafe {
             ffi::AAudioStreamBuilder_setDeviceId(b, device);
             ffi::AAudioStreamBuilder_setFormat(b, ffi::AAUDIO_FORMAT_PCM_FLOAT as _);
-            ffi::AAudioStreamBuilder_setChannelCount(b, 1);
+            ffi::AAudioStreamBuilder_setChannelCount(b, channels as i32);
             ffi::AAudioStreamBuilder_setSampleRate(b, SAMPLE_RATE as i32);
             ffi::AAudioStreamBuilder_setSharingMode(b, ffi::AAUDIO_SHARING_MODE_SHARED as _);
             ffi::AAudioStreamBuilder_setPerformanceMode(
@@ -1082,11 +1085,11 @@ impl Stream {
     }
 
     /// Its burst and its buffer capacity in frames. `render` and `drain`
-    /// take its samples as mono f32 at 48 kHz, so a stream that runs
-    /// otherwise fails, though AAudio fails such an open itself. So does one
+    /// take its samples as f32 in `channels` at 48 kHz, so a stream that
+    /// runs otherwise fails, though AAudio fails such an open itself. So does one
     /// without a burst or a buffer, whose microphone samples the backlog
     /// would drop.
-    fn shape(&self, step: &'static str) -> Result<(usize, usize), DeviceError> {
+    fn shape(&self, step: &'static str, wanted: Channels) -> Result<(usize, usize), DeviceError> {
         let s = self.ptr();
         // SAFETY: the stream is live.
         let (format, channels, rate, burst, capacity) = unsafe {
@@ -1098,25 +1101,26 @@ impl Stream {
                 ffi::AAudioStream_getBufferCapacityInFrames(s),
             )
         };
-        sized(format, channels, rate, burst, capacity).ok_or(DeviceError::Os {
+        let shape = (format, channels, rate, burst, capacity);
+        sized(wanted, shape).ok_or(DeviceError::Os {
             step,
             status: ffi::AAUDIO_ERROR_INVALID_FORMAT,
         })
     }
 }
 
-/// The burst and the capacity of a mono f32 stream at 48 kHz that has both.
+/// The burst and the capacity of an f32 stream in the `wanted` channels at
+/// 48 kHz that has both, from its format, channel count, rate, burst and
+/// capacity.
 fn sized(
-    format: ffi::aaudio_format_t,
-    channels: i32,
-    rate: i32,
-    burst: i32,
-    capacity: i32,
+    wanted: Channels,
+    (format, channels, rate, burst, capacity): (ffi::aaudio_format_t, i32, i32, i32, i32),
 ) -> Option<(usize, usize)> {
-    let mono =
-        format == ffi::AAUDIO_FORMAT_PCM_FLOAT as _ && channels == 1 && rate == SAMPLE_RATE as i32;
+    let right = format == ffi::AAUDIO_FORMAT_PCM_FLOAT as _
+        && channels == wanted as i32
+        && rate == SAMPLE_RATE as i32;
     match (usize::try_from(burst), usize::try_from(capacity)) {
-        (Ok(burst @ 1..), Ok(capacity @ 1..)) if mono => Some((burst, capacity)),
+        (Ok(burst @ 1..), Ok(capacity @ 1..)) if right => Some((burst, capacity)),
         _ => None,
     }
 }
@@ -1153,9 +1157,9 @@ struct LiveMic {
 impl Streams {
     /// On Android's pick, which follows the communication device.
     fn open_mic(generation: usize, echo: Echo) -> Result<LiveMic, DeviceError> {
-        let builder = Builder::new(Some(mic_preset(echo)), 0, generation)?;
+        let builder = Builder::new(Some(mic_preset(echo)), Channels::Mono, 0, generation)?;
         let stream = builder.open("open microphone")?;
-        let (burst, capacity) = stream.shape("open microphone")?;
+        let (burst, capacity) = stream.shape("open microphone", Channels::Mono)?;
         stream.start("start microphone")?;
         // Unverified: Android has attached the preset's effects to the
         // session by the time the stream started.
@@ -1168,6 +1172,7 @@ impl Streams {
     }
 
     fn open_speaker(
+        channels: Channels,
         speaker: i32,
         mic: Option<LiveMic>,
         generation: usize,
@@ -1179,7 +1184,7 @@ impl Streams {
             Some(mic) => (Some(mic.stream), mic.burst, mic.capacity, mic.echo),
             None => (None, 0, 0, echo),
         };
-        let speaker = Builder::new(None, speaker, generation)?;
+        let speaker = Builder::new(None, channels, speaker, generation)?;
         // SAFETY: the builder is live; `render` takes the generation as a
         // number and never dereferences it.
         unsafe {
@@ -1190,14 +1195,15 @@ impl Streams {
             );
         }
         let speaker = speaker.open("open speaker")?;
-        let (speaker_burst, _) = speaker.shape("open speaker")?;
+        let (speaker_burst, _) = speaker.shape("open speaker", channels)?;
         let bursts = mic_burst + speaker_burst;
         // Twice both bursts. On the emulator, with 2180-frame speaker
         // bursts, once both bursts gave a shortfall or a trim every 0.6 s;
         // twice gave one in 20 s.
         let period = Period {
             mic: mic_stream.as_ref().map(|mic| mic.0),
-            feed: Feed::new(shared, MAX_PERIOD, Channels::Mono, echo),
+            feed: Feed::new(shared, MAX_PERIOD, channels, echo),
+            channels,
             health: Arc::clone(health),
             chunk: vec![0.0; CHUNK].into(),
             reads: mic_capacity / CHUNK + 1,
@@ -1215,7 +1221,28 @@ impl Streams {
         Ok(streams)
     }
 
+    /// In stereo, or in mono where the speaker takes no stereo, at whatever
+    /// step it refuses it: only the speaker makes an open fail. The second
+    /// try has a generation of its own, so a period that the stereo speaker
+    /// still calls never reaches it.
     fn open(
+        speaker: i32,
+        want_mic: bool,
+        cancel_echo: bool,
+        shared: &Arc<Shared>,
+        health: &Arc<Health>,
+    ) -> Result<(Self, Option<DeviceError>), DeviceError> {
+        let open =
+            |channels| Self::open_as(channels, speaker, want_mic, cancel_echo, shared, health);
+        open(Channels::Stereo).or_else(|_| {
+            // What the stereo speaker reported on its way out.
+            health.broken.store(false, SeqCst);
+            open(Channels::Mono)
+        })
+    }
+
+    fn open_as(
+        channels: Channels,
         speaker: i32,
         want_mic: bool,
         cancel_echo: bool,
@@ -1232,7 +1259,7 @@ impl Streams {
         } else {
             (None, None)
         };
-        let streams = Self::open_speaker(speaker, mic, generation, echo, shared, health)?;
+        let streams = Self::open_speaker(channels, speaker, mic, generation, echo, shared, health)?;
         Ok((streams, mic_error))
     }
 
@@ -1254,10 +1281,19 @@ impl Streams {
         // and started, so a failing microphone never drops a working output.
         *current = None;
         reset_errors();
-        let mic = Some(mic);
-        let streams = Self::open_speaker(speaker, mic, generation, echo, shared, health)?;
+        let stereo = Channels::Stereo;
+        let opened =
+            Self::open_speaker(stereo, speaker, Some(mic), generation, echo, shared, health);
+        let (streams, mic_error) = match opened {
+            Ok(streams) => (streams, None),
+            // As in `open`, with a microphone of its generation.
+            Err(_) => {
+                health.broken.store(false, SeqCst);
+                Self::open_as(Channels::Mono, speaker, true, cancel_echo, shared, health)?
+            }
+        };
         *current = Some(streams);
-        Ok(Ok(()))
+        Ok(mic_error.map_or(Ok(()), Err))
     }
 }
 
@@ -1369,6 +1405,8 @@ struct Period {
     /// None while the user denies the microphone.
     mic: Option<NonNull<ffi::AAudioStream>>,
     feed: Feed,
+    /// The speaker's.
+    channels: Channels,
     health: Arc<Health>,
     chunk: Box<[f32]>,
     /// Reads one period makes at most: the microphone's buffer and one more.
@@ -1387,7 +1425,7 @@ impl Period {
     /// Runs the callback with the backlog, or with silence if the
     /// microphone failed.
     fn hand(&mut self, heard: bool, output: &mut [f32]) {
-        for output in output.chunks_mut(MAX_PERIOD) {
+        for output in output.chunks_mut(MAX_PERIOD * self.channels.count()) {
             let backlog = &mut self.backlog;
             self.feed.run(output, |input, epoch| {
                 if heard {
@@ -1448,12 +1486,14 @@ unsafe extern "C" fn render(
             && !samples.is_null()
             && samples.is_aligned()
         {
-            // SAFETY: AAudio passes `frames` mono f32 samples for us to
-            // write during the call; zeroing them first makes the slice
-            // valid even if they were never written.
+            let len = frames * period.channels.count();
+            // SAFETY: AAudio passes `frames` f32 samples of each channel the
+            // stream opened with for us to write during the call; zeroing
+            // them first makes the slice valid even if they were never
+            // written.
             let output = unsafe {
-                ptr::write_bytes(samples, 0, frames);
-                slice::from_raw_parts_mut(samples, frames)
+                ptr::write_bytes(samples, 0, len);
+                slice::from_raw_parts_mut(samples, len)
             };
             period.run(output);
         }
@@ -1504,6 +1544,7 @@ mod tests {
                 Channels::Mono,
                 Echo::Platform { levels: true },
             ),
+            channels: Channels::Mono,
             health: health(),
             chunk: Box::new([]),
             reads: 0,
@@ -1608,10 +1649,16 @@ mod tests {
             },
         ));
         let mut period = idle_period(&shared);
-        let mut output = vec![0.0; MAX_PERIOD + 100];
-        period.run(&mut output);
-        assert_eq!(*lock(&lengths), [MAX_PERIOD, 100]);
-        assert!(output.iter().all(|&s| s == 1.0));
+        for channels in [Channels::Mono, Channels::Stereo] {
+            period.channels = channels;
+            let echo = Echo::Platform { levels: true };
+            period.feed = Feed::new(&shared, MAX_PERIOD, channels, echo);
+            let mut output = vec![0.0; (MAX_PERIOD + 100) * channels.count()];
+            period.run(&mut output);
+            let lengths = mem::take(&mut *lock(&lengths));
+            assert_eq!(lengths, [MAX_PERIOD, 100], "{channels:?}");
+            assert!(output.iter().all(|&s| s == 1.0), "{channels:?}");
+        }
     }
 
     /// Streams that touch no device but arm SLOT as Streams do. They count
@@ -2339,26 +2386,24 @@ mod tests {
     }
 
     #[test]
-    fn only_a_mono_float_stream_at_48_khz_with_a_burst_and_a_buffer_opens() {
+    fn only_a_float_stream_at_48_khz_in_its_channels_with_a_burst_and_a_buffer_opens() {
         let float = ffi::AAUDIO_FORMAT_PCM_FLOAT as ffi::aaudio_format_t;
         let rate = SAMPLE_RATE as i32;
-        assert_eq!(sized(float, 1, rate, 96, 960), Some((96, 960)));
+        for (wanted, count) in [(Channels::Mono, 1), (Channels::Stereo, 2)] {
+            let shape = |channels| sized(wanted, (float, channels, rate, 96, 960));
+            assert_eq!(shape(count), Some((96, 960)));
+            assert_eq!(shape(3 - count), None);
+        }
         let wrong = [
             (ffi::AAUDIO_FORMAT_PCM_I16 as _, 1, rate, 96, 960),
-            (float, 2, rate, 96, 960),
             (float, 1, 44_100, 96, 960),
             (float, 1, rate, -1, 960),
             (float, 1, rate, 96, -1),
             (float, 1, rate, 0, 960),
             (float, 1, rate, 96, 0),
         ];
-        for (format, channels, rate, burst, capacity) in wrong {
-            let shape = (format, channels, rate, burst, capacity);
-            assert_eq!(
-                sized(format, channels, rate, burst, capacity),
-                None,
-                "{shape:?}"
-            );
+        for shape in wrong {
+            assert_eq!(sized(Channels::Mono, shape), None, "{shape:?}");
         }
     }
 
