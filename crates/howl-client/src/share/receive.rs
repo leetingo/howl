@@ -31,8 +31,9 @@ const MOST_MISSING: u64 = 512;
 /// between. It looks up only what it sent in the last half second, which
 /// is fewer at the highest bitrate.
 const MOST_REPORTED: u64 = 16 * MAX_REPORT as u64;
-/// The most frames held at once, as fragments of each come.
-const MOST_FRAMES: usize = 16;
+/// The most frames held at once, as fragments of each come: more than come
+/// in `FRAME_DEADLINE` at 120 fps, so a frame has that long for a resend.
+const MOST_FRAMES: usize = 32;
 /// The frames whose time to come whole measures how late the picture is:
 /// half a second at 60 fps.
 const LAGS: usize = 30;
@@ -486,6 +487,27 @@ mod tests {
         assert_eq!(r.next(t + 209 * MS, true), None);
         let (_, gap) = r.next(t + 210 * MS, true).unwrap();
         assert!(gap);
+    }
+
+    /// At the highest frame rate a share has, a frame still waits its whole
+    /// `FRAME_DEADLINE` for a resend, with the frames after it in line.
+    #[test]
+    fn a_frame_at_120_fps_waits_for_a_resend_as_long_as_any() {
+        let (mut r, t) = (Reassembly::default(), Instant::now());
+        r.add(&pieces(0, true, b"k")[0], t);
+        r.next(t, true).unwrap();
+        let whole = 199 * 120 / 1000;
+        for n in 1..=whole {
+            r.add(&pieces(1 + n, false, b"p")[0], t + n * 1000 * MS / 120);
+        }
+        let late = t + 199 * MS;
+        assert_eq!(r.next(late, true), None, "frame 1 may come");
+        r.add(&pieces(1, false, b"late")[0], late);
+        let (frame, gap) = r.next(late, true).unwrap();
+        assert_eq!((frame.data, gap), (b"late".to_vec(), false));
+        for _ in 0..whole {
+            assert!(!r.next(late, true).unwrap().1, "in order");
+        }
     }
 
     fn reported(plain: &[u8]) -> (u64, Vec<Option<u16>>) {
