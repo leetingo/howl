@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use howl_client::trigger::{Bindings, Busy, Report};
 use howl_client::{
-    Action, Audio, AudioEvent, Ban, ChannelId, Chat, Choice, Client, Delivery, Denied,
+    Action, Audio, AudioEvent, Ban, ChannelId, Chat, Choice, Client, Delivery, Denied, Draft,
     ExtensionInfo, Failure, Hash, ImageError, Invite, InviteInfo, KeySink, Media, Member,
     MemberInfo, MicLevel, Room, Server, ServerKey, Settings, ShareId, ShareSource, ShareStats,
     ShownSticker, Status, Talk, TalkKeys, Threshold, Token, Unfetched, Update, UserId, Video,
@@ -408,6 +408,8 @@ pub struct User {
     pub extension_links: HashMap<u64, Result<Invite, Denied>>,
     /// The newest stats of each server's shares.
     pub stats: HashMap<ServerKey, ShareStats>,
+    /// What the last run kept, as told at the start.
+    pub drafts: Vec<(ServerKey, ChannelId, Draft)>,
 }
 
 impl User {
@@ -464,6 +466,7 @@ impl User {
             extensions: None,
             extension_links: HashMap::new(),
             stats: HashMap::new(),
+            drafts: Vec::new(),
         }
     }
 
@@ -512,6 +515,7 @@ impl User {
                 self.stickers.insert(server, stickers);
             }
             Update::Recalled { .. } => {}
+            Update::Drafts(drafts) => self.drafts = drafts,
             Update::Audio(audio) => self.audio = audio,
             Update::Talk(talk) => self.talk = talk,
             Update::Meter(level) => self.meter = Some(level),

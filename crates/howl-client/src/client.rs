@@ -27,8 +27,8 @@ use crate::prepare::{Made, make};
 use crate::store::{STORE_FILE, Store, Write};
 use crate::video::Video;
 use crate::view::{
-    Action, Added, AudioEvent, ChannelId, Cue, Failure, ImageError, MicLevel, NewSticker, NotAdded,
-    NotSent, Sent, ServerKey, ShareProblem, ShareSource, Source, Threshold, Update,
+    Action, Added, AudioEvent, ChannelId, Cue, Draft, Failure, ImageError, MicLevel, NewSticker,
+    NotAdded, NotSent, Sent, ServerKey, ShareProblem, ShareSource, Source, Threshold, Update,
 };
 
 /// The media encodes one packet per 20 ms frame but cannot wake the loop,
@@ -215,6 +215,11 @@ enum Request {
         new: NewSticker,
         added: oneshot::Sender<Added>,
     },
+    Draft {
+        server: ServerKey,
+        channel: ChannelId,
+        draft: Option<Draft>,
+    },
     Resend {
         id: i64,
         kept: oneshot::Sender<Sent>,
@@ -354,7 +359,8 @@ impl Client {
     /// `chat_text` makes it, and a bot command in it to `picked`, the bot
     /// the user picked it from, as `chat::command` tells. With `reply` it
     /// replies to the message of that `Message::seq` in the channel, where
-    /// `Room::replies` holds. Never blocks.
+    /// `Room::replies` holds. The draft kept for the channel is this
+    /// message, so it goes as the core keeps the message. Never blocks.
     pub fn say(
         &self,
         server: ServerKey,
@@ -373,6 +379,19 @@ impl Client {
             kept,
         });
         async move { answer.await.unwrap_or(Err(NotSent::NotHere)) }
+    }
+
+    /// Keeps what the user typed in `channel` on `server` and has not sent
+    /// for the next start, which tells it by `Update::Drafts`; `None` for
+    /// nothing. It goes to the disk shortly after the last change, or at
+    /// once as the app goes to the background or the client ends. Never
+    /// blocks.
+    pub fn set_draft(&self, server: ServerKey, channel: ChannelId, draft: Option<Draft>) {
+        let _ = self.actions.send(Request::Draft {
+            server,
+            channel,
+            draft,
+        });
     }
 
     /// Sends a file the user chose, as its name and its bytes or path, as
@@ -925,6 +944,7 @@ async fn run(
             &mut answers,
         );
     }
+    model.save_drafts();
     let _ = to_store.send(model.take_writes());
     // A held capture, such as Android's screen recording, would outlive
     // the client.
@@ -1000,6 +1020,11 @@ fn take(
         Request::AddSticker { to, new, added } => {
             answers.added.insert(model.add_sticker(to, new), added);
         }
+        Request::Draft {
+            server,
+            channel,
+            draft,
+        } => model.set_draft(server, channel, draft, Instant::now()),
         Request::Resend { id, kept } => {
             let _ = kept.send(model.resend(id));
         }

@@ -20,6 +20,7 @@ fn a_step_reports_only_the_blocks_that_changed() {
                 Update::Invite { .. }
                 | Update::Members { .. }
                 | Update::Recalled { .. }
+                | Update::Drafts(_)
                 | Update::Added { .. }
                 | Update::Bans { .. }
                 | Update::Invites { .. }
