@@ -1099,11 +1099,15 @@ pub fn bound_commands(about: &mut String, commands: &mut Vec<Command>) {
     }
     let mut kept: Vec<Command> = Vec::new();
     for c in commands.drain(..) {
+        // Not after the loop: a link not let in yet may bring thousands,
+        // and each is compared with all kept before it.
+        if kept.len() == MAX_COMMANDS {
+            break;
+        }
         if c.valid() && !kept.iter().any(|k| k.name == c.name) {
             kept.push(c);
         }
     }
-    kept.truncate(MAX_COMMANDS);
     while commands_bytes(about, &kept) > MAX_COMMANDS_BYTES {
         kept.pop();
     }
@@ -3342,6 +3346,10 @@ mod tests {
         assert_eq!(commands[0], wide(0));
         assert!(commands.len() < MAX_COMMANDS);
     }
+        let short = |i: usize| command(&i.to_string(), "", "");
+        let mut commands: Vec<_> = (0..=MAX_COMMANDS).map(short).collect();
+        bound_commands(&mut about, &mut commands);
+        assert_eq!(commands, (0..MAX_COMMANDS).map(short).collect::<Vec<_>>());
 
     #[test]
     fn a_text_invokes_the_name_after_its_slash() {
