@@ -722,8 +722,8 @@ impl State {
             return;
         };
         let here = server.room.as_ref().and_then(scene::destination);
-        if Phase::of(Some(&server)).can_join_channel() {
-            core(|c| c.join(&server, channel));
+        if let Some(linked) = untracked(|| self.live.linked(server.clone())) {
+            core(|c| c.join(&linked, channel));
         } else if here != Some(channel) {
             return;
         }
@@ -770,7 +770,8 @@ impl State {
     /// 加入语音 on the room page: back into the voice of its server, in its
     /// channel, with the call.
     pub fn join_voice(&self) {
-        if let Some(server) = untracked(|| self.chat_server()) {
+        let linked = untracked(|| self.live.linked(self.chat_server()?));
+        if let Some(server) = linked {
             core(|c| c.join_voice(&server));
         }
     }

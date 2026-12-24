@@ -133,9 +133,9 @@ fn server_tile(
 ) -> impl IntoElement {
     let key = s.with_untracked(|s| s.key);
     let shown = move || highlight.is_selected(key);
-    let online = move || Phase::of(Some(&state.live.shown(s.get()))) == Phase::Online;
+    let online = move || Phase::of(Some(&s.get())) == Phase::Online;
     let unread = move || !shown() && state.live.unread(&s.get());
-    let call_here = move || state.voice_call().is_some_and(|c| c.key == key) && online();
+    let call_here = move || state.live.call().is_some_and(|c| c.key == key) && online();
     let face = move || s.with(images::server_face);
     let picture = move || face().picture.map(|p| p.to_string_lossy().into_owned());
     let tile = move || colors().avatar(face().color);
@@ -170,7 +170,7 @@ fn server_tile(
                 .role(AccessibilityRole::Button)
                 .label(move || s.with(|s| s.label.clone()))
                 .accessibility_value(move || {
-                    let signal = Signal::of(&state.live.shown(s.get())).label();
+                    let signal = Signal::of(&s.get()).label();
                     let mut parts = vec![signal.as_str()];
                     if unread() {
                         parts.push(strings::NEW_MESSAGES.get());
@@ -222,7 +222,7 @@ fn server_tile(
                 )
                 .child(when(call_here, voice_badge))
                 .child(when(
-                    move || scene::needs_user(&state.live.shown(s.get())),
+                    move || scene::needs_user(&s.get()),
                     || dot(move || colors().warning, base_ring).test_id("needs-user"),
                 )),
         )

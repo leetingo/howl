@@ -279,12 +279,6 @@ impl State {
         call.is_some() && call == self.live.server().map(|s| s.key)
     }
 
-    /// The call as the window shows it. Out of voice there is none: the
-    /// column's 加入语音 brings it back.
-    pub fn voice_call(&self) -> Option<Server> {
-        self.live.call().map(|s| self.live.shown(s))
-    }
-
     /// The stage's 加入 takes the call to the server in view, where this
     /// user is in voice. Out of voice the column holds 加入语音 instead.
     pub fn joins_here(&self) -> bool {

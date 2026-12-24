@@ -150,7 +150,6 @@ impl Live {
     /// The card of the bot `id` on `server`, as the app shows that server.
     pub fn bot_card(&self, server: ServerKey, id: UserId) -> Option<BotCard> {
         let shown = (self.servers).with(|all| all.iter().find(|s| s.key == server).cloned())?;
-        let shown = self.shown(shown);
         let list = self.extensions.with(|all| all.get(&server).cloned());
         let listed = self.members.with(|all| all.get(&server).cloned());
         bot_card(

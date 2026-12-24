@@ -131,7 +131,7 @@ fn timeline(state: State) -> impl IntoElement {
     let ask = move || state.live.ask_older(state.chat_server_key());
     let chat = Around {
         state,
-        powers: computed(move || ChatPowers::of(state.chat_server().as_ref())),
+        powers: computed(move || state.live.chat_powers(state.chat_server())),
         jump: timeline.jump,
     };
     timeline

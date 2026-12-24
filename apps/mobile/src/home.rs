@@ -234,7 +234,7 @@ type Note = (u64, String, bool);
 pub fn notes(state: State) -> impl IntoElement {
     let l = &PHONE;
     let lines = computed(move || -> Vec<Note> {
-        let Some(server) = state.live.server().map(|s| state.live.shown(s)) else {
+        let Some(server) = state.live.server() else {
             return Vec::new();
         };
         let copied = state
@@ -476,11 +476,8 @@ pub fn notice(state: State) -> impl IntoElement {
         }
         info().and_then(|n| n.action)
     };
-    let signal = move || {
-        state.live.server().map_or(scene::Signal::Off, |s| {
-            scene::Signal::of(&state.live.shown(s))
-        })
-    };
+    let signal =
+        move || (state.live.server()).map_or(scene::Signal::Off, |s| scene::Signal::of(&s));
     let room = move || state.live.phase().shows_room();
     view()
         .pt(move || {
@@ -631,7 +628,7 @@ fn channel(state: State, id: ChannelId, current: Highlight<ChannelId>) -> impl I
         let server = state.live.server();
         server.is_some_and(|s| state.live.channel_unread(&s, id))
     };
-    let can_join = move || mine() || state.live.can_join_channel();
+    let can_join = move || mine() || state.live.online();
     let people = move || {
         (state.live.room())
             .map(|r| {

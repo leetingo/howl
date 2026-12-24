@@ -18,7 +18,7 @@ pub const QUOTED_NAME_MOST: f32 = 0.5;
 /// message of the chat.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ChatPowers {
-    online: bool,
+    pub(crate) online: bool,
     replies: bool,
     me: Option<UserId>,
 }

@@ -210,7 +210,8 @@ impl Mover {
         };
         match landing {
             Some(Landing::Join(channel)) => {
-                core(|c| c.join(&server, channel));
+                let linked = untracked(|| self.live.linked(server));
+                linked.and_then(|s| core(|c| c.join(&s, channel)));
             }
             Some(Landing::Move(user, channel)) => {
                 core(|c| c.move_user(server.key, user, channel));

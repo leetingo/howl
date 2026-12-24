@@ -8,6 +8,10 @@ mod first_dial;
 mod first_retry;
 #[path = "link/grace.rs"]
 mod grace;
+#[path = "../../../tests/hidden_drop.rs"]
+mod hidden;
+#[path = "link/hidden_drop.rs"]
+mod hidden_drop;
 #[path = "link/network.rs"]
 mod network;
 #[path = "link/no_call.rs"]

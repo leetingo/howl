@@ -86,11 +86,10 @@ fn add(state: State) -> impl IntoElement {
 fn line(state: State, server: &Server) -> Option<String> {
     let call = state.live.call().map(|s| s.key);
     let shown = state.live.server().map(|s| s.key);
-    let server = state.live.shown(server.clone());
-    if Some(server.key) != call && Some(server.key) != shown && !scene::needs_user(&server) {
+    if Some(server.key) != call && Some(server.key) != shown && !scene::needs_user(server) {
         return None;
     }
-    match Phase::of(Some(&server)) {
+    match Phase::of(Some(server)) {
         Phase::Lobby(None) => Some(strings::SERVER_LEFT.get().to_owned()),
         Phase::Lobby(Some(why)) => Some(scene::refusal_line(why)),
         Phase::Connecting => Some(strings::CONNECTING.get().to_owned()),
@@ -117,7 +116,7 @@ fn item(state: State, key: ServerKey, highlight: Highlight<ServerKey>) -> impl I
     let shown = move || highlight.is_selected(key);
     let in_call = move || state.live.call().is_some_and(|s| s.key == key);
     let unread = move || server().is_some_and(|s| state.live.unread(&s));
-    let needs_user = move || server().is_some_and(|s| scene::needs_user(&state.live.shown(s)));
+    let needs_user = move || server().is_some_and(|s| scene::needs_user(&s));
     let line = move || server().and_then(|s| line(state, &s));
     let face = computed(move || {
         server()

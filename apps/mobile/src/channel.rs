@@ -103,7 +103,7 @@ fn join_voice(state: State) -> impl IntoElement {
 pub fn title(state: State) -> impl IntoElement {
     let l = &PHONE;
     let name = move || channel(state).map(|(_, n)| n).unwrap_or_default();
-    let shown = move || state.live.server().map(|s| state.live.shown(s));
+    let shown = move || state.live.server();
     let signal = move || shown().map_or(scene::Signal::Off, |s| scene::Signal::of(&s));
     view()
         .flex_row()

@@ -255,7 +255,7 @@ fn admin_actions(
 ) -> impl IntoElement {
     type Item = (ServerKey, UserId, (String, Option<String>), PersonAction);
     let items = move || -> Vec<Item> {
-        let Some(server) = state.live.server().map(|s| state.live.shown(s)) else {
+        let Some(server) = state.live.server() else {
             return Vec::new();
         };
         let Some(m) = person() else {

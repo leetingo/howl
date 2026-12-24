@@ -649,7 +649,7 @@ impl Peer {
 #[allow(dead_code)]
 pub struct Pipe {
     pub link: String,
-    inner: InnerPipe,
+    pub inner: InnerPipe,
 }
 
 #[allow(dead_code)]

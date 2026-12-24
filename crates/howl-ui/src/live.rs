@@ -21,11 +21,11 @@ use nsh_core::prelude::*;
 
 use crate::core::{
     AddressJoin, Audio, Ban, CanShare, ChannelId, Chat, Core, Event, FieldProblem, Hash, Held,
-    ImageError, InviteCopy, InviteInfo, Lens, Media, Member, MemberInfo, Message, MessageFile,
-    MessageImage, MicLevel, NotAdded, NotSent, Pick, Room, Sent, Server, ServerKey, Set, Settings,
-    ShareBitrate, ShareFps, ShareProblem, ShareQuality, ShareSource, ShareStats, ShownSticker,
-    Sticker, Talk, Unfetched, Update, UserId, Video, Volume, address_answer, invite_to_copy,
-    now_ms,
+    ImageError, InviteCopy, InviteInfo, Lens, Linked, Media, Member, MemberInfo, Message,
+    MessageFile, MessageImage, MicLevel, NotAdded, NotSent, Pick, Room, Sent, Server, ServerKey,
+    Set, Settings, ShareBitrate, ShareFps, ShareProblem, ShareQuality, ShareSource, ShareStats,
+    ShownSticker, Sticker, Talk, Unfetched, Update, UserId, Video, Volume, address_answer,
+    invite_to_copy, now_ms,
 };
 use crate::cues::{self, Heard};
 use crate::drafts::{self, Drafts, Fill, Place, Told};
@@ -320,9 +320,10 @@ pub enum Kept {
 
 #[derive(Clone, Copy)]
 pub struct Live {
+    /// The servers as the apps show them: online while held through a drop.
     pub servers: Signal<Vec<Server>>,
-    /// The servers held through a drop, which show online.
-    pub held: Signal<Held>,
+    /// The servers held through a drop. Only `linked` reads it.
+    pub(crate) held: Signal<Held>,
     pub settings: Signal<Option<Settings>>,
     pub audio: Signal<Audio>,
     pub talk: Signal<Talk>,
@@ -973,10 +974,7 @@ impl Live {
     /// chat at `at`, as that menu would offer it now: a menu keeps the
     /// items it opened with, also for a message recalled since.
     pub fn message_action(self, at: &Place, id: i64, action: MessageAction) {
-        let server = (self.servers).with_untracked(|all| {
-            let server = all.iter().find(|s| s.key == at.server);
-            server.cloned()
-        });
+        let server = untracked(|| self.linked_on(at.server));
         let message = self.chats.with_untracked(|all| {
             let chat = all.get(&at.server).filter(|c| c.channel == at.channel)?;
             chat.messages.iter().find(|m| m.id == id).cloned()
@@ -986,7 +984,7 @@ impl Live {
             action,
             enabled: true,
         };
-        let powers = ChatPowers::of(server.as_ref());
+        let powers = ChatPowers::of(server.as_deref());
         if !untracked(|| self.message_menu(powers, &m)).contains(&run) {
             return;
         }
@@ -1001,11 +999,23 @@ impl Live {
             MessageAction::Recall(_) => {
                 core(|c| c.recall(id));
             }
-            MessageAction::Resend => self.resend(at, server.as_ref(), &m),
+            MessageAction::Resend => {
+                if let Some(server) = server {
+                    self.resend(at, &server, &m);
+                }
+            }
             MessageAction::Discard => {
                 core(|c| c.discard(id));
             }
         }
+    }
+
+    /// What the messages of `server`'s chat offer now. What needs the
+    /// link dims as it drops, held or not.
+    pub fn chat_powers(&self, server: Option<Server>) -> ChatPowers {
+        let mut powers = ChatPowers::of(server.as_ref());
+        powers.online &= server.is_some_and(|s| self.linked(s).is_some());
+        powers
     }
 
     /// `scene::message_menu` of `m` in a chat of `powers`, for this user's
@@ -1036,7 +1046,7 @@ impl Live {
 
     /// Sends a failed message of the chat at `at`, on `server`, again; the
     /// line says why it stays failed, as for a new message.
-    fn resend(self, at: &Place, server: Option<&Server>, m: &Message) {
+    fn resend(self, at: &Place, server: &Linked, m: &Message) {
         let Some(sent) = core(|c| c.resend(server, m)).flatten() else {
             return;
         };
@@ -1118,8 +1128,7 @@ impl Live {
 
     /// Whether the server in view takes stickers, as the apps show it.
     pub fn sends_stickers(&self) -> bool {
-        (self.server().map(|s| self.shown(s)).and_then(|s| s.room))
-            .is_some_and(|room| room.rights.send_stickers)
+        (self.server().and_then(|s| s.room)).is_some_and(|room| room.rights.send_stickers)
     }
 
     /// The stickers of `set`.
@@ -1388,15 +1397,14 @@ impl Live {
         let open = self
             .servers
             .with_untracked(|all| notify::open(&opening.place, all));
-        if open == Open::Wait {
+        let server = untracked(|| self.linked_on(opening.place.server));
+        // Held through a drop, it waits for the link.
+        if open == Open::Wait || (open == Open::Now && server.is_none()) {
             return None;
         }
         self.opening.set(None);
-        if open != Open::Now {
-            return None;
-        }
-        self.servers
-            .with_untracked(|all| core(|c| c.open_note(all, &opening.place)));
+        let server = server.filter(|_| open == Open::Now)?;
+        core(|c| c.open_note(&server, &opening.place));
         Some(opening)
     }
 
@@ -1451,7 +1459,7 @@ impl Live {
     }
 
     fn connected(&self, server: &Server) -> bool {
-        Phase::of(Some(&self.shown(server.clone()))) == Phase::Online
+        Phase::of(Some(server)) == Phase::Online
     }
 
     /// Marks the notification `id` read, or every one for `None`; a
@@ -1486,7 +1494,7 @@ impl Live {
     /// A failing device gives no mic key, as only the app says why.
     pub(crate) fn call_notice(&self) -> CallShown {
         let held = self.audio.with(|a| a.call);
-        let call = self.call().filter(|_| held).map(|s| self.shown(s));
+        let call = self.call().filter(|_| held);
         let mic = match self.mic() {
             MicButton::Toggle { muted } => Some(muted),
             MicButton::Error(_) => None,
@@ -1507,7 +1515,7 @@ impl Live {
     /// The call's leave key, on the call's server as the apps show it:
     /// which went, on which server; `None` out of a call.
     pub fn leave_call(&self) -> Option<(ServerKey, Leave)> {
-        let server = untracked(|| self.call().map(|s| self.shown(s)))?;
+        let server = untracked(|| self.call())?;
         let leave = core(|c| c.leave_call(&server))?;
         Some((server.key, leave))
     }
@@ -1530,10 +1538,8 @@ impl Live {
 
     pub(crate) fn heard(&self) -> Heard {
         self.servers.with_untracked(|all| {
-            self.settings.with_untracked(|settings| {
-                self.held
-                    .with_untracked(|held| Heard::of(all, held, settings.as_ref()))
-            })
+            self.settings
+                .with_untracked(|settings| Heard::of(all, settings.as_ref()))
         })
     }
 
@@ -1550,22 +1556,27 @@ impl Live {
         })
     }
 
-    /// `server` as the apps show it: online while held through a drop.
-    pub fn shown(&self, server: Server) -> Server {
-        self.held.with(|h| h.shown(server))
+    /// `server`, one of `servers`, if its link is up now, which a join or a
+    /// message needs.
+    pub fn linked(&self, server: Server) -> Option<Linked> {
+        self.held.with(|h| h.linked(server))
+    }
+
+    /// `linked` of the server `key`.
+    pub fn linked_on(&self, key: ServerKey) -> Option<Linked> {
+        let server = (self.servers).with(|all| all.iter().find(|s| s.key == key).cloned())?;
+        self.linked(server)
     }
 
     pub fn phase(&self) -> Phase {
-        Phase::of(self.server().map(|s| self.shown(s)).as_ref())
+        Phase::of(self.server().as_ref())
     }
 
     /// Which of the server menu's windows and sheets stay open on the
-    /// server in view, and what they show. It reads the server as the
-    /// apps show it, so a drop held through its grace keeps them and what
-    /// the user typed in them. Opening one reads `scene::server_menu` on
-    /// the link as the core sent it.
+    /// server in view, and what they show. A drop held through its grace
+    /// keeps them and what the user typed in them.
     pub fn kept_open(&self) -> scene::ServerMenu {
-        scene::server_menu(self.server().map(|s| self.shown(s)).as_ref())
+        scene::server_menu(self.server().as_ref())
     }
 
     /// `Core::rename_server` while this user administers `server`, online
@@ -1590,15 +1601,14 @@ impl Live {
     fn administers(self, server: ServerKey) -> bool {
         let server =
             (self.servers).with_untracked(|all| all.iter().find(|s| s.key == server).cloned());
-        let shown = untracked(|| server.map(|s| self.shown(s)));
-        scene::server_menu(shown.as_ref()).server_settings
+        scene::server_menu(server.as_ref()).server_settings
     }
 
     /// The picker opened at `asked` stays open: this user is still there,
     /// online as the apps show it.
     pub fn keeps_picker(&self, asked: Asked) -> bool {
         let server = (self.servers).with(|all| all.iter().find(|s| s.key == asked.server).cloned());
-        server.is_some_and(|s| asked.holds(&[self.shown(s)]))
+        server.is_some_and(|s| asked.holds(&[s]))
     }
 
     /// The rows of `server`'s ban list, once the server answered with it;
@@ -1623,7 +1633,6 @@ impl Live {
     /// which no page may show as empty, and on a server that has none.
     pub fn extension_page(&self, server: ServerKey) -> Option<ExtensionPage> {
         let shown = self.server().filter(|s| s.key == server)?;
-        let shown = self.shown(shown);
         (self.extensions).with(|all| extensions::extension_page(&shown, all.get(&server)?))
     }
 
@@ -1631,7 +1640,6 @@ impl Live {
     /// it.
     pub fn extension_sheet(&self, server: ServerKey, id: UserId) -> Option<ExtensionSheet> {
         let shown = self.server().filter(|s| s.key == server)?;
-        let shown = self.shown(shown);
         (self.extensions).with(|all| extensions::extension_sheet(&shown, all.get(&server)?, id))
     }
 
@@ -1745,17 +1753,10 @@ impl Live {
         }
     }
 
-    /// The server in view takes a join now. It reads the link as the
-    /// core sent it, as `Core::join` does: a server held online after a
-    /// drop takes none.
-    pub fn can_join_channel(&self) -> bool {
-        Phase::of(self.server().as_ref()).can_join_channel()
-    }
-
     /// The link to the server in view is up, held or not: only then can
-    /// a message go out.
+    /// a message go out, or a join.
     pub fn online(&self) -> bool {
-        Phase::of(self.server().as_ref()) == Phase::Online
+        self.server().and_then(|s| self.linked(s)).is_some()
     }
 
     /// The room in view while its phase shows it, dimmed or not: the core
@@ -1786,7 +1787,7 @@ impl Live {
     }
 
     pub fn call_phase(&self) -> Phase {
-        Phase::of(self.call().map(|s| self.shown(s)).as_ref())
+        Phase::of(self.call().as_ref())
     }
 
     fn setting<T>(&self, f: impl FnOnce(&Settings) -> T, default: T) -> T {
@@ -2393,47 +2394,37 @@ mod tests {
         with_live(|live, app| {
             live.apply(app, Update::Servers(vec![online(A)]));
             live.picked.set(Some(A));
-            assert!(live.can_join_channel());
-            let mut dropped = online(A);
-            dropped.status = Status::Retrying {
-                attempt: 1,
-                retry_at_ms: 0,
-                error: Failure::Dropped,
-            };
-            live.apply(app, Update::Servers(vec![dropped]));
+            assert!(live.online());
+            // `grace` gives a held server online.
             live.held.set(crate::grace::Held([A].into()));
             assert_eq!(live.phase(), Phase::Online, "held");
-            assert!(!live.can_join_channel());
+            assert!(!live.online());
+            assert!(!live.chat_powers(live.server()).online, "no reply");
         });
     }
 
     /// A drop held through its grace keeps the server menu's windows and
-    /// the share picker open, though the menu offers none of them anew;
-    /// past the grace they close.
+    /// the share picker open; past the grace they close.
     #[test]
-    fn a_held_server_keeps_its_open_windows_but_opens_none() {
+    fn a_held_server_keeps_its_open_windows() {
         with_live(|live, app| {
             let mut admin = online(A);
             admin.room.as_mut().unwrap().members[0].admin = true;
             let asked = Asked::of(&admin).unwrap();
-            let mut dropped = admin;
-            dropped.status = Status::Retrying {
+            live.apply(app, Update::Servers(vec![admin.clone()]));
+            live.held.set(crate::grace::Held([A].into()));
+            live.picked.set(Some(A));
+            let kept =
+                || untracked(|| (live.kept_open().server_settings, live.keeps_picker(asked)));
+            assert_eq!(kept(), (true, true), "held");
+            admin.status = Status::Retrying {
                 attempt: 1,
                 retry_at_ms: 0,
                 error: Failure::Dropped,
             };
-            live.apply(app, Update::Servers(vec![dropped.clone()]));
-            live.picked.set(Some(A));
-            let kept =
-                || untracked(|| (live.kept_open().server_settings, live.keeps_picker(asked)));
+            live.apply(app, Update::Servers(vec![admin]));
+            live.held.set(crate::grace::Held::default());
             assert_eq!(kept(), (false, false), "down past the grace");
-            live.held.set(crate::grace::Held([A].into()));
-            assert_eq!(kept(), (true, true), "held");
-            let menu = scene::server_menu(Some(&dropped));
-            assert!(
-                !menu.server_settings && !menu.invites,
-                "the menu opens none"
-            );
         });
     }
 
@@ -2781,6 +2772,20 @@ mod tests {
         live.apply(shell, Update::Servers(vec![online(A)]));
         live.open_pressed(shell);
         assert_eq!(opened.get_untracked(), [(place, NoteTarget::Channel)]);
+    }
+
+    /// A press in a drop the apps hide is not lost: it opens once the link
+    /// is back.
+    #[test]
+    fn a_note_pressed_in_a_held_drop_waits_for_the_link() {
+        with_live(|live, app| {
+            live.apply(app, Update::Servers(vec![online(A)]));
+            live.held.set(crate::grace::Held([A].into()));
+            let place = Place::of(&online(A)).unwrap();
+            assert!(!live.open_note(place, NoteTarget::Chat), "held");
+            live.held.set(crate::grace::Held::default());
+            assert!(live.open_waiting().is_some(), "the link is back");
+        });
     }
 
     #[test]

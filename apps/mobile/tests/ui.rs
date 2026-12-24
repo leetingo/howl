@@ -8,6 +8,8 @@
 //! Everything is found the way assistive technology finds it, and each
 //! flow names its id in `howl_ui::flows`.
 
+#[path = "../../../tests/hidden_drop.rs"]
+mod hidden;
 mod support;
 
 use std::sync::{Arc, Mutex};
@@ -5020,6 +5022,41 @@ fn a_link_back_within_the_grace_keeps_server_settings_and_the_name_typed() {
         );
         assert!(down(&app), "{os:?}: the app shows the drop");
     }
+}
+
+/// A drop the app hides changes nothing on it, whatever is open. 网络 counts
+/// the drop, and what needs the link on a message or a person goes off with
+/// it.
+#[test]
+fn a_hidden_drop_changes_nothing_on_any_page() {
+    let pages: [fn(&mut Headless); 4] = [
+        |app| {
+            server_menu(app, "服务器设置…");
+            app.wait_id("id:settings-channels");
+            app.tap("id:settings-channels");
+            app.wait_id("id:new-channel");
+        },
+        |app| {
+            server_menu(app, "服务器设置…");
+            app.wait_id("id:settings-channels");
+        },
+        |_| {},
+        open_my_channel,
+    ];
+    both_os(|os, dir| {
+        for (n, open) in pages.into_iter().enumerate() {
+            let dir = dir.join(n.to_string());
+            let (admin, members) = staffed_server(1);
+            let _xu = Peer::join_by_link(&dir.join("xu"), &members[0], "老许");
+            let pipe = Pipe::to(&admin);
+            let mut app = start(os, &dir.join("me"));
+            let watch = hidden::Watch::on(&mut app);
+            welcome(&mut app, &pipe.link);
+            until(&mut app, "老许 there", |a| named(a, "老许").is_some());
+            open(&mut app);
+            watch.holds_still(&mut app, &pipe.inner);
+        }
+    });
 }
 
 /// A launch invite previews its server and waits for 加入.

@@ -186,7 +186,6 @@ fn shown_name(state: State) -> String {
 fn face(state: State) -> impl IntoElement {
     let face = move || {
         let server = state.live.call().or_else(|| state.live.server());
-        let server = server.map(|s| state.live.shown(s));
         let room = server.as_ref().and_then(|s| s.room.as_ref());
         let me = room.and_then(scene::me);
         Face {
@@ -351,7 +350,7 @@ fn capsule(state: State, trigger: ElementRef, signal: ElementRef) -> impl IntoEl
 /// screen reader: 网络详情 with the signal's label, and 已连接 and where,
 /// with 回到通话 as what a press does.
 fn voice_line(state: State, trigger: ElementRef) -> impl IntoElement {
-    let call = move || state.voice_call();
+    let call = move || state.live.call();
     let phase = move || Phase::of(call().as_ref());
     let place = move || {
         let Some(s) = call() else {
@@ -452,7 +451,7 @@ fn voice_line(state: State, trigger: ElementRef) -> impl IntoElement {
 /// The voice line as a screen reader says it: the state word, then
 /// where; empty without a call.
 fn call_spoken(state: State) -> String {
-    let Some(s) = state.voice_call() else {
+    let Some(s) = state.live.call() else {
         return String::new();
     };
     let channel = (s.room.as_ref())

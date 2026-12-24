@@ -123,7 +123,7 @@ fn body(state: State) -> impl IntoElement {
     let chat = Around {
         state,
         shown: computed(move || Shell::chat_shown(state)),
-        powers: computed(move || ChatPowers::of(state.live.server().as_ref())),
+        powers: computed(move || state.live.chat_powers(state.live.server())),
         jump: timeline.jump,
     };
     view()
@@ -1500,7 +1500,7 @@ fn notice_strip(state: State) -> impl IntoElement {
             .as_ref()
             .and_then(|s| (state.live.chats).with(|all| all.get(&s.key).map(|c| c.channel)));
         server
-            .map(|s| scene::notice_lines(&state.live.shown(s), copied, chat))
+            .map(|s| scene::notice_lines(&s, copied, chat))
             .unwrap_or_default()
     };
     view()
@@ -1527,7 +1527,7 @@ pub fn toast(state: State) -> impl IntoElement {
         }
         let copied = invite_copied(state);
         (state.live.server())
-            .map(|s| scene::notice_lines(&state.live.shown(s), copied, None))
+            .map(|s| scene::notice_lines(&s, copied, None))
             .unwrap_or_default()
     });
     motion::arrange_on(move || {

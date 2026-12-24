@@ -31,14 +31,7 @@ use crate::state::{Page, State};
 /// The bar and the strip over it, for the call; with no call, gone.
 pub fn bar(state: State) -> impl IntoElement {
     each(
-        move || {
-            state
-                .live
-                .call()
-                .map(|s| state.live.shown(s))
-                .into_iter()
-                .collect::<Vec<_>>()
-        },
+        move || state.live.call().into_iter().collect::<Vec<_>>(),
         |s| s.key,
         move |s, _| foot(state, s),
     )
@@ -51,7 +44,7 @@ pub fn bar(state: State) -> impl IntoElement {
 pub fn link_strip(state: State) -> impl IntoElement {
     each(
         move || {
-            let shown = state.live.server().map(|s| state.live.shown(s));
+            let shown = state.live.server();
             (shown.filter(|s| Down::of(s).is_some()).into_iter()).collect::<Vec<_>>()
         },
         |s| s.key,
