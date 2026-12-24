@@ -2162,6 +2162,11 @@ impl Model {
         self.audience().map(|(key, _)| key)
     }
 
+    /// Whether this server's link loses voice, so each frame goes twice.
+    pub fn lossy(&self, key: ServerKey) -> bool {
+        (self.servers.iter()).any(|e| e.saved.key == key && e.health.lossy())
+    }
+
     /// The servers whose session is online.
     pub fn online(&self) -> impl Iterator<Item = ServerKey> + '_ {
         (self.servers.iter())

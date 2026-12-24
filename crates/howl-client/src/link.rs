@@ -205,6 +205,19 @@ impl Handle {
     pub fn drop_voice(&self) {
         self.epoch.fetch_add(1, Ordering::Release);
     }
+
+    /// Sends a frame a second time. Not while others wait: after a stall
+    /// it would take the place of one never sent, here and in the budget
+    /// the server holds the session's voice to.
+    pub fn repeat(&self, frame: u32, packet: Vec<u8>) {
+        if self.voice.capacity() > VOICE_QUEUE / 2 {
+            let _ = self.voice.try_send(Queued {
+                epoch: self.epoch.load(Ordering::Relaxed),
+                frame,
+                packet,
+            });
+        }
+    }
 }
 
 impl Drop for Handle {
