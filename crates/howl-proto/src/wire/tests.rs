@@ -1073,6 +1073,38 @@ fn bytes_past_the_value_are_refused() {
     assert_eq!(from_slice::<ClientMsg>(&[], 1), Err(WireError::End));
 }
 
+/// A peer may send anything: each damaged message is refused, or read as a
+/// value that travels like any other.
+#[test]
+fn damaged_bytes_are_refused_or_read_as_a_value() {
+    let mut x = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut below = |n: usize| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x % n as u64) as usize
+    };
+    for (name, sample, _) in samples() {
+        let whole = sample.wire(WIRE_REV).unwrap();
+        for _ in 0..1000 {
+            let mut bytes = whole.clone();
+            for _ in 0..=below(3) {
+                let at = below(bytes.len());
+                match below(4) {
+                    0 => bytes[at] ^= 1 << below(8),
+                    1 => bytes[at] = [0, 1, 0x7f, 0x80, 0xff][below(5)],
+                    2 if bytes.len() > 1 => drop(bytes.remove(at)),
+                    _ => bytes.insert(at, below(256) as u8),
+                }
+            }
+            if let Ok(read) = sample.read(&bytes, WIRE_REV) {
+                let again = read.wire(WIRE_REV).unwrap();
+                reads_as(&read, &again, WIRE_REV, &name);
+            }
+        }
+    }
+}
+
 /// A root's name, its schema, and the first revision a link carries it.
 type Root = (&'static str, fn(&mut Schema) -> String, u16);
 
