@@ -823,6 +823,7 @@ fn flows(os: Os) -> Vec<&'static str> {
     until(&mut app, "the link pasted", |a| {
         shows_destination(a, &hangzhou)
     });
+    assert!(!held(&app, "call-volume-keys"), "{os:?}: no call yet");
     app.tap("role:button[加入]");
     until(&mut app, "the room", |a| {
         named(a, "大厅").is_some()
@@ -1379,8 +1380,8 @@ fn flows(os: Os) -> Vec<&'static str> {
     });
 
     // 离开语音 keeps 杭州 connected: the call bar goes, 加入语音 takes its
-    // place, this user shows under 不在语音, and Android's volume keys
-    // change the call's volume no more. Out of voice 查看消息
+    // place, and this user shows under 不在语音. Android's volume keys stay
+    // on the call, as the other server still plays. Out of voice 查看消息
     // opens a channel's chat, which takes a message there, and moves no
     // one; 加入语音 comes back in the voice of the channel shown. Out of
     // voice a tap on a channel joins its voice and opens its room page
@@ -1394,11 +1395,12 @@ fn flows(os: Os) -> Vec<&'static str> {
     app.tap("role:button[离开语音]");
     until(&mut app, "out of voice, connected", |a| {
         a.count("id:call") == 0
-            && !held(a, "call-volume-keys")
             && a.count("id:join-voice") == 1
             && a.count("id:page-channel") == 1
             && cards(a) == in_voice - 1
     });
+    let keys = held(&app, "call-volume-keys");
+    assert_eq!(keys, os == Os::Android, "周末车队 still plays its voice");
     to_channels(&mut app);
     until(&mut app, "this user under 不在语音", |a| {
         named(a, "不在语音，1").is_some()

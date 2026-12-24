@@ -47,11 +47,11 @@ fn back_keeps_the_call(state: State) {
 }
 
 /// What the app holds of the system on every page: the screen that stays
-/// on, and Android's volume keys in a call. Each hold lasts while its view
-/// is mounted.
+/// on, and Android's volume keys while a call holds the audio device, on
+/// any server. Each hold lasts while its view is mounted.
 pub fn holds(state: State) -> impl IntoElement {
     let awake = move || state.live.servers.with(|all| share::keeps_screen_on(all));
-    let in_call = move || !ios() && state.live.call().is_some();
+    let in_call = move || !ios() && state.live.audio.with(|a| a.call);
     view()
         .absolute()
         .child(when(awake, || {
