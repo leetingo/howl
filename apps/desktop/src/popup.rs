@@ -279,14 +279,14 @@ pub enum At {
 }
 
 /// A card over the window while `presence` lasts; a press outside it and
-/// Escape `close` it. With a `name` it is a dialog to the screen reader,
-/// which finds the role, the name and the id on one view, the surface.
+/// Escape `close` it. To the screen reader it is a dialog of that `name`,
+/// with the role, the name and the id on one view, the surface.
 pub fn popover<T: Copy + PartialEq + 'static>(
     which: Popover,
     presence: Presence<T>,
     trigger: Trigger<T>,
     close: impl Fn() + Copy + 'static,
-    name: Option<Reactive<SharedString>>,
+    name: impl IntoReactive<SharedString>,
     content: View,
 ) -> impl IntoElement {
     let surface = if which.glass() {
@@ -295,19 +295,19 @@ pub fn popover<T: Copy + PartialEq + 'static>(
     } else {
         look::popover_surface()
     };
-    let surface = match name {
-        Some(name) => surface.role(AccessibilityRole::Dialog).label(name),
-        None => surface,
-    };
-    let surface = surface.test_id(which.id()).child(if which.scrolls() {
-        content.flex_shrink(1.0).min_h(px(0.0)).into_element()
-    } else {
-        scroll()
-            .flex_shrink(1.0)
-            .min_h(px(0.0))
-            .child(content)
-            .into_element()
-    });
+    let surface = surface
+        .role(AccessibilityRole::Dialog)
+        .label(name)
+        .test_id(which.id())
+        .child(if which.scrolls() {
+            content.flex_shrink(1.0).min_h(px(0.0)).into_element()
+        } else {
+            scroll()
+                .flex_shrink(1.0)
+                .min_h(px(0.0))
+                .child(content)
+                .into_element()
+        });
     panel(
         which.spot(),
         presence,

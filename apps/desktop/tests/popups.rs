@@ -290,11 +290,9 @@ fn check_popover(
     let popup = Sides::of(app, id);
     stays_in(popup, window, &what);
     // The screen reader finds the id where it finds the dialog.
-    if !matches!(which, Popover::Person | Popover::Bot | Popover::Live) {
-        let surface = app.screen().accessibility(Some(id)).unwrap().unwrap();
-        assert_eq!(surface.role, Some(AccessibilityRole::Dialog), "{what}");
-        assert!(!surface.name.is_empty(), "{what} has no name");
-    }
+    let surface = app.screen().accessibility(Some(id)).unwrap().unwrap();
+    assert_eq!(surface.role, Some(AccessibilityRole::Dialog), "{what}");
+    assert!(!surface.name.is_empty(), "{what} has no name");
     let key = Sides::of(app, key);
     assert!(
         popup.left <= key.middle() && key.middle() <= popup.right,

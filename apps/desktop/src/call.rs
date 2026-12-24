@@ -662,6 +662,10 @@ fn live_popover(
     visible: Presence<LiveMenu>,
 ) -> impl IntoElement {
     let close = move || state.my_live.set(None);
+    let title = match sharing {
+        Some(_) => strings::MY_LIVE,
+        None => strings::SHARE_SCREEN,
+    };
     let watchers = move || {
         let names = state
             .live
@@ -712,13 +716,9 @@ fn live_popover(
                 .gap(px(theme::SPACE_4))
                 .child(sharing.map(|_| live_tag()))
                 .child(
-                    text(if sharing.is_some() {
-                        strings::MY_LIVE
-                    } else {
-                        strings::SHARE_SCREEN
-                    })
-                    .font(theme::FONT_PANE_TITLE)
-                    .role(AccessibilityRole::Header),
+                    text(title)
+                        .font(theme::FONT_PANE_TITLE)
+                        .role(AccessibilityRole::Header),
                 ),
         )
         .child(sharing.map(|_| {
@@ -808,7 +808,7 @@ fn live_popover(
         visible,
         Trigger::At(|(_, anchor)| anchor),
         close,
-        None,
+        title,
         card,
     )
 }
@@ -852,7 +852,7 @@ fn audio_key(state: State, audio_open: Signal<bool>) -> impl IntoElement {
                     visible,
                     Trigger::Within(at, at),
                     close,
-                    Some(strings::AUDIO_SETTINGS.into_reactive()),
+                    strings::AUDIO_SETTINGS,
                     audio(state, audio_open),
                 )
             },

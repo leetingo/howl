@@ -155,7 +155,7 @@ fn over_dock(
                 visible,
                 Trigger::Within(at, trigger),
                 move || state.dock_popover.set(None),
-                Some(name.into_reactive()),
+                name,
                 content(),
             )
         },
