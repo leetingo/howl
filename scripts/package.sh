@@ -47,7 +47,9 @@
 #    crates/howl-proto/src/rev.rs, with WIRE_REV as its revision (a run
 #    of every target refuses another). Run scripts/compat-e2e.sh against
 #    each release in the window.
-# 2. On the merge commit, in a clean checkout: scripts/package.sh
+# 2. On the merge commit, in a clean checkout: scripts/package.sh. Only a
+#    run of every target signs latest.json, so after a target fails, run
+#    it whole again: it keeps what cargo built.
 # 3. Before a server update: howl-server backup --db <db> <new file>, and
 #    keep the server's key file (--key) with the copy, which lacks it.
 # 4. Tag v<version>, create the GitHub release with Chinese notes, and
@@ -352,11 +354,7 @@ update_key_path() {
 # needs it.
 check_tools() {
     local need=(git cargo jq rg shasum unzip awk python3) files=() rust_targets=() target missing=() tool
-    local signed=false
     for target; do
-        # What target/dist gets from any target but bot is in latest.json.
-        # A --team dmg does not go there.
-        [ "$target" = bot ] || { [ "$target" = mac ] && $team; } || signed=true
         case $target in
             mac)
                 need+=(hdiutil codesign plutil vtool)
@@ -395,7 +393,7 @@ check_tools() {
                 ;;
         esac
     done
-    if $signed; then
+    if [ -z "$(unbuilt "$@")" ]; then
         update_key_path
         files+=("$update_key")
     fi
@@ -803,7 +801,7 @@ main() {
         "package_$target"
     done
     write_sums
-    write_manifest
+    write_manifest "${targets[@]}"
 }
 
 # Writes SHA256SUMS.txt for this run's packages, and lists them.
@@ -816,16 +814,17 @@ write_sums() {
     (cd "$dist" && ls -l "${built[@]}" SHA256SUMS.txt)
 }
 
-# Signs latest.json into target/dist when this run built a package that an
-# updater installs: howl-bot is none. Fails without the key: every app's
+# Signs latest.json into target/dist when this run's targets $@ built all it
+# lists; else says why there is none. Fails without the key: every app's
 # update check fails on a release without latest.json.
 write_manifest() (
     set +x
-    local name signed=false
-    for name in ${built[@]+"${built[@]}"}; do
-        [[ $name == howl-bot-* ]] || signed=true
-    done
-    $signed || return 0
+    local lacks
+    lacks=$(unbuilt "$@")
+    if [ -n "$lacks" ]; then
+        echo "no latest.json: it lists$lacks too, which this run did not build for a release"
+        return 0
+    fi
     update_key_path
     if [ ! -r "$update_key" ]; then
         echo "cannot read $update_key, which signs latest.json" >&2

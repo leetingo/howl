@@ -294,11 +294,10 @@ test_tools() {
         stub "$tool" 'exit 0'
     done
     stub rustup 'printf "%s\n" x86_64-pc-windows-gnu x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin'
-    touch "$tmp/tools.key"
-    HOWL_UPDATE_KEY=$tmp/tools.key run check_tools windows server bot || fail "the tools of windows, server and bot failed: $(cat "$tmp/err")"
-    HOWL_UPDATE_KEY=$tmp/no-key run check_tools windows bot && fail "windows passed without the update key"
+    HOWL_UPDATE_KEY=$tmp/no-key run check_tools windows server bot ||
+        fail "the tools of windows, server and bot failed: $(cat "$tmp/err")"
+    HOWL_UPDATE_KEY=$tmp/no-key run check_tools mac windows android ios server && fail "a release passed without the update key"
     rg -qxF "  $tmp/no-key" "$tmp/err" || fail "the report does not name the update key: $(cat "$tmp/err")"
-    HOWL_UPDATE_KEY=$tmp/no-key run check_tools bot || fail "bot asked for the update key: $(cat "$tmp/err")"
     rm "$tmp/bin/zig" "$tmp/bin/makensis"
     stub rustup 'echo x86_64-pc-windows-gnu'
     # Only the stubs and the tools every target needs: this machine's own
@@ -375,6 +374,7 @@ test_manifest() {
     mkdir -p "$d"
     printf 'fake-exe' >"$d/Howl-9.9.9-windows-x64-setup.exe"
     printf 'fake-dmg' >"$d/Howl-9.9.9.dmg"
+    printf 'fake' | tee "$d"/Howl-9.9.9.{apk,ipa} >/dev/null
     cargo=$(command -v cargo)
     "$cargo" run --quiet --locked --offline --manifest-path "$here/../Cargo.toml" \
         -p howl-proto --example sign_update -- keygen "$k" >/dev/null || {
@@ -384,15 +384,22 @@ test_manifest() {
     # Signs this run's packages with the key $1.
     sign_run() (
         dist=$d version=9.9.9
-        built=(howl-bot-9.9.9-windows-x64.zip Howl-9.9.9-windows-x64-setup.exe Howl-9.9.9.dmg)
-        HOWL_UPDATE_KEY=$1 run write_manifest >/dev/null
+        HOWL_UPDATE_KEY=$1 run write_manifest "${@:2}" >/dev/null
     )
-    sign_run "$tmp/no-key" && fail "a run without the update key passed"
+    local all=(mac windows android ios server bot)
+    sign_run "$tmp/no-key" "${all[@]}" && fail "a run without the update key passed"
     rg -qF "$tmp/no-key" "$tmp/err" || fail "the report does not name the update key: $(cat "$tmp/err")"
     [ -e "$out" ] && fail "a run without the update key wrote latest.json"
     # sign_update takes a key that the apps do not trust only when told to.
     stub cargo "exec '$cargo' \"\$@\" --allow-other-key"
-    sign_run "$k" || fail "write_manifest failed: $(cat "$tmp/err")"
+    sign_run "$k" "${all[@]}" && fail "a run that lost the server's packages passed"
+    rg -qF "howl-server-9.9.9-linux-aarch64.tar.gz" "$tmp/err" || fail "the report does not name them: $(cat "$tmp/err")"
+    [ -e "$out" ] && fail "a run that lost a package wrote latest.json"
+    printf 'fake' | tee "$d"/howl-server-9.9.9-linux-{x86_64,aarch64}.tar.gz >/dev/null
+    sign_run "$tmp/no-key" server bot || fail "a run of some targets failed at latest.json: $(cat "$tmp/err")"
+    (team=true && sign_run "$tmp/no-key" "${all[@]}") || fail "a --team run failed at latest.json: $(cat "$tmp/err")"
+    [ -e "$out" ] && fail "a run without every target wrote latest.json"
+    sign_run "$k" "${all[@]}" || fail "write_manifest failed: $(cat "$tmp/err")"
     rm -f "$tmp/bin/cargo"
     [ -s "$out" ] || fail "latest.json missing"
     sha=$(shasum -a 256 "$d/Howl-9.9.9.dmg" | awk '{print $1}')
@@ -400,20 +407,7 @@ test_manifest() {
     [ "$(jq -r '.version' "$out")" = "9.9.9" ] || fail "latest.json version mismatch"
 }
 
-# A run of only `bot` signs no latest.json: no updater installs howl-bot.
-test_bot_manifest() {
-    local d=$tmp/bot-dist
-    mkdir -p "$d"
-    (
-        dist=$d
-        built=(howl-bot-9.9.9-linux-x86_64.tar.gz howl-bot-9.9.9-windows-x64.zip)
-        HOWL_UPDATE_KEY=$tmp/no-key run write_manifest
-    ) || fail "a run of only bot failed at latest.json: $(cat "$tmp/err")"
-    [ -e "$d/latest.json" ] && fail "a run of only bot wrote latest.json"
-    rg -qF "$tmp/no-key" "$tmp/err" && fail "a run of only bot looked for the update key"
-}
-
-for t in checkout version build release scan setup licences phone_lock nsh nsh_json weak_framework sign_apk sign_mac tools minos mac_icon sums tar manifest bot_manifest; do
+for t in checkout version build release scan setup licences phone_lock nsh nsh_json weak_framework sign_apk sign_mac tools minos mac_icon sums tar manifest; do
     "test_$t"
 done
 if [ "$failed" -ne 0 ]; then
