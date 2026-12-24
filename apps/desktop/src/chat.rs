@@ -1017,6 +1017,16 @@ fn composer(state: State) -> impl IntoElement {
             state.live.pick_photos(at);
         }
     };
+    // Files go to the chat or text goes in the field, never both, so the
+    // field itself inserts nothing.
+    let paste = move |e: &PasteEvent| {
+        let files = files::pasted(e);
+        if files.is_empty() {
+            input.paste(&e.text);
+        } else {
+            send_chosen(state, || files);
+        }
+    };
     let online = move || state.live.online() && Shell::chat_shown(state).is_some();
     let original = move || replies_to(state);
     let drop_reply = move || {
@@ -1065,7 +1075,8 @@ fn composer(state: State) -> impl IntoElement {
                         .on_submit(move |_: &str| send())
                         .auto_correct(corrects)
                         .paste_max_size(files::READ_MAX)
-                        .on_paste(move |e: &PasteEvent| send_chosen(state, || files::pasted(e)))
+                        .paste_behavior(PasteBehavior::Report)
+                        .on_paste(paste)
                         .disabled(move || !online())
                         .placeholder(move || strings::write_to(&state.chat_channel_name()))
                         .label(strings::WRITE)

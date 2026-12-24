@@ -85,6 +85,37 @@ fn reopening_during_dismissal_uses_the_new_picture_origin() {
     }
 }
 
+/// What the user copied goes one way: text to the field, though an app put
+/// a picture of it beside it, and files copied in Finder to the chat,
+/// though Finder put their names beside them as text.
+#[test]
+fn a_paste_goes_to_the_field_or_to_the_chat_never_both() {
+    let dirs = tempfile::tempdir().unwrap();
+    let mut app = online_app(dirs.path());
+    let field = |a: &nsh_testing::Headless| {
+        let text = a.screen().input_text("id:message").unwrap();
+        text.map(str::to_owned)
+    };
+
+    let mut cells = PasteEvent::new("三月 1200");
+    cells.files.push(PastedFile::image(png(640, 480)));
+    app.paste("id:message", &cells).unwrap();
+    until(&mut app, "the text in the field", |a| {
+        field(a).as_deref() == Some("三月 1200")
+    });
+
+    let photo = dirs.path().join("photo.png");
+    std::fs::write(&photo, png(200, 200)).unwrap();
+    let mut copied = PasteEvent::new("photo.png");
+    copied.uris.push(url(&photo));
+    app.paste("id:message", &copied).unwrap();
+    // The core makes the pictures in turn, so one of the cells would show
+    // by now.
+    until(&mut app, "the pasted file", |a| pictures(a) > 0);
+    assert_eq!(pictures(&app), 1, "no picture of the cells");
+    assert_eq!(field(&app).as_deref(), Some("三月 1200"));
+}
+
 /// Drives `flows::PICTURE`.
 #[test]
 fn a_picture_goes_by_paste_pick_and_drop_and_opens_whole() {

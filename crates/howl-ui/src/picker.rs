@@ -167,6 +167,17 @@ impl Field {
         self.caret.get()
     }
 
+    /// Puts `text`, which the user pasted, in place of the selection, for a
+    /// field that only reports a paste (`PasteBehavior::Report`).
+    pub fn paste(&self, text: &str) {
+        // The empty text would delete the selection.
+        if !text.is_empty() {
+            // A field that composes a word takes no text.
+            self.at.commit_composition();
+            self.at.insert_text(text);
+        }
+    }
+
     /// Puts the caret at `caret`, after a pick wrote the draft.
     pub fn put_caret(&self, caret: usize) {
         // Before the caret moves, not after as `follow` would: pinyin typed
