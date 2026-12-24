@@ -369,8 +369,9 @@ fn header(state: State) -> impl IntoElement {
 /// shows, then the invite key while the server gives invites.
 fn server_title(state: State, s: ReadSignal<Server>) -> impl IntoElement {
     let title = move || scene::column_title(Some(&s.get()));
-    let invites = move || scene::server_menu(Some(&s.get())).copy_invite;
-    let joins = move || scene::can_join_voice(&state.live.shown(s.get()));
+    let shown = move || state.live.shown(s.get());
+    let invites = move || scene::server_menu(Some(&shown())).copy_invite;
+    let joins = move || scene::can_join_voice(&shown());
     view()
         .flex_1()
         .min_w(px(0.0))
@@ -416,6 +417,7 @@ fn server_title(state: State, s: ReadSignal<Server>) -> impl IntoElement {
         }))
         .child(when(invites, move || {
             header_key(|| "user-plus", || strings::COPY_INVITE, || false)
+                .disabled(move || !state.live.online())
                 .test_id("invite")
                 .on_press(move || rail::copy_invite(state, s.with_untracked(|s| s.key), false))
         }))

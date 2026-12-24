@@ -261,7 +261,7 @@ fn admin_actions(
 ) -> impl IntoElement {
     type Item = (ServerKey, UserId, (String, Option<String>), PersonAction);
     let items = move || -> Vec<Item> {
-        let Some(server) = state.live.server() else {
+        let Some(server) = state.live.server().map(|s| state.live.shown(s)) else {
             return Vec::new();
         };
         let Some(m) = person() else {
@@ -311,6 +311,7 @@ fn admin_actions(
                             }))
                             .child(
                                 action_row(action_icon(action), action.label(), action.is_danger())
+                                    .disabled(move || !state.live.online())
                                     .on_press(move || {
                                         let (key, user, (name, suffix), action) =
                                             entry.get_untracked();

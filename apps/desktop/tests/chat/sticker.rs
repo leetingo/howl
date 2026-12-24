@@ -223,9 +223,15 @@ fn a_sticker_goes_only_once_its_picture_shows() {
     let shown = |a: &Headless| (count(a, "sticker-picker"), count(a, "sticker"));
     assert_eq!(shown(&app), (1, 0), "nothing sent");
 
+    // The next link hangs past the grace, so the drop shows.
     pipe.cut(false);
+    pipe.hold();
     until(&mut app, "the picker closed with the link", |a| {
-        count(a, "sticker-picker") == 0 && a.screen().enabled("id:stickers").unwrap_or(false)
+        count(a, "sticker-picker") == 0
+    });
+    pipe.cut(false);
+    until(&mut app, "the link back", |a| {
+        a.screen().enabled("id:stickers").unwrap_or(false)
     });
     open_picker(&mut app, "服务器");
     until(&mut app, "its picture", |a| files_shown(a) == 1);
