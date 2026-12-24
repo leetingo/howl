@@ -2266,6 +2266,26 @@ async fn a_run_for_a_picture_that_makes_none_ends_and_the_share_stays() {
     }
 }
 
+/// A source found gone by the run for a picture ends the share, though no
+/// one watches: the channel's members see it as live no longer.
+#[tokio::test]
+async fn a_run_for_a_picture_of_a_source_that_is_gone_ends_the_share() {
+    use ShareProblem::{NoScreen, NoWindow, Stopped};
+    for problem in [NoWindow, NoScreen, Stopped] {
+        let (mut p, _) = filmed().await;
+        film(&mut p, Some(WINDOW), false);
+        viewers(&mut p, &[OTHER]);
+        let t = Instant::now();
+        p.tick(t);
+        assert!(p.encoder.is_some());
+        p.captured(Err(problem), t);
+        let request = 0;
+        assert_eq!(p.events, [PlaneEvent::ShareEnded { problem, request }]);
+        p.tick(t + 5 * MINUTE);
+        assert!(p.encoder.is_none(), "nothing left to show");
+    }
+}
+
 #[tokio::test]
 async fn a_camera_and_a_paused_share_never_start_for_a_picture() {
     let camera = ShareSource::Camera(crate::view::Lens::Front);

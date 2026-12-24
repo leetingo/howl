@@ -1313,9 +1313,12 @@ impl Plane {
                     }
                 }
             }
-            // No one waited for it: the next watcher's run tells whether
-            // the share works, as if this one had not been.
-            Err(_) if self.glimpse.is_some() => self.stop_encoder(),
+            // No one waited for it, and the device may only be busy: the
+            // next run tells whether the share works, as if this one had
+            // not been. A source that is gone stays gone.
+            Err(ShareProblem::Failed | ShareProblem::Unsupported) if self.glimpse.is_some() => {
+                self.stop_encoder();
+            }
             Err(problem) => {
                 self.source = None;
                 self.stop_encoder();
