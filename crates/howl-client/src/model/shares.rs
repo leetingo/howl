@@ -747,12 +747,14 @@ impl Lanes {
         self.stills.clear();
     }
 
-    /// The link ended: its lanes and the sound of the watch went with it,
-    /// and no one tells of a share that ends or shows something else, so
-    /// the stills go too. The server sends them again.
+    /// The link ended: its lanes, the preview and the sound of the watch
+    /// went with it, and no one tells of a share that ends or shows
+    /// something else, so the stills go too. The server sends them again.
     pub(super) fn drop_lanes(&mut self, fx: &mut Fx) {
         self.stills.clear();
         self.watching = None;
+        self.previewing = false;
+        self.offer = Default::default();
         self.playback = Playback::Live;
         self.reach = 0;
         self.watchers.clear();

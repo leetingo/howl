@@ -812,6 +812,7 @@ fn the_preview_reaches_every_link_once_and_the_room_shows_the_planes_word() {
     assert!(t.room(A).previewing);
 
     t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    assert!(!t.room(A).previewing, "its plane is gone");
     let out = t.pass(Duration::from_secs(1));
     let link = T::dialed(&out, A);
     let out = t.welcome(A, link, &["Lobby"]);
