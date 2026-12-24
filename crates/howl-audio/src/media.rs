@@ -649,8 +649,8 @@ impl Media {
     /// Hands 试音 the frame as a receiver would play it. The voice gate
     /// holds it as the Port does, and when the gate opens the pre-roll
     /// plays before the opening frame. So the frames that follow play up
-    /// to `PRE_ROLL` frames later, until the loopback runs dry, as a
-    /// receiver's jitter buffer plays them.
+    /// to `PRE_ROLL` frames later, until the loopback runs dry. A receiver
+    /// catches up within the first words; here nothing does.
     fn hear(&mut self, packet: Option<&[u8]>, talk: Talk) {
         let mut frame = [0.0; FRAME];
         // Every frame, so the decoder follows the encoder.
@@ -1112,8 +1112,8 @@ impl Port {
     /// receiver would, after the voice gate, noise suppression, AGC and
     /// Opus, muted too, behind by the frame it waits for, up to a frame of
     /// lead (`Loopback`) and the codec's delay. The voice gate holds frames
-    /// and lets its pre-roll go as for a receiver, who then hears the rest
-    /// of the talk up to `PRE_ROLL` frames later. A frame in the key mode
+    /// and lets its pre-roll go as for a receiver, but the rest of the talk
+    /// plays up to `PRE_ROLL` frames later, where a receiver catches up. A frame in the key mode
     /// plays as if the key were down. It sends nothing the microphone would
     /// not send anyway. Off at first.
     pub fn set_loopback(&self, on: bool) {

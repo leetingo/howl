@@ -147,26 +147,29 @@ fn pad(packet: &[u8], len: usize) -> Vec<u8> {
 const TAIL: usize = 2 * FRAME;
 
 /// `heard` is silent for `delay` samples, then plays `expected` exactly,
-/// bar one frame cut where the stream gives back its start margin.
+/// bar up to a frame cut where the stream gives back its start margin. It
+/// goes in a few cuts, over at most `CUTTING` frames.
 fn assert_plays(heard: &[f32], expected: &[f32], delay: usize, what: &str) {
+    const CUTTING: usize = 6;
     let (before, after) = heard.split_at(delay);
     assert!(after.len() >= expected.len(), "{what}: ends early");
     assert!(
         before.iter().all(|&s| s == 0.0),
         "{what}: sound before {delay}"
     );
-    let mut cut = 0;
-    for (i, frame) in after.chunks(FRAME).enumerate() {
-        let want = |cut: usize| expected.get((i + cut) * FRAME..(i + cut + 1) * FRAME);
-        match want(cut) {
-            None => break,
-            Some(want) if want == frame => continue,
-            Some(_) => {}
-        }
-        let cuts = cut == 0 && want(1) == Some(frame);
-        assert!(cuts, "{what}: frame {i} after {delay} is wrong");
-        cut = 1;
+    let same = after.iter().zip(expected).take_while(|(a, b)| a == b);
+    let same = same.count();
+    if same == expected.len() {
+        return;
     }
+    // The first cut fades from the start of its frame.
+    let first = same / FRAME;
+    let rest = &after[(first + CUTTING) * FRAME..expected.len() - FRAME];
+    let from = |cut: usize| &expected[(first + CUTTING) * FRAME + cut..][..rest.len()];
+    assert!(
+        (1..=FRAME).any(|cut| from(cut) == rest),
+        "{what}: frame {first} after {delay} is wrong"
+    );
 }
 
 #[test]

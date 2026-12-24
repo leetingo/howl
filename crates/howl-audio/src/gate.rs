@@ -13,9 +13,9 @@
 /// of 2, 38 and 3.91 % on a run of 3. It first sends the up to
 /// `PRE_ROLL` unsent frames held before the opening frame, so the start of
 /// the word goes out too. Those leave together, each with its own sequence
-/// number. A receiver's jitter buffer counts them as late arrivals and
-/// raises its target delay: in a run of JitterBuffer, frames 20 or more
-/// into a talk played `PRE_ROLL` frames later than with no pre-roll.
+/// number. A receiver plays them all, then catches up: its jitter buffer
+/// takes their wait for no jitter, and its track plays faster until it is
+/// back at the link's delay.
 ///
 /// The constants come from replaying both scores of real recordings,
 /// frame by frame, through this rule. Speech: 320 Mandarin words from
@@ -61,10 +61,11 @@ const OPEN: f32 = 0.5;
 const VERIFY: f32 = 0.10;
 /// Words at 0 dB missed or cut by 40 ms or more at the start: 42, 32, 19,
 /// 16 and 13 with 2 to 6 frames; noise sent at -32 dBFS stays within 4.55 to
-/// 5.06 %. Each frame more delays the receiver a frame.
+/// 5.06 %. Each frame more is one that the receiver catches up with; one of
+/// 0.1.13 or older does not, and plays the whole talk that much later.
 pub(crate) const PRE_ROLL: usize = 4;
 /// 300 ms of frames. Bridging pauses keeps a sentence in one talk, and every
-/// new talk costs a pre-roll's worth of delay. Noise frames sent at -32
+/// new talk starts a pre-roll behind. Noise frames sent at -32
 /// dBFS: 4.09, 4.82 and 5.47 % with 10, 15 and 20.
 const HANGOVER: u32 = 15;
 
