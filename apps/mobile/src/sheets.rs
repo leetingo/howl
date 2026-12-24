@@ -51,17 +51,10 @@ fn content(state: State, host: SheetHost) -> AnyElement {
                     .map(|m| full_name(&m.name, m.suffix.as_deref(), false))
                     .unwrap_or_default()
             };
-            // Rests tall enough to show the admin's actions too.
-            let height =
-                if untracked(|| crate::volume::shown_actions(state, server, user)).is_empty() {
-                    PHONE.sheet_volume
-                } else {
-                    PHONE.sheet_person
-                };
             present(
                 host,
                 name,
-                height,
+                crate::volume::height(state, server, user),
                 page(
                     "volume",
                     name,

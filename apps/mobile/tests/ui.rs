@@ -7186,14 +7186,28 @@ fn an_avatar_s_rings_follow_the_shared_table_and_the_ground() {
 }
 
 /// A sheet at its resting height shows its last row above the system's
-/// navigation bar, not under the bar's buttons.
+/// navigation bar, not under the bar's buttons: a person's volume, and the
+/// last of an admin's actions on them.
 #[test]
 fn a_sheet_s_last_row_stays_above_the_navigation_bar() {
     let Some(_one) = own_app() else { return };
+    let (admin, members) = staffed_server(1);
+    last_row_shows(
+        &members[0],
+        &admin,
+        "老许，管理员",
+        "role:switch[只对我静音]",
+    );
+    let (admin, members) = staffed_server(1);
+    last_row_shows(&admin, &members[0], "老许", "role:button[封禁…]");
+}
+
+/// In the app of `link`, the sheet of 老许, who joined by `his` and whose
+/// row reads `row`, shows its `last` row where it rests.
+fn last_row_shows(link: &str, his: &str, row: &str, last: &str) {
     let bar = 48.0;
-    let (link, _) = server("杭州");
     let dirs = tempfile::tempdir().unwrap();
-    let _peer = Peer::join(&dirs.path().join("xu"), &link, "老许", 0, false);
+    let _peer = Peer::join_by_link(&dirs.path().join("xu"), his, "老许");
     let device = Device {
         bottom_bar: bar,
         ..Device::default()
@@ -7209,11 +7223,11 @@ fn a_sheet_s_last_row_stays_above_the_navigation_bar() {
             drawn.apply(item);
         }
     });
-    welcome(&mut app, &link);
-    until(&mut app, "老许 visible", |a| named(a, "老许").is_some());
-    app.tap("role:button[老许]");
+    welcome(&mut app, link);
+    until(&mut app, "老许 visible", |a| named(a, row).is_some());
+    app.tap(&format!("role:button[{row}]"));
     until(&mut app, "the volume sheet", |a| {
-        named(a, "只对我静音").is_some()
+        a.screen().count(last).unwrap() == 1
     });
     app.settle();
     let mut moved = std::collections::HashMap::new();
@@ -7228,10 +7242,10 @@ fn a_sheet_s_last_row_stays_above_the_navigation_bar() {
         });
     }
     let nodes = app.screen().layout_nodes();
-    let switch = app.screen().id("role:switch[只对我静音]").unwrap();
-    let last = nodes.iter().find(|n| n.id == switch).unwrap().bounds;
-    let mut bottom = last.origin.y.0 + last.size.height.0;
-    let mut at = switch;
+    let row = app.screen().id(last).unwrap();
+    let bounds = nodes.iter().find(|n| n.id == row).unwrap().bounds;
+    let mut bottom = bounds.origin.y.0 + bounds.size.height.0;
+    let mut at = row;
     while let Some(n) = nodes.iter().find(|n| n.id == at) {
         bottom += moved.get(&n.id).copied().unwrap_or(0.0);
         at = n.parent;
@@ -7239,7 +7253,7 @@ fn a_sheet_s_last_row_stays_above_the_navigation_bar() {
     let screen = 915.0;
     assert!(
         bottom <= screen - bar + 0.5,
-        "the last row ends at {bottom}, under the bar from {}",
+        "{last} ends at {bottom}, under the bar from {}",
         screen - bar
     );
 }

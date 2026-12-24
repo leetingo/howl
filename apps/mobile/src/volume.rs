@@ -13,7 +13,7 @@ use nsh_core::prelude::*;
 
 use crate::admin;
 use crate::look::{avatar_on, ios, label, styled};
-use crate::parts::{item, slider_thumb, toggle};
+use crate::parts::{item, scrolled, slider_thumb, toggle};
 use crate::state::State;
 
 /// The volume sheet's title: the person's avatar and name, and under the
@@ -85,8 +85,18 @@ pub fn title(state: State, server: ServerKey, user: UserId) -> AnyElement {
         .into_element()
 }
 
+/// The height a person's sheet rests at: all of `page` shows, an admin's
+/// actions too.
+pub fn height(state: State, server: ServerKey, user: UserId) -> f32 {
+    let l = &PHONE;
+    match untracked(|| shown_actions(state, server, user)).len() {
+        0 => l.sheet_volume,
+        rows => l.sheet_volume + SPACE_10 + rows as f32 * styled(l.item, l.material_item),
+    }
+}
+
 /// One person's volume for this user: −30 to +10 dB in whole steps, and a
-/// mute only this user hears.
+/// mute only this user hears; then an admin's actions.
 pub fn page(state: State, server: ServerKey, user: UserId) -> impl IntoElement {
     let member = move || state.member_on(server, user);
     let volume = move || member().map(|m| m.volume).unwrap_or_default();
@@ -98,9 +108,14 @@ pub fn page(state: State, server: ServerKey, user: UserId) -> impl IntoElement {
     let set = move |v: Volume| {
         core(|c| c.set_volume(user, v));
     };
-    body()
-        .child(controls(move || strings::volume_of(&who()), volume, set))
-        .child(actions(state, server, user))
+    // Large text or a low window can make it higher than the sheet.
+    scrolled(
+        view()
+            .pt(px(SPACE_2))
+            .pb(px(SPACE_10))
+            .child(controls(move || strings::volume_of(&who()), volume, set))
+            .child(actions(state, server, user)),
+    )
 }
 
 /// The sound of the shares this user watches, on every server: its level
@@ -110,15 +125,11 @@ pub fn share_page(state: State) -> impl IntoElement {
     let set = move |v: Volume| {
         core(|c| c.set_share_volume(v));
     };
-    body().child(controls(
+    view().flex_1().pt(px(SPACE_2)).child(controls(
         || strings::SHARE_VOLUME.get().to_owned(),
         volume,
         set,
     ))
-}
-
-fn body() -> View {
-    view().flex_1().pt(px(SPACE_2))
 }
 
 /// −30 to +10 dB in whole steps on a slider named `name`, and
@@ -206,7 +217,7 @@ fn controls(
 
 /// `admin::admin_actions` on the server as the app shows it: a drop the app
 /// hides takes no row from an open sheet.
-pub fn shown_actions(state: State, server: ServerKey, user: UserId) -> Vec<PersonAction> {
+fn shown_actions(state: State, server: ServerKey, user: UserId) -> Vec<PersonAction> {
     let shown = state.live.server().filter(|s| s.key == server);
     let shown = shown.map(|s| state.live.shown(s));
     shown.map_or_else(Vec::new, |s| admin::admin_actions(state, &s, user))
