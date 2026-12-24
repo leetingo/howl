@@ -20,7 +20,7 @@ use ndk_sys::ANativeWindow_toSurface;
 
 use crate::mediacodec::Compressor;
 use crate::pace::admit_nanos;
-use crate::place::place;
+use crate::place::{place, quarter};
 use crate::rate::ceiling;
 use crate::sink::Sink;
 use crate::size::fit;
@@ -126,6 +126,7 @@ impl Bridge {
                 &[
                     ("failed", "(JI)V", on_failed as *mut c_void),
                     ("reshape", "(J)V", on_reshape as *mut c_void),
+                    ("quarter", "(II)I", on_quarter as *mut c_void),
                 ],
             )?;
             let playback = load(
@@ -865,6 +866,17 @@ extern "system" fn on_place(
         degrees.rem_euclid(360) as u32,
     );
     let _ = env.set_float_array_region(&mvp, 0, &placed);
+}
+
+/// The lens's rule of how the phone is held: `quarter`.
+extern "system" fn on_quarter(
+    _: JNIEnv<'_>,
+    _: JClass<'_>,
+    degrees: jint,
+    turned: jint,
+) -> jint {
+    let [degrees, turned] = [degrees, turned].map(|d| d.rem_euclid(360) as u32);
+    quarter(degrees, turned) as jint
 }
 
 /// The phone turned between portrait and landscape: the share's shape no

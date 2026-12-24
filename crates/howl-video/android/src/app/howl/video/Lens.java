@@ -125,7 +125,7 @@ public final class Lens {
             @Override
             public void onOrientationChanged(int degrees) {
                 if (degrees == ORIENTATION_UNKNOWN) return;
-                turned = ((degrees + 45) / 90 % 4) * 90;
+                turned = quarter(degrees, turned);
                 lastTurned = turned;
                 if (!told && !closed && (turn(sensor, front, turned) % 180 != 0) != portrait) {
                     told = true;
@@ -317,6 +317,12 @@ public final class Lens {
         }
         return best;
     }
+
+    /**
+     * The native rule of how the phone is held: `turned` once its sensor
+     * says `degrees`, from the `turned` before.
+     */
+    private static native int quarter(int degrees, int turned);
 
     /** The lens cannot go on: DENIED. */
     private native void failed(long handle, int why);

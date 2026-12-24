@@ -1,5 +1,22 @@
 //! Where an Android share's relay draws each picture into the encoder's
-//! surface.
+//! surface, and how a camera's stand as the phone turns.
+
+/// How many degrees past halfway the phone turns before it counts as held
+/// the next way: held near halfway, it would turn back and forth with the
+/// sensor's noise, and each turn between portrait and landscape starts the
+/// camera again.
+const PAST: u32 = 15;
+
+/// How far the phone is turned clockwise, 0, 90, 180 or 270 degrees, once
+/// its sensor says `degrees`, from 0 to 359, and it was `turned` before.
+pub(crate) fn quarter(degrees: u32, turned: u32) -> u32 {
+    let off = degrees.abs_diff(turned);
+    if off.min(360 - off) <= 45 + PAST {
+        turned
+    } else {
+        (degrees + 45) / 90 % 4 * 90
+    }
+}
 
 /// The matrix, column-major for GL, that takes the relay's quad, -1 to 1
 /// each way, into the clip space of an `output` sized surface: the quad
@@ -109,6 +126,35 @@ mod tests {
     ];
     const CAMERA: (u32, u32) = (1280, 720);
     const UPRIGHT: (u32, u32) = (720, 1280);
+
+    /// Where the phone ends up as its sensor says each of `degrees`.
+    fn held(turned: u32, degrees: impl IntoIterator<Item = u32>) -> Vec<u32> {
+        let mut now = turned;
+        let mut seen = vec![now];
+        for d in degrees {
+            now = quarter(d, now);
+            if seen.last() != Some(&now) {
+                seen.push(now);
+            }
+        }
+        seen
+    }
+
+    #[test]
+    fn a_phone_held_near_halfway_keeps_the_way_it_stood() {
+        for (turned, halfway) in [(0, 45), (0, 315), (90, 45), (90, 135), (270, 315)] {
+            let noise = [0, 6, 1, 10, 3, 8, 0, 10].map(|n| halfway - 5 + n);
+            assert_eq!(held(turned, noise), [turned], "{halfway} from {turned}");
+        }
+    }
+
+    #[test]
+    fn a_phone_turned_all_the_way_round_stands_each_way_in_turn() {
+        assert_eq!(held(0, 0..360), [0, 90, 180, 270, 0], "clockwise");
+        assert_eq!(held(0, (0..360).rev()), [0, 270, 180, 90, 0], "back");
+        assert_eq!(held(0, [180]), [0, 180], "over at once");
+        assert_eq!(held(270, [355]), [270, 0], "past the top");
+    }
 
     #[test]
     fn a_camera_picture_keeps_its_shape_whatever_its_buffer_transform() {
