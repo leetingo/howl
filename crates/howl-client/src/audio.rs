@@ -107,7 +107,7 @@ impl Voice {
             None,
             Overrides::default(),
             None,
-            howl_audio::HAS_DEVICES,
+            true,
         )?;
         Ok(voice)
     }

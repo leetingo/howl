@@ -46,7 +46,7 @@ pub use device::{
     Choice, Device, DeviceError, DeviceEvent, DeviceKind, DeviceName, Direction, Playback,
 };
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
-pub use duplex::{Duplex, HAS_DEVICES};
+pub use duplex::Duplex;
 pub use gate::{Gate, Heard, LEVEL_FLOOR, MicLevel, PreRoll, Step, Threshold};
 use jitter::Window;
 pub use jitter::{JitterBuffer, Pace, Playout, SHARE_HOLD};
@@ -173,11 +173,6 @@ pub fn press_call_control(control: CallControl) {
         sink(control);
     }
 }
-
-#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", windows)))]
-mod none;
-#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", windows)))]
-pub use none::{Duplex, HAS_DEVICES, OUTPUT_CARRIES_MIC, OUTPUTS_WITHOUT_INPUT, devices};
 
 pub const SAMPLE_RATE: u32 = 48_000;
 /// Samples in one 20 ms mono frame.

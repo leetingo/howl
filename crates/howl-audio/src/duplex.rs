@@ -10,9 +10,6 @@ use crate::callback::Shared;
 use crate::control::{Backend, Control, Emit, Wait};
 use crate::{Boundary, Choice, DeviceError, DeviceEvent, Mic, backend};
 
-/// Whether this target has device code.
-pub const HAS_DEVICES: bool = true;
-
 /// How long a drop waits for the audio to stop. Built-in Mac devices stop
 /// well within it; an iPhone's microphone took up to 10 s.
 pub(crate) const DROP_WAIT: Duration = Duration::from_secs(2);
