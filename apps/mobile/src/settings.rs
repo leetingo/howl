@@ -10,7 +10,7 @@ use nsh_base::SliderValue;
 use nsh_core::LiveRegion;
 use nsh_core::prelude::*;
 
-use howl_ui::core::{FieldProblem, MAX_NAME_CHARS, Server, VERSION};
+use howl_ui::core::{FieldProblem, MAX_NAME_CHARS, Server, VERSION, VOICE_SWITCHES};
 use howl_ui::core::{LEVEL_FLOOR, Threshold};
 use howl_ui::edit::Edit;
 use howl_ui::feeds::Feed;
@@ -35,6 +35,7 @@ use crate::parts::{
     side_page, slider_thumb, text_key, toggle,
 };
 use crate::state::{Page, Setting, Side, State, seen};
+use crate::voice::voice_toggle;
 
 impl Setting {
     /// In the order 我 lists them: 状态 and 个人资料, then the rest.
@@ -805,28 +806,11 @@ fn voice(state: State) -> impl IntoElement {
     let unopened = signal(false);
     let problems = card(
         view()
-            .child(
-                item(true)
-                    .child(label(strings::NOISE_SUPPRESSION, l.row_title).flex_1())
-                    .child(toggle(
-                        strings::NOISE_SUPPRESSION,
-                        move || state.live.voice_settings().denoise,
-                        |on| {
-                            core(|c| c.set_denoise(on));
-                        },
-                    )),
-            )
-            .child(
-                item(false)
-                    .child(label(strings::ECHO_CANCELLATION, l.row_title).flex_1())
-                    .child(toggle(
-                        strings::ECHO_CANCELLATION,
-                        move || state.live.voice_settings().echo_cancel,
-                        |on| {
-                            core(|c| c.set_echo_cancel(on));
-                        },
-                    )),
-            )
+            .children(VOICE_SWITCHES.into_iter().enumerate().map(|(at, s)| {
+                item(at == 0)
+                    .child(label(s.name, l.row_title).flex_1())
+                    .child(voice_toggle(state, s))
+            }))
             .child(when(
                 move || error().is_some(),
                 move || {

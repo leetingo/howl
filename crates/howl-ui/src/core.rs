@@ -38,13 +38,37 @@ use crate::images::Target;
 use crate::invite::Named;
 pub use crate::invite::{FieldProblem, InviteInfo};
 use crate::language::Word;
-use crate::scene::{ChatPowers, Leave, MicButton, PersonAction, Phase};
+use crate::scene::{ChatPowers, Leave, MicButton, PersonAction, Phase, VoiceSettings};
 use crate::share::{Asked, ShareChoices};
-use crate::{grace, invite, scene, theme};
+use crate::{grace, invite, scene, strings, theme};
 
 /// The most characters a status text holds, as a name does: its field
 /// takes no more, so `Core::set_note` never drops one for its length.
 pub const STATUS_TEXT_CHARS: u32 = 32;
+
+/// A switch of the 语音 page and of the call's audio settings.
+#[derive(Clone, Copy)]
+pub struct VoiceSwitch {
+    pub name: Word,
+    pub id: &'static str,
+    pub on: fn(&VoiceSettings) -> bool,
+    pub set: fn(&Core, bool),
+}
+
+pub const VOICE_SWITCHES: [VoiceSwitch; 2] = [
+    VoiceSwitch {
+        name: strings::NOISE_SUPPRESSION,
+        id: "denoise",
+        on: |v| v.denoise,
+        set: Core::set_denoise,
+    },
+    VoiceSwitch {
+        name: strings::ECHO_CANCELLATION,
+        id: "echo",
+        on: |v| v.echo_cancel,
+        set: Core::set_echo_cancel,
+    },
+];
 
 /// Under the core's directory: the one file a phone handed to another app
 /// last, under its own name.
@@ -1323,7 +1347,7 @@ mod tests {
 
     use super::plan;
     use super::*;
-    use crate::{fixture, strings};
+    use crate::fixture;
 
     const A: ServerKey = ServerKey([1; 32]);
     const B: ServerKey = ServerKey([2; 32]);

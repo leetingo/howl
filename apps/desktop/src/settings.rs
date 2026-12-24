@@ -3,6 +3,7 @@
 
 use howl_ui::core::{
     FieldProblem, Hotkey, LEVEL_FLOOR, STATUS_TEXT_CHARS, Server, ServerKey, Threshold, VERSION,
+    VOICE_SWITCHES, VoiceSwitch,
 };
 use howl_ui::edit::Edit;
 use howl_ui::feeds::Feed;
@@ -465,29 +466,24 @@ fn voice(state: State) -> impl IntoElement {
                 .child(key_row(state, Hotkey::Deafen)),
         )
         .child(
-            group()
-                .child(form_row(
-                    text(strings::NOISE_SUPPRESSION).font(theme::FONT_BODY),
-                    switch(
-                        strings::NOISE_SUPPRESSION,
-                        move || state.live.voice_settings().denoise,
-                        move |on| {
-                            core(|c| c.set_denoise(on));
-                        },
-                    ),
+            group().children(VOICE_SWITCHES.into_iter().enumerate().map(|(at, s)| {
+                view().children((at > 0).then(separator)).child(form_row(
+                    text(s.name).font(theme::FONT_BODY),
+                    voice_switch(state, s),
                 ))
-                .child(separator())
-                .child(form_row(
-                    text(strings::ECHO_CANCELLATION).font(theme::FONT_BODY),
-                    switch(
-                        strings::ECHO_CANCELLATION,
-                        move || state.live.voice_settings().echo_cancel,
-                        move |on| {
-                            core(|c| c.set_echo_cancel(on));
-                        },
-                    ),
-                )),
+            })),
         )
+}
+
+/// The switch of `s`, here and in the call's audio settings.
+pub fn voice_switch(state: State, s: VoiceSwitch) -> View {
+    switch(
+        s.name,
+        move || (s.on)(&state.live.voice_settings()),
+        move |on| {
+            core(|c| (s.set)(c, on));
+        },
+    )
 }
 
 /// A side's device as the core has it.
