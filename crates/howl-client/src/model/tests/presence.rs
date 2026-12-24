@@ -478,7 +478,7 @@ fn an_admins_move_becomes_the_choice_and_holds_through_a_reconnect() {
     assert_eq!(me.channel, SIDE);
     let notice = room.notice.expect("a notice");
     assert_eq!((notice.kind, notice.user), (NoticeKind::Moved(SIDE), ADMIN));
-    assert_eq!(t.m.uplink(), Some(A), "nothing to wait for");
+    assert_eq!(t.m.audience(), Some((A, SIDE)), "nothing to wait for");
 
     t.event(A, link, LinkEvent::Lost(Failure::Dropped));
     let link = T::dialed(&t.act(Action::NetworkChanged), A);

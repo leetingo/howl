@@ -8,7 +8,9 @@ use common::{Counting, Counts, Rng, counting, encode};
 use std::f32::consts::PI;
 use std::time::{Duration, Instant};
 
-use howl_audio::{Canceller, FRAME, Media, Mic, Port, SAMPLE_RATE, media};
+use howl_audio::{
+    Canceller, Encoder, FRAME, MAX_PACKET, Media, Mic, Port, SAMPLE_RATE, Stereo, media,
+};
 
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
@@ -88,10 +90,25 @@ fn talker(f0: f32, length: f32, seed: u32) -> Vec<f32> {
     out
 }
 
-/// A fixed room: the direct path `delay` after the speaker plays it, 6 dB
-/// down, and 40 reflections over the next 60 ms that fall 30 dB.
-fn room(delay: f32) -> Vec<(usize, f32)> {
-    let mut rng = Rng(0x0e_c40);
+/// The way from one side's speaker to the microphone: delays in samples
+/// and their gains.
+type Path = Vec<(usize, f32)>;
+
+/// A fixed room with both sides' speakers in one place: the direct path
+/// `delay` after they play it, 6 dB down, and 40 reflections over the next
+/// 60 ms that fall 30 dB.
+fn room(delay: f32) -> [Path; 2] {
+    [path(delay, 0x0e_c40), path(delay, 0x0e_c40)]
+}
+
+/// `room` with the right speaker 17 cm further away and its own
+/// reflections, as a laptop's or a desk's two speakers are.
+fn wide_room(delay: f32) -> [Path; 2] {
+    [path(delay, 0x0e_c40), path(delay + 0.0005, 0x51_de5)]
+}
+
+fn path(delay: f32, seed: u32) -> Path {
+    let mut rng = Rng(seed);
     let direct = seconds(delay);
     let mut taps = vec![(direct, 0.5)];
     for _ in 0..40 {
@@ -118,20 +135,43 @@ struct Run {
     took: Vec<Duration>,
 }
 
-/// Plays `far` to the Media as a remote talker, and loops what it plays
-/// through `room` into a microphone that also hears `near`, in periods of
-/// `periods` samples in turn. The canceller runs as a Duplex runs it.
-fn run(far: &[f32], near: &[f32], room: &[(usize, f32)], periods: &[usize]) -> Run {
+/// Stereo packets of `sound`, as a share sends it.
+fn share_packets(sound: &[Stereo]) -> Vec<Vec<u8>> {
+    let mut encoder = Encoder::share().unwrap();
+    let mut buf = [0; MAX_PACKET];
+    let packet = |frame: &[Stereo; FRAME]| {
+        let len = encoder.encode(frame.as_flattened(), &mut buf).unwrap();
+        buf[..len].to_vec()
+    };
+    sound.as_chunks().0.iter().map(packet).collect()
+}
+
+/// `run_with_share`, with no share.
+fn run(far: &[f32], near: &[f32], room: &[Path; 2], periods: &[usize]) -> Run {
+    run_with_share(far, &[], near, room, periods)
+}
+
+/// Plays `far` to the Media as a remote talker and `share` as a share's
+/// sound, and loops what each side plays, 6 dB down, through its path of
+/// `room` into a microphone that also hears `near`, in periods of `periods`
+/// samples in turn. The canceller runs as a Duplex runs it.
+fn run_with_share(
+    far: &[f32],
+    share: &[Stereo],
+    near: &[f32],
+    room: &[Path; 2],
+    periods: &[usize],
+) -> Run {
     let (mut media, mut port): (Media, Port) = media().unwrap();
     let boundary = port.boundary();
-    let packets = encode(far);
+    let (packets, share) = (encode(far), share_packets(share));
     let mut canceller = Canceller::new();
     let len = near.len();
-    let mut played = Vec::with_capacity(len);
+    let mut played: Vec<Stereo> = Vec::with_capacity(len);
     let mut echo = vec![0.0; len];
     let mut sent = Vec::with_capacity(len);
     let (mut heap, mut took) = (Vec::new(), Vec::new());
-    let (mut mic, mut out) = ([0.0; 4096], [0.0; 4096]);
+    let (mut mic, mut out) = ([0.0; 4096], [[0.0; 2]; 4096]);
     let (mut delivered, mut at) = (0, 0);
     for &period in periods.iter().cycle() {
         if at >= len {
@@ -141,11 +181,17 @@ fn run(far: &[f32], near: &[f32], room: &[(usize, f32)], periods: &[usize]) -> R
         // A frame's packet reaches the Port once the frame was spoken.
         while delivered < packets.len() && delivered * FRAME <= at {
             port.deliver(1, delivered as u32, &packets[delivered]);
+            if let Some(share) = share.get(delivered) {
+                port.deliver_share(2, delivered as u32, share, Duration::ZERO);
+            }
             delivered += 1;
         }
         for i in at..at + n {
-            echo[i] = (room.iter())
-                .filter_map(|&(lag, gain)| Some(gain * played.get(i.checked_sub(lag)?)?))
+            echo[i] = (room.iter().enumerate())
+                .flat_map(|(side, path)| path.iter().map(move |&(lag, gain)| (side, lag, gain)))
+                .filter_map(|(side, lag, gain)| {
+                    Some(0.5 * gain * played.get(i.checked_sub(lag)?)?[side])
+                })
                 .sum();
             mic[i - at] = near[i] + echo[i];
         }
@@ -266,7 +312,9 @@ fn echo_falls_and_the_near_end_stays_at_150_ms() {
 fn the_canceller_never_allocates_and_frees_only_once_4_s_in() {
     let far = talker(110.0, 10.0, 3);
     let near = talker(190.0, 10.0, 4);
-    let run = run(&far, &near, &room(0.09), &PERIODS);
+    let sides = (game(10.0, 11).into_iter()).zip(game(10.0, 12));
+    let share: Vec<Stereo> = sides.map(|(l, r)| [l, r]).collect();
+    let run = run_with_share(&far, &share, &near, &wide_room(0.09), &PERIODS);
     let allocs: usize = run.heap.iter().map(|(_, c)| c.allocs).sum();
     assert_eq!(allocs, 0);
     let frees: Vec<usize> = (run.heap.iter())
@@ -289,7 +337,12 @@ fn the_microphone_comes_out_as_late_as_the_canceller_says() {
         .map(|_| 0.05 * (rng.unit() as f32 * 2.0 - 1.0))
         .collect();
     for (period, delay) in [(480, 430), (960, 430), (441, 907), (192, 814)] {
-        let run = run(&vec![0.0; noise.len()], &noise, &[], &[period]);
+        let run = run(
+            &vec![0.0; noise.len()],
+            &noise,
+            &[vec![], vec![]],
+            &[period],
+        );
         assert_eq!(run.delay, delay, "period {period}");
         let span = seconds(0.5)..seconds(1.9);
         let alike = |lag: usize| {
@@ -323,4 +376,55 @@ fn cost() {
         at(0.99),
         took[took.len() - 1]
     );
+}
+
+/// A game's sound at an RMS of -26 dBFS: noise that comes and goes twice a
+/// second, over 80 Hz to 6 kHz. `seed` picks the noise.
+fn game(length: f32, seed: u32) -> Vec<f32> {
+    let mut rng = Rng(seed);
+    let (mut low, mut slow) = (0.0_f32, 0.0_f32);
+    let mut out: Vec<f32> = (0..seconds(length))
+        .map(|i| {
+            let white = rng.unit() as f32 * 2.0 - 1.0;
+            low += 0.54 * (white - low);
+            slow += 0.01 * (low - slow);
+            let beat = (2.0 * PI * 2.0 * i as f32 / RATE).sin();
+            (low - slow) * (0.6 + 0.4 * beat)
+        })
+        .collect();
+    let rms = (energy(&out) / out.len() as f64).sqrt() as f32;
+    let gain = 10_f32.powf(-26.0 / 20.0) / rms;
+    out.iter_mut().for_each(|s| *s *= gain);
+    out
+}
+
+/// The echo of a share's sound falls wherever it plays from: on the left
+/// alone, with nothing in common between the sides, with one side the
+/// other turned over, and under a voice in the centre. The floor sits 3 dB
+/// under the least of them. A canceller that heard only the mix of both
+/// sides left the second at 13 dB and the third whole.
+#[test]
+fn the_echo_of_a_share_in_stereo_falls() {
+    let voice = talker(110.0, 8.0, 1);
+    let silence = vec![0.0; voice.len()];
+    let sides = [game(8.0, 11), game(8.0, 12)];
+    let share = |right: f32| -> Vec<Stereo> {
+        let sides = sides[0].iter().zip(&sides[1]);
+        sides.map(|(&l, &r)| [l, right * r]).collect()
+    };
+    for (what, voice, share) in [
+        ("on the left", &silence, share(0.0)),
+        ("two sides", &silence, share(1.0)),
+        (
+            "opposite sides",
+            &silence,
+            sides[0].iter().map(|&s| [s, -s]).collect(),
+        ),
+        ("two sides and a voice", &voice, share(1.0)),
+    ] {
+        let run = run_with_share(voice, &share, &silence, &wide_room(0.09), &PERIODS);
+        let (early, late) = (erle(&run, 0.0, 2.0), erle(&run, 4.0, 8.0));
+        println!("{what}: ERLE {early:.1} dB in 0-2 s, {late:.1} dB in 4-8 s");
+        assert!(late >= 32.0, "{what}: ERLE {late:.1} dB");
+    }
 }

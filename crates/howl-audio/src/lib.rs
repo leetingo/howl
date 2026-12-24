@@ -177,15 +177,25 @@ pub fn press_call_control(control: CallControl) {
 }
 
 pub const SAMPLE_RATE: u32 = 48_000;
-/// Samples in one 20 ms mono frame.
+/// Samples in one 20 ms frame, of each side where it is stereo.
 pub const FRAME: usize = 960;
+
+/// One sample of what plays: its left side, then its right. The microphone
+/// is mono all the way.
+pub type Stereo = [f32; 2];
+
+/// What a speaker with one channel plays of a sample. A voice, the same on
+/// both sides, keeps its level.
+pub fn mono([left, right]: Stereo) -> f32 {
+    0.5 * (left + right)
+}
 
 /// Every lock in the crate guards state that a panic leaves whole.
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// One speaker: packets in, one frame out per tick.
+/// One speaker or one share's sound: packets in, one frame out per tick.
 pub struct Track {
     jitter: JitterBuffer,
     decoder: Decoder,
@@ -200,15 +210,25 @@ pub struct Track {
 }
 
 impl Track {
+    /// A voice, which plays the same on both sides.
     pub fn new() -> Result<Self, OpusError> {
-        Ok(Self {
+        Ok(Self::over(Decoder::new()?))
+    }
+
+    /// A share's sound, which plays in stereo.
+    pub fn share() -> Result<Self, OpusError> {
+        Ok(Self::over(Decoder::share()?))
+    }
+
+    fn over(decoder: Decoder) -> Self {
+        Self {
             jitter: JitterBuffer::default(),
-            decoder: Decoder::new()?,
+            decoder,
             hasten: Hasten::new(),
             levels: Window::new(),
             voice: true,
             playing: false,
-        })
+        }
     }
 
     /// Discards buffered packets and resets decoder state without allocating.
@@ -233,23 +253,35 @@ impl Track {
 
     /// Call once per `FRAME` samples of playback. Returns false, with `out`
     /// silent, while the speaker has nothing to play.
-    pub fn render(&mut self, out: &mut [f32; FRAME]) -> bool {
+    pub fn render(&mut self, out: &mut [Stereo; FRAME]) -> bool {
+        self.render_within(out, &mut 1)
+    }
+
+    /// `render` for one of many tracks: `neural` is how many more of them may
+    /// still conceal a loss with `Decoder::conceal_speech` in this tick, and a
+    /// track that does takes one.
+    pub(crate) fn render_within(&mut self, out: &mut [Stereo; FRAME], neural: &mut usize) -> bool {
         let Some(playout) = self.jitter.pop() else {
-            // The decoder's state after concealment fades the next word in
-            // over some 8 frames; a fresh one plays it at full level from
-            // its second frame.
+            // The decoder's state after concealment starts the next word 2
+            // to 5 dB quieter than a fresh one does, measured on speech.
             if std::mem::take(&mut self.playing) {
                 self.decoder.reset();
             }
             // What it held was the end of the fade.
             self.hasten.clear();
-            out.fill(0.0);
+            out.fill([0.0; 2]);
             return false;
         };
         self.playing = true;
-        decode(&mut self.decoder, playout, out);
+        let speak = playout == Playout::Conceal && self.decoder.is_voice() && *neural > 0;
+        if speak {
+            *neural -= 1;
+        }
+        decode(&mut self.decoder, playout, speak, out);
         // A mean square is never negative, so its bits sort like its value.
-        let level = (out.iter().map(|s| s * s).sum::<f32>() / FRAME as f32).to_bits();
+        // Of both sides, as a cut takes the same from both.
+        let samples = out.as_flattened();
+        let level = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).to_bits();
         self.levels.push(level);
         // On speech, the quietest tenth of the last 2 s held no words, so a
         // cut there needs no pitch to go by.
@@ -258,7 +290,7 @@ impl Track {
         if self.hasten.wants()
             && let Some(next) = self.jitter.skip()
         {
-            decode(&mut self.decoder, Playout::Packet(next), out);
+            decode(&mut self.decoder, Playout::Packet(next), false, out);
             self.hasten.push(out);
         }
         self.hasten.play(quiet, self.voice, out);
@@ -266,18 +298,30 @@ impl Track {
     }
 }
 
-fn decode(decoder: &mut Decoder, playout: Playout, out: &mut [f32; FRAME]) {
+/// `speak`: a lost frame may be concealed as speech.
+fn decode(decoder: &mut Decoder, playout: Playout, speak: bool, out: &mut [Stereo; FRAME]) {
+    let out = out.as_flattened_mut();
+    let pcm = &mut out[..decoder.samples()];
     let decoded = match playout {
-        Playout::Packet(packet) => decoder.decode(packet, out),
-        Playout::Fec(next) => decoder.decode_fec(next, out),
-        Playout::Conceal => decoder.conceal(out),
+        Playout::Packet(packet) => decoder.decode(packet, pcm),
+        Playout::Fec(next) => decoder.decode_fec(next, pcm),
+        Playout::Conceal if speak => decoder.conceal_speech(pcm),
+        Playout::Conceal => decoder.conceal(pcm),
     };
-    if decoded.is_err() && decoder.conceal(out).is_err() {
-        out.fill(0.0);
+    if decoded.is_err() && decoder.conceal(pcm).is_err() {
+        pcm.fill(0.0);
     }
     // A malformed packet can decode far past full scale: one of 5 bytes
     // peaks at 300. The mix would turn everyone down for seconds to fit it.
-    out.iter_mut().for_each(|s| *s = s.clamp(-1.0, 1.0));
+    pcm.iter_mut().for_each(|s| *s = s.clamp(-1.0, 1.0));
+    if pcm.len() == FRAME {
+        // A voice goes to both sides, from the last sample back: each is
+        // read before its place is written.
+        for i in (0..FRAME).rev() {
+            out[2 * i + 1] = out[i];
+            out[2 * i] = out[i];
+        }
+    }
 }
 
 /// e^(-1/7200): the peak falls by a factor of e every 150 ms.
@@ -302,10 +346,14 @@ impl Mixer {
 
     /// Sums `frames` into `out`. A sample that is not finite counts as
     /// silence.
-    pub fn sum<'a>(frames: impl IntoIterator<Item = &'a [f32; FRAME]>, out: &mut [f32; FRAME]) {
+    pub fn sum<'a>(
+        frames: impl IntoIterator<Item = &'a [Stereo; FRAME]>,
+        out: &mut [Stereo; FRAME],
+    ) {
+        let out = out.as_flattened_mut();
         out.fill(0.0);
         for frame in frames {
-            for (sum, &s) in out.iter_mut().zip(frame) {
+            for (sum, &s) in out.iter_mut().zip(frame.as_flattened()) {
                 if s.is_finite() {
                     *sum += s;
                 }
@@ -320,10 +368,12 @@ impl Mixer {
     /// rest down for long, and one that overflows to infinity silences it
     /// for good: a `Track` keeps its frames within full scale. Clipping
     /// would distort the loud part instead: a 200 Hz tone 4 dB over full
-    /// scale comes out with 0.5 % THD+N here, and 17 % clipped.
-    pub fn limit(&mut self, sum: f32) -> f32 {
-        self.peak = (self.peak * FALL).max(sum.abs()).max(1.0);
-        sum / self.peak
+    /// scale comes out with 0.5 % THD+N here, and 17 % clipped. The louder
+    /// side sets the gain of both, so no sound moves to the other side.
+    pub fn limit(&mut self, [left, right]: Stereo) -> Stereo {
+        let loudest = left.abs().max(right.abs());
+        self.peak = (self.peak * FALL).max(loudest).max(1.0);
+        [left / self.peak, right / self.peak]
     }
 
     /// The gain at which the last sum `limit` took played, so a part of

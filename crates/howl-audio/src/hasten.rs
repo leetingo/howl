@@ -1,4 +1,4 @@
-use crate::{FRAME, SAMPLE_RATE};
+use crate::{FRAME, SAMPLE_RATE, Stereo};
 
 /// The least and the most a tick may cut, 2.5 to 15 ms: from the pitch
 /// period of a high voice to several periods of a low one.
@@ -25,14 +25,14 @@ const ROOM: usize = 3 * FRAME;
 /// the sound before it and after it are alike. Nothing allocates after
 /// `new`.
 pub(crate) struct Hasten {
-    held: Box<[f32; ROOM]>,
+    held: Box<[Stereo; ROOM]>,
     len: usize,
 }
 
 impl Hasten {
     pub(crate) fn new() -> Self {
         Self {
-            held: Box::new([0.0; ROOM]),
+            held: Box::new([[0.0; 2]; ROOM]),
             len: 0,
         }
     }
@@ -46,7 +46,7 @@ impl Hasten {
         self.len < FRAME + MOST
     }
 
-    pub(crate) fn push(&mut self, frame: &[f32; FRAME]) {
+    pub(crate) fn push(&mut self, frame: &[Stereo; FRAME]) {
         // A tick plays a frame, and `wants` bounds what is taken ahead.
         if let Some(to) = self.held.get_mut(self.len..self.len + FRAME) {
             to.copy_from_slice(frame);
@@ -57,7 +57,7 @@ impl Hasten {
     /// Plays the next frame. Cuts first, if it holds more than that frame:
     /// anywhere while the talker is `quiet`, else only a `voice`, whose
     /// periods a cut goes by. Music is not cut while it sounds.
-    pub(crate) fn play(&mut self, quiet: bool, voice: bool, out: &mut [f32; FRAME]) {
+    pub(crate) fn play(&mut self, quiet: bool, voice: bool, out: &mut [Stereo; FRAME]) {
         let ahead = self.len.saturating_sub(FRAME);
         if ahead >= LEAST {
             let most = ahead.min(MOST);
@@ -72,22 +72,23 @@ impl Hasten {
         }
         let n = self.len.min(FRAME);
         out[..n].copy_from_slice(&self.held[..n]);
-        out[n..].fill(0.0);
+        out[n..].fill([0.0; 2]);
         self.held.copy_within(n..self.len, 0);
         self.len -= n;
     }
 
-    /// The best length to cut from the start, up to `most`.
+    /// The best length to cut from the start, up to `most`. It goes by the
+    /// left side, as a voice is the same on both.
     fn find(&self, most: usize) -> Option<usize> {
         let x = &self.held[..self.len];
-        let power = |at: usize| x[at..at + FADE].iter().map(|s| s * s).sum::<f32>();
+        let power = |at: usize| x[at..at + FADE].iter().map(|s| s[0] * s[0]).sum::<f32>();
         if power(0).max(power(most)) <= QUIET * FADE as f32 {
             return Some(most);
         }
         let score = |lag: usize, step: usize| {
             let (mut both, mut a2, mut b2) = (0.0_f32, 1e-9_f32, 1e-9_f32);
             for i in (0..FADE).step_by(step) {
-                let (a, b) = (x[i], x[i + lag]);
+                let (a, b) = (x[i][0], x[i + lag][0]);
                 both += a * b;
                 a2 += a * a;
                 b2 += b * b;
@@ -108,7 +109,10 @@ impl Hasten {
     fn cut(&mut self, cut: usize) {
         for i in 0..FADE {
             let w = (i + 1) as f32 / (FADE + 1) as f32;
-            self.held[i] += (self.held[i + cut] - self.held[i]) * w;
+            let to = self.held[i + cut];
+            for (s, to) in self.held[i].iter_mut().zip(to) {
+                *s += (to - *s) * w;
+            }
         }
         self.held.copy_within(FADE + cut..self.len, FADE);
         self.len -= cut;
@@ -122,15 +126,15 @@ mod tests {
     /// Plays `frames` of `sound` with one frame taken ahead at the start,
     /// and returns what played and how much it had cut by each tick.
     fn hasten(frames: usize, sound: impl Fn(usize) -> f32) -> (Vec<f32>, Vec<usize>) {
-        let frame = |n: usize| std::array::from_fn(|i| sound(n * FRAME + i));
+        let frame = |n: usize| std::array::from_fn(|i| [sound(n * FRAME + i); 2]);
         let mut hasten = Hasten::new();
         hasten.push(&frame(0));
         let (mut heard, mut cut) = (Vec::new(), Vec::new());
         for n in 1..=frames {
             hasten.push(&frame(n));
-            let mut out = [0.0; FRAME];
+            let mut out = [[0.0; 2]; FRAME];
             hasten.play(false, true, &mut out);
-            heard.extend(out);
+            heard.extend(out.map(|s| s[0]));
             cut.push(FRAME - hasten.len);
         }
         (heard, cut)
@@ -172,9 +176,9 @@ mod tests {
         assert_eq!(cut, [MOST]);
         let mut hasten = Hasten::new();
         for n in 0..2 {
-            hasten.push(&std::array::from_fn(|i| noise(n * FRAME + i)));
+            hasten.push(&std::array::from_fn(|i| [noise(n * FRAME + i); 2]));
         }
-        hasten.play(true, true, &mut [0.0; FRAME]);
+        hasten.play(true, true, &mut [[0.0; 2]; FRAME]);
         assert_eq!(hasten.len, FRAME - MOST);
     }
 
@@ -183,9 +187,10 @@ mod tests {
     fn with_nothing_ahead_nothing_changes() {
         let mut hasten = Hasten::new();
         for n in 0..5 {
-            let frame = std::array::from_fn(|i| (n * FRAME + i) as f32 * 1e-4);
+            let frame =
+                std::array::from_fn(|i| [1e-4, -2e-4].map(|by| (n * FRAME + i) as f32 * by));
             hasten.push(&frame);
-            let mut out = [0.0; FRAME];
+            let mut out = [[0.0; 2]; FRAME];
             hasten.play(true, true, &mut out);
             assert_eq!(out, frame);
         }

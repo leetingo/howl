@@ -168,14 +168,17 @@ fn talk(phones: &mut [Phone], periods: usize, clock: &mut usize) -> Vec<f32> {
         let said: Vec<f32> = (*clock..*clock + PERIOD).map(speech).collect();
         *clock += PERIOD;
         for (i, phone) in phones.iter_mut().enumerate() {
-            let mut out = [0.0; PERIOD];
+            let mut out = [[0.0; 2]; PERIOD];
             let input = if i == 0 { &said[..] } else { &silence };
             let mic = Mic {
                 epoch: phone.boundary.epoch(),
                 ..Mic::default()
             };
             phone.media.process(input, mic, &mut out, None);
-            let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            let peak = out
+                .as_flattened()
+                .iter()
+                .fold(0.0f32, |m, s| m.max(s.abs()));
             loudest[i] = loudest[i].max(peak);
         }
         std::thread::sleep(Duration::from_millis(10));

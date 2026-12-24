@@ -132,7 +132,7 @@ pub trait Media: Send + 'static {
     /// Plays `cue` over the voice, deafened too: the front end decides what
     /// plays.
     fn cue(&mut self, _cue: Cue) {}
-    /// Marks a capture boundary (uplink change): nothing captured before it
+    /// Marks a capture boundary (another audience): nothing captured before it
     /// may go out after it, not queued packets, half frames, a gate's
     /// pre-roll, or encoder and denoiser history.
     fn reset_capture(&mut self) {}
@@ -686,12 +686,15 @@ async fn run(
     loop {
         // What the media captured so far was said to people the user is
         // leaving, so reset the capture boundary before sending to the new
-        // uplink (dropping queued packets, half frames, gate pre-roll, and
-        // encoder/denoiser history).
-        let uplink = model.uplink();
-        if uplink != sending_to {
+        // audience (dropping queued packets, half frames, gate pre-roll, and
+        // encoder/denoiser history), and drop what its link still queues.
+        let audience = model.audience();
+        if audience != sending_to {
             media.reset_capture();
-            sending_to = uplink;
+            if let Some(link) = sending_to.and_then(|(server, _)| links.get(&server)) {
+                link.drop_voice();
+            }
+            sending_to = audience;
         }
         if model.share_goal() != held.as_ref() {
             held = model.share_goal().cloned();
@@ -907,7 +910,7 @@ async fn run(
                 }
             },
             _ = collect.tick() => {
-                let uplink = sending_to.and_then(|key| links.get(&key));
+                let uplink = sending_to.and_then(|(server, _)| links.get(&server));
                 media.collect(&mut |frame, packet| {
                     if let Some(link) = uplink {
                         link.voice(frame, packet);
