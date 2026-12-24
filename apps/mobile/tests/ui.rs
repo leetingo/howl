@@ -7019,12 +7019,6 @@ fn slow(link: &str, up: Duration, down: Duration) -> String {
 fn colors_follow_their_tokens() {
     let Some(_one) = own_app() else { return };
     let light = howl_ui::theme::Theme::Light.palette();
-    let rgba = |c: Rgba| {
-        [c.r, c.g, c.b, c.a]
-            .map(|v| (v * 255.0).round() as u32)
-            .into_iter()
-            .fold(0, |n, v| n << 8 | v)
-    };
     for os in [Os::Ios, Os::Android] {
         let (link, _) = server("杭州");
         let dirs = tempfile::tempdir().unwrap();
@@ -8066,6 +8060,14 @@ fn unread_dot_tracks_each_channel_separately() {
     to_channels(&mut app);
     app.tick(200);
     assert!(read(&app, "大厅"), "already-read 大厅 stays read");
+}
+
+/// `c` as `Screen::view_style` gives a color.
+fn rgba(c: Rgba) -> u32 {
+    [c.r, c.g, c.b, c.a]
+        .map(|v| (v * 255.0).round() as u32)
+        .into_iter()
+        .fold(0, |n, v| n << 8 | v)
 }
 
 /// How many of this user's messages with `text` the chat shows as sent.
@@ -10253,7 +10255,8 @@ fn a_device_menu_follows_the_system() {
 }
 
 /// A mention in the chat reads bold on its own fill; the rest of the
-/// message stays plain.
+/// message stays plain. A message that mentions this user has its row
+/// marked, as another's has not.
 #[test]
 fn a_mention_in_the_chat_is_marked() {
     both_os(|os, dir| {
@@ -10275,6 +10278,22 @@ fn a_mention_in_the_chat_is_marked() {
         assert!(plain.background.is_none(), "{os:?}: the rest is plain");
         let stranger = app.screen().span_style("text:@nobody").unwrap();
         assert!(stranger.background.is_none(), "{os:?}: no one by that name");
+
+        let light = howl_ui::theme::Theme::Light.palette();
+        lan.say("你们先开");
+        let fill = |app: &mut Headless, text: &str| {
+            let row = said(app, text);
+            let style = app.screen().view_style(&row).unwrap();
+            style.and_then(|s| s.background_color)
+        };
+        assert_eq!(
+            [
+                fill(&mut app, "@林舟 八点半见 @nobody"),
+                fill(&mut app, "你们先开"),
+            ],
+            [Some(rgba(light.fill_mention_row)), None],
+            "{os:?}"
+        );
     });
 }
 

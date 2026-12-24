@@ -366,6 +366,8 @@ fn message(
             .bg(move || {
                 if chat.jump.flashes(row.with(|(_, m)| m.seq)) {
                     colors().fill_mention
+                } else if row.with(|(_, m)| m.mentions_me) {
+                    colors().fill_mention_row
                 } else {
                     colors().clear
                 }
