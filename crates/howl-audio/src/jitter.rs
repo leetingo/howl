@@ -144,6 +144,9 @@ pub struct JitterBuffer {
     concealed: u32,
     /// The first frame not yet played; None until the first packet.
     next: Option<i64>,
+    /// The first frame after the last that played its own sound. The ones
+    /// from here to `next` were concealed.
+    heard: i64,
     /// The newest frame held with its own packet.
     newest: i64,
     pace: Pace,
@@ -171,6 +174,7 @@ impl Default for JitterBuffer {
             clock: 0,
             concealed: 0,
             next: None,
+            heard: 0,
             newest: 0,
             pace: Pace::Voice,
             picture: 0,
@@ -208,6 +212,7 @@ impl JitterBuffer {
         self.clock = 0;
         self.concealed = 0;
         self.next = None;
+        self.heard = 0;
         self.newest = 0;
         self.picture = 0;
     }
@@ -280,7 +285,7 @@ impl JitterBuffer {
         // dropped, as a talk resumes past it.
         let next = match fading {
             true => self.resume(next, oldest, due),
-            false => next.max(oldest),
+            false => self.late(next, oldest).unwrap_or(next.max(oldest)),
         };
         if due < next {
             return (!fading).then_some(Playout::Conceal);
@@ -288,11 +293,13 @@ impl JitterBuffer {
         if let Some(packet) = held(&self.slots, next) {
             self.concealed = 0;
             self.next = Some(next + 1);
+            self.heard = next + 1;
             return Some(Playout::Packet(packet));
         }
         if let Some(packet) = held_fec(&self.slots, next) {
             self.concealed = 0;
             self.next = Some(next + 1);
+            self.heard = next + 1;
             return Some(Playout::Fec(packet));
         }
         // The frame is lost. A silent track keeps waiting where it stopped.
@@ -303,7 +310,7 @@ impl JitterBuffer {
     }
 
     /// While the delay is a frame or more above target, returns the frame
-    /// after the one just popped. Playing it there deletes a frame of time.
+    /// after the one just popped, for the player to give that delay back.
     pub fn skip(&mut self) -> Option<&[u8]> {
         let next = self.next?;
         if self.clock - (next + 1) * F < self.target {
@@ -313,6 +320,7 @@ impl JitterBuffer {
         // The frame plays, so the next loss has concealment to work with.
         self.concealed = 0;
         self.next = Some(next + 1);
+        self.heard = next + 1;
         Some(packet)
     }
 
@@ -327,6 +335,19 @@ impl JitterBuffer {
         -(self.floor + MAX_DELAY - clock).div_euclid(F)
     }
 
+    /// The oldest frame held that came only after it was concealed, with
+    /// nothing played since. The next talk's pre-roll comes this late after
+    /// a pause of 320 to 480 ms, and it holds the start of a word, so a
+    /// voice plays from there and catches up. A share's sound does not, as
+    /// it catches up only where it is quiet.
+    fn late(&self, next: i64, oldest: i64) -> Option<i64> {
+        let from = match self.pace {
+            Pace::Voice => self.heard,
+            Pace::Share { .. } => next,
+        };
+        (from.max(oldest)..next).find(|&seq| held(&self.slots, seq).is_some())
+    }
+
     /// The frame a silent track picks up at. Nothing is left to conceal
     /// with, and silence costs nothing to stretch, so it starts at the
     /// oldest due frame it can play: the first frames of a talk on a slower
@@ -335,8 +356,12 @@ impl JitterBuffer {
     /// that, it waits, or plays the newest frame held when even that one is
     /// late.
     fn resume(&self, next: i64, oldest: i64, due: i64) -> i64 {
-        (next.max(oldest)..=due)
-            .find(|&seq| held(&self.slots, seq).is_some() || held_fec(&self.slots, seq).is_some())
+        self.late(next, oldest)
+            .or_else(|| {
+                (next.max(oldest)..=due).find(|&seq| {
+                    held(&self.slots, seq).is_some() || held_fec(&self.slots, seq).is_some()
+                })
+            })
             .unwrap_or(next.max(due.min(self.newest)))
     }
 
@@ -366,8 +391,10 @@ impl JitterBuffer {
             // A silent track's first new frame, later than the floor
             // allows: the talk resumed on a slower route, or the frame was
             // held up. A route starts here with the frame due, and frames
-            // on time after it pull its floor back.
+            // on time after it pull its floor back. It starts past what was
+            // concealed: one frame from long ago would only be a blip.
             if late && silent {
+                self.heard = self.next.unwrap_or(seq);
                 let jitter = (self.target - self.floor).max(F);
                 self.route = 0;
                 self.floor = delay - jitter;
@@ -483,6 +510,7 @@ impl JitterBuffer {
         // word in.
         self.concealed = self.most();
         self.next = Some(first);
+        self.heard = first;
         self.newest = first;
         first
     }

@@ -1,6 +1,7 @@
 mod common;
 use common::{Rng, distortion, encode, level};
 
+use std::cmp::Ordering;
 use std::f32::consts::{E, PI};
 
 use howl_audio::{
@@ -175,19 +176,53 @@ fn playout_resumes_as_soon_as_a_stall_ends() {
         // The 99th percentile of under 200 delays leaves out only the
         // longest one, the stall's first frame, and takes the next.
         let steady = (stall - 1).min(CAP);
-        // `play` deletes no frame, so the frame of margin a new stream
-        // holds stays: frame 99 plays at tick 100, and frames 100 to 105
-        // are concealed. Frame 106 is the first one left, unless a later
-        // one is already due as the stall ends.
-        let first = 106.max(back - steady);
-        let at = first + steady;
-        let wanted: Vec<String> = (back..got.len())
-            .map(|k| match k < at {
-                true => "-".into(),
-                false => (k - steady).to_string(),
+        // `play` deletes no frame, so what is picked up at stays. Frame 100
+        // is within the cap after 10 frames, so all of them play, though
+        // some were concealed. After more, the first one due does.
+        let first = match stall <= CAP {
+            true => 100,
+            false => back - steady,
+        };
+        assert_eq!(
+            got[back..],
+            frames(first..first + 40),
+            "{stall}-frame stall"
+        );
+    }
+}
+
+/// A voice gate's talk starts with four frames that waited for the fifth.
+/// However short the pause before it, all of them play, in turn: a word
+/// starts in them. After a pause of a few frames, the first of them were
+/// concealed by the time they come.
+#[test]
+fn a_talk_after_a_short_pause_is_heard_from_its_pre_roll() {
+    // Talks of a second, a second apart, until tick 650.
+    let pre_roll = |opens: usize, held: usize, k: usize| match k.cmp(&opens) {
+        Ordering::Less => vec![],
+        Ordering::Equal => (held as u32..=k as u32).collect(),
+        Ordering::Greater => vec![k as u32],
+    };
+    for pause in 1..30 {
+        let opens = 650 + pause;
+        let held = opens - pause.min(4);
+        let mut jitter = JitterBuffer::default();
+        let got: Vec<String> = (0..opens + 50)
+            .map(|k| {
+                let seqs = match k {
+                    ..650 if k % 100 < 50 => pre_roll(k / 100 * 100 + 4, k / 100 * 100, k),
+                    ..650 => vec![],
+                    _ => pre_roll(opens, held, k),
+                };
+                // The track is back at the link's delay before the talk, and
+                // from then on nothing taken ahead hides a frame that is lost.
+                render(&mut jitter, k, true, &seqs, k < opens)
             })
             .collect();
-        assert_eq!(got[back..], wanted, "{stall}-frame stall");
+        let played = got[opens..].iter().filter(|g| *g != "f").cloned();
+        let played: Vec<String> = played.collect();
+        let wanted = frames(held..held + played.len());
+        assert_eq!(played, wanted, "a pause of {pause} frames");
     }
 }
 
@@ -791,10 +826,10 @@ fn a_silent_speaker_stops_the_track() {
     }
 }
 
-/// A frame that a deletion plays is sound like any other, so a loss right
-/// after it is concealed, not silenced.
+/// A frame taken ahead to give delay back is sound like any other, so a
+/// loss right after it is concealed, not silenced.
 #[test]
-fn a_loss_right_after_a_deletion_is_concealed() {
+fn a_loss_right_after_a_frame_taken_ahead_is_concealed() {
     let stream = packets(100);
     // A first packet carries no FEC: the encoder had no frame before it.
     let lone = &packets(1)[0];
@@ -808,8 +843,8 @@ fn a_loss_right_after_a_deletion_is_concealed() {
         }
         render_voice(&mut track, &mut out);
     }
-    // Frames 100 to 103 are lost. Tick 104 conceals the fourth of them,
-    // finds it quiet, and plays frame 104 there instead. The frames after
+    // Frames 100 to 103 are lost. Tick 104 conceals the fourth of them, and
+    // cuts from it into frame 104, taken ahead. The frames after
     // it are lost as well, and get the six concealment frames in full.
     assert!(level(&out) > AMPLITUDE / 4.0, "frame 104: {}", level(&out));
     assert!(render_voice(&mut track, &mut out), "tick 105 went silent");
@@ -1433,7 +1468,7 @@ fn the_delay_comes_back_down_after_a_burst() {
         "the burst did not hold the delay back: {lags:?}"
     );
     // The burst leaves the 10 s window about 500 frames on, and three
-    // words later the deletions have given the delay back.
+    // words later the track has given the delay back.
     let back = lags
         .iter()
         .find(|&&(word, lag)| word > 24 && lag <= clean)
