@@ -891,10 +891,15 @@ impl State {
         self.live.address.get().and_then(|a| a.line_on(None))
     }
 
-    /// The address field changed: why the last address was not reached
-    /// no longer holds. One still on its way stays, so its answer lands.
+    /// The address field changed: the last address, and why it was not
+    /// reached, no longer hold. The user cannot type while it is dialed; a
+    /// link opened then takes its place. 重新信任 on its way stays.
     pub fn address_edited(&self) {
         self.live.clear_failed_address();
+        let address = self.live.address;
+        if address.get().is_some_and(|a| a.waits_on(None)) {
+            address.set(None);
+        }
     }
 }
 

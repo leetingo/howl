@@ -463,11 +463,10 @@ pub fn notice(state: State) -> impl IntoElement {
     let info = move || state.live.phase().notice(state.live.now.get());
     let reconnecting = move || info().is_some_and(|n| n.reconnecting);
     let retry_left = move || info().and_then(|n| n.retry_left);
+    let card = move || state.live.server().map(|s| s.key);
     // Why 重新信任 did not reach the server, until the user tries again.
-    let unreached = move || {
-        let card = state.live.server().map(|s| s.key);
-        state.live.address.get().and_then(|a| a.line_on(card))
-    };
+    let unreached = move || state.live.address.get().and_then(|a| a.line_on(card()));
+    let dials = move || (state.live.address.get()).is_some_and(|a| a.waits_on(card()));
     let line = move || {
         (problem.get().or_else(unreached).map(|w| w.get().to_owned()))
             .or_else(|| info().and_then(|n| n.line))
@@ -547,10 +546,18 @@ pub fn notice(state: State) -> impl IntoElement {
         .child(when(
             move || action().is_some(),
             move || {
-                let what = move || action().map(PhaseAction::label).unwrap_or_default();
+                let what = move || {
+                    if dials() {
+                        strings::CONNECTING
+                    } else {
+                        action().map(PhaseAction::label).unwrap_or_default()
+                    }
+                };
                 crate::parts::primary(what)
                     .mt(px(l.stage_actions_top))
                     .self_stretch()
+                    .disabled(dials)
+                    .opacity(move || if dials() { l.disabled } else { 1.0 })
                     .on_press(move || {
                         let Some(s) = state.live.server() else { return };
                         match untracked(action) {

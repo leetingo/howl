@@ -2347,20 +2347,26 @@ fn moderate_move_and_ban(app: &mut Headless, os: Os, dirs: &std::path::Path) {
     });
 }
 
-/// The sheet that adds a server takes an address alone: one nothing
-/// answers at says so until edited, a server that lets no one in by it
-/// shows its refusal on its card, its menu holding only 移除服务器, and
-/// an open one comes into view.
+/// The sheet that adds a server takes an address alone: while it is
+/// dialed, 正在连接 shows and 加入 is off; one nothing answers at says so
+/// until edited, a server that lets no one in by it shows its refusal on
+/// its card, its menu holding only 移除服务器, whose 加入 opens the sheet
+/// for the link it needs, and an open one comes into view.
 fn join_by_addresses(app: &mut Headless, menus: &Menus, dirs: &std::path::Path) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let dead = listener.local_addr().unwrap().to_string();
-    drop(listener);
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead = silent.local_addr().unwrap().to_string();
     let unreached = "无法连接到此地址";
     press_add(app);
     app.wait_id("id:invite");
     app.type_text("id:invite", &dead).unwrap();
     app.tap("id:join");
-    until(app, "why it failed", |a| a.screen().shows(unreached));
+    until(app, "the dial", |a| {
+        a.screen().shows("正在连接") && !a.screen().enabled("id:join").unwrap()
+    });
+    drop(silent);
+    until(app, "why it failed", |a| {
+        a.screen().shows(unreached) && !a.screen().shows("正在连接")
+    });
     app.clear("id:invite").unwrap();
     until(app, "the line gone", |a| !a.screen().shows(unreached));
 
@@ -2387,10 +2393,13 @@ fn join_by_addresses(app: &mut Headless, menus: &Menus, dirs: &std::path::Path) 
 }
 
 /// A saved server whose key changed says so on its card with 重新信任,
-/// which asks first, then joins the server at its address again.
+/// which asks first, then joins the server at its address again. While
+/// the address is dialed the key says 正在连接 and is off; one that does
+/// not answer says so.
 fn trust_again(app: &mut Headless) {
     let (old, _, stop) = stoppable_server("旧址");
-    add_server(app, &old);
+    let pipe = Pipe::to(&old);
+    add_server(app, &pipe.link);
     until(app, "旧址 in view", |a| {
         server_row(a, "旧址").is_some() && named(a, "林舟（你）").is_some()
     });
@@ -2409,13 +2418,28 @@ fn trust_again(app: &mut Headless) {
         }
         app.tick(50);
     }
-    app.tap("role:button[重新信任]");
-    until(app, "the question", |a| {
-        a.pending_dialog()
-            .is_some_and(|d| d.title.as_deref() == Some("重新信任“旧址”？"))
+    let trust = |app: &mut Headless| {
+        app.tap("role:button[重新信任]");
+        until(app, "the question", |a| {
+            a.pending_dialog()
+                .is_some_and(|d| d.title.as_deref() == Some("重新信任“旧址”？"))
+        });
+        app.answer_dialog(DialogAnswer::Press("重新信任".into()))
+            .unwrap();
+    };
+    pipe.hold();
+    trust(app);
+    until(app, "the dial", |a| {
+        let key = nodes(a)
+            .into_iter()
+            .find(|n| n.role == Some(AccessibilityRole::Button) && n.name == "正在连接");
+        key.is_some_and(|k| k.disabled) && named(a, "重新信任").is_none()
     });
-    app.answer_dialog(DialogAnswer::Press("重新信任".into()))
-        .unwrap();
+    pipe.cut(false);
+    until(app, "why it failed", |a| {
+        a.screen().shows("无法连接到此地址")
+    });
+    trust(app);
     until(app, "the server again, by its address", |a| {
         server_row(a, "旧址").is_none()
             && !a.screen().shows(changed)

@@ -893,6 +893,12 @@ impl AddressJoin {
         }
     }
 
+    /// The address is being dialed for `card`, as in `line_on`: the card
+    /// takes no second press until the answer.
+    pub fn waits_on(self, card: Option<ServerKey>) -> bool {
+        self.replaces == card && self.failed.is_none()
+    }
+
     /// The line on the card that asked, once the server was not reached:
     /// the saved server's `card`, or `None` for the add form.
     pub fn line_on(self, card: Option<ServerKey>) -> Option<Word> {
