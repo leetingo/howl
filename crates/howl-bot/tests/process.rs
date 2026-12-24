@@ -1,0 +1,47 @@
+//! The howl-bot binary, run as a process: `dev` needs no other server.
+
+use std::future::Future;
+use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
+
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::time::timeout;
+
+async fn within<T>(what: &str, step: impl Future<Output = T>) -> T {
+    timeout(Duration::from_secs(15), step)
+        .await
+        .unwrap_or_else(|_| panic!("timed out: {what}"))
+}
+
+/// `howl-bot dev` on the plugin in `dir`, its stdin and stdout pipes that
+/// the test holds.
+fn dev(dir: &Path, stderr: impl Into<Stdio>) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_howl-bot"))
+        .arg("dev")
+        .arg(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(stderr)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap()
+}
+
+/// A log that takes no more, as a file on a full disk, costs its lines
+/// and not the bot.
+#[tokio::test]
+async fn a_log_that_cannot_be_written_leaves_the_bot_running() {
+    let (unread, log) = std::io::pipe().unwrap();
+    drop(unread);
+    let dice = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/dice");
+    let mut dev = dev(&dice, log);
+    let mut typing = dev.stdin.take().unwrap();
+    let mut shown = BufReader::new(dev.stdout.take().unwrap()).lines();
+    let mut next = async || within("a line", shown.next_line()).await.unwrap();
+    assert_eq!(next().await.as_deref(), Some("* 骰子 joined"));
+    typing.write_all(b"/roll 3d6\n").await.unwrap();
+    let said = next().await.expect("dev runs on");
+    assert!(said.starts_with("骰子: @dev 3d6："), "{said}");
+}

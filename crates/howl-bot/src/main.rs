@@ -3,6 +3,7 @@ use std::io::BufRead;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use howl_bot::log;
 use howl_bot::runner::{self, Options};
 use howl_proto::{Invite, cli};
 
@@ -88,7 +89,7 @@ fn read_args(
 /// The link `--link` gave, or the first line of `stdin` for `-`.
 fn read_link(value: OsString, mut stdin: impl BufRead) -> Result<Invite, cli::Error> {
     let text = if value == "-" {
-        eprintln!("howl-bot: reading the extension link from stdin");
+        log!("howl-bot: reading the extension link from stdin");
         let mut line = String::new();
         stdin
             .read_line(&mut line)
@@ -105,7 +106,7 @@ async fn main() -> ExitCode {
     let command = match parse(std::env::args_os(), std::io::stdin().lock()) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("howl-bot: {e}\n\n{HELP}");
+            log!("howl-bot: {e}\n\n{HELP}");
             return ExitCode::from(2);
         }
     };
@@ -126,7 +127,7 @@ async fn main() -> ExitCode {
     match ran {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
-            eprintln!("howl-bot: {why}");
+            log!("howl-bot: {why}");
             ExitCode::FAILURE
         }
     }

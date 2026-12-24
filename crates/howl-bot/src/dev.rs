@@ -72,7 +72,7 @@ pub async fn dev(
         trace,
     };
     let mut runner = tokio::spawn(runner::run(options));
-    eprintln!(
+    log!(
         "howl-bot dev: type a line to say it; @{} mentions the bot{}",
         manifest.name,
         match manifest.commands.first() {

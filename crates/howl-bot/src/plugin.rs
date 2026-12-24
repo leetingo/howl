@@ -83,7 +83,7 @@ impl Plugin {
             let _writing = writing;
             while let Some(mut line) = queued.recv().await {
                 if trace {
-                    eprintln!("-> {line}");
+                    log!("-> {line}");
                 }
                 line.push('\n');
                 if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
@@ -97,7 +97,7 @@ impl Plugin {
             async move { actions.send((run, line)).await.is_ok() }
         }));
         tasks.spawn(read_lines(stderr, |line| async move {
-            eprintln!("plugin: {line}");
+            log!("plugin: {line}");
             true
         }));
         let (kill, killed) = oneshot::channel::<()>();
@@ -155,7 +155,7 @@ where
         let line = match next_line(&mut from).await {
             Ok(Some(Ok(line))) => line,
             Ok(Some(Err(why))) => {
-                eprintln!("howl-bot: skipped a plugin line {why}");
+                log!("howl-bot: skipped a plugin line {why}");
                 continue;
             }
             Ok(None) | Err(_) => return,
