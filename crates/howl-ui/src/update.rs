@@ -45,6 +45,18 @@ pub struct PlatformUpdater {
     pub install: Arc<dyn Fn(PathBuf) -> Result<InstallOutcome, String> + Send + Sync>,
 }
 
+/// The folder of `exe`, the Howl that runs, if the Windows setup can
+/// replace it there with no questions. The setup writes a `Howl.exe`: it
+/// would put one beside a copy of another name, over files of other
+/// programs. In a drive's root it writes nothing, as NSIS refuses that
+/// folder unless a script allows it.
+pub fn replaceable(exe: &Path) -> Option<&Path> {
+    let named = exe
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("Howl.exe"));
+    exe.parent().filter(|dir| named && dir.parent().is_some())
+}
+
 /// The rest of the command line that makes the Windows setup replace the
 /// Howl in `dir`, installed or portable, and open it again. NSIS takes all
 /// that follows `/D=` as the folder, so it comes last and unquoted, its
@@ -466,6 +478,17 @@ mod tests {
     fn the_setup_takes_the_folder_last_and_unquoted() {
         let args = setup_args(Path::new(r"D:\林舟 的工具\My Howl"));
         assert_eq!(args, r"/S /RELAUNCH /D=D:\林舟 的工具\My Howl");
+    }
+
+    /// The setup asks for a folder in place of a copy in a drive's root,
+    /// or of one with another name.
+    #[test]
+    fn the_setup_replaces_a_howl_in_a_folder_of_its_own_name_only() {
+        let root = Path::new("/");
+        assert_eq!(replaceable(&root.join("Howl.exe")), None);
+        let dir = root.join("tools");
+        assert_eq!(replaceable(&dir.join("howl.EXE")), Some(&*dir));
+        assert_eq!(replaceable(&dir.join("Howl 0.1.12.exe")), None);
     }
 
     #[test]
