@@ -186,7 +186,14 @@ fn read_mark(chat: &Chat) -> Option<(ChannelId, u64)> {
 /// over it, in the app's main window while the app is in front with the
 /// focus. Notes and read marks both go by it.
 pub fn reading(shell: impl Shell) -> Option<ServerKey> {
-    Looking::now(shell.focused(), shell.chat_shown()).reads()
+    looking(shell).reads()
+}
+
+/// Where this user can read now: in both apps, a picture opened whole
+/// covers the chat.
+fn looking(shell: impl Shell) -> Looking {
+    let covered = shell.live().viewed().is_some();
+    Looking::now(shell.focused(), shell.chat_shown().filter(|_| !covered))
 }
 
 /// Ends the core: every link closes and the store keeps what it holds.
@@ -236,7 +243,8 @@ pub trait Shell: Copy + 'static {
         true
     }
 
-    /// The server whose chat is on screen, with nothing over it.
+    /// The server whose chat is on screen, with nothing over it but a
+    /// picture opened whole.
     fn chat_shown(self) -> Option<ServerKey>;
 
     /// A line only this app has shows until a time on [`Live::now`], so
@@ -620,9 +628,7 @@ pub fn start(
         });
         live.open_pressed(shell);
     });
-    let notes = Notes::start((live.servers, live.settings), move || {
-        Looking::now(shell.focused(), shell.chat_shown())
-    });
+    let notes = Notes::start((live.servers, live.settings), move || looking(shell));
     effect(move || live.mark_read(reading(shell)));
     live.feeds.follow(|feed, on| {
         core(|c| match feed {
