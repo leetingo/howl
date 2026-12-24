@@ -45,7 +45,8 @@ public final class Relay {
     private SurfaceTexture texture;
     private Surface input;
     private boolean drawn;
-    private long last;
+    /** The last drawn picture's time, by the source's clock, and when it was drawn, by `nanoTime`. */
+    private long last, lastAt;
     /** When the next picture is due, for `pace`; negative before the first. */
     private long due = -1;
     private EGLDisplay egl = EGL14.EGL_NO_DISPLAY;
@@ -108,8 +109,11 @@ public final class Relay {
 
     /** From any thread: draws the last picture again, as a keyframe's. */
     public void redraw() {
+        // Its time goes on by the source's clock: a camera's pictures carry
+        // the time their exposure began, so by `nanoTime` the next ones
+        // would come before it.
         handler.post(() -> {
-            if (drawn) draw(Math.max(System.nanoTime(), last + 1_000_000));
+            if (drawn) draw(last + System.nanoTime() - lastAt);
         });
     }
 
@@ -203,12 +207,14 @@ public final class Relay {
         long next = pace(fps, due, time);
         if (next < 0) return;
         due = next;
-        // Each picture's time must pass the one before, a redrawn one's too.
-        draw(Math.max(time, last + 1));
+        draw(time);
     }
 
     private void draw(long time) {
         if (texture == null) return;
+        // The encoder counts in microseconds, and drops a picture whose
+        // time does not pass the one before.
+        time = Math.max(time, last + 1_000);
         place(st, inWidth, inHeight, width, height, turn.degrees(), mvp);
         GLES20.glViewport(0, 0, width, height);
         GLES20.glClearColor(0, 0, 0, 1);
@@ -228,6 +234,7 @@ public final class Relay {
         EGLExt.eglPresentationTimeANDROID(egl, target, time);
         EGL14.eglSwapBuffers(egl, target);
         last = time;
+        lastAt = System.nanoTime();
     }
 
     /**
