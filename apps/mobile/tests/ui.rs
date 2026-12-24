@@ -27,7 +27,7 @@ use nsh_core::platform::{Environment, Languages, Lifecycle, Locale, Os};
 use nsh_core::prelude::*;
 use nsh_core::{Checked, PayloadValue};
 use nsh_engine::{EngineConfig, Root};
-use nsh_testing::{DialogAnswer, DragOptions, Headless};
+use nsh_testing::{DialogAnswer, DragOptions, Headless, TouchAction, TouchPointer};
 use support::video::FakeVideo;
 use support::{
     Peer, Pipe, System, admin_bot_server, admin_server, bot_server, crowded_server,
@@ -9178,6 +9178,71 @@ fn a_hold_cut_short_by_the_back_never_talks() {
         .unwrap();
     app.tick(100);
     assert_eq!(pressed(&app, "按住说话"), Some(Checked::False));
+}
+
+/// In 按键说话 the talk lasts as long as the finger is down, wherever it
+/// drifts, and the drift does not pull the call bar's panel open. A short
+/// tap still mutes, also after a talk that drifted. Another finger on the
+/// screen does not hold the talk. In 语音激活 a pull that starts on the key
+/// still opens the panel.
+#[test]
+fn a_drift_of_the_finger_keeps_the_talk() {
+    both_room(|os, mut app, _, _| {
+        open_setting(&mut app, "me-voice");
+        app.tap("role:radio[按键说话]");
+        until(&mut app, "ptt selected", |a| {
+            named(a, "按键说话").and_then(|n| n.checked) == Some(Checked::True)
+        });
+        open_my_channel(&mut app);
+        until(&mut app, "hold to talk shown", |a| {
+            pressed(a, "按住说话") == Some(Checked::False)
+        });
+        for drift in [point(px(0.0), px(-120.0)), point(px(90.0), px(20.0))] {
+            let hold = DragOptions::default().hold(Duration::from_millis(400));
+            app.drag_and_hold("id:mic", drift, hold).unwrap();
+            app.tick(300);
+            assert_eq!(pressed(&app, "按住说话"), Some(Checked::True), "{os:?}");
+            app.drop_held().unwrap();
+            until(&mut app, "the talk over", |a| {
+                pressed(a, "按住说话") == Some(Checked::False)
+            });
+            assert!(named(&app, "降噪").is_none(), "{os:?}: the panel opened");
+        }
+        let down = |id, target: &str| {
+            let target = target.to_owned();
+            let position = None;
+            TouchPointer::new(id, vec![TouchAction::Down { target, position }])
+        };
+        app.touch(&[down(1, "id:mic"), down(2, "id:open-chat")])
+            .unwrap();
+        until(&mut app, "talking", |a| {
+            pressed(a, "按住说话") == Some(Checked::True)
+        });
+        app.touch(&[TouchPointer::new(1, vec![TouchAction::Up])])
+            .unwrap();
+        until(&mut app, "the key's own finger lifted", |a| {
+            pressed(a, "按住说话") == Some(Checked::False)
+        });
+        app.touch(&[TouchPointer::new(2, vec![TouchAction::Up])])
+            .unwrap();
+        app.tap("id:mic");
+        until(&mut app, "muted by a tap", |a| {
+            pressed(a, "取消闭麦") == Some(Checked::True)
+        });
+        app.tap("id:mic");
+        until(&mut app, "hold to talk again", |a| {
+            pressed(a, "按住说话") == Some(Checked::False)
+        });
+
+        open_setting(&mut app, "me-voice");
+        app.tap("role:radio[语音激活]");
+        open_my_channel(&mut app);
+        until(&mut app, "the mute key", |a| pressed(a, "闭麦").is_some());
+        app.drag("id:mic", point(px(0.0), px(-64.0)), DragOptions::default())
+            .unwrap();
+        until(&mut app, "the panel", |a| named(a, "降噪").is_some());
+        assert_eq!(pressed(&app, "闭麦"), Some(Checked::False), "{os:?}");
+    });
 }
 
 /// The channel tree leads to the room page, with its cards and the call
