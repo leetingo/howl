@@ -3,7 +3,7 @@
 
 use howl_proto::{
     COMMANDS_REV, ChannelInfo, EXTENSIONS_REV, MAX_CHANNELS, PLAYING_REV, PRESENCE_REV, RECALL_REV,
-    RecalledBy, STICKERS_REV, STILL_REV, ServerInfo, ServerMsg, Sticker, User, VoiceState,
+    RecalledBy, STICKERS_REV, STILL_REV, ServerInfo, ServerMsg, Sticker, User, VoiceState, now_ms,
 };
 use tokio::time::Instant;
 
@@ -230,6 +230,8 @@ impl RoomState {
             }
             ServerMsg::Left(id_left) => {
                 fx.chat_changed(key);
+                // As the server notes it now too, by its own clock.
+                lists.patch(key, id_left, |m| m.seen = now_ms(), fx);
                 if let Some(i) = self.members.iter().position(|m| m.user.id == id_left) {
                     let gone = self.members.remove(i);
                     ended = Some(gone.speaker);

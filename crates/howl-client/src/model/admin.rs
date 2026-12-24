@@ -18,8 +18,8 @@ pub(super) struct Lists {
     invites: bool,
     bans: bool,
     extensions: bool,
-    /// The server's last member list, with names and roles that live
-    /// events changed since.
+    /// The server's last member list, with what live events changed of its
+    /// members since.
     list: Option<Vec<MemberInfo>>,
     /// The server's extensions as its session last listed them: none
     /// until it does.

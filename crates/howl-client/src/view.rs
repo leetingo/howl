@@ -872,9 +872,9 @@ pub enum Update {
         invite: Result<Invite, Denied>,
     },
     /// The server's member list, refreshed after reconnect. Live events
-    /// keep names and roles current; a new member and each `seen` come
-    /// only with the server's list, which the core asks for as an admin
-    /// hears of a new member. Empty once the server is removed, if
+    /// keep names and roles current, and `seen` of one who leaves; a new
+    /// member comes only with the server's list, which the core asks for
+    /// as an admin hears of them. Empty once the server is removed, if
     /// the front end asked for this server's members.
     Members {
         server: ServerKey,

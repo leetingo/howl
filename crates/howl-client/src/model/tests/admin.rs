@@ -212,9 +212,9 @@ fn unsolicited_server_invite_is_ignored() {
     );
 }
 
-/// Live events keep a listed member's name and role current; a new
-/// member and every `seen` come only with the server's list, which the
-/// core asks for again after a reconnect.
+/// Live events keep a listed member's name and role current, and one who
+/// leaves was last seen then; a new member comes only with the server's
+/// list, which the core asks for again after a reconnect.
 #[test]
 fn member_list_tracks_live_events_and_refreshes_from_the_server() {
     let mut t = T::new();
@@ -288,7 +288,6 @@ fn member_list_tracks_live_events_and_refreshes_from_the_server() {
             name: "Cyrus".into(),
         },
     );
-    t.msg(A, link, ServerMsg::Left(bob));
     assert_eq!(
         last_members(&mut t),
         Some(vec![
@@ -297,8 +296,13 @@ fn member_list_tracks_live_events_and_refreshes_from_the_server() {
             info(cy, "Cyrus", false, 7)
         ])
     );
-    t.msg(A, link, ServerMsg::Left(cy));
-    assert_eq!(last_members(&mut t), None, "nothing changed");
+    let left = now_ms();
+    t.msg(A, link, ServerMsg::Left(bob));
+    let seen: Vec<_> = (last_members(&mut t).unwrap().iter())
+        .map(|m| m.seen)
+        .collect();
+    assert_eq!((seen[0], seen[2]), (1, 7), "no one else");
+    assert!((left..=now_ms()).contains(&seen[1]), "{seen:?} at {left}");
 
     // Removed drops the member from the list.
     t.msg(A, link, ServerMsg::Removed(bob));
