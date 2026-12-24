@@ -2,10 +2,12 @@ use std::ffi::OsString;
 use std::io::BufRead;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use howl_bot::log;
 use howl_bot::runner::{self, Options};
 use howl_proto::{Invite, cli};
+use tokio::runtime::Runtime;
 
 const STATE: &str = ".howl-bot";
 
@@ -101,8 +103,10 @@ fn read_link(value: OsString, mut stdin: impl BufRead) -> Result<Invite, cli::Er
     Invite::parse(&text).ok_or_else(|| "--link: not a howl:// link".into())
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+/// How long the plugin's tasks get to end, which kills the plugin.
+const STOP_WAIT: Duration = Duration::from_millis(100);
+
+fn main() -> ExitCode {
     let command = match parse(std::env::args_os(), std::io::stdin().lock()) {
         Ok(c) => c,
         Err(e) => {
@@ -110,20 +114,26 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let ran = match command {
-        Command::Help => {
-            print!("{HELP}");
-            return ExitCode::SUCCESS;
+    let runtime = Runtime::new().expect("the runtime starts");
+    let ran = runtime.block_on(async {
+        match command {
+            Command::Help => {
+                print!("{HELP}");
+                Ok(())
+            }
+            Command::Run(o) => tokio::select! {
+                ran = runner::run(o) => ran.map(|never| match never {}),
+                _ = tokio::signal::ctrl_c() => Ok(()),
+            },
+            Command::Dev { plugin, trace } => tokio::select! {
+                ran = howl_bot::dev::dev(plugin, trace, tokio::io::stdin(), tokio::io::stdout()) => ran,
+                _ = tokio::signal::ctrl_c() => Ok(()),
+            },
         }
-        Command::Run(o) => tokio::select! {
-            ran = runner::run(o) => ran.map(|never| match never {}),
-            _ = tokio::signal::ctrl_c() => Ok(()),
-        },
-        Command::Dev { plugin, trace } => tokio::select! {
-            ran = howl_bot::dev::dev(plugin, trace, tokio::io::stdin(), tokio::io::stdout()) => ran,
-            _ = tokio::signal::ctrl_c() => Ok(()),
-        },
-    };
+    });
+    // Dropping the runtime would wait for its blocking calls too, and
+    // `dev`'s read of stdin ends only with the next line typed.
+    runtime.shutdown_timeout(STOP_WAIT);
     match ran {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {

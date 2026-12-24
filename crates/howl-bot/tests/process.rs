@@ -29,6 +29,24 @@ fn dev(dir: &Path, stderr: impl Into<Stdio>) -> Child {
         .unwrap()
 }
 
+/// A plugin directory whose program and arguments are `run`.
+fn plugin(run: &[&str]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = serde_json::json!({"api": 1, "name": "bot", "version": "1", "run": run});
+    std::fs::write(dir.path().join("plugin.json"), manifest.to_string()).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn dev_ends_on_an_error_while_its_input_stays_open() {
+    let dir = plugin(&["no-such-program"]);
+    let mut dev = dev(dir.path(), Stdio::null());
+    // `wait` closes a stdin the child still holds, which would end `dev`.
+    let _typing = dev.stdin.take().unwrap();
+    let status = within("dev ends", dev.wait()).await.unwrap();
+    assert_eq!(status.code(), Some(1));
+}
+
 /// A log that takes no more, as a file on a full disk, costs its lines
 /// and not the bot.
 #[tokio::test]
