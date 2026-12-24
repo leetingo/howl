@@ -37,10 +37,9 @@ pub(crate) const RETRY: Duration = Duration::from_secs(1);
 const VERSION: i32 = 5;
 /// The oldest schema `open` brings up to `VERSION`.
 const OLDEST: i32 = 1;
-/// `STEPS[i]` brings schema `OLDEST + i` to the next. Each takes the seed
-/// channels that `open` takes. A new database takes schema `OLDEST` and
-/// every step, so it ends as a migrated one does.
-type Step = fn(&Transaction, &[String]) -> io::Result<()>;
+/// `STEPS[i]` brings schema `OLDEST + i` to the next. A new database takes
+/// schema `OLDEST` and every step, so it ends as a migrated one does.
+type Step = fn(&Transaction) -> io::Result<()>;
 const STEPS: [Step; (VERSION - OLDEST) as usize] =
     [extensions, commands, presence, replies_recalls_and_stickers];
 /// How many copies from before a migration stay beside the database.
@@ -524,11 +523,11 @@ fn lock_path(db: &Path) -> io::Result<PathBuf> {
     os.push(".lock");
     Ok(os.into())
 }
+
 /// Whether `db` names a database that SQLite keeps in memory, with no file.
 fn in_memory(db: &Path) -> bool {
     db == Path::new(":memory:") || db.as_os_str().is_empty()
 }
-
 
 /// Where a `Put`'s bytes wait while they come: beside the database, on
 /// its disk, as a temporary directory may live in memory. A database
@@ -573,6 +572,7 @@ fn acquire_lock(path: &Path) -> io::Result<DbLock> {
         )),
     }
 }
+
 /// Makes the empty file of a new database, which this account alone may
 /// read: SQLite would make one the umask opens to every account. The -wal
 /// and -shm files take its mode.
@@ -584,7 +584,6 @@ fn create_private(path: &Path) -> io::Result<()> {
     file.open(path).map(drop)
 }
 
-
 /// Opens the database exclusively and refuses one of another schema
 /// untouched. It creates the schema in an empty one, or brings one from
 /// `OLDEST` on up to date, in one transaction, so a step that fails leaves
@@ -592,10 +591,10 @@ fn create_private(path: &Path) -> io::Result<()> {
 /// `copy_before_migration` says. `seed` names the initial channels, in
 /// order, of a new database; an existing database keeps its own.
 pub fn open(path: &Path, seed: &[String]) -> io::Result<(Connection, DbLock)> {
+    let lock = acquire_lock(path)?;
     if !in_memory(path) && !path.exists() {
         create_private(path)?;
     }
-    let lock = acquire_lock(path)?;
     let mut db = Connection::open(path).map_err(io::Error::other)?;
     // The lock keeps every other server off the file, so the version
     // stays as read until the transaction below.
@@ -647,7 +646,7 @@ pub fn open(path: &Path, seed: &[String]) -> io::Result<(Connection, DbLock)> {
         version
     };
     for step in &STEPS[(from - OLDEST) as usize..] {
-        step(&schema, seed)?;
+        step(&schema)?;
     }
     schema
         .pragma_update(None, "user_version", VERSION)
@@ -661,8 +660,8 @@ pub fn open(path: &Path, seed: &[String]) -> io::Result<(Connection, DbLock)> {
 /// the newest `KEPT_COPIES` such copies. A migration may lose what a later
 /// release finds it needed; the copy keeps it, and the copy's name says
 /// which build reads it. A copy that fails refuses the migration.
-    let path = &fs::canonicalize(path)?;
 fn copy_before_migration(path: &Path, version: i32) -> io::Result<()> {
+    let path = &fs::canonicalize(path)?;
     let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -883,7 +882,7 @@ fn create(db: &Transaction, seed: &[String]) -> rusqlite::Result<()> {
 }
 
 /// Schema 2: the extensions, their links, and the bot mark of a message.
-fn extensions(db: &Transaction, _: &[String]) -> io::Result<()> {
+fn extensions(db: &Transaction) -> io::Result<()> {
     db.execute_batch(
         "-- wants, granted and decided hold Scopes bits. approver is NULL
          -- until an admin sets the grant; at is when one did, or when it
@@ -914,7 +913,7 @@ fn extensions(db: &Transaction, _: &[String]) -> io::Result<()> {
 
 /// Schema 3: what each extension says it does, its commands, and the
 /// command a message invokes.
-fn commands(db: &Transaction, _: &[String]) -> io::Result<()> {
+fn commands(db: &Transaction) -> io::Result<()> {
     db.execute_batch(
         "ALTER TABLE extension ADD COLUMN about TEXT NOT NULL DEFAULT '';
          -- Each extension's commands, in their order from 0.
@@ -934,7 +933,7 @@ fn commands(db: &Transaction, _: &[String]) -> io::Result<()> {
 }
 
 /// Schema 4: the presence lines of each channel.
-fn presence(db: &Transaction, _: &[String]) -> io::Result<()> {
+fn presence(db: &Transaction) -> io::Result<()> {
     db.execute_batch(
         "-- id is the line's seq, from the numbers of chat messages. A change
          -- of channel is a row in each channel, each with a seq of its own.
@@ -961,7 +960,7 @@ fn presence(db: &Transaction, _: &[String]) -> io::Result<()> {
 
 /// Schema 5: the message each message replies to, the recalls, and the
 /// stickers.
-fn replies_recalls_and_stickers(db: &Transaction, _: &[String]) -> io::Result<()> {
+fn replies_recalls_and_stickers(db: &Transaction) -> io::Result<()> {
     db.execute_batch(
         "-- reply is the id of the message it replies to, in the same
          -- channel. recalled is the recall's number, from the numbers of
@@ -2740,6 +2739,7 @@ mod tests {
             "an up-to-date database makes no copy"
         );
     }
+
     /// The copy goes where the database is, whose disk held it so far, and
     /// not beside a symbolic link that leads there.
     #[cfg(unix)]
@@ -2763,7 +2763,6 @@ mod tests {
             "{beside:?}"
         );
     }
-
 
     /// A blob on the disk reads back a `PART` at a time, and it is gone once
     /// dropped.
@@ -3153,7 +3152,7 @@ mod tests {
             let mut db = Connection::open(&path).unwrap();
             let tx = db.transaction().unwrap();
             create(&tx, &["Lobby".into()]).unwrap();
-            extensions(&tx, &[]).unwrap();
+            extensions(&tx).unwrap();
             tx.pragma_update(None, "user_version", 2).unwrap();
             tx.commit().unwrap();
             // As a schema 2 server wrote them.
@@ -3205,8 +3204,8 @@ mod tests {
             let mut db = Connection::open(&path).unwrap();
             let tx = db.transaction().unwrap();
             create(&tx, &["Lobby".into()]).unwrap();
-            extensions(&tx, &[]).unwrap();
-            commands(&tx, &[]).unwrap();
+            extensions(&tx).unwrap();
+            commands(&tx).unwrap();
             tx.pragma_update(None, "user_version", 3).unwrap();
             tx.commit().unwrap();
             // As a schema 3 server wrote it.
@@ -3244,7 +3243,7 @@ mod tests {
             let tx = db.transaction().unwrap();
             create(&tx, &["Lobby".into()]).unwrap();
             for step in &STEPS[..3] {
-                step(&tx, &[]).unwrap();
+                step(&tx).unwrap();
             }
             tx.pragma_update(None, "user_version", 4).unwrap();
             tx.commit().unwrap();
