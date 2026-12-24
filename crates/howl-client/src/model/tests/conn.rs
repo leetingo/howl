@@ -444,7 +444,7 @@ fn an_invite_goes_with_each_dial_until_the_server_lets_the_user_in() {
 /// An online member who pastes a link for the same server does not redial
 /// or drop voice: the session uses its invite, which may make them an
 /// admin; if the link names a channel, they move there directly. The
-/// token stays until the promotion.
+/// token stays until the answer.
 #[test]
 fn pasting_a_link_for_an_online_server_does_not_redial() {
     let mut t = T::new();
@@ -474,6 +474,8 @@ fn pasting_a_link_for_an_online_server_does_not_redial() {
     t.msg(A, link, admin(UserId([2; 32])));
     assert_eq!(kept(&t), Some(Token([9; 16])), "another's promotion");
     t.msg(A, link, admin(ME));
+    assert_eq!(kept(&t), Some(Token([9; 16])), "of another invite, maybe");
+    t.msg(A, link, redeemed(9, true));
     assert_eq!(kept(&t), None);
 }
 
@@ -559,6 +561,11 @@ fn an_invite_that_is_gone_is_told_once_and_forgotten() {
     let link = t.online(A, vec![]);
     t.act(invited(8));
     t.act(invited(9));
+    let admin = ServerMsg::Admin {
+        id: ME,
+        admin: true,
+    };
+    t.msg(A, link, admin);
     t.msg(A, link, redeemed(8, true));
     assert_eq!(saved_invite(&t), Some(Token([9; 16])), "no answer yet");
     assert_eq!(t.room(A).notice, None, "it was open");
@@ -588,8 +595,8 @@ fn a_login_with_an_invite_that_is_gone_says_so() {
     assert_eq!(saved_invite(&t), None);
 }
 
-/// A server before `REDEEMED_REV` says nothing, so the invite goes with
-/// the next login, which ends it.
+/// A server before `REDEEMED_REV` answers only with a promotion, which ends
+/// the invite. Else it goes with the next login, which ends it.
 #[test]
 fn an_older_server_leaves_an_opened_invite_to_the_next_login() {
     let rev = howl_proto::REDEEMED_REV - 1;
@@ -601,7 +608,16 @@ fn an_older_server_leaves_an_opened_invite_to_the_next_login() {
     t.event(A, link, LinkEvent::Lost(Failure::Dropped));
     let out = t.act(Action::Connect(A));
     assert_eq!(dial_invite(&out), Some(Token([9; 16])));
-    t.welcome_at(A, T::dialed(&out, A), &["Lobby"], rev);
+    let link = T::dialed(&out, A);
+    t.welcome_at(A, link, &["Lobby"], rev);
+    assert_eq!(saved_invite(&t), None);
+    t.act(invited(8));
+    assert_eq!(saved_invite(&t), Some(Token([8; 16])));
+    let admin = ServerMsg::Admin {
+        id: ME,
+        admin: true,
+    };
+    t.msg(A, link, admin);
     assert_eq!(saved_invite(&t), None);
 }
 

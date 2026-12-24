@@ -1351,8 +1351,9 @@ impl Model {
                 let (voices, fx) = (&mut self.voices, &mut self.fx);
                 noticed = room.on_msg(key, msg, saved.voice, lists, voices, id, now, fx);
                 // The token saved for a `Redeem` did its work: a server before
-                // `REDEEMED_REV` says so in no other way.
-                if own_admin == Some(true) && saved.invite.take().is_some() {
+                // `REDEEMED_REV` says so in no other way. A newer one names
+                // the token, as another may be saved by now.
+                if own_admin == Some(true) && !room.redeemed() && saved.invite.take().is_some() {
                     self.fx.write(Write::Server(saved.clone()));
                 }
                 // Which members and invites the server lists goes by this
