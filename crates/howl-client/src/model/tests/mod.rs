@@ -34,6 +34,7 @@ mod room;
 mod settings;
 mod shares;
 mod show;
+mod sim;
 mod stickers;
 mod talk;
 mod voice;

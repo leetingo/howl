@@ -1,7 +1,7 @@
 //! Each server's chat: the lines held, what this user read, the mentions
 //! of them, and what a session asked for and sent of it.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use howl_proto::{
@@ -64,8 +64,8 @@ pub(super) struct Messages {
     /// `None` is this user's own.
     viewing: Option<ChannelId>,
     /// By channel: the seq of the newest message this identity read
-    /// there, on any device.
-    reads: HashMap<ChannelId, u64>,
+    /// there, on any device. Sorted, so the marks go in one order.
+    reads: BTreeMap<ChannelId, u64>,
     /// By channel: the seq of the newest message there that is not
     /// recalled, as the last login, and the messages and recalls since,
     /// told it.
