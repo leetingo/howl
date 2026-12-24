@@ -221,6 +221,9 @@ pub struct Device {
     pub events: Vec<AudioEvent>,
     /// Packets the user says, waiting for a collect.
     pub said: Vec<(u32, Vec<u8>)>,
+    /// A packet whose sound the device still captures, so no collect takes
+    /// it yet.
+    pub begun: Option<(u32, Vec<u8>)>,
     pub heard: Vec<(u32, u32, Vec<u8>)>,
     pub gains: Vec<(u32, f32)>,
     pub forgotten: Vec<u32>,
@@ -264,6 +267,18 @@ pub struct FakeMedia(pub Arc<Mutex<Device>>);
 impl FakeMedia {
     pub fn say(&self, frame: u32, packet: &[u8]) {
         self.0.lock().unwrap().said.push((frame, packet.to_vec()));
+    }
+
+    /// Begins a packet, which goes out only once `finish` ends it.
+    pub fn begin(&self, frame: u32, packet: &[u8]) {
+        self.0.lock().unwrap().begun = Some((frame, packet.to_vec()));
+    }
+
+    /// Ends the packet begun, unless a reset dropped it.
+    pub fn finish(&self) {
+        let mut device = self.0.lock().unwrap();
+        let begun = device.begun.take();
+        device.said.extend(begun);
     }
 
     pub fn heard(&self) -> Vec<(u32, u32, Vec<u8>)> {
@@ -351,7 +366,9 @@ impl Media for FakeMedia {
     }
 
     fn reset_capture(&mut self) {
-        self.0.lock().unwrap().said.clear();
+        let mut device = self.0.lock().unwrap();
+        device.said.clear();
+        device.begun = None;
     }
 
     fn close_device(&mut self) {
