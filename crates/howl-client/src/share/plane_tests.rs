@@ -2120,10 +2120,77 @@ async fn a_share_whose_lower_layers_do_not_start_fits_its_top_layer_to_the_relay
     assert_eq!(tops(&starts).await, [(full, 2)], "two layers, one fits");
 
     p.captured(Ok(Item::Layers(1)), t + 1700 * MS);
+    layers_of(&mut p, &SIZES[1..2], 0, true, t + 1700 * MS);
     let small = relay.largest();
     assert_eq!(tops(&starts).await, [(full, 2), (small, 1)]);
     p.captured(Ok(Item::Layers(2)), t + 1800 * MS);
     assert_eq!(tops(&starts).await.len(), 2, "never back up");
+}
+
+/// This user shares at the source's own size through a relay that takes a
+/// 720p picture at most, on a device that encodes three layers. `PEER`
+/// watches, still looking for a path.
+async fn shared_to_a_small_relay(t: Instant) -> (Bound, Arc<Mutex<Vec<Layout>>>) {
+    let video = Starts::default();
+    let starts = video.0.clone();
+    let mut p = Bound {
+        plane: Plane::new(SERVER, Arc::new(video)),
+        socket: UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+    };
+    p.socket.writable().await.unwrap();
+    p.plane
+        .set_relay(2_500_000, *howl_proto::RELAY_BITRATES.end());
+    p.command(ToPlane::Share {
+        share: Some((MY_SHARE, WINDOW)),
+        shape: original(),
+        paused: false,
+        request: 0,
+    });
+    let nowhere = vec!["127.0.0.1:9".parse().unwrap()];
+    open_at(&mut p, 1, PEER, sharer(), nowhere, t);
+    (p, starts)
+}
+
+/// `PEER`'s lane finds no path, and the server relays it.
+fn relay_opens(p: &mut Bound, t: Instant) {
+    p.tick(t);
+    p.relayed(LaneId(1), t);
+}
+
+/// A device that starts two of three layers, neither small enough for the
+/// relay, shrinks its top layer to fit, as one that starts only the top.
+#[tokio::test]
+async fn a_share_none_of_whose_layers_fits_the_relay_shrinks_its_top_layer() {
+    let t = Instant::now();
+    let (mut p, starts) = shared_to_a_small_relay(t).await;
+    layers_of(&mut p, &SIZES[..2], 0, true, t);
+    p.captured(Ok(Item::Layers(2)), t);
+    relay_opens(&mut p, t + PROBE);
+    let small = ShareQuality::P720.largest();
+    assert_eq!(tops(&starts).await, [(None, 3), (small, 1)]);
+    layers_of(&mut p, &SIZES[2..], 1, true, t + PROBE);
+    assert_eq!(tops(&starts).await.len(), 2, "it stays there");
+}
+
+/// A window small enough for the relay runs one layer, as the others
+/// would shrink nothing: a watcher through the relay restarts no encoder.
+/// Once the window grows, its lower layers fit the relay, so the top one
+/// keeps its size.
+#[tokio::test]
+async fn a_small_window_that_grows_keeps_its_size_with_a_watcher_through_the_relay() {
+    for grows in [false, true] {
+        let t = Instant::now();
+        let (mut p, starts) = shared_to_a_small_relay(t).await;
+        p.captured(Ok(Item::Layers(1)), t);
+        layers_of(&mut p, &SIZES[2..], 0, true, t);
+        if grows {
+            p.captured(Ok(Item::Again), t + S);
+            p.captured(Ok(Item::Layers(3)), t + S);
+            layers_of(&mut p, &SIZES, 1, true, t + S);
+        }
+        relay_opens(&mut p, t + PROBE);
+        assert_eq!(tops(&starts).await, [(None, 3)], "{grows}");
+    }
 }
 
 /// The top box and the number of boxes of each start, once the worker

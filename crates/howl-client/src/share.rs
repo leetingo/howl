@@ -335,11 +335,11 @@ pub struct Plane {
     shape: Shape,
     /// The share runs no encoder, so its watchers get nothing.
     paused: bool,
-    /// The fewest layers an encoder of this source and shape ran: a lower
-    /// layer may not start. Never more again until the source or shape
-    /// changes: a smaller top layer for the relay may let a lower layer
-    /// start, which must not lift the top again.
-    ran: Option<usize>,
+    /// The sizes of the layers the source has at the quality the user
+    /// chose, once each showed a frame: they say whether one fits the
+    /// relay. They stay while the top layer is smaller for the relay, as
+    /// the layers below it may then start and must not lift it again.
+    sizes: Option<Vec<(u32, u32)>>,
     share_request: u64,
     /// The share the core last asked to watch.
     watch: Option<Target>,
@@ -606,7 +606,7 @@ impl Plane {
             source: None,
             shape: Shape::default(),
             paused: false,
-            ran: None,
+            sizes: None,
             share_request: 0,
             watch: None,
             watch_request: 0,
@@ -648,7 +648,7 @@ impl Plane {
                     // A new source or look needs a new encoder, whose
                     // first frames are keyframes.
                     self.stop_encoder();
-                    self.ran = None;
+                    self.sizes = None;
                 }
                 let mut stale = None;
                 if self.source.as_ref() != Some(&source) || self.stills.share() != Some(id) {
@@ -676,7 +676,7 @@ impl Plane {
                 self.source = None;
                 self.stills.restart(None, Instant::now());
                 self.paused = false;
-                self.ran = None;
+                self.sizes = None;
                 self.share_request = request;
                 self.refresh();
                 self.msgs.push(ClientMsg::StopShare);
@@ -988,11 +988,9 @@ impl Plane {
     /// Runs the encoder while this user shares, not paused, and someone
     /// watches or the user previews it, or for a glimpse, in the best codec
     /// that it encodes and every watcher, and this device for the preview
-    /// or the glimpse, decodes. A
-    /// share of one layer, as the device has or as its encoder ran, makes
-    /// it no larger than `relay_quality` while one watches through the
-    /// relay. A lane that found no path, or that is too slow, watches
-    /// nothing.
+    /// or the glimpse, decodes. While one watches through the relay and no
+    /// layer fits it, the top one is no larger than `relay_quality`. A
+    /// lane that found no path, or that is too slow, watches nothing.
     fn refresh(&mut self) {
         let watching: Vec<_> = (self.lanes.values())
             .filter_map(|l| match &l.end {
@@ -1034,12 +1032,23 @@ impl Plane {
         self.glimpse = glimpse;
         let codec = choose(self.video.encodes(), watchers);
         let layers = self.video.layers().clamp(1, MAX_LAYERS);
-        let top = if relayed && self.ran.unwrap_or(layers) == 1 {
-            self.shape
-                .quality
-                .at_most(relay_quality(self.relay_bitrate))
+        let quality = self.shape.quality;
+        if let Some(e) = self.encoder.as_ref().filter(|e| e.look.top == quality)
+            && let Some(sizes) = e.layers.iter().map(|l| l.size).collect()
+        {
+            self.sizes = Some(sizes);
+        }
+        let relay = relay_quality(self.relay_bitrate);
+        let one_fits = match (&self.sizes, relay.largest()) {
+            (_, None) => true,
+            (Some(sizes), Some(most)) => sizes.iter().any(|size| fits(*size, most)),
+            // The lowest of several layers is made to fit.
+            (None, Some(_)) => layers > 1,
+        };
+        let top = if relayed && !one_fits {
+            quality.at_most(relay)
         } else {
-            self.shape.quality
+            quality
         };
         let look = Look {
             codec,
@@ -1337,7 +1346,6 @@ impl Plane {
             return;
         };
         e.layers.truncate(n.max(1));
-        self.ran = Some(self.ran.map_or(n, |ran| ran.min(n)));
         self.refresh();
     }
 
@@ -1351,6 +1359,12 @@ impl Plane {
             return;
         };
         e.layers = (0..layers).map(|_| Run::new()).collect();
+        // The source has another size. While the top layer is smaller for
+        // the relay, no frame tells the new sizes at the user's quality,
+        // and to learn them would start the encoder twice more.
+        if e.look.top == self.shape.quality {
+            self.sizes = None;
+        }
         for n in 0..layers {
             self.worker.pause(n as u8, false);
         }
@@ -1471,6 +1485,10 @@ impl Plane {
             self.weigh(now);
         } else {
             self.retarget();
+        }
+        if sized {
+            // The top layer may be too large for the relay, and none fit.
+            self.refresh();
         }
     }
 
