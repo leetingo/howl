@@ -76,7 +76,8 @@ pub struct State {
     /// The main window has the keyboard focus, and not settings.
     pub main_focused: Signal<bool>,
     /// The main window is open. Closed, Howl runs on in the menu bar or
-    /// the tray while `keep_running` holds.
+    /// the tray while `keep_running` holds, and a watch keeps only its
+    /// sound.
     pub window_open: Signal<bool>,
     /// The open main window, which 打开 Howl brings to the front.
     pub window: Stored<Option<WindowRef>>,
