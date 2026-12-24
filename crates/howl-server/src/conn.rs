@@ -65,6 +65,40 @@ enum Topic {
     Page,
 }
 
+/// Which budget a request spends.
+#[derive(Clone, Copy)]
+enum Pot {
+    Moves,
+    Renames,
+    Statuses,
+    Games,
+    Manage,
+    Watches,
+}
+
+/// How a request waits its turn. `Budgets::rule` names every one.
+struct Rule {
+    /// `None` for one that no other must wait for.
+    topic: Option<Topic>,
+    /// The budget it takes one from, unless it changes nothing.
+    spends: Option<Pot>,
+    /// A newer one makes it void while it waits.
+    newest: bool,
+    /// It acts in the channel the user is in when the hub takes it, so it
+    /// passes no move. Back into voice is into that channel's voice: before
+    /// a move out of it, those in it would hear the user. A mute, or leaving
+    /// voice, is the same in each.
+    here: bool,
+}
+
+/// The rule of one that spends nothing and that no other must wait for.
+const FREE: Rule = Rule {
+    topic: None,
+    spends: None,
+    newest: false,
+    here: false,
+};
+
 /// A page asked of the disk, which the link sends once it hears.
 type Paging = (ChannelId, u64, oneshot::Receiver<rusqlite::Result<Lines>>);
 
@@ -370,41 +404,6 @@ fn validate(msg: &ClientMsg, bounds: &Bounds) -> Result<(), CloseReason> {
     }
 }
 
-fn is_manage(msg: &ClientMsg) -> bool {
-    matches!(
-        msg,
-        ClientMsg::Members
-            | ClientMsg::Invite { .. }
-            | ClientMsg::Redeem(_)
-            | ClientMsg::SetAdmin { .. }
-            | ClientMsg::Remove(_)
-            | ClientMsg::SetServerName(_)
-            | ClientMsg::SetServerIcon(_)
-            | ClientMsg::SetChannelIcon { .. }
-            | ClientMsg::SetChannelQuality { .. }
-            | ClientMsg::SetRelayBitrate(_)
-            | ClientMsg::SetOpen(_)
-            | ClientMsg::Ban { .. }
-            | ClientMsg::Unban(_)
-            | ClientMsg::Bans
-            | ClientMsg::Invites
-            | ClientMsg::Revoke(_)
-            | ClientMsg::CreateChannel(_)
-            | ClientMsg::DeleteChannel(_)
-            | ClientMsg::RenameChannel { .. }
-            | ClientMsg::PlaceChannel { .. }
-            | ClientMsg::MoveUser { .. }
-            | ClientMsg::Silence { .. }
-            | ClientMsg::Kick(_)
-            | ClientMsg::Extensions
-            | ClientMsg::ExtensionLink
-            | ClientMsg::SetExtension { .. }
-            | ClientMsg::RemoveExtension(_)
-            | ClientMsg::AddSticker(_)
-            | ClientMsg::RemoveSticker(_)
-    )
-}
-
 /// The candidates that `claims`, from a link that comes from `link`, let
 /// the other end of a lane punch, each address once, in plain IPv4 form
 /// when it came in IPv6 form. A client states its own addresses, and the
@@ -585,30 +584,118 @@ impl Budgets {
         Err(next)
     }
 
-    /// `None` for one that no other must wait for.
     fn topic(&self, request: &Request) -> Option<Topic> {
+        self.rule(request).topic
+    }
+
+    /// Names every request, so that a new one has to say here what it costs
+    /// and what it waits for.
+    fn rule(&self, request: &Request) -> Rule {
         let msg = match request {
-            Request::Page { .. } => return Some(Topic::Page),
+            Request::Page { .. } => {
+                return Rule {
+                    topic: Some(Topic::Page),
+                    ..FREE
+                };
+            }
             Request::Hub(Act::Msg(msg)) => msg,
-            Request::Hub(_) | Request::End(_) => return None,
+            Request::Hub(_) | Request::End(_) => return FREE,
+        };
+        let on = |topic| Rule {
+            topic: Some(topic),
+            ..FREE
+        };
+        let spends = |changes: bool, topic, pot| Rule {
+            spends: changes.then_some(pot),
+            ..on(topic)
         };
         match msg {
-            ClientMsg::Move(_) => Some(Topic::Move),
-            ClientMsg::MoveUser { id, .. } if *id == self.me => Some(Topic::Move),
-            ClientMsg::SetState(_) => Some(Topic::State),
-            // A still counts only after the `Share` it belongs to.
-            ClientMsg::Share { .. } | ClientMsg::StopShare | ClientMsg::Still { .. } => {
-                Some(Topic::Share)
+            ClientMsg::Ping
+            | ClientMsg::Relay(_)
+            | ClientMsg::Unrelay(_)
+            | ClientMsg::Read { .. }
+            // No `Act::Msg` holds these.
+            | ClientMsg::Candidates(_)
+            | ClientMsg::Page { .. }
+            | ClientMsg::Bye => FREE,
+            ClientMsg::Move(channel) => Rule {
+                newest: true,
+                ..spends(Some(*channel) != self.channel, Topic::Move, Pot::Moves)
+            },
+            ClientMsg::MoveUser { id, .. } if *id == self.me => {
+                spends(true, Topic::Move, Pot::Manage)
             }
-            ClientMsg::Watch { .. } | ClientMsg::Unwatch => Some(Topic::Watch),
+            ClientMsg::SetState(state) => Rule {
+                here: self.off && !state.off,
+                ..on(Topic::State)
+            },
+            ClientMsg::Share { .. } => Rule {
+                here: true,
+                ..on(Topic::Share)
+            },
+            ClientMsg::StopShare => on(Topic::Share),
+            // It counts only after the `Share` it belongs to.
+            ClientMsg::Still { .. } => Rule {
+                newest: true,
+                ..on(Topic::Share)
+            },
+            ClientMsg::Watch { share, .. } => Rule {
+                here: true,
+                ..spends(self.watching != Some(*share), Topic::Watch, Pot::Watches)
+            },
+            ClientMsg::Unwatch => on(Topic::Watch),
             // What a link said before it ended still counts, and so does
             // what it took back.
-            ClientMsg::Say { .. } | ClientMsg::Recall { .. } => Some(Topic::Say),
-            ClientMsg::Rename(_) | ClientMsg::SetAvatar(_) => Some(Topic::Profile),
-            ClientMsg::SetAvailability { .. } => Some(Topic::Availability),
-            ClientMsg::SetPlaying(_) => Some(Topic::Playing),
-            msg if is_manage(msg) => Some(Topic::Manage),
-            _ => None,
+            ClientMsg::Say { channel, .. } => Rule {
+                here: channel.is_none(),
+                ..on(Topic::Say)
+            },
+            ClientMsg::Recall { .. } => on(Topic::Say),
+            ClientMsg::Rename(name) => spends(*name != self.name, Topic::Profile, Pot::Renames),
+            ClientMsg::SetAvatar(avatar) => {
+                spends(*avatar != self.avatar, Topic::Profile, Pot::Renames)
+            }
+            ClientMsg::SetAvailability { availability, note } => Rule {
+                newest: true,
+                ..spends(
+                    (*availability, note) != (self.availability.0, &self.availability.1),
+                    Topic::Availability,
+                    Pot::Statuses,
+                )
+            },
+            ClientMsg::SetPlaying(playing) => Rule {
+                newest: true,
+                ..spends(*playing != self.playing, Topic::Playing, Pot::Games)
+            },
+            ClientMsg::Members
+            | ClientMsg::Invite { .. }
+            | ClientMsg::Redeem(_)
+            | ClientMsg::SetAdmin { .. }
+            | ClientMsg::Remove(_)
+            | ClientMsg::SetServerName(_)
+            | ClientMsg::SetServerIcon(_)
+            | ClientMsg::SetChannelIcon { .. }
+            | ClientMsg::SetChannelQuality { .. }
+            | ClientMsg::SetRelayBitrate(_)
+            | ClientMsg::SetOpen(_)
+            | ClientMsg::Ban { .. }
+            | ClientMsg::Unban(_)
+            | ClientMsg::Bans
+            | ClientMsg::Invites
+            | ClientMsg::Revoke(_)
+            | ClientMsg::CreateChannel(_)
+            | ClientMsg::DeleteChannel(_)
+            | ClientMsg::RenameChannel { .. }
+            | ClientMsg::PlaceChannel { .. }
+            | ClientMsg::MoveUser { .. }
+            | ClientMsg::Silence { .. }
+            | ClientMsg::Kick(_)
+            | ClientMsg::Extensions
+            | ClientMsg::ExtensionLink
+            | ClientMsg::SetExtension { .. }
+            | ClientMsg::RemoveExtension(_)
+            | ClientMsg::AddSticker(_)
+            | ClientMsg::RemoveSticker(_) => spends(true, Topic::Manage, Pot::Manage),
         }
     }
 
@@ -622,76 +709,31 @@ impl Budgets {
             return matches!(topic, Some(Topic::Say | Topic::Manage));
         }
         (topic.is_some() && topic == self.topic(later))
-            || (topic == Some(Topic::Move) && self.acts_in_channel(later))
+            || (topic == Some(Topic::Move) && self.rule(later).here)
     }
 
-    /// Whether `request` acts in the channel the user is in when the hub
-    /// takes it. Back into voice is into that channel's voice: before a
-    /// move out of it, those in it would hear the user. A mute, or leaving
-    /// voice, is the same in each.
-    fn acts_in_channel(&self, request: &Request) -> bool {
-        let Request::Hub(Act::Msg(msg)) = request else {
-            return false;
-        };
-        match msg {
-            ClientMsg::SetState(state) => self.off && !state.off,
-            ClientMsg::Say { channel, .. } => channel.is_none(),
-            ClientMsg::Share { .. } | ClientMsg::Watch { .. } => true,
-            _ => false,
-        }
-    }
-
-    /// Which of `waiting` the `newer` request makes void: the move,
-    /// availability, game or still before it, as only the newest one matters, unless
-    /// another request waits behind that move.
+    /// Which of `waiting` the `newer` request makes void: the one before it
+    /// of its topic, where only the newest matters, unless another request
+    /// waits behind that one.
     fn replaced(&self, newer: &Request, waiting: &VecDeque<Request>) -> Option<usize> {
-        let replaces = |r: &Request| {
-            let Request::Hub(Act::Msg(msg)) = r else {
-                return false;
-            };
-            matches!(
-                msg,
-                ClientMsg::Move(_)
-                    | ClientMsg::SetAvailability { .. }
-                    | ClientMsg::SetPlaying(_)
-                    | ClientMsg::Still { .. }
-            )
-        };
-        let topic = self.topic(newer).filter(|_| replaces(newer))?;
+        let rule = self.rule(newer);
+        let topic = rule.topic.filter(|_| rule.newest)?;
         let old = waiting.iter().rposition(|r| self.topic(r) == Some(topic))?;
         let mut behind = waiting.range(old + 1..);
-        (replaces(&waiting[old]) && !behind.any(|r| self.follows(r, &waiting[old]))).then_some(old)
+        (self.rule(&waiting[old]).newest && !behind.any(|r| self.follows(r, &waiting[old])))
+            .then_some(old)
     }
 
     /// The bucket that `request` spends, and what it takes of it.
     fn of(&mut self, request: &Request) -> Option<(&mut Bucket, Duration)> {
-        let Request::Hub(Act::Msg(msg)) = request else {
-            return None;
-        };
-        match msg {
-            ClientMsg::Move(channel) if Some(*channel) != self.channel => {
-                Some((&mut self.moves, MOVE_REFILL))
-            }
-            ClientMsg::Rename(name) if *name != self.name => {
-                Some((&mut self.renames, RENAME_REFILL))
-            }
-            ClientMsg::SetAvatar(avatar) if *avatar != self.avatar => {
-                Some((&mut self.renames, RENAME_REFILL))
-            }
-            ClientMsg::SetAvailability { availability, note }
-                if (*availability, note) != (self.availability.0, &self.availability.1) =>
-            {
-                Some((&mut self.statuses, STATUS_REFILL))
-            }
-            ClientMsg::SetPlaying(playing) if *playing != self.playing => {
-                Some((&mut self.games, PLAYING_REFILL))
-            }
-            msg if is_manage(msg) => Some((&mut self.manage, MANAGE_REFILL)),
-            ClientMsg::Watch { share, .. } if self.watching != Some(*share) => {
-                Some((&mut self.watches, WATCH_REFILL))
-            }
-            _ => None,
-        }
+        Some(match self.rule(request).spends? {
+            Pot::Moves => (&mut self.moves, MOVE_REFILL),
+            Pot::Renames => (&mut self.renames, RENAME_REFILL),
+            Pot::Statuses => (&mut self.statuses, STATUS_REFILL),
+            Pot::Games => (&mut self.games, PLAYING_REFILL),
+            Pot::Manage => (&mut self.manage, MANAGE_REFILL),
+            Pot::Watches => (&mut self.watches, WATCH_REFILL),
+        })
     }
 
     /// Until when `request` must wait; `None` means it may go now.

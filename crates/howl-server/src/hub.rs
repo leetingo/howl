@@ -1266,7 +1266,27 @@ impl Hub {
                     self.tell_stickers();
                 }
             }),
-            _ => Ok(()),
+            // `act` has these, or the link does.
+            ClientMsg::Ping
+            | ClientMsg::Move(_)
+            | ClientMsg::SetState(_)
+            | ClientMsg::Say { .. }
+            | ClientMsg::Recall { .. }
+            | ClientMsg::Rename(_)
+            | ClientMsg::SetAvatar(_)
+            | ClientMsg::SetAvailability { .. }
+            | ClientMsg::SetPlaying(_)
+            | ClientMsg::Share { .. }
+            | ClientMsg::StopShare
+            | ClientMsg::Still { .. }
+            | ClientMsg::Watch { .. }
+            | ClientMsg::Unwatch
+            | ClientMsg::Relay(_)
+            | ClientMsg::Unrelay(_)
+            | ClientMsg::Read { .. }
+            | ClientMsg::Candidates(_)
+            | ClientMsg::Page { .. }
+            | ClientMsg::Bye => return debug_assert!(false, "no request about the server"),
         };
         if let Err(denied) = done {
             self.send(To::User(by), ServerMsg::Denied(denied));
