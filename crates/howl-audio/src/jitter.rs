@@ -144,8 +144,9 @@ pub struct JitterBuffer {
     concealed: u32,
     /// The first frame not yet played; None until the first packet.
     next: Option<i64>,
-    /// The first frame after the last that played its own sound. The ones
-    /// from here to `next` were concealed.
+    /// The first frame after the last that played its own sound, or where
+    /// the route starts, if later. The ones from here to `next` were
+    /// concealed.
     heard: i64,
     /// The newest frame held with its own packet.
     newest: i64,

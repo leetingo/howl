@@ -199,7 +199,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Track {
     jitter: JitterBuffer,
     decoder: Decoder,
-    /// Gives back delay by playing a little faster.
+    /// Gives a voice's delay back by playing a little faster.
     hasten: Hasten,
     /// The levels of the last 2 s of played frames.
     levels: Window<u32, 100>,
@@ -285,18 +285,25 @@ impl Track {
         // On speech, the quietest tenth of the last 2 s held no words, so a
         // cut there needs no pitch to go by.
         let quiet = self.levels.quantile(10).map_or(0.0, f32::from_bits);
+        // A share's sound gives a frame of delay back at a time, in place of
+        // a quiet one. Its quiet may last no longer than that, too short for
+        // a cut that fades.
+        if !self.voice {
+            if level <= quiet
+                && let Some(next) = self.jitter.skip()
+            {
+                decode(&mut self.decoder, Playout::Packet(next), false, out);
+            }
+            return true;
+        }
         self.hasten.push(out);
-        // A share is cut only where it is quiet. A frame taken ahead before
-        // that would leave the jitter buffer short of one and give nothing
-        // back.
-        if (self.voice || level <= quiet)
-            && self.hasten.wants()
+        if self.hasten.wants()
             && let Some(next) = self.jitter.skip()
         {
             decode(&mut self.decoder, Playout::Packet(next), false, out);
             self.hasten.push(out);
         }
-        self.hasten.play(quiet, self.voice, out);
+        self.hasten.play(quiet, out);
         true
     }
 }

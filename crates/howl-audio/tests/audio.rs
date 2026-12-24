@@ -919,6 +919,21 @@ fn a_share_that_gives_delay_back_keeps_its_beeps() {
     }
 }
 
+/// Music whose quiet lasts one frame at a time gives the delay back too: a
+/// share whose picture's delay fell plays in step with one that never lagged.
+#[test]
+fn a_share_with_short_quiets_catches_up_with_its_picture() {
+    let amp = |k: usize| if k % 10 == 5 { 0.01 } else { 0.5 };
+    let end = |picture: &dyn Fn(usize) -> u64| {
+        let heard = play_share(500, amp, picture, None);
+        let levels = heard[400 * FRAME..].chunks(FRAME / 4).map(level);
+        levels.map(|l| l < 0.1).collect::<Vec<_>>()
+    };
+    let fell = end(&|k| if k < 200 { 80 } else { 0 });
+    assert!(fell.contains(&true), "no quiet to go by");
+    assert_eq!(fell, end(&|_| 0));
+}
+
 /// Loud music gives nothing back, so the frame of margin it started with is
 /// still there for a frame that comes late: nobody hears that it did.
 #[test]

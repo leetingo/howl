@@ -26,7 +26,7 @@ pub(crate) fn power(sound: &[Stereo]) -> f32 {
     samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32
 }
 
-/// Plays a track faster than it came, at the pitch it has, to give back
+/// Plays a voice faster than it came, at the pitch it has, to give back
 /// delay: each cut drops whole pitch periods, 15 ms a tick at most, where
 /// the sound before it and after it are alike. Nothing allocates after
 /// `new`.
@@ -62,17 +62,15 @@ impl Hasten {
 
     /// Plays the next frame. Cuts first, if it holds more than that frame:
     /// anywhere if the sound the cut takes is no louder than `quiet`, a mean
-    /// square, else only a `voice`, whose periods a cut goes by. Music is
-    /// not cut while it sounds.
-    pub(crate) fn play(&mut self, quiet: f32, voice: bool, out: &mut [Stereo; FRAME]) {
+    /// square, else by the voice's periods.
+    pub(crate) fn play(&mut self, quiet: f32, out: &mut [Stereo; FRAME]) {
         let ahead = self.len.saturating_sub(FRAME);
         if ahead >= LEAST {
             let most = ahead.min(MOST);
             // What it drops, and what the two ends fade over.
             let cut = match power(&self.held[..most + FADE]) <= quiet {
                 true => Some(most),
-                false if voice => self.find(most),
-                false => None,
+                false => self.find(most),
             };
             if let Some(cut) = cut {
                 self.cut(cut);
@@ -141,7 +139,7 @@ mod tests {
         for n in 1..=frames {
             hasten.push(&frame(n));
             let mut out = [[0.0; 2]; FRAME];
-            hasten.play(0.0, true, &mut out);
+            hasten.play(0.0, &mut out);
             heard.extend(out.map(|s| s[0]));
             cut.push(FRAME - hasten.len);
         }
@@ -186,7 +184,7 @@ mod tests {
         for n in 0..2 {
             hasten.push(&std::array::from_fn(|i| [noise(n * FRAME + i); 2]));
         }
-        hasten.play(1.0, true, &mut [[0.0; 2]; FRAME]);
+        hasten.play(1.0, &mut [[0.0; 2]; FRAME]);
         assert_eq!(hasten.len, FRAME - MOST);
     }
 
@@ -199,7 +197,7 @@ mod tests {
                 std::array::from_fn(|i| [1e-4, -2e-4].map(|by| (n * FRAME + i) as f32 * by));
             hasten.push(&frame);
             let mut out = [[0.0; 2]; FRAME];
-            hasten.play(1.0, true, &mut out);
+            hasten.play(1.0, &mut out);
             assert_eq!(out, frame);
         }
     }
