@@ -3,10 +3,11 @@ use common::{Rng, distortion, encode, level};
 
 use std::cmp::Ordering;
 use std::f32::consts::{E, PI};
+use std::time::Duration;
 
 use howl_audio::{
-    Decoder, Encoder, FRAME, JitterBuffer, MAX_PACKET, Mixer, OpusError, Playout, SAMPLE_RATE,
-    Track, mono,
+    Decoder, Encoder, FRAME, JitterBuffer, MAX_PACKET, Mixer, OpusError, Pace, Playout,
+    SAMPLE_RATE, Track, mono,
 };
 
 const AMPLITUDE: f32 = 0.5;
@@ -856,6 +857,75 @@ fn a_loss_right_after_a_frame_taken_ahead_is_concealed() {
         !render_voice(&mut track, &mut out),
         "tick 111 concealed a seventh frame"
     );
+}
+
+/// A share's 1 kHz tone as its track plays it, the left side: frame `k` has
+/// the peak `amp(k)`, its picture's delay is `picture(k)` in ms, and frame
+/// `late` comes a tick late.
+fn play_share(
+    frames: usize,
+    amp: impl Fn(usize) -> f32,
+    picture: impl Fn(usize) -> u64,
+    late: Option<usize>,
+) -> Vec<f32> {
+    let mut encoder = Encoder::share().unwrap();
+    let mut buf = [0; MAX_PACKET];
+    let mut packet = |k: usize| {
+        let pcm: Vec<f32> = (0..FRAME)
+            .flat_map(|i| {
+                let t = (k * FRAME + i) as f32 / SAMPLE_RATE as f32;
+                [amp(k) * (2.0 * PI * 1000.0 * t).sin(); 2]
+            })
+            .collect();
+        let len = encoder.encode(&pcm, &mut buf).unwrap();
+        buf[..len].to_vec()
+    };
+    let packets: Vec<Vec<u8>> = (0..frames).map(&mut packet).collect();
+    let mut track = Track::share().unwrap();
+    let mut heard = Vec::new();
+    for k in 0..frames {
+        let picture = Duration::from_millis(picture(k));
+        track.set_pace(Pace::Share { picture });
+        let held = late.filter(|&late| late + 1 == k);
+        let on_time = (late != Some(k)).then_some(k);
+        for seq in held.into_iter().chain(on_time) {
+            track.push(clock(k), seq as u32, &packets[seq]);
+        }
+        let mut out = [[0.0; 2]; FRAME];
+        track.render(&mut out);
+        heard.extend(out.map(|[left, _]| left));
+    }
+    heard
+}
+
+/// A share gives delay back from its quiet sound alone: the beeps in a hum
+/// last as long where its picture's delay falls among them as where it
+/// holds.
+#[test]
+fn a_share_that_gives_delay_back_keeps_its_beeps() {
+    for phase in 0..10 {
+        let amp = |k: usize| match (180..380).contains(&k) && k % 10 == phase {
+            true => 0.5,
+            false => 0.01 + 0.002 * (k * 7 % 5) as f32,
+        };
+        let energy = |picture: &dyn Fn(usize) -> u64| {
+            let heard = play_share(400, amp, picture, None);
+            heard.iter().map(|s| f64::from(s * s)).sum::<f64>()
+        };
+        let held = energy(&|_| 80);
+        let fell = energy(&|k| if k < 200 { 80 } else { 0 });
+        let kept = fell / held;
+        assert!((0.99..1.01).contains(&kept), "phase {phase}: {kept:.3}");
+    }
+}
+
+/// Loud music gives nothing back, so the frame of margin it started with is
+/// still there for a frame that comes late: nobody hears that it did.
+#[test]
+fn a_loud_share_keeps_its_margin_for_a_late_frame() {
+    let louder = |k: usize| 0.3 + 0.001 * k as f32;
+    let play = |late| play_share(150, louder, |_| 0, late);
+    assert!(play(Some(130)) == play(None));
 }
 
 #[test]

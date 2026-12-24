@@ -280,14 +280,17 @@ impl Track {
         decode(&mut self.decoder, playout, speak, out);
         // A mean square is never negative, so its bits sort like its value.
         // Of both sides, as a cut takes the same from both.
-        let samples = out.as_flattened();
-        let level = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).to_bits();
-        self.levels.push(level);
+        let level = hasten::power(out);
+        self.levels.push(level.to_bits());
         // On speech, the quietest tenth of the last 2 s held no words, so a
         // cut there needs no pitch to go by.
-        let quiet = self.levels.quantile(10).is_some_and(|q| level <= q);
+        let quiet = self.levels.quantile(10).map_or(0.0, f32::from_bits);
         self.hasten.push(out);
-        if self.hasten.wants()
+        // A share is cut only where it is quiet. A frame taken ahead before
+        // that would leave the jitter buffer short of one and give nothing
+        // back.
+        if (self.voice || level <= quiet)
+            && self.hasten.wants()
             && let Some(next) = self.jitter.skip()
         {
             decode(&mut self.decoder, Playout::Packet(next), false, out);
