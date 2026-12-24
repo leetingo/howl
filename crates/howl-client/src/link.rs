@@ -29,7 +29,7 @@ use crate::model::LinkEvent;
 use crate::share::{Plane, SoundPacket, ToPlane, any_socket, captured};
 use crate::video::Video;
 use crate::view::{Failure, ServerKey};
-use gather::Gather;
+use gather::{Gather, QUICK, QUICK_FOR};
 
 /// Covers the TCP connect, the handshake and the `Welcome`.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -196,6 +196,33 @@ struct Queues {
     voice: mpsc::Receiver<(u32, Vec<u8>)>,
     plane: mpsc::UnboundedReceiver<ToPlane>,
     check: Arc<Notify>,
+}
+
+/// When the next keepalive is due, which tells the server where to send
+/// this link's voice, as voice sent does too. No answer says that one came,
+/// so they go as often as the probes at first.
+struct Keepalive {
+    next: Instant,
+    quick_until: Instant,
+}
+
+impl Keepalive {
+    /// The server does not know the address yet, as after a login, or may
+    /// know an old one, as after a change of the network.
+    fn afresh(now: Instant) -> Self {
+        Self {
+            next: now,
+            quick_until: now + QUICK_FOR,
+        }
+    }
+
+    fn sent(&mut self, now: Instant) {
+        self.next = now
+            + match now < self.quick_until {
+                true => QUICK,
+                false => KEEPALIVE_INTERVAL,
+            };
+    }
 }
 
 /// A check of the link on its way: the first ping sent since `asked`
@@ -552,9 +579,9 @@ impl Online {
         let mut media6 = vec![0u8; MAX_DATAGRAM + 1];
         let now = Instant::now();
         let mut idle = now + IDLE_TIMEOUT;
-        // The first ping measures the latency at once; the first keepalive
-        // tells the server this session's address.
-        let (mut next_ping, mut next_keepalive) = (now, now);
+        // The first ping measures the latency at once.
+        let mut next_ping = now;
+        let mut keepalive = Keepalive::afresh(now);
         // A Pong answers the oldest ping unanswered, so a late one does not
         // read as the round trip of a newer ping.
         let mut pings = VecDeque::new();
@@ -658,7 +685,7 @@ impl Online {
                     if (1..=MAX_VOICE).contains(&packet.len())
                         && self.udp.try_send(&seal.seal(&uplink(frame, &packet))).is_ok()
                     {
-                        next_keepalive = Instant::now() + KEEPALIVE_INTERVAL;
+                        keepalive.sent(Instant::now());
                     }
                 }
                 got = self.udp.recv(&mut buf) => {
@@ -672,14 +699,14 @@ impl Online {
                         tell(FromLink::Voice { seq, speaker, frame, packet });
                     }
                 }
-                ready = writable_after(&self.udp, next_keepalive) => {
+                ready = writable_after(&self.udp, keepalive.next) => {
                     // WouldBlock withdraws the reactor's writable report, so
                     // keeping the deadline waits for the next report. Any
                     // other error leaves the report standing, so moving the
                     // deadline avoids a busy loop.
                     match ready.and_then(|()| self.udp.try_send(&seal.seal(&[]))) {
                         Err(e) if e.kind() == ErrorKind::WouldBlock => {}
-                        _ => next_keepalive = Instant::now() + KEEPALIVE_INTERVAL,
+                        _ => keepalive.sent(Instant::now()),
                     }
                 }
                 () = sleep_until(next_ping) => {
@@ -704,7 +731,7 @@ impl Online {
                     // The answer says nothing of the voice's way: a NAT may
                     // give it a new port now, which the server learns from
                     // the next datagram.
-                    next_keepalive = now;
+                    keepalive = Keepalive::afresh(now);
                 }
                 () = sleep_until(silent) => return Some(LinkFailure::Timeout),
             }

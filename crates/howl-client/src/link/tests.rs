@@ -69,6 +69,13 @@ impl Voice {
         advance(TICK).await;
         assert!(self.recv().await.is_empty());
     }
+
+    /// The keepalives of the 2 s after the first one: every 250 ms.
+    async fn quick_keepalives(&mut self) {
+        for _ in 0..8 {
+            self.keepalive_after(Duration::from_millis(250)).await;
+        }
+    }
 }
 
 /// The media socket probes the server's UDP port, which is also the voice
@@ -448,7 +455,7 @@ async fn the_link_sends_only_voice_the_server_relays() {
         handle.voice(3, &[3]);
         handle.voice(4, &fits);
         handle.voice(5, b"end");
-        // The next keepalive is KEEPALIVE_INTERVAL away, so all that comes
+        // No keepalive is due while the clock stands, so all that comes
         // before "end" is the voice.
         let end = uplink(5, b"end");
         let mut sent = Vec::new();
@@ -460,13 +467,37 @@ async fn the_link_sends_only_voice_the_server_relays() {
     .await;
 }
 
-/// In silence a keepalive goes out every KEEPALIVE_INTERVAL. Voice tells the
-/// server the link's address as a keepalive does, so voice that went out
-/// starts the interval again, and voice the link dropped does not.
+/// No answer tells the link that a keepalive came, and the server sends a
+/// user no voice before one does: they come often at first, so that one lost
+/// leaves the user deaf for a moment only. So they do after a change of the
+/// network, which may have moved the address.
+#[tokio::test(start_paused = true)]
+async fn the_first_keepalives_and_those_after_a_network_change_come_often() {
+    held(async {
+        let (handle, _events, mut link, mut voice) = connect_to_test_server().await;
+        link.send(&ServerMsg::Pong).await.unwrap();
+        voice.quick_keepalives().await;
+        voice.keepalive_after(KEEPALIVE_INTERVAL).await;
+        advance(Duration::from_secs(1)).await;
+        handle.check();
+        assert_eq!(link.recv::<ClientMsg>().await.unwrap(), ClientMsg::Ping);
+        link.send(&ServerMsg::Pong).await.unwrap();
+        assert!(voice.recv().await.is_empty());
+        voice.quick_keepalives().await;
+        voice.keepalive_after(KEEPALIVE_INTERVAL).await;
+    })
+    .await;
+}
+
+/// Past the first ones, in silence a keepalive goes out every
+/// KEEPALIVE_INTERVAL. Voice tells the server the link's address as a
+/// keepalive does, so voice that went out starts the interval again, and
+/// voice the link dropped does not.
 #[tokio::test(start_paused = true)]
 async fn a_keepalive_fills_every_interval_without_voice() {
     held(async {
         let (handle, _events, _link, mut voice) = connect_to_test_server().await;
+        voice.quick_keepalives().await;
         voice.keepalive_after(KEEPALIVE_INTERVAL).await;
 
         let second = Duration::from_secs(1);
