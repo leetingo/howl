@@ -2375,7 +2375,7 @@ fn join_by_addresses(app: &mut Headless, menus: &Menus, dirs: &std::path::Path) 
 
     let open = open_server("127.0.0.1:0");
     let _host = join_by_address(&dirs.join("host"), &open, "东道");
-    press_add(app);
+    app.tap("role:button[加入]");
     app.wait_id("id:invite");
     app.type_text("id:invite", &open).unwrap();
     app.tap("id:join");

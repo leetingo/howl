@@ -567,6 +567,12 @@ pub fn notice(state: State) -> impl IntoElement {
                                     },
                                 );
                             }
+                            // The same join would meet the same refusal.
+                            Some(PhaseAction::Join)
+                                if scene::needs_invite(&Phase::of(Some(&s))) =>
+                            {
+                                state.sheet.set(Some(Sheet::Join));
+                            }
                             Some(PhaseAction::Join) => {
                                 if let Some(Err(why)) = state.join_card(
                                     Some(&s),
