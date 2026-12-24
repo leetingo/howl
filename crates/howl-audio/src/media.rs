@@ -569,7 +569,8 @@ impl Media {
     }
 
     /// Rates the frame and, `sending` or looping, encodes it: muted, only a
-    /// meter or 试音 reads it.
+    /// meter or 试音 reads it. With the talk key up, only 试音 needs the
+    /// packet.
     fn send(&mut self, sending: bool) {
         let mut clean = self.captured;
         // Rated also when the frame goes out as captured: the rating decides
@@ -591,6 +592,12 @@ impl Media {
         // orders them.
         if !self.leveled {
             self.agc.process(&mut pcm);
+        }
+        // The AGC heard the frame all the same, so a talk starts at the gain
+        // learned since the last one.
+        if talk == Talk::Idle && !self.looping {
+            self.frame = self.frame.wrapping_add(1);
+            return;
         }
         let bitrate = self.shared.bitrate.load(Relaxed);
         if bitrate != self.bitrate && self.encoder.set_bitrate(bitrate as i32).is_ok() {
