@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use howl_audio::{
     Boundary, Choice, Device, DeviceError, DeviceEvent, Direction, Duplex, LoopbackStop,
-    Media as AudioMedia, Mic, devices,
+    Media as AudioMedia, Mic, Stereo, devices,
 };
 
 use crate::view::AudioEvent;
@@ -42,14 +42,14 @@ impl DeviceHandle for Duplex {
 }
 
 pub(super) type EventCb = Box<dyn FnMut(DeviceEvent) + Send>;
-pub(super) type AudioCb = Box<dyn FnMut(&[f32], Mic, &mut [f32], Option<&mut [f32]>) + Send>;
+pub(super) type AudioCb = Box<dyn FnMut(&[f32], Mic, &mut [Stereo], Option<&mut [f32]>) + Send>;
 pub(super) type Opener = Box<
     dyn FnMut(Choice, Boundary, EventCb, AudioCb) -> Result<Box<dyn DeviceHandle>, DeviceError>
         + Send,
 >;
 pub(super) type Lister = Box<dyn FnMut() -> Result<(Vec<Device>, Vec<Device>), DeviceError> + Send>;
 pub(super) type ProcessTap =
-    Box<dyn FnMut(&[f32], &mut [f32], &mut dyn FnMut(&[f32], &mut [f32])) + Send>;
+    Box<dyn FnMut(&[f32], &mut [Stereo], &mut dyn FnMut(&[f32], &mut [Stereo])) + Send>;
 /// An event and the device generation it belongs to.
 pub(super) type Tagged = (u64, AudioEvent);
 
@@ -175,7 +175,13 @@ struct CallbackGuard {
 }
 
 impl CallbackGuard {
-    fn call(&mut self, input: &[f32], mic: Mic, output: &mut [f32], mut own: Option<&mut [f32]>) {
+    fn call(
+        &mut self,
+        input: &[f32],
+        mic: Mic,
+        output: &mut [Stereo],
+        mut own: Option<&mut [f32]>,
+    ) {
         let Some((media, tap)) = &mut self.state else {
             return;
         };

@@ -136,33 +136,51 @@ impl Drop for Encoder {
     }
 }
 
-pub struct Decoder(NonNull<sys::OpusDecoder>);
+pub struct Decoder {
+    raw: NonNull<sys::OpusDecoder>,
+    channels: usize,
+}
 
 // SAFETY: as for Encoder.
 unsafe impl Send for Decoder {}
 
 impl Decoder {
-    /// Mono: libopus mixes a stereo packet down as it decodes it.
+    /// A voice: mono. libopus mixes a stereo packet down as it decodes it.
     pub fn new() -> Result<Self, OpusError> {
-        let mut err = sys::OPUS_OK;
-        // SAFETY: valid rate and channel count; `err` outlives the call.
-        let raw = unsafe { sys::opus_decoder_create(SAMPLE_RATE as i32, 1, &mut err) };
-        check(err)?;
-        Ok(Self(
-            NonNull::new(raw).ok_or(OpusError::Code(sys::OPUS_ALLOC_FAIL))?,
-        ))
+        Self::create(1)
     }
 
-    pub fn decode(&mut self, packet: &[u8], out: &mut [f32; FRAME]) -> Result<(), OpusError> {
+    /// A share's sound: stereo. libopus gives a mono packet to both sides.
+    pub fn share() -> Result<Self, OpusError> {
+        Self::create(2)
+    }
+
+    fn create(channels: usize) -> Result<Self, OpusError> {
+        let mut err = sys::OPUS_OK;
+        // SAFETY: valid rate and channel count; `err` outlives the call.
+        let raw =
+            unsafe { sys::opus_decoder_create(SAMPLE_RATE as i32, channels as c_int, &mut err) };
+        check(err)?;
+        let raw = NonNull::new(raw).ok_or(OpusError::Code(sys::OPUS_ALLOC_FAIL))?;
+        Ok(Self { raw, channels })
+    }
+
+    /// The length every `out` here has: `FRAME` samples, each with a value
+    /// for every channel, left first.
+    pub fn samples(&self) -> usize {
+        FRAME * self.channels
+    }
+
+    pub fn decode(&mut self, packet: &[u8], out: &mut [f32]) -> Result<(), OpusError> {
         self.run(Some(one_frame(packet)?), false, out)
     }
 
     /// Rebuilds the lost frame from the FEC data in the packet after it.
-    pub fn decode_fec(&mut self, next: &[u8], out: &mut [f32; FRAME]) -> Result<(), OpusError> {
+    pub fn decode_fec(&mut self, next: &[u8], out: &mut [f32]) -> Result<(), OpusError> {
         self.run(Some(one_frame(next)?), true, out)
     }
 
-    pub fn conceal(&mut self, out: &mut [f32; FRAME]) -> Result<(), OpusError> {
+    pub fn conceal(&mut self, out: &mut [f32]) -> Result<(), OpusError> {
         self.run(None, false, out)
     }
 
@@ -170,21 +188,19 @@ impl Decoder {
     pub fn reset(&mut self) {
         // SAFETY: OPUS_RESET_STATE takes no argument and cannot fail on a
         // valid decoder.
-        unsafe { sys::opus_decoder_ctl(self.0.as_ptr(), sys::OPUS_RESET_STATE) };
+        unsafe { sys::opus_decoder_ctl(self.raw.as_ptr(), sys::OPUS_RESET_STATE) };
     }
 
-    fn run(
-        &mut self,
-        packet: Option<&[u8]>,
-        fec: bool,
-        out: &mut [f32; FRAME],
-    ) -> Result<(), OpusError> {
+    fn run(&mut self, packet: Option<&[u8]>, fec: bool, out: &mut [f32]) -> Result<(), OpusError> {
+        if out.len() != self.samples() {
+            return Err(OpusError::NotOneFrame);
+        }
         let (data, len) = packet.map_or((ptr::null(), 0), |p| (p.as_ptr(), p.len() as i32));
         // SAFETY: `data` is null with length 0 or points to `len` bytes, and
-        // `out` has room for FRAME samples.
+        // `out` has room for FRAME samples of each channel.
         let n = check(unsafe {
             sys::opus_decode_float(
-                self.0.as_ptr(),
+                self.raw.as_ptr(),
                 data,
                 len,
                 out.as_mut_ptr(),
@@ -202,7 +218,7 @@ impl Decoder {
 impl Drop for Decoder {
     fn drop(&mut self) {
         // SAFETY: created by opus_decoder_create and freed only here.
-        unsafe { sys::opus_decoder_destroy(self.0.as_ptr()) }
+        unsafe { sys::opus_decoder_destroy(self.raw.as_ptr()) }
     }
 }
 
@@ -239,36 +255,35 @@ mod tests {
         })
     }
 
-    /// What a share sends plays on the voice's mono decoder, as the mix
-    /// of its two sides.
+    /// Each side of a share's sound comes out where it went in, at its
+    /// level.
     #[test]
-    fn a_stereo_share_packet_plays_mixed_down_on_the_mono_decoder() {
+    fn a_share_keeps_its_sides_apart() {
         let mut enc = Encoder::share().unwrap();
-        let mut dec = Decoder::new().unwrap();
-        let (mut out, mut heard) = ([0u8; MAX_PACKET], [0.0; FRAME]);
-        assert_eq!(
-            enc.encode(&tone(0), &mut out),
-            Err(OpusError::NotOneFrame),
-            "half a stereo frame"
-        );
-        let mut level = (0.0, 0.0);
+        let mut dec = Decoder::share().unwrap();
+        let (mut out, mut heard) = ([0u8; MAX_PACKET], [0.0; 2 * FRAME]);
+        let half = Err(OpusError::NotOneFrame);
+        assert_eq!(enc.encode(&tone(0), &mut out), half);
+        let mut energy = [0.0; 3];
         for i in 0..20 {
-            // The tone on the left only: the mix holds it at half.
             let left = tone(i);
             let pcm: Vec<f32> = left.iter().flat_map(|&l| [l, 0.0]).collect();
             let len = enc.encode(&pcm, &mut out).unwrap();
             assert!(len <= MAX_PACKET);
+            let mono = &mut heard[..FRAME];
+            assert_eq!(dec.decode(&out[..len], mono), Err(OpusError::NotOneFrame));
             dec.decode(&out[..len], &mut heard).unwrap();
             if i >= 10 {
-                level.0 += left.iter().map(|s| s * s).sum::<f32>();
-                level.1 += heard.iter().map(|s| s * s).sum::<f32>();
+                energy[0] += left.iter().map(|s| s * s).sum::<f32>();
+                for frame in heard.as_chunks::<2>().0 {
+                    energy[1] += frame[0] * frame[0];
+                    energy[2] += frame[1] * frame[1];
+                }
             }
         }
-        let ratio = (level.1 / level.0).sqrt();
-        assert!(
-            (0.4..0.6).contains(&ratio),
-            "the mix at {ratio} of the left"
-        );
+        let [left, right] = [1, 2].map(|i| (energy[i] / energy[0]).sqrt());
+        assert!((0.9..1.1).contains(&left), "the left at {left}");
+        assert!(right < 0.01, "the right at {right}");
     }
 
     #[test]

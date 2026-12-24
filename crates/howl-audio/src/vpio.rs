@@ -1,6 +1,7 @@
 //! The voice processing I/O unit (VPIO) that macOS and iOS run: 48 kHz
-//! mono f32 on both buses, and each speaker period pulls the microphone
-//! samples of the same period, which keeps input and output in lockstep.
+//! f32 on both buses, in mono from the microphone, and each speaker period
+//! pulls the microphone samples of the same period, which keeps input and
+//! output in lockstep.
 //! And the unit that plays on a Mac's speaker alone, for a Mac with no
 //! microphone that opens.
 
@@ -31,11 +32,10 @@ use objc2_audio_toolbox::{
 };
 use objc2_core_audio_types::{
     AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp,
-    kAudioFormatFlagIsFloat, kAudioFormatFlagIsNonInterleaved, kAudioFormatFlagIsPacked,
-    kAudioFormatLinearPCM,
+    kAudioFormatFlagIsFloat, kAudioFormatFlagIsPacked, kAudioFormatLinearPCM,
 };
 
-use crate::callback::{Echo, Feed, Shared};
+use crate::callback::{Channels, Echo, Feed, Shared};
 use crate::{DeviceError, SAMPLE_RATE};
 
 /// VPIO's speaker side is bus 0 and its microphone side bus 1.
@@ -63,43 +63,39 @@ pub(crate) struct Unit {
 unsafe impl Send for Unit {}
 
 impl Unit {
-    /// Starts the unit that `new` makes.
-    #[cfg(target_os = "ios")]
-    pub(crate) fn open(
-        devices: Option<(u32, u32)>,
-        min_input: usize,
-        cancel_echo: bool,
-        shared: &Arc<Shared>,
-    ) -> Result<Self, DeviceError> {
-        let this = Self::new(devices, min_input, cancel_echo, shared)?;
-        this.start()?;
-        Ok(this)
-    }
-
-    /// Sets up a unit whose microphone buffer holds at least `min_input`
+    /// Starts a unit whose microphone buffer holds at least `min_input`
     /// frames, so a period longer than VPIO reports at Initialize still
     /// reaches the callback. `devices` pins the microphone and the speaker
     /// by id; left alone, VPIO skips an aggregate default on macOS and
     /// takes some other device (the iPhone's microphone, tested). On iOS
     /// the session routes, so it is None. Without `cancel_echo` the unit
-    /// bypasses its voice processing.
-    pub(crate) fn new(
+    /// bypasses its voice processing. `held` starts it as `hold` does.
+    /// `wanted` is what the speaker gets, if it takes it.
+    pub(crate) fn open(
         devices: Option<(u32, u32)>,
         min_input: usize,
         cancel_echo: bool,
+        held: bool,
+        wanted: Channels,
         shared: &Arc<Shared>,
     ) -> Result<Self, DeviceError> {
-        let unit = instance(kAudioUnitSubType_VoiceProcessingIO)?;
-        // SAFETY: `unit` is a new VPIO instance.
-        let (frames, echo) =
-            unsafe { configure(unit, devices, cancel_echo) }.inspect_err(|_| {
-                // SAFETY: `unit` has no callback, and nothing uses it after this.
-                unsafe { dispose(unit) };
-            })?;
-        Self::over(unit, (frames as usize).max(min_input), Some(echo), shared).rendering()
+        Self::started(held, wanted, |channels| {
+            let unit = instance(kAudioUnitSubType_VoiceProcessingIO)?;
+            // SAFETY: `unit` is a new VPIO instance.
+            let (frames, echo) = unsafe { configure(unit, devices, cancel_echo, channels) }
+                .inspect_err(|_| {
+                    // SAFETY: `unit` has no callback, and nothing uses it after this.
+                    unsafe { dispose(unit) };
+                })?;
+            #[cfg(target_os = "macos")]
+            // SAFETY: `unit` is live.
+            shared.has_one_channel(unsafe { one_channel(unit) });
+            let frames = (frames as usize).max(min_input);
+            Self::over(unit, frames, Some(echo), channels, shared).rendering()
+        })
     }
 
-    /// Sets up a unit that plays on `speaker` alone, by id, in periods of
+    /// Starts a unit that plays on `speaker` alone, by id, in periods of
     /// up to `frames`. Its callback hears silence, and it opens no
     /// microphone, which VPIO needs.
     #[cfg(target_os = "macos")]
@@ -108,13 +104,33 @@ impl Unit {
         frames: usize,
         shared: &Arc<Shared>,
     ) -> Result<Self, DeviceError> {
-        let unit = instance(kAudioUnitSubType_HALOutput)?;
-        // SAFETY: `unit` is a new output unit.
-        unsafe { configure_speaker(unit, speaker, frames as u32) }.inspect_err(|_| {
-            // SAFETY: `unit` has no callback, and nothing uses it after this.
-            unsafe { dispose(unit) };
-        })?;
-        Self::over(unit, frames, None, shared).rendering()
+        Self::started(false, Channels::Stereo, |channels| {
+            let unit = instance(kAudioUnitSubType_HALOutput)?;
+            // SAFETY: `unit` is a new output unit.
+            unsafe { configure_speaker(unit, speaker, frames as u32, channels) }.inspect_err(
+                |_| {
+                    // SAFETY: `unit` has no callback, and nothing uses it after this.
+                    unsafe { dispose(unit) };
+                },
+            )?;
+            // SAFETY: `unit` is live.
+            shared.has_one_channel(unsafe { one_channel(unit) });
+            Self::over(unit, frames, None, channels, shared).rendering()
+        })
+    }
+
+    /// Starts the unit that `make` sets up, `wanted` or mono.
+    fn started(
+        held: bool,
+        wanted: Channels,
+        make: impl Fn(Channels) -> Result<Self, DeviceError>,
+    ) -> Result<Self, DeviceError> {
+        wanted.or_mono(|channels| {
+            let unit = make(channels)?;
+            unit.io().held.store(held, Relaxed);
+            unit.start()?;
+            Ok(unit)
+        })
     }
 
     /// Has the unit call `render` once it starts.
@@ -138,7 +154,7 @@ impl Unit {
         Ok(self)
     }
 
-    pub(crate) fn start(&self) -> Result<(), DeviceError> {
+    fn start(&self) -> Result<(), DeviceError> {
         let io = self.io();
         // SAFETY: the unit is initialized.
         io.start(|| unsafe { AudioOutputUnitStart(io.unit) })
@@ -151,10 +167,17 @@ impl Unit {
         self.io().held.store(held, Relaxed);
     }
 
-    /// A Unit over `unit` with a microphone buffer of `frames`, before its
-    /// callback is set. `mic` says who removes the echo from its
-    /// microphone; None is a unit without one.
-    fn over(unit: AudioUnit, frames: usize, mic: Option<Echo>, shared: &Arc<Shared>) -> Self {
+    /// A Unit over `unit`, whose speaker side has `channels`, with a
+    /// microphone buffer of `frames`, before its callback is set. `mic`
+    /// says who removes the echo from its microphone; None is a unit
+    /// without one.
+    fn over(
+        unit: AudioUnit,
+        frames: usize,
+        mic: Option<Echo>,
+        channels: Channels,
+        shared: &Arc<Shared>,
+    ) -> Self {
         let echo = mic.unwrap_or(Echo::Off { levels: false });
         let io = Io {
             unit,
@@ -163,7 +186,8 @@ impl Unit {
             started: Instant::now(),
             heard: AtomicU64::new(0),
             frames,
-            feed: Feed::new(shared, frames, echo),
+            channels,
+            feed: Feed::new(shared, frames, channels, echo),
         };
         Self {
             io: NonNull::from(Box::leak(Box::new(io))),
@@ -256,32 +280,62 @@ impl Drop for Unit {
     }
 }
 
-/// 48 kHz mono f32.
-fn mono() -> AudioStreamBasicDescription {
+/// 48 kHz f32, interleaved, so a period is one buffer.
+fn format(channels: Channels) -> AudioStreamBasicDescription {
+    let count = channels.count() as u32;
     AudioStreamBasicDescription {
         mSampleRate: f64::from(SAMPLE_RATE),
         mFormatID: kAudioFormatLinearPCM,
-        mFormatFlags: kAudioFormatFlagIsFloat
-            | kAudioFormatFlagIsPacked
-            | kAudioFormatFlagIsNonInterleaved,
-        mBytesPerPacket: 4,
+        mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+        mBytesPerPacket: 4 * count,
         mFramesPerPacket: 1,
-        mBytesPerFrame: 4,
-        mChannelsPerFrame: 1,
+        mBytesPerFrame: 4 * count,
+        mChannelsPerFrame: count,
         mBitsPerChannel: 32,
         mReserved: 0,
     }
 }
 
-/// Sets `unit` up for 48 kHz mono f32 on `speaker`, which plays it on both
-/// sides (its default channel map, probed on a 96 kHz stereo device), and
-/// initializes it.
+/// Whether the device of `unit`'s speaker side has one channel. VPIO and
+/// an output unit both take stereo there, and whether they mix it or drop a
+/// side is unverified.
+///
+/// # Safety
+///
+/// `unit` is a live output unit.
+#[cfg(target_os = "macos")]
+unsafe fn one_channel(unit: AudioUnit) -> bool {
+    let mut device = format(Channels::Stereo);
+    let mut size = size_of_val(&device) as u32;
+    // SAFETY: `unit` is live, the property is a stream description, and
+    // `device` and `size` outlive the call.
+    let status = unsafe {
+        AudioUnitGetProperty(
+            unit,
+            kAudioUnitProperty_StreamFormat,
+            kAudioUnitScope_Output,
+            SPEAKER,
+            NonNull::from(&mut device).cast(),
+            NonNull::from(&mut size),
+        )
+    };
+    status == 0 && device.mChannelsPerFrame == 1
+}
+
+/// Sets `unit` up for 48 kHz f32 in `channels` on `speaker`, and
+/// initializes it. A device plays mono on both sides (its default channel
+/// map, probed on a 96 kHz stereo device).
 ///
 /// # Safety
 ///
 /// `unit` is a live output unit that is not initialized.
 #[cfg(target_os = "macos")]
-unsafe fn configure_speaker(unit: AudioUnit, speaker: u32, frames: u32) -> Result<(), DeviceError> {
+unsafe fn configure_speaker(
+    unit: AudioUnit,
+    speaker: u32,
+    frames: u32,
+    channels: Channels,
+) -> Result<(), DeviceError> {
     // Unset, a period is at most as long as the device's buffer was here,
     // which another app can lengthen.
     let slice = kAudioUnitProperty_MaximumFramesPerSlice;
@@ -302,7 +356,7 @@ unsafe fn configure_speaker(unit: AudioUnit, speaker: u32, frames: u32) -> Resul
             kAudioUnitProperty_StreamFormat,
             kAudioUnitScope_Input,
             SPEAKER,
-            &mono(),
+            &format(channels),
         )?;
         set(
             unit,
@@ -316,11 +370,13 @@ unsafe fn configure_speaker(unit: AudioUnit, speaker: u32, frames: u32) -> Resul
     }
 }
 
-/// Sets `unit` up for 48 kHz mono f32 on both sides, on `devices` if
-/// given, with its voice processing bypassed unless `cancel_echo`,
-/// initializes it, and returns the most frames VPIO says a period will
-/// have and what the unit is. VPIO levels the voice it processes, and
-/// Howl the voice it bypasses.
+/// Sets `unit` up for 48 kHz f32, in mono from the microphone and in
+/// `channels` to the speaker, on `devices` if given, with its voice
+/// processing bypassed unless `cancel_echo`, initializes it, and returns
+/// the most frames VPIO says a period will have and what the unit is. VPIO
+/// levels the voice it processes, and Howl
+/// the voice it bypasses. It plays both sides apart either way, and a sound
+/// on both as loud as in mono (measured on macOS).
 ///
 /// # Safety
 ///
@@ -329,8 +385,8 @@ unsafe fn configure(
     unit: AudioUnit,
     devices: Option<(u32, u32)>,
     cancel_echo: bool,
+    channels: Channels,
 ) -> Result<(u32, Echo), DeviceError> {
-    let mono = mono();
     // Apple's headers: unless set, VPIO ducks other apps' audio, a game's
     // included, at its default level.
     let ducking = AUVoiceIOOtherAudioDuckingConfiguration {
@@ -368,19 +424,22 @@ unsafe fn configure(
                 )?;
             }
         }
-        for (step, scope, element) in [
-            ("mic StreamFormat", kAudioUnitScope_Output, MIC),
-            ("speaker StreamFormat", kAudioUnitScope_Input, SPEAKER),
-        ] {
-            set(
-                unit,
-                step,
-                kAudioUnitProperty_StreamFormat,
-                scope,
-                element,
-                &mono,
-            )?;
-        }
+        set(
+            unit,
+            "mic StreamFormat",
+            kAudioUnitProperty_StreamFormat,
+            kAudioUnitScope_Output,
+            MIC,
+            &format(Channels::Mono),
+        )?;
+        set(
+            unit,
+            "speaker StreamFormat",
+            kAudioUnitProperty_StreamFormat,
+            kAudioUnitScope_Input,
+            SPEAKER,
+            &format(channels),
+        )?;
         set(
             unit,
             "OtherAudioDuckingConfiguration",
@@ -420,7 +479,8 @@ unsafe fn configure(
     // SAFETY: `unit` is live, and the property is a UInt32.
     let agc = unsafe { set(unit, step, id, kAudioUnitScope_Global, 0, &on) }
         .and_then(|()| unsafe { get(unit, step, id) });
-    Ok((frames, echo(cancel_echo, agc.ok().map(|agc| agc != 0))))
+    let echo = echo(cancel_echo, agc.ok().map(|agc| agc != 0));
+    Ok((frames, echo))
 }
 
 /// A global UInt32 property of `unit`.
@@ -502,6 +562,8 @@ struct Io {
     heard: AtomicU64,
     /// The length of the feed's buffer.
     frames: usize,
+    /// The speaker side's.
+    channels: Channels,
     feed: Feed,
 }
 
@@ -528,20 +590,20 @@ unsafe extern "C-unwind" fn render(
     frames: u32,
     data: *mut AudioBufferList,
 ) -> i32 {
-    // SAFETY: CoreAudio passes the period's output list for us to write
-    // during the call.
-    let Some(output) = (unsafe { speaker(data, frames) }) else {
-        return 0;
-    };
     // SAFETY: `io` is the Unit's, freed only once the unit is gone.
     let io = unsafe { io.cast::<Io>().as_ref() };
+    // SAFETY: CoreAudio passes the period's output list for us to write
+    // during the call.
+    let Some(output) = (unsafe { speaker(data, frames as usize * io.channels.count()) }) else {
+        return 0;
+    };
     if io.held.load(Relaxed) {
         return 0;
     }
     // A period that the feed's buffer cannot hold never reaches the
     // callback. It does not count, so the unit stalls and a new one takes
     // its place, which sizes the buffer from VPIO again.
-    if output.len() > io.frames {
+    if frames as usize > io.frames {
         return 0;
     }
     let heard = io.started.elapsed().as_nanos();
@@ -575,13 +637,14 @@ unsafe extern "C-unwind" fn render(
     0
 }
 
-/// The first buffer in `data` as `frames` silent samples. If CoreAudio
-/// passed less than that, zeroes whatever room there is and returns None.
+/// The first buffer in `data` as `len` silent samples, over all channels.
+/// If CoreAudio passed less than that, zeroes whatever room there is and
+/// returns None.
 ///
 /// # Safety
 ///
 /// `data` is null or a buffer list whose buffers are ours to write for `'a`.
-unsafe fn speaker<'a>(data: *mut AudioBufferList, frames: u32) -> Option<&'a mut [f32]> {
+unsafe fn speaker<'a>(data: *mut AudioBufferList, len: usize) -> Option<&'a mut [f32]> {
     if data.is_null() {
         return None;
     }
@@ -598,11 +661,11 @@ unsafe fn speaker<'a>(data: *mut AudioBufferList, frames: u32) -> Option<&'a mut
     if samples.is_null() || !samples.is_aligned() {
         return None;
     }
-    let (room, frames) = (buffer.mDataByteSize as usize / 4, frames as usize);
+    let room = buffer.mDataByteSize as usize / 4;
     // SAFETY: the buffer holds `room` samples that are ours to write.
-    unsafe { samples.write_bytes(0, room.min(frames)) };
-    // SAFETY: the buffer holds `frames` samples, all just initialized.
-    (frames > 0 && frames <= room).then(|| unsafe { slice::from_raw_parts_mut(samples, frames) })
+    unsafe { samples.write_bytes(0, room.min(len)) };
+    // SAFETY: the buffer holds `len` samples, all just initialized.
+    (len > 0 && len <= room).then(|| unsafe { slice::from_raw_parts_mut(samples, len) })
 }
 
 #[cfg(test)]
@@ -629,7 +692,7 @@ pub(crate) mod tests {
     /// so dropping it leaks its Io and touches no device.
     pub(crate) fn fake(shared: &Arc<Shared>) -> Unit {
         let mic = Some(Echo::Off { levels: false });
-        Unit::over(ptr::null_mut(), FRAMES, mic, shared)
+        Unit::over(ptr::null_mut(), FRAMES, mic, Channels::Mono, shared)
     }
 
     /// `fake`, made `ago`, with no period since.
@@ -643,7 +706,8 @@ pub(crate) mod tests {
     /// A Unit over `unit` that never started.
     #[cfg(target_os = "ios")]
     pub(crate) fn idle(unit: AudioUnit, shared: &Arc<Shared>) -> Unit {
-        Unit::over(unit, FRAMES, Some(Echo::Off { levels: false }), shared)
+        let echo = Some(Echo::Off { levels: false });
+        Unit::over(unit, FRAMES, echo, Channels::Mono, shared)
     }
 
     /// Stops the unit as iOS does in an interruption.
@@ -659,7 +723,7 @@ pub(crate) mod tests {
         buffers: u32,
         offset: Option<usize>,
         bytes: u32,
-        frames: u32,
+        len: usize,
     ) -> (Option<usize>, [f32; FRAMES]) {
         let mut samples = [9.0f32; FRAMES];
         let start = samples.as_mut_ptr().cast::<u8>();
@@ -674,7 +738,7 @@ pub(crate) mod tests {
         };
         // SAFETY: the list's buffer lies in `samples`, which outlives the
         // returned slice.
-        let output = unsafe { speaker(&mut list, frames) }.map(|output| output.len());
+        let output = unsafe { speaker(&mut list, len) }.map(|output| output.len());
         (output, samples)
     }
 
@@ -703,7 +767,8 @@ pub(crate) mod tests {
         for cancel_echo in [true, false, true] {
             let unit = instance(kAudioUnitSubType_VoiceProcessingIO).unwrap();
             // SAFETY: `unit` is a new VPIO instance.
-            let (_, said) = unsafe { configure(unit, None, cancel_echo) }.unwrap();
+            let (_, said) =
+                unsafe { configure(unit, None, cancel_echo, Channels::Stereo) }.unwrap();
             let id = kAUVoiceIOProperty_VoiceProcessingEnableAGC;
             // SAFETY: `unit` is live, and the property is a UInt32.
             let agc = unsafe { get(unit, "agc", id) };
@@ -763,7 +828,7 @@ pub(crate) mod tests {
     #[test]
     fn a_period_that_the_input_cannot_hold_plays_silence_and_does_not_count() {
         let shared = Arc::new(Shared::new(Boundary::default(), |_, _, output, _| {
-            output.fill(1.0)
+            output.fill([1.0; 2])
         }));
         // CoreAudio refuses a null unit, so the microphone reads as silence.
         let unit = fake(&shared);
@@ -782,6 +847,17 @@ pub(crate) mod tests {
             [1.0, 1.0, 1.0, 1.0, 9.0, 9.0, 9.0, 9.0]
         );
         assert!(unit.io().heard.load(Relaxed) > 0);
+    }
+
+    #[test]
+    fn a_unit_in_stereo_gets_both_sides_of_each_frame() {
+        let shared = Arc::new(Shared::new(Boundary::default(), |_, _, output, _| {
+            output.fill([1.0, 0.0])
+        }));
+        let echo = Some(Echo::Off { levels: false });
+        let unit = Unit::over(ptr::null_mut(), FRAMES, echo, Channels::Stereo, &shared);
+        let apart = [1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0];
+        assert_eq!(period(unit.io(), FRAMES as u32), apart);
     }
 
     #[test]

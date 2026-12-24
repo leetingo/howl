@@ -1,8 +1,8 @@
-use sonora::config::{EchoCanceller, MaxProcessingRate};
+use sonora::config::{EchoCanceller, EchoCanceller3Config, MaxProcessingRate};
 use sonora::{AudioProcessing, Config, StreamConfig};
 use sonora_common_audio::cascaded_biquad_filter::{BiQuadCoefficients, CascadedBiQuadFilter};
 
-use crate::SAMPLE_RATE;
+use crate::{SAMPLE_RATE, Stereo};
 
 /// The 10 ms that AEC3 takes at a time.
 pub(crate) const CHUNK: usize = SAMPLE_RATE as usize / 100;
@@ -37,7 +37,9 @@ const HIGH_PASS: [BiQuadCoefficients; 3] = [
 /// Software echo cancellation for a device whose platform cancels none:
 /// WebRTC's AEC3 as Sonora ports it, at 48 kHz in three bands. It learns
 /// the delay and the room from what the speaker played, so it needs all of
-/// it, and once a device changes, a new one.
+/// it, and once a device changes, a new one. It hears both sides apart: by
+/// their mix, it cannot tell how much of a share's sound the microphone got
+/// from each speaker.
 ///
 /// Each audio period gives `capture` the microphone's samples, then
 /// `render` what the period plays. Neither allocates nor takes a lock.
@@ -66,10 +68,11 @@ pub struct Canceller {
     quiet: u64,
     /// The last period's length.
     period: usize,
-    played: [f32; CHUNK],
+    /// What the speaker played, side by side.
+    played: [[f32; CHUNK]; 2],
     filled: usize,
     /// Where AEC3 writes the render chunk, which it leaves as it is.
-    sink: [f32; CHUNK],
+    sink: [[f32; CHUNK]; 2],
 }
 
 impl Default for Canceller {
@@ -89,23 +92,33 @@ impl Canceller {
         };
         // At the default 32 kHz, AEC3 drops what lies above 16 kHz.
         config.pipeline.maximum_internal_processing_rate = MaxProcessingRate::Rate48kHz;
-        let mono = StreamConfig::new(SAMPLE_RATE, 1);
+        // AEC3 models one speaker until it hears the sides differ, and then
+        // builds itself anew with two, which allocates. It hears that at
+        // once, in `two_speakers`, and never goes back. The tuning is the
+        // one AEC3 has for two.
+        let mut aec3 = EchoCanceller3Config::create_default_multichannel_config();
+        aec3.multi_channel.stereo_detection_hysteresis_seconds = 0.0;
+        aec3.multi_channel
+            .stereo_detection_timeout_threshold_seconds = 0;
+        let mut apm = AudioProcessing::builder()
+            .config(config)
+            .echo_canceller3_config(aec3)
+            .capture_config(StreamConfig::new(SAMPLE_RATE, 1))
+            .render_config(StreamConfig::new(SAMPLE_RATE, 2))
+            .build();
+        two_speakers(&mut apm);
         Self {
             high_pass: CascadedBiQuadFilter::new(&HIGH_PASS),
-            apm: AudioProcessing::builder()
-                .config(config)
-                .capture_config(mono)
-                .render_config(mono)
-                .build(),
+            apm,
             captured: [0.0; CHUNK],
             cleaned: [0.0; 2 * CHUNK],
             taken: 0,
             sent: 0,
             quiet: 0,
             period: 0,
-            played: [0.0; CHUNK],
+            played: [[0.0; CHUNK]; 2],
             filled: 0,
-            sink: [0.0; CHUNK],
+            sink: [[0.0; CHUNK]; 2],
         }
     }
 
@@ -190,15 +203,18 @@ impl Canceller {
     }
 
     /// Takes `samples` as the speaker plays them, all of them in order.
-    pub fn render(&mut self, samples: &[f32]) {
-        for &sample in samples {
-            self.played[self.filled] = finite(sample);
+    pub fn render(&mut self, samples: &[Stereo]) {
+        let [left, right] = &mut self.played;
+        for sample in samples {
+            left[self.filled] = finite(sample[0]);
+            right[self.filled] = finite(sample[1]);
             self.filled += 1;
             if self.filled == CHUNK {
                 self.filled = 0;
+                let [sink, other] = &mut self.sink;
                 let _ = self
                     .apm
-                    .process_render_f32(&[&self.played], &mut [&mut self.sink]);
+                    .process_render_f32(&[left, right], &mut [sink, other]);
             }
         }
     }
@@ -211,6 +227,16 @@ impl Canceller {
         self.quiet = self.taken + BLANK as u64;
         self.high_pass.reset();
     }
+}
+
+/// Has AEC3 in `apm` hear a sound on one side, 120 dB under full scale, so
+/// it models two speakers from here on. It takes in what played only as it
+/// takes the microphone.
+fn two_speakers(apm: &mut AudioProcessing) {
+    let (left, silence) = ([1e-6; CHUNK], [0.0; CHUNK]);
+    let (mut sink, mut other) = ([0.0; CHUNK], [0.0; CHUNK]);
+    let _ = apm.process_render_f32(&[&left, &silence], &mut [&mut sink, &mut other]);
+    let _ = apm.process_capture_f32(&[&silence], &mut [&mut sink]);
 }
 
 /// The most that periods of `len` samples, the first starting `at` into a
@@ -265,7 +291,7 @@ mod tests {
         for span in mic.chunks(period) {
             let mut samples = span.to_vec();
             canceller.capture(&mut samples);
-            canceller.render(&vec![0.0; samples.len()]);
+            canceller.render(&vec![[0.0; 2]; samples.len()]);
             out.extend(samples);
             said.resize(out.len(), canceller.delay());
         }
