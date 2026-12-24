@@ -75,12 +75,19 @@ impl Vad {
 
     /// Forgets all audio, as a fresh `Vad`.
     pub fn reset(&mut self) {
-        self.history = [0.0; TAPS - 1];
-        self.input = [0.0; INPUT];
-        self.filled = 0;
-        self.hidden = [0.0; HIDDEN];
-        self.cell = [0.0; HIDDEN];
-        self.score = 0.0;
+        // By name, so a new field does not compile until it has its place.
+        let Self {
+            net: _,
+            taps: _,
+            history,
+            input,
+            filled,
+            hidden,
+            cell,
+            score,
+        } = self;
+        (*history, *input, *filled) = ([0.0; TAPS - 1], [0.0; INPUT], 0);
+        (*hidden, *cell, *score) = ([0.0; HIDDEN], [0.0; HIDDEN], 0.0);
     }
 
     /// Takes the next 20 ms of the microphone and returns the score, from 0
@@ -116,7 +123,9 @@ impl Vad {
     /// Holds no audio, as a fresh `Vad`.
     pub(crate) fn is_fresh(&self) -> bool {
         let zero = |s: &[f32]| s.iter().all(|&s| s == 0.0);
-        self.filled == 0 && zero(&self.history) && zero(&self.input) && zero(&self.hidden)
+        self.filled == 0
+            && self.score == 0.0
+            && [&self.history[..], &self.input, &self.hidden, &self.cell].map(zero) == [true; 4]
     }
 }
 

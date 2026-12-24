@@ -251,11 +251,19 @@ impl Track {
 
     /// Discards buffered packets and resets decoder state without allocating.
     pub fn reset(&mut self) {
-        self.jitter.reset();
-        self.decoder.reset();
-        self.hasten.clear();
-        self.levels.clear();
-        self.playing = false;
+        // By name, so a new field does not compile until it has its place.
+        let Self {
+            jitter,
+            decoder,
+            hasten,
+            levels,
+            playing,
+        } = self;
+        jitter.reset();
+        decoder.reset();
+        hasten.clear();
+        levels.clear();
+        *playing = false;
     }
 
     /// What the track's delay follows, from the next packet on.
