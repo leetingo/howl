@@ -94,8 +94,9 @@ impl Canceller {
         config.pipeline.maximum_internal_processing_rate = MaxProcessingRate::Rate48kHz;
         // AEC3 models one speaker until it hears the sides differ, and then
         // builds itself anew with two, which allocates. It hears that at
-        // once, in `two_speakers`, and never goes back.
-        let mut aec3 = EchoCanceller3Config::default();
+        // once, in `two_speakers`, and never goes back. The tuning is the
+        // one AEC3 has for two.
+        let mut aec3 = EchoCanceller3Config::create_default_multichannel_config();
         aec3.multi_channel.stereo_detection_hysteresis_seconds = 0.0;
         aec3.multi_channel
             .stereo_detection_timeout_threshold_seconds = 0;
