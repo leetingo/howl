@@ -306,10 +306,8 @@ class Forward(unittest.TestCase):
         plugin = self.start()
         plugin.send(restart, joined(ANN), joined(BOB))
         self.assertEqual(self.hook.next()["text"], "小明 上线 · 大厅")
-        # Two restarts, and Ann comes back elsewhere.
         plugin.send(restart, restart, joined(BOB), joined(ANN, channel=2))
         self.assertEqual(self.hook.next()["text"], "阿青 从 大厅 移至 游戏")
-        # She quits and returns.
         plugin.send(left(ANN, channel=2), joined(ANN))
         self.assertEqual(self.hook.next()["text"], "阿青 下线 · 游戏")
         self.assertEqual(self.hook.next()["text"], "阿青 上线 · 大厅")
