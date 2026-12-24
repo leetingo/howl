@@ -44,6 +44,10 @@ const TRACKS: usize = 64;
 /// more than the tick has. With 4, a tick of 64 tracks took 2.6 ms at most,
 /// and 10 ms on that Mac's efficiency cores.
 const NEURAL_TRACKS: usize = 4;
+/// Samples a callback must play for each of those tracks: 3.3 ms, as the one
+/// callback that starts a frame pays for all of it. A shorter one conceals
+/// without the networks, and the 10 ms of Windows allow 3.
+const NEURAL_PERIOD: usize = 160;
 /// Frames that still go out after the talk key comes up, 200 ms, so the
 /// end of the last word goes too.
 const TAIL: u32 = 10;
@@ -473,9 +477,10 @@ impl Media {
 
         let len = output.len() as u64;
         self.heard.begin(output.len());
+        let neural = (output.len() / NEURAL_PERIOD).min(NEURAL_TRACKS);
         for (i, sample) in output.iter_mut().enumerate() {
             if self.cursor == FRAME {
-                self.tick();
+                self.tick(neural);
             }
             let [left, right] = if deafened {
                 [0.0; 2]
@@ -714,14 +719,16 @@ impl Media {
         }
     }
 
-    fn tick(&mut self) {
+    /// Mixes the next frame, with up to `neural` tracks on the networks.
+    fn tick(&mut self, mut neural: usize) {
         // A track with no stream renders silence, so every track is mixed.
         // Deafened, the tracks still play out what arrives, so sound comes
         // back with the talk as it is then, not with what queued up.
-        let mut neural = NEURAL_TRACKS;
         for voice in &mut self.voices {
-            voice.track.render_within(&mut voice.frame, &mut neural);
             let gain = f32::from_bits(self.shared.gains[voice.slot].load(Relaxed));
+            // One the listener muted takes no place from one they hear.
+            let neural = if gain == 0.0 { &mut 0 } else { &mut neural };
+            voice.track.render_within(&mut voice.frame, neural);
             let samples = voice.frame.as_flattened_mut();
             samples.iter_mut().for_each(|s| *s *= gain);
         }

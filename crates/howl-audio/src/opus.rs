@@ -233,11 +233,19 @@ impl Decoder {
         Ok(())
     }
 
-    /// Forgets the last stream, so concealment and FEC never draw on it.
+    /// Forgets the last stream, so concealment and FEC never draw on it. As
+    /// a new decoder, in its own memory: OPUS_RESET_STATE leaves the neural
+    /// vocoder what it last spoke.
     pub fn reset(&mut self) {
-        // SAFETY: OPUS_RESET_STATE takes no argument and cannot fail on a
-        // valid decoder.
-        unsafe { sys::opus_decoder_ctl(self.raw.as_ptr(), sys::OPUS_RESET_STATE) };
+        // SAFETY: `raw` is a decoder that opus_decoder_create made for this
+        // rate and these channels, which `opus_decoder_init` accepted then.
+        unsafe {
+            sys::opus_decoder_init(
+                self.raw.as_ptr(),
+                SAMPLE_RATE as i32,
+                self.channels as c_int,
+            )
+        };
     }
 
     fn run(&mut self, packet: Option<&[u8]>, fec: bool, out: &mut [f32]) -> Result<(), OpusError> {
@@ -408,6 +416,45 @@ mod tests {
             dec.conceal_speech(&mut out).unwrap();
             assert!(power(&out) < 1e-9, "{lost} after silence: {}", power(&out));
         }
+    }
+
+    /// What a decoder conceals after a reset depends on the stream since
+    /// then alone.
+    #[test]
+    fn decoder_reset_leaves_nothing_of_an_earlier_concealment() {
+        let (packets, _) = speech();
+        let after = |past: usize, since: usize| {
+            let mut dec = heard(&packets[..past]);
+            let mut out = [0.0; FRAME];
+            (0..3).for_each(|_| dec.conceal_speech(&mut out).unwrap());
+            dec.reset();
+            for packet in &packets[60..60 + since] {
+                dec.decode(packet, &mut out).unwrap();
+            }
+            dec.conceal_speech(&mut out).unwrap();
+            out
+        };
+        for since in [1, 2, 5, 10] {
+            assert!(after(30, since) == after(60, since), "{since} frames on");
+        }
+    }
+
+    /// Run it with `cargo test --release -- --ignored --nocapture reset_cost`.
+    #[test]
+    #[ignore = "a measurement that asserts nothing"]
+    fn reset_cost() {
+        let (packets, _) = speech();
+        let mut dec = heard(&packets[..60]);
+        let mut took: Vec<_> = (0..2000)
+            .map(|_| {
+                dec.decode(&packets[60], &mut [0.0; FRAME]).unwrap();
+                let at = std::time::Instant::now();
+                dec.reset();
+                at.elapsed()
+            })
+            .collect();
+        took.sort();
+        println!("reset: median {:?}, p99 {:?}", took[1000], took[1980]);
     }
 
     /// Each side of a share's sound comes out where it went in, at its

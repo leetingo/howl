@@ -1196,6 +1196,63 @@ fn a_share_loud_on_one_side_leaves_the_voices_alone_in_a_mix() {
     assert!((0.98..1.02).contains(&ratio), "the voice at {ratio}");
 }
 
+/// Recorded speech from `speakers` at once, each losing the same six
+/// frames in the middle of a word, and what the listener plays of the
+/// fifth, which no FEC rebuilds, in callbacks of `period` samples. `act` runs on the Port first.
+fn fifth_lost_frame(speakers: u32, period: usize, act: impl Fn(&mut Port)) -> Vec<Stereo> {
+    let talk: Vec<f32> = quiet_speech().iter().map(|s| 10.0 * s).collect();
+    let packets = encode(&talk[..60 * FRAME]);
+    // The loudest frame that has speech before it and after the loss.
+    let loud = |n: &usize| (level(&talk[n * FRAME..][..FRAME]) * 1e6) as u32;
+    let last = (20..50).max_by_key(loud).unwrap();
+    let (mut media, mut port) = media().unwrap();
+    act(&mut port);
+    let mut heard = Vec::new();
+    for (n, packet) in packets.iter().enumerate() {
+        if !(last + 1..=last + 6).contains(&n) {
+            (0..speakers).for_each(|who| port.deliver(who, n as u32, packet));
+        }
+        let mic = Mic {
+            epoch: port.boundary().epoch(),
+            ..Mic::default()
+        };
+        for _ in 0..FRAME / period {
+            let mut out = vec![[0.0; 2]; period];
+            media.process(&[], mic, &mut out, None);
+            heard.extend(out);
+        }
+        port.collect(|_, _| {});
+    }
+    // A frame plays one tick after it arrives.
+    heard[(last + 6) * FRAME..][..FRAME].to_vec()
+}
+
+/// Speakers the listener muted take no place on the networks from the one
+/// they hear, whose track `Media` renders after theirs, as it came first.
+#[test]
+fn a_loss_sounds_the_same_with_muted_speakers() {
+    let muted = fifth_lost_frame(6, FRAME, |port| {
+        (1..6).for_each(|who| port.set_gain(who, 0.0))
+    });
+    let alone = fifth_lost_frame(1, FRAME, |_| {});
+    assert!(level(&muted.iter().map(|s| s[0]).collect::<Vec<_>>()) > 1e-3);
+    assert!(muted == alone);
+}
+
+/// A callback too short to pay for the networks conceals without them, so
+/// the voice fades as it did before there were any.
+#[test]
+fn a_loss_in_short_callbacks_runs_no_network() {
+    let sides =
+        |out: Vec<Stereo>| level(&out.into_iter().map(|[left, _]| left).collect::<Vec<_>>());
+    let long = sides(fifth_lost_frame(1, FRAME, |_| {}));
+    let short = sides(fifth_lost_frame(1, 64, |_| {}));
+    assert!(
+        long > 3.0 * short,
+        "{long} in long callbacks, {short} in short"
+    );
+}
+
 /// Sound off is for this listener alone: the microphone still sends.
 #[test]
 fn deafened_still_sends() {
