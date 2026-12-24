@@ -317,7 +317,7 @@ pub struct Live {
     /// online to open it.
     pub opening: Signal<Option<Opening>>,
     /// The invite link the user asked to copy, until its answer comes.
-    pub invite: Signal<Option<InviteCopy>>,
+    invite: Signal<Option<InviteCopy>>,
     /// The server added by its address alone, from 加入 or 重新信任 until
     /// the core saved it; a failure stays for its line.
     pub address: Signal<Option<AddressJoin>>,
@@ -1648,6 +1648,17 @@ impl Live {
         let shown = self.server().filter(|s| s.key == server)?;
         let shown = self.shown(shown);
         (self.extensions).with(|all| extensions::extension_sheet(&shown, all.get(&server)?, id))
+    }
+
+    /// Asks for an invite link of `server`, an admin's if `admin`; the
+    /// clipboard takes it as it comes.
+    pub fn copy_invite(self, server: ServerKey, admin: bool) {
+        self.invite.set(core(|c| c.copy_invite(server, admin)));
+    }
+
+    /// `Core::trust_again`; the window waits for its answer.
+    pub fn trust_again(self, server: &Server, name: Option<String>) {
+        self.address.set(core(|c| c.trust_again(server, name)));
     }
 
     /// 添加扩展 on `server`: its sheet shows `extension_link` from now.

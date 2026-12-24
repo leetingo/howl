@@ -270,8 +270,7 @@ fn remove_menu(server: &Server) -> Vec<MenuItem> {
 pub fn copy_invite(state: State, key: ServerKey, admin: bool) {
     // The link copies, and 已复制邀请链接 shows, only for the server shown.
     state.view(key);
-    let asked = core(|c| c.copy_invite(key, admin));
-    state.live.invite.set(asked);
+    state.live.copy_invite(key, admin);
 }
 
 /// A server's menu, from its tile or from the column's header: for an
