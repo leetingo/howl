@@ -54,6 +54,7 @@ It works with `run` and `dev`.
   A name changed after an admin approved the bot waits for an admin: until then the bot keeps the approved name.
 - `version`: the plugin's own version, as admins see it.
 - `run`: the program and its arguments. The runner starts it in the plugin directory.
+  A program with a slash in it, such as `./bot`, is a path from that directory. One without is looked up in `PATH`.
   On Windows, `python3` is often only the Microsoft Store shortcut, which prints "Python was not found" and exits. The runner then restarts the plugin again and again, and the bot never answers. Install Python from the Microsoft Store, or set `run` to `["py", "dice.py"]` for the python.org installer.
 - `about`: optional. What the bot does, at most 60 characters, on one line. Members see it.
 - `commands`: optional. At most 16 commands that members type as `/name`, such as `/roll 2d20`.

@@ -7,7 +7,7 @@
 //! on its own stdout, and no action is lost.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf, is_separator};
 use std::process::Stdio;
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -63,7 +63,7 @@ impl Plugin {
         trace: bool,
         tasks: &mut JoinSet<()>,
     ) -> io::Result<Self> {
-        let mut child = Command::new(&manifest.run[0])
+        let mut child = Command::new(program(&manifest.run[0], dir)?)
             .args(&manifest.run[1..])
             .current_dir(dir)
             .stdin(Stdio::piped())
@@ -152,6 +152,17 @@ impl Plugin {
     }
 }
 
+/// The program `run` names: a relative path from the plugin's directory
+/// `dir`, which Windows would take from the runner's own, or a bare name,
+/// which the OS looks up in PATH.
+fn program(run: &str, dir: &Path) -> io::Result<PathBuf> {
+    if run.contains(is_separator) {
+        std::path::absolute(dir.join(run))
+    } else {
+        Ok(run.into())
+    }
+}
+
 /// Passes each line of `from` to `each` until the stream ends or `each`
 /// says to stop. A line longer than `MAX_LINE` is logged and skipped.
 async fn read_lines<R, F, Fut>(mut from: R, mut each: F)
@@ -218,6 +229,16 @@ async fn next_line<R: AsyncBufRead + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_path_starts_at_the_plugin_directory() {
+        let dir = Path::new("plugins/bot");
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(program("./bot", dir).unwrap(), here.join("plugins/bot/bot"));
+        let whole = here.join("bot");
+        assert_eq!(program(whole.to_str().unwrap(), dir).unwrap(), whole);
+        assert_eq!(program("python3", dir).unwrap(), Path::new("python3"));
+    }
 
     #[tokio::test]
     async fn lines_end_at_a_newline_and_long_ones_are_skipped() {
