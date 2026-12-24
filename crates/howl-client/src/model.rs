@@ -1702,12 +1702,13 @@ impl Model {
         self.images.save(hash, content, &mut self.fx);
     }
 
-    /// An avatar made for `scope`: it becomes the setting at once if no
-    /// online server takes it, else once each of them stored it.
+    /// An avatar made for `scope`: it becomes the setting once each online
+    /// server that takes it and has another one stored it, at once if there
+    /// is none.
     fn new_avatar(&mut self, scope: Option<ServerKey>, hash: Hash) {
         let own = |e: &Entry| e.saved.avatar.is_some();
         let waiting: Vec<_> = (self.servers.iter())
-            .filter(|e| e.conn.session().is_some())
+            .filter(|e| (e.conn.session()).is_some_and(|s| !s.outbox.has_avatar(hash)))
             .filter(|e| scope.map_or(!own(e), |key| e.saved.key == key))
             .map(|e| e.saved.key)
             .collect();
