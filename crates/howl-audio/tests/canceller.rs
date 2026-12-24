@@ -269,6 +269,22 @@ fn talk(delay: f32) -> (Run, Run) {
     (both, alone)
 }
 
+/// The ERLE once the canceller has settled: the median of the far end as in
+/// `talk` and of two that start a little later. AEC3 now and then lets some
+/// 50 ms of echo through. Of 1200 far ends that differed only in their
+/// start, 50 fell under 58 dB for it, down to 41.
+fn settled(both: &Run, delay: f32) -> f64 {
+    let later = [0.01, 0.02].map(|start| {
+        let mut far = vec![0.0; seconds(start)];
+        far.extend(talker(110.0, 8.0, 1));
+        let near = vec![0.0; far.len()];
+        run(&far, &near, &room(delay), &PERIODS)
+    });
+    let mut all = [both, &later[0], &later[1]].map(|run| erle(run, 4.0, 8.0));
+    all.sort_by(f64::total_cmp);
+    all[1]
+}
+
 /// The floors sit about 3 dB under what each delay measured. In the first
 /// 2 s, AEC3 still looks for the delay and fits its filter, and holds the
 /// echo down by suppression alone. Later, what goes out while the far end
@@ -277,7 +293,7 @@ fn talk(delay: f32) -> (Run, Run) {
 /// all, and lets some echo through.
 fn check(delay: f32) {
     let (both, alone) = talk(delay);
-    let (early, late) = (erle(&both, 0.0, 2.0), erle(&both, 4.0, 8.0));
+    let (early, late) = (erle(&both, 0.0, 2.0), settled(&both, delay));
     let (gain, rest) = kept(&both, &alone, 9.0, 16.0);
     println!(
         "{delay} s: ERLE {early:.1} dB in 0-2 s, {late:.1} dB in 4-8 s; \
