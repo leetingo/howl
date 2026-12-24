@@ -3,7 +3,9 @@
 //! do, and who added it. It shows what the server lists to every member;
 //! an online admin goes on from it to the extension's sheet.
 
-use howl_client::{Color, ExtensionInfo, Invoke, MemberInfo, Scopes, Server, ServerKey, UserId};
+use howl_client::{
+    Color, ExtensionInfo, Invoke, MemberInfo, Scopes, Server, ServerKey, UserId, hears_commands,
+};
 use nsh_core::prelude::{effect, next_frame};
 
 use crate::drafts::{Fill, Place};
@@ -25,7 +27,8 @@ pub struct BotCard {
     pub online: bool,
     /// What it says it does; may be empty.
     pub about: String,
-    /// What to write to it, while an admin lets it hear its commands.
+    /// What to write to it, while it `hears_commands`: a row fills in a
+    /// command, which no other bot takes.
     pub commands: Vec<CommandRow>,
     /// What an admin lets it read and do, in the words of the admin's
     /// switches. Appearing in the bot list is left out: the card shows that.
@@ -106,7 +109,7 @@ pub fn bot_card(
         images::member_face,
     );
     let granted = extension.map_or(Scopes::NONE, |e| e.grant & e.wants);
-    let commands = (extension.filter(|_| granted.contains(Scopes::CHAT_COMMANDS)))
+    let commands = (extension.filter(|e| hears_commands(e)))
         .map(|e| {
             (e.commands.iter())
                 .map(|c| CommandRow {
@@ -310,7 +313,7 @@ mod tests {
     }
 
     /// A scope shows only while it is both asked for and granted; the
-    /// commands only while it may hear them.
+    /// commands only while the bot hears them.
     #[test]
     fn the_card_shows_what_the_bot_holds_and_asks_for() {
         let narrowed = ExtensionInfo {
@@ -318,7 +321,7 @@ mod tests {
             ..dice()
         };
         let c = card(&server(false), narrowed);
-        assert_eq!(c.commands, [], "it does not hear them");
+        assert_eq!(c.commands, [], "it may not hear them");
         let scopes: Vec<_> = c.scopes.iter().map(|w| w.get()).collect();
         assert_eq!(scopes, ["发消息"], "read all is not asked for");
         let pending = ExtensionInfo {
@@ -328,6 +331,13 @@ mod tests {
         };
         let c = card(&server(false), pending);
         assert_eq!((c.scopes.len(), c.added_by), (0, None));
+        let away = ExtensionInfo {
+            online: false,
+            ..dice()
+        };
+        let c = card(&server(false), away);
+        assert_eq!(c.commands, [], "no program hears them");
+        assert_eq!(c.scopes.len(), 2, "what it may do stays");
     }
 
     /// A bot that relays who comes and goes, out of every channel, lists
