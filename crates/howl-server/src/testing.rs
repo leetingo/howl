@@ -91,8 +91,8 @@ pub fn spawn<T: Send + 'static>(
     }
 }
 
-/// The relay of the lanes on which no path opened, as the server's UDP
-/// port runs it, for tests that carry lanes on a network of their own.
+/// The relay of lanes, as the server's UDP port runs it, for tests that
+/// carry lanes on a network of their own.
 #[derive(Default)]
 pub struct LaneRelay(crate::relay::Lanes);
 

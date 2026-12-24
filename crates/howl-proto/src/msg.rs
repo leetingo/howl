@@ -1344,10 +1344,11 @@ pub enum ClientMsg {
     },
     /// Must be in `ServerInfo::relay_bitrates`.
     SetRelayBitrate(u32),
-    /// From the sharer of a lane on which no path opened: the server
-    /// relays the lane and tells both ends `Relayed`, or tells the watcher
-    /// `RelayFull` when one more lane at `ServerInfo::relay_bitrate` would
-    /// take its relays past `--relay-mbps`.
+    /// From the sharer of a lane on which no path opened, or whose straight
+    /// path is too slow: the server relays the lane and tells both ends
+    /// `Relayed`, or tells the watcher `RelayFull` when one more lane at
+    /// `ServerInfo::relay_bitrate` would take its relays past
+    /// `--relay-mbps`.
     Relay(LaneId),
     /// From the sharer of a relayed lane that moved to a straight path:
     /// the server relays it no more.
@@ -3345,11 +3346,11 @@ mod tests {
         assert_eq!(check_commands(&about, &commands), Ok(()));
         assert_eq!(commands[0], wide(0));
         assert!(commands.len() < MAX_COMMANDS);
-    }
         let short = |i: usize| command(&i.to_string(), "", "");
         let mut commands: Vec<_> = (0..=MAX_COMMANDS).map(short).collect();
         bound_commands(&mut about, &mut commands);
         assert_eq!(commands, (0..MAX_COMMANDS).map(short).collect::<Vec<_>>());
+    }
 
     #[test]
     fn a_text_invokes_the_name_after_its_slash() {
