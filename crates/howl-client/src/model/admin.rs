@@ -7,7 +7,7 @@ use howl_proto::{ClientMsg, ExtensionInfo, INVITE_DAYS, User, relay_bitrates, va
 
 use super::RoomState;
 use super::fx::Fx;
-use crate::view::{AdminChange, ChannelId, MemberInfo, ServerKey, UserId};
+use crate::view::{Action, AdminChange, ChannelId, MemberInfo, ServerKey, UserId};
 
 /// The lists of the server's that the front end asked for. Each new
 /// session asks for them again, as a list open through a dropped link
@@ -128,13 +128,16 @@ impl Lists {
     }
 }
 
-/// The front end's names of the `ClientMsg::Invite`s, and apart from them
-/// of the `ClientMsg::ExtensionLink`s, sent on this session and not
-/// answered yet, oldest first: the server answers each once, in order, so
-/// an answer is the oldest one's, and one with none waiting is ignored.
+/// The `ClientMsg::Invite`s, and apart from them the
+/// `ClientMsg::ExtensionLink`s, sent on this session and not answered yet,
+/// oldest first: the server answers each once, in order, so an answer is
+/// the oldest one's, and one with none waiting is ignored.
 #[derive(Default)]
 pub(super) struct Pending {
-    invites: VecDeque<u64>,
+    /// Each by the front end's name for it, with its days and whether it
+    /// lets an admin in.
+    invites: VecDeque<(u64, u8, bool)>,
+    /// Each by the front end's name for it.
     links: VecDeque<u64>,
 }
 
@@ -149,7 +152,7 @@ impl Pending {
         request: u64,
         fx: &mut Fx,
     ) {
-        self.invites.push_back(request);
+        self.invites.push_back((request, days, admin));
         let msg = ClientMsg::Invite {
             days: days.clamp(*INVITE_DAYS.start(), *INVITE_DAYS.end()),
             admin,
@@ -160,7 +163,7 @@ impl Pending {
     /// The oldest invite request still waiting, which the answer that
     /// came is for.
     pub(super) fn answered(&mut self) -> Option<u64> {
-        self.invites.pop_front()
+        self.invites.pop_front().map(|(request, ..)| request)
     }
 
     /// Asks the server for a new extension link and keeps the request's
@@ -174,6 +177,21 @@ impl Pending {
     /// that came is for.
     pub(super) fn link_answered(&mut self) -> Option<u64> {
         self.links.pop_front()
+    }
+
+    /// The requests not answered, to ask `server` again: their answers may
+    /// have gone with the link. One it did answer leaves a link nobody has,
+    /// which expires.
+    pub(super) fn unanswered(&self, server: ServerKey) -> Vec<Action> {
+        let invites = (self.invites.iter()).map(|&(request, days, admin)| Action::CreateInvite {
+            server,
+            days,
+            admin,
+            request,
+        });
+        let links = self.links.iter();
+        let links = links.map(|&request| Action::CreateExtensionLink { server, request });
+        invites.chain(links).collect()
     }
 }
 

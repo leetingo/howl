@@ -258,8 +258,9 @@ struct Entry {
     messages: messages::Messages,
     lists: admin::Lists,
     asked: images::Asked,
-    /// What the user asks of the server in the hold of a drop: set as an
-    /// online link drops, done once the next session starts in the hold.
+    /// What the user asks of the server in the hold of a drop, after what
+    /// the drop left unanswered: set as an online link drops, done once the
+    /// next session starts in the hold.
     later: Option<Later>,
     /// Until when the devices stay open for the call this link dropped,
     /// while it comes back. Read only while the link is down.

@@ -25,11 +25,11 @@ use crate::view::{
 /// comes back at once if the link does, and a longer outage turns the
 /// microphone, and the system's light for it, off.
 pub(super) const DEVICE_HOLD: Duration = Duration::from_secs(30);
-/// How long what the user asks of a server whose link dropped waits for
-/// the next session, from the drop: the apps' 1 s hold of a drop
-/// (`howl_ui::grace::GRACE`), then the first retry's wait, at most 0.6 s,
-/// and its dial and login on a slow link. A change that lands later
-/// could undo what others did meanwhile.
+/// How long what the user asks of a server whose link dropped, or asked
+/// before and got no answer to, waits for the next session, from the drop:
+/// the apps' 1 s hold of a drop (`howl_ui::grace::GRACE`), then the first
+/// retry's wait, at most 0.6 s, and its dial and login on a slow link. A
+/// change that lands later could undo what others did meanwhile.
 pub(super) const ASKED_HOLD: Duration = Duration::from_secs(3);
 /// The wait before each retry, by failures in a row; the last repeats.
 const BACKOFF_MS: [u64; 7] = [500, 1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
@@ -444,12 +444,12 @@ impl Entry {
             Conn::Online(s) if now < s.since + STABLE => s.tries.failed(),
             _ => Tries::default().failed(),
         };
-        if self.conn.session().is_some() {
+        if let Some(session) = self.conn.session() {
+            let until = now + ASKED_HOLD;
+            let asked = session.pending.unanswered(self.saved.key);
+            self.later = Some(Later { until, asked });
             self.health.dropped(now_ms());
             self.device_until = Some(now + DEVICE_HOLD);
-            let until = now + ASKED_HOLD;
-            let asked = Vec::new();
-            self.later = Some(Later { until, asked });
         }
         // The voice has stopped; the room shows as it was until the retry.
         if let Some(room) = self.room.as_mut() {

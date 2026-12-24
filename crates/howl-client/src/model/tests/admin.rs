@@ -529,6 +529,70 @@ fn what_an_admin_asks_while_the_link_retries_goes_once_it_is_back() {
     assert!(!out.contains(&renamed), "a disconnect ends it: {out:?}");
 }
 
+/// A drop may take the answer to a request with it, so the next session in
+/// the hold asks it again as it was, and its answer names the request. One
+/// answered before the drop is not asked again.
+#[test]
+fn what_a_drop_left_unanswered_is_asked_again() {
+    let mut t = T::new();
+    let link = t.online(A, vec![]);
+    let invite = |days, admin, request| Action::CreateInvite {
+        server: A,
+        days,
+        admin,
+        request,
+    };
+    let granted = |n| ServerMsg::Invite {
+        token: Token([n; 16]),
+        expires: 0,
+        addr: None,
+    };
+    t.act(invite(7, false, 1));
+    t.msg(A, link, granted(1));
+    t.act(invite(3, true, 2));
+    t.act(Action::CreateExtensionLink {
+        server: A,
+        request: 3,
+    });
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    t.m.updates();
+    let link = T::dialed(&t.retry(A), A);
+    let asked: Vec<_> = (t.welcome(A, link, &["Lobby"]).into_iter())
+        .filter_map(|o| match o {
+            Out::Send(A, m @ (ClientMsg::Invite { .. } | ClientMsg::ExtensionLink)) => Some(m),
+            _ => None,
+        })
+        .collect();
+    let (days, admin) = (3, true);
+    let again = [ClientMsg::Invite { days, admin }, ClientMsg::ExtensionLink];
+    assert_eq!(asked, again);
+
+    t.msg(A, link, granted(2));
+    let made = ServerMsg::ExtensionLink {
+        token: Token([3; 16]),
+        expires: 0,
+        addr: None,
+    };
+    t.msg(A, link, made);
+    let answers: Vec<_> = (t.m.updates().into_iter())
+        .filter_map(|u| match u {
+            Update::Invite {
+                request,
+                invite: Ok(link),
+                ..
+            }
+            | Update::ExtensionLink {
+                request,
+                link: Ok(link),
+                ..
+            } => Some((request, link.token)),
+            _ => None,
+        })
+        .collect();
+    let token = |n| Some(Token([n; 16]));
+    assert_eq!(answers, [(2, token(2)), (3, token(3))]);
+}
+
 /// What the user asks in a drop is kept only for the hold of that drop:
 /// the apps' grace and the first retry. A retry that fails does not
 /// extend it, the hold ends without another event and the room's notice

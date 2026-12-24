@@ -252,11 +252,11 @@ pub enum Action {
     /// `days` days, clamped to what a server takes; the answer is the
     /// `Update::Invite` with the same `request`. A member gets their one
     /// link, open now for `days` days at least; an admin link is a new one
-    /// that lets one admin in. A server whose link dropped gets the
-    /// request once its next session starts, if it starts within the hold
-    /// of the drop, 3 s; else the room's notice says it went nowhere. One
-    /// not connected gets none, and a link that ends first leaves it
-    /// unanswered.
+    /// that lets one admin in. A server whose link dropped, also after the
+    /// request and before its answer, gets it once its next session starts,
+    /// if it starts within the hold of the drop, 3 s; else the room's
+    /// notice says it went nowhere, and no answer comes. One not connected
+    /// gets none.
     CreateInvite {
         server: ServerKey,
         days: u8,
@@ -299,9 +299,9 @@ pub enum Action {
         request: u64,
     },
     /// A change only an admin may make. A server that does not allow it
-    /// says so in a notice. Asked as the server's link dropped, it goes as
-    /// `CreateInvite` does, and so do `RevokeInvite` and
-    /// `CreateExtensionLink`.
+    /// says so in a notice. Asked after the server's link dropped, it goes
+    /// as `CreateInvite` does, and so does `RevokeInvite`; one asked
+    /// before does not go again.
     Admin {
         server: ServerKey,
         change: AdminChange,
