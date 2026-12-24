@@ -29,6 +29,10 @@ const RISE: f64 = 1.3;
 const FORGET: Duration = Duration::from_secs(3);
 /// What came over this long gives the rate that came.
 const RECEIVED: i64 = 500_000;
+/// The most datagrams that count as having come over `RECEIVED`: almost
+/// four times what the highest bitrate sends in it. That time goes by the
+/// watcher's clock, and one that stands still would let none go.
+const MOST_CAME: usize = 8192;
 /// A loss above this cuts the estimate; one above `LOSS_HOLD` stops its
 /// rise.
 const LOSS_CUT: f64 = 0.10;
@@ -151,6 +155,8 @@ impl Rate {
         if let Some(&(newest, _)) = self.came.iter().max_by_key(|(at, _)| *at) {
             self.came.retain(|(at, _)| *at > newest - RECEIVED);
         }
+        let over = self.came.len().saturating_sub(MOST_CAME);
+        self.came.drain(..over);
         let came = self.received();
         let rtt = rtt.unwrap_or(Duration::from_millis(100));
         self.by_loss(rtt, now);
@@ -410,6 +416,24 @@ mod tests {
             f64::from(after) < f64::from(before) * 0.7,
             "{before} to {after}"
         );
+    }
+
+    /// The watcher's clock says what came of late. One that stands still,
+    /// or a report that comes again and again, makes this end keep no more
+    /// than the fastest share needs.
+    #[test]
+    fn reports_on_a_clock_that_stands_still_keep_a_bounded_number() {
+        let (now, mut rate) = (Instant::now(), Rate::new());
+        for _ in 0..100 {
+            let again = [(); 579].map(|()| Report {
+                sent: now,
+                size: 1200,
+                came: Some(0),
+                resent: false,
+            });
+            rate.report(&again, None, now);
+        }
+        assert!(rate.came.len() <= 10_000, "{}", rate.came.len());
     }
 
     #[test]

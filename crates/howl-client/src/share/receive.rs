@@ -26,6 +26,11 @@ const NACK_TRIES: u8 = 3;
 /// The most datagrams a jump in sequence numbers counts as missing: past
 /// it, the frames they held are past their deadline anyway.
 const MOST_MISSING: u64 = 512;
+/// The most datagrams the reports of one turn cover, the newest ones. The
+/// sharer picks the numbers, so a jump must not make a report of each in
+/// between. It looks up only what it sent in the last half second, which
+/// is fewer at the highest bitrate.
+const MOST_REPORTED: u64 = 16 * MAX_REPORT as u64;
 /// The most frames held at once, as fragments of each come.
 const MOST_FRAMES: usize = 16;
 /// The frames whose time to come whole measures how late the picture is:
@@ -121,9 +126,9 @@ impl Arrivals {
         let got = std::mem::take(&mut self.got);
         self.first = Some(last + 1);
         let mut out = Vec::new();
-        let mut from = first;
+        let mut from = first.max(last.saturating_sub(MOST_REPORTED - 1));
         while from <= last {
-            let to = last.min(from + MAX_REPORT as u64 - 1);
+            let to = last.min(from.saturating_add(MAX_REPORT as u64 - 1));
             let ago: Vec<u8> = (from..=to)
                 .flat_map(|seq| feedback_entry(got.get(&seq).map(|at| now.duration_since(*at))))
                 .collect();
@@ -520,6 +525,23 @@ mod tests {
             (13, 1),
             "a late one is not reported again"
         );
+    }
+
+    /// The sharer picks its numbers: however far they jump, a few reports
+    /// cover the newest, and nothing overflows at the largest.
+    #[test]
+    fn a_jump_in_the_numbers_makes_few_reports() {
+        let t = Instant::now();
+        for to in [1 << 22, 1 << 40, u64::MAX - 1] {
+            let mut a = Arrivals::new(t);
+            a.arrived(0, t);
+            a.arrived(to, t);
+            let reports = a.reports(t + 50 * MS);
+            assert!(reports.len() <= 20, "{to}: {}", reports.len());
+            let (first, ago) = reported(reports.last().unwrap());
+            assert_eq!(first + (ago.len() as u64 - 1), to);
+            assert!(ago.last().unwrap().is_some(), "{to} came");
+        }
     }
 
     #[test]
