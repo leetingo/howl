@@ -18,13 +18,11 @@ use howl_ui::task;
 use howl_ui::theme::{self, colors};
 use howl_ui::theme::{Appearance, Theme};
 use howl_ui::transfer::Transfer;
-use howl_ui::update::{InstallOutcome, UpdateStatus, can_self_install};
+use howl_ui::update::Now;
 use howl_ui::widgets::a11y_expanded;
 use nsh_base::SliderValue;
 use nsh_core::desktop::{WindowAttributes, WindowKind};
-use nsh_core::element::desktop::{
-    OpenChange, launch_at_login, quit, restart, set_launch_at_login, window,
-};
+use nsh_core::element::desktop::{OpenChange, launch_at_login, set_launch_at_login, window};
 use nsh_core::prelude::*;
 use nsh_core::{AccessibilityValue, Checked, LiveRegion};
 
@@ -314,21 +312,6 @@ fn general(state: State) -> impl IntoElement {
         )
 }
 
-/// Installs the update currently offered, running the platform outcome on
-/// the UI thread.
-pub fn install_update(state: State) {
-    state.updater.install(|outcome| match outcome {
-        InstallOutcome::Restart => restart(),
-        InstallOutcome::Quit => quit(),
-        InstallOutcome::OpenPath(path) => {
-            task::outlive(async move {
-                let _ = open_path(path).await;
-            });
-        }
-        InstallOutcome::HandedOff => {}
-    });
-}
-
 fn update_controls(state: State) -> impl IntoElement {
     view()
         .flex_row()
@@ -339,85 +322,35 @@ fn update_controls(state: State) -> impl IntoElement {
                 .font(theme::FONT_BODY)
                 .text_color(move || colors().text_secondary),
         )
-        .child(dynamic(move || match state.updater.status.get() {
-            UpdateStatus::Checking => text(strings::CHECKING_UPDATE)
-                .font(theme::FONT_BODY)
-                .text_color(move || colors().text_secondary)
-                .into_element(),
-            UpdateStatus::Available(_) => {
-                let label = if can_self_install() {
-                    strings::UPDATE_NOW
-                } else {
-                    strings::DOWNLOAD_UPDATE
-                };
-                button(Button::Primary, label)
-                    .test_id("install-update")
-                    .on_press(move || install_update(state))
-                    .into_element()
+        .child(dynamic(move || {
+            let page = state.updater.page();
+            let kind = if page.offers {
+                Button::Primary
+            } else {
+                Button::Secondary
+            };
+            match page.now {
+                Now::Busy(line) => text(line)
+                    .font(theme::FONT_BODY)
+                    .text_color(move || colors().text_secondary)
+                    .into_element(),
+                Now::Key { label, id } => button(kind, label)
+                    .test_id(id)
+                    .on_press(move || state.updater.press())
+                    .into_element(),
             }
-            UpdateStatus::Downloading {
-                received, total, ..
-            } => text(SharedString::from(strings::downloading_update(
-                received, total,
-            )))
-            .font(theme::FONT_BODY)
-            .text_color(move || colors().text_secondary)
-            .into_element(),
-            UpdateStatus::Installing { .. } => text(strings::INSTALLING_UPDATE)
-                .font(theme::FONT_BODY)
-                .text_color(move || colors().text_secondary)
-                .into_element(),
-            UpdateStatus::Idle
-            | UpdateStatus::UpToDate
-            | UpdateStatus::HandedOff { .. }
-            | UpdateStatus::Failed { .. } => button(Button::Secondary, strings::CHECK_UPDATE)
-                .test_id("check-update")
-                .on_press(move || state.updater.check_now())
-                .into_element(),
         }))
 }
 
 fn update_note(state: State) -> Option<View> {
-    match state.updater.status.get() {
-        UpdateStatus::UpToDate => Some(under_box(banner(strings::UP_TO_DATE, false))),
-        UpdateStatus::Available(u) => Some(
-            under_box(banner(
-                SharedString::from(strings::update_available(u.version)),
-                false,
-            ))
-            .child(
-                button(Button::Secondary, strings::RELEASE_NOTES)
-                    .test_id("update-notes")
-                    .on_press(move || {
-                        let url = u.notes_url.clone();
-                        task::owned(async move {
-                            let _ = open_url(&url).await;
-                        });
-                    }),
-            ),
-        ),
-        UpdateStatus::HandedOff { .. } => Some(under_box(banner(strings::INSTALLER_OPENED, false))),
-        UpdateStatus::Failed { kind, notes_url } => {
-            let mut row = under_box(banner(kind.message(), true));
-            if let Some(url) = notes_url {
-                row = row.child(
-                    button(Button::Secondary, strings::OPEN_RELEASE_PAGE)
-                        .test_id("update-release-page")
-                        .on_press(move || {
-                            let url = url.clone();
-                            task::owned(async move {
-                                let _ = open_url(&url).await;
-                            });
-                        }),
-                );
-            }
-            Some(row)
-        }
-        UpdateStatus::Idle
-        | UpdateStatus::Checking
-        | UpdateStatus::Downloading { .. }
-        | UpdateStatus::Installing { .. } => None,
-    }
+    let page = state.updater.page();
+    let (line, failed) = page.note?;
+    let link = page.link.map(|link| {
+        button(Button::Secondary, link.label)
+            .test_id(link.id)
+            .on_press(move || link.open())
+    });
+    Some(under_box(banner(line, failed)).children(link))
 }
 
 /// Where the system lists the apps that open at login: macOS's Login
