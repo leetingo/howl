@@ -47,7 +47,7 @@ use crate::wgc_rules::refused;
 use crate::{Codec, Error, Frame};
 
 /// Pictures the encoder may hold at once, and the last one kept for a
-/// keyframe. A capture that gets ahead of it drops its newest picture.
+/// keyframe. A capture that gets ahead of it draws over that last one.
 const PICTURES: u32 = 6;
 
 /// The longest an encoder that ends waits for the frames of the pictures
@@ -101,6 +101,8 @@ struct Feed {
     /// The last picture and its time, encoded again as a keyframe when one
     /// is asked for: a window that does not change gives no new picture.
     last: Option<(IMFSample, i64)>,
+    /// The encoder has had `last`, and may still read it.
+    last_given: bool,
     processor: Option<((u32, u32), Blitter)>,
 }
 
@@ -310,6 +312,7 @@ impl Shared {
         let Some(picture) = feed.pending.take() else {
             return;
         };
+        feed.last_given |= (feed.last.as_ref()).is_some_and(|(last, _)| *last == picture);
         let forced = self.output.take_key();
         // SAFETY: plain calls on the live encoder, one at a time under
         // `feed`; the value lives for the call.
@@ -571,8 +574,8 @@ impl Feed {
     ) -> Option<IMFSample> {
         let picture = match self.convert(s, texture, content) {
             Ok(Some(picture)) => picture,
-            // The encoder holds every picture: it is behind, and this one
-            // is dropped.
+            // The encoder has every picture: it is behind, and this one is
+            // dropped.
             Ok(None) => return None,
             Err(e) => {
                 s.output.lost(e.code().0, false);
@@ -580,18 +583,21 @@ impl Feed {
             }
         };
         let time = (time.as_nanos() / 100) as i64;
-        // SAFETY: a plain call on a sample no one else holds yet.
+        // SAFETY: a plain call on a sample the encoder has not had.
         if let Err(e) = unsafe { picture.SetSampleTime(time) } {
             s.output.lost(e.code().0, false);
             return None;
         }
         self.last = Some((picture.clone(), time));
+        self.last_given = false;
         Some(picture)
     }
 
     /// The picture of `texture`'s top left `content` pixels, in a texture
     /// of the pool: scaled to fit the share's size with its shape kept, on
-    /// black. `None` when the encoder holds every texture of the pool.
+    /// black. An encoder that is behind leaves the pool empty: the picture
+    /// then goes over the last one, which is older. `None` when the encoder
+    /// has that too.
     fn convert(
         &mut self,
         s: &Shared,
@@ -606,8 +612,12 @@ impl Feed {
             self.processor = Some((input, Blitter::new(&s.gpu, input, s.size, s.fps, false)?));
         }
         let (_, blitter) = self.processor.as_ref().ok_or(E_POINTER)?;
+        // The last one is drawn over rather than let go: the pool may take
+        // back a sample later than its release.
+        let unread = (self.last.as_ref()).filter(|_| !self.last_given);
         // SAFETY: a plain call; an empty pool fails it.
-        let Ok(picture) = (unsafe { s.allocator.AllocateSample() }) else {
+        let picture = unsafe { s.allocator.AllocateSample() }.ok();
+        let Some(picture) = picture.or_else(|| unread.map(|(last, _)| last.clone())) else {
             return Ok(None);
         };
         let (into, index) = target(&picture)?;
@@ -770,6 +780,32 @@ mod tests {
         // SAFETY: the out pointer lives for the call.
         unsafe { gpu.device.CreateTexture2D(&desc, None, Some(&mut texture)) }.unwrap();
         texture.unwrap()
+    }
+
+    /// A pool with no picture left, as when the GPU is behind: the newest
+    /// picture still goes out, over the one that waits.
+    #[test]
+    fn a_picture_that_finds_the_pool_empty_takes_the_place_of_the_last() {
+        let Some(gpu) = gpu() else {
+            eprintln!("skipped: no GPU here");
+            return;
+        };
+        let texture = texture(&gpu);
+        let (tx, frames) = channel();
+        let c = Compressor::new(Codec::H264, SIZE, 60, 8_000_000, move |f| {
+            let _ = tx.send(f.is_ok());
+        })
+        .expect("this PC encodes it");
+        c.keep(&texture, SIZE.0, SIZE.1, Duration::ZERO);
+        // SAFETY: a plain call; an empty pool fails it.
+        let rest: Vec<_> =
+            std::iter::from_fn(|| unsafe { c.shared.allocator.AllocateSample() }.ok()).collect();
+        c.encode(&texture, SIZE.0, SIZE.1, Duration::from_millis(16));
+        assert_eq!(frames.recv_timeout(Duration::from_secs(5)), Ok(true));
+        // The encoder has the last one now, so there is none to draw over.
+        c.encode(&texture, SIZE.0, SIZE.1, Duration::from_millis(32));
+        assert!(frames.recv_timeout(Duration::from_millis(200)).is_err());
+        drop(rest);
     }
 
     /// An encoder that ends too early takes the whole program down, so a
