@@ -147,6 +147,16 @@ pub(crate) fn refused(hr: i32) -> Error {
     }
 }
 
+/// What the end of a running share means, whose GPU device is `lost` or
+/// not. A loss, as by a driver update or a GPU timeout, starts the share
+/// again, on the device that takes the lost one's place.
+pub(crate) fn ended(error: Error, lost: bool) -> Error {
+    match error {
+        Error::System(_) if lost => Error::Turned,
+        error => error,
+    }
+}
+
 /// What a capture shows.
 #[derive(Clone, Copy)]
 pub(crate) enum Kind {
@@ -351,6 +361,12 @@ mod tests {
         ));
         let removed = 0x887A_0005_u32 as i32;
         assert!(matches!(refused(removed), Error::System(hr) if hr == removed));
+        assert!(
+            matches!(ended(refused(removed), true), Error::Turned),
+            "a GPU that was reset shares again"
+        );
+        assert!(matches!(ended(refused(removed), false), Error::System(_)));
+        assert!(matches!(ended(Error::NoWindow, true), Error::NoWindow));
         assert!(matches!(closed(Kind::Window, false), Error::NoWindow));
         assert!(matches!(closed(Kind::Window, true), Error::Stopped));
         assert!(matches!(closed(Kind::Monitor, false), Error::NoWindow));

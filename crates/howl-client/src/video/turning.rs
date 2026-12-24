@@ -1,7 +1,8 @@
 //! A device's share that starts its encoder again, into the same output,
 //! each time its source changes, as a phone that turns between portrait
 //! and landscape, a shared window that is resized, or a change of the
-//! displays that closes a monitor's capture, as a quality change does: the new encoder takes the new
+//! displays that closes a monitor's capture, and each time a PC's GPU is
+//! reset. It does as a quality change does: the new encoder takes the new
 //! shape, and each layer's first frame is a keyframe, whose parameter
 //! sets the watchers' decoders take the new size from. The output hears
 //! `Made::Again` before the new encoder's first frame, and so sets each

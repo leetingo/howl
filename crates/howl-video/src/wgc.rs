@@ -48,7 +48,7 @@ use crate::mf_encode::{Compressor, Layers};
 use crate::resize::Made;
 use crate::sink::Sink;
 use crate::wgc_rules::{
-    self, Attached, Facts, Kind, Monitor, Panel, app_of, closed, hwnd_of, refused, regrow,
+    self, Attached, Facts, Kind, Monitor, Panel, app_of, closed, ended, hwnd_of, refused, regrow,
     shareable, startable, window_id,
 };
 use crate::{Codec, Encoded, Error, Layout, Shareable, Source, Still};
@@ -102,16 +102,19 @@ impl Encoder {
     /// layers of `layout`. Each frame goes to `out` on a thread of its
     /// own, in order for each layer. An error goes there when the capture
     /// stops by itself, such as when the window closes, and nothing
-    /// follows it. Once the encoder is dropped, `out` gets nothing.
+    /// follows it; `Error::Turned` is one that a new start cures. Once the
+    /// encoder is dropped, `out` gets nothing.
     pub fn start(
         source: &Source,
         codec: Codec,
         layout: &Layout,
-        out: impl FnMut(Result<Encoded, Error>) + Send + 'static,
+        mut out: impl FnMut(Result<Encoded, Error>) + Send + 'static,
     ) -> Result<Self, Error> {
         if !encodes(codec) {
             return Err(Error::Unsupported);
         }
+        let gpu = gpu().ok_or(Error::Unsupported)?;
+        let out = move |made: Result<Encoded, Error>| out(made.map_err(|e| ended(e, gpu.lost())));
         #[cfg(feature = "measure")]
         if let Source::Synthetic { width, height, fps } = *source {
             let fps = fps.min(layout.fps);

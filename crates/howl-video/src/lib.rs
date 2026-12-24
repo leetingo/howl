@@ -454,11 +454,11 @@ pub enum Error {
     /// The decoder needs a keyframe before it can go on.
     #[error("the frame does not decode")]
     BadFrame,
-    /// The source changed so that its share starts again, and an encoder
-    /// started again takes its new size: a phone turned between portrait
-    /// and landscape, a shared window was resized, or the displays changed
-    /// under a monitor's capture.
-    #[error("the source changed")]
+    /// The share starts again, and an encoder started again takes the
+    /// source's new size: a phone turned between portrait and landscape, a
+    /// shared window was resized, the displays changed under a monitor's
+    /// capture, or a PC's GPU was reset.
+    #[error("the source or the GPU changed")]
     Turned,
 }
 
