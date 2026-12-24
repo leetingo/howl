@@ -33,7 +33,6 @@ fn a_member_sees_only_the_members_online() {
     assert!(!listed(&app, "小丁，"), "no one offline");
     let count = |a: &Headless| a.screen().match_texts("id:pane-count").unwrap();
     assert_eq!(count(&app), ["2"]);
-    // Their picture shows beside the name, as everywhere else.
     qing.client.act(Action::SetAvatar {
         server: None,
         image: Some(png(64, 64)),

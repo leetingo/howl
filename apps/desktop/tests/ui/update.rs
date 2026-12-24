@@ -40,8 +40,6 @@ impl Drop for Guard {
     }
 }
 
-/// Answers each request on `listener` with what `answer` gives for its
-/// path.
 fn serve(listener: TcpListener, answer: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync + 'static) {
     let answer = Arc::new(answer);
     thread::spawn(move || {

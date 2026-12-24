@@ -248,7 +248,6 @@ fn the_guide_goes_on_with_an_address_that_failed() {
     let dirs = tempfile::tempdir().unwrap();
     let mut app = start(crate::support::first_launch(dirs.path().join("me")));
     app.wait_id("id:guide-cursor");
-    // Nothing listens at this address.
     let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = dead.local_addr().unwrap().to_string();
     drop(dead);

@@ -116,7 +116,6 @@ pub fn configure(config: Config) {
     *slot = Some(config);
 }
 
-/// The app's state, or why the client's data started no core.
 fn start() -> Result<State, NotStarted> {
     let config = CONFIG
         .lock()

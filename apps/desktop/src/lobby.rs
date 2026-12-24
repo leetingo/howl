@@ -43,7 +43,6 @@ fn trust_again(state: State) {
 
 /// Joins with what the card holds, as the core's card rule says, and
 /// shows the server it joined; 重新信任 where the server's key changed.
-/// Nothing while the last press still waits for its address.
 pub fn join(state: State) {
     if untracked(|| waits(state)) {
         return;
@@ -246,8 +245,6 @@ fn line(state: State) -> Option<String> {
         .or(refused)
 }
 
-/// 加入, the one primary button; 重新信任 where the key changed; 正在连接
-/// while the address is dialed.
 fn join_button(state: State) -> View {
     let label = move || {
         if waits(state) {

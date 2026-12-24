@@ -130,7 +130,6 @@ fn foot(state: State, s: ReadSignal<Server>) -> impl IntoElement {
         )
 }
 
-/// 离开语音 or 离开, by `Leave::of`.
 fn leave_key(state: State, s: ReadSignal<Server>) -> View {
     let leave = move || s.with(Leave::of);
     let word = move || leave().label().get();
@@ -158,7 +157,6 @@ enum Down {
 }
 
 impl Down {
-    /// `None` online, and while this user's card asks to join.
     fn of(server: &Server) -> Option<Down> {
         match Phase::of(Some(server)) {
             Phase::Connecting => Some(Down::Connecting),

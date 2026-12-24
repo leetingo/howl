@@ -60,7 +60,6 @@ fn a_web_address_in_the_chat_is_a_link_that_opens() {
 static CUT: AtomicUsize = AtomicUsize::new(0);
 static MADE: AtomicUsize = AtomicUsize::new(0);
 
-/// A message with a bot command, and a key that changes the server.
 #[component]
 fn Said() -> impl IntoElement {
     nsh_core::element::desktop::window().id("main").content(|| {
