@@ -967,7 +967,7 @@ pub struct Draft {
 
 /// The most characters of a draft the store keeps. It is far over
 /// `MAX_CHAT_CHARS`, so a draft cut here still shows as too long to send
-/// after a restart, and does not go as if it were whole.
+/// after a restart, unless nearly all it kept is white space.
 pub const MAX_DRAFT_CHARS: usize = 10 * howl_proto::MAX_CHAT_CHARS;
 
 /// The messages an `Update::Recalled` tells of.

@@ -150,7 +150,7 @@ fn a_path_that_blocks_udp_shows_that_voice_does_not_work() {
     app.press("id:signal").unwrap();
     app.wait_id("id:network");
     assert!(shows(&app, "id:network-grade >> text:语音不通"));
-    assert!(shows(&app, "id:network >> text:语音数据无法到达服务器"));
+    assert!(shows(&app, "id:network >> text:无法与服务器传输语音数据"));
     let place = |a: &Headless, id: &str| a.screen().layout(id).unwrap().expect(id).bounds;
     let (panel, line) = (place(&app, "id:network"), place(&app, "id:network-problem"));
     assert!(panel.contains(&line.origin), "{line:?} in {panel:?}");

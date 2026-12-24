@@ -6449,14 +6449,14 @@ fn a_network_that_blocks_udp_shows_that_voice_does_not_work() {
             "加入",
             "粘贴",
             "语音不通",
-            "语音数据无法到达服务器",
+            "无法与服务器传输语音数据",
         ),
         (
             "en-US",
             "Join",
             "Paste",
             "No voice",
-            "Voice cannot reach the server",
+            "No voice data to or from the server",
         ),
     ];
     both_os(|os, dir| {

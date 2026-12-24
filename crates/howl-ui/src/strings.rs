@@ -158,7 +158,8 @@ words! {
     /// Online, but the server's UDP port does not answer: the signal's
     /// word, in voice or out of it, and the network panel's line.
     NO_VOICE: "语音不通", "No voice";
-    VOICE_BLOCKED: "语音数据无法到达服务器", "Voice cannot reach the server";
+    /// It holds for either way: the probe tells only that no answer came.
+    VOICE_BLOCKED: "无法与服务器传输语音数据", "No voice data to or from the server";
 
     // The room's notice: what someone did, after their name.
     ENTERED: "进入了频道", "joined the channel";
