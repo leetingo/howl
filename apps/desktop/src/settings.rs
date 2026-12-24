@@ -731,7 +731,10 @@ fn under_row(line: impl IntoElement) -> View {
         .child(line)
 }
 
-/// A hotkey's row, and under it why its key does not act now.
+/// A hotkey's row, and under it why its key does not act now, which comes
+/// into view as the user binds a key. It also changes with no press here,
+/// as another app turns secure input on, and then the page stays where it
+/// is.
 fn key_row(state: State, hotkey: Hotkey) -> View {
     let problem = move || state.talk_settings().row(hotkey)?.problem;
     let row = view()
@@ -742,7 +745,7 @@ fn key_row(state: State, hotkey: Hotkey) -> View {
         .child(dynamic(move || {
             problem().map(|line| under_row(banner(line, true)))
         }));
-    kept_in_view(row, problem)
+    kept_in_view(row, bound)
 }
 
 /// Names the row's key in test ids.
