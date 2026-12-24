@@ -1,9 +1,13 @@
 //! Every popup of `howl_desktop`'s tables, opened over the smallest window
 //! and a large one, in Chinese with a short name and in English with a long
 //! one, and measured against the rules `src/popup.rs` states. A new entry of a table
-//! needs a way to open it here before this file compiles.
+//! needs a way to open it here before this file compiles. `pages` measures
+//! the settings pages under them in the same windows.
 
 mod support;
+
+#[path = "popups/pages.rs"]
+mod pages;
 
 use howl_client::harness::{Extension, FakeVideo, Wants};
 use howl_client::{Scopes, ShareSource};
