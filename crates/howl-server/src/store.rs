@@ -524,13 +524,18 @@ fn lock_path(db: &Path) -> io::Result<PathBuf> {
     os.push(".lock");
     Ok(os.into())
 }
+/// Whether `db` names a database that SQLite keeps in memory, with no file.
+fn in_memory(db: &Path) -> bool {
+    db == Path::new(":memory:") || db.as_os_str().is_empty()
+}
+
 
 /// Where a `Put`'s bytes wait while they come: beside the database, on
 /// its disk, as a temporary directory may live in memory. A database
 /// kept in memory has no disk, so the system's temporary directory
 /// serves.
 pub fn incoming(db: &Path) -> io::Result<PathBuf> {
-    if db == Path::new(":memory:") || db.as_os_str().is_empty() {
+    if in_memory(db) {
         return Ok(std::env::temp_dir());
     }
     let file = fs::canonicalize(db)?;
@@ -538,7 +543,7 @@ pub fn incoming(db: &Path) -> io::Result<PathBuf> {
 }
 
 fn acquire_lock(path: &Path) -> io::Result<DbLock> {
-    if path == Path::new(":memory:") || path.as_os_str().is_empty() {
+    if in_memory(path) {
         return Ok(DbLock { _file: None });
     }
     let lock = lock_path(path)?;
@@ -568,6 +573,17 @@ fn acquire_lock(path: &Path) -> io::Result<DbLock> {
         )),
     }
 }
+/// Makes the empty file of a new database, which this account alone may
+/// read: SQLite would make one the umask opens to every account. The -wal
+/// and -shm files take its mode.
+fn create_private(path: &Path) -> io::Result<()> {
+    let mut file = OpenOptions::new();
+    file.append(true).create(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
+    file.open(path).map(drop)
+}
+
 
 /// Opens the database exclusively and refuses one of another schema
 /// untouched. It creates the schema in an empty one, or brings one from
@@ -576,6 +592,9 @@ fn acquire_lock(path: &Path) -> io::Result<DbLock> {
 /// `copy_before_migration` says. `seed` names the initial channels, in
 /// order, of a new database; an existing database keeps its own.
 pub fn open(path: &Path, seed: &[String]) -> io::Result<(Connection, DbLock)> {
+    if !in_memory(path) && !path.exists() {
+        create_private(path)?;
+    }
     let lock = acquire_lock(path)?;
     let mut db = Connection::open(path).map_err(io::Error::other)?;
     // The lock keeps every other server off the file, so the version

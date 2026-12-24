@@ -40,7 +40,7 @@ fn start_server_with(
     let mut child = Command::new("sh")
         .arg("-c")
         .arg(format!(
-            "ulimit -n {FDS} && exec \"$0\" --listen 127.0.0.1:0 --key \"$1\" --db \"$2\" {flags}"
+            "umask 022 && ulimit -n {FDS} && exec \"$0\" --listen 127.0.0.1:0 --key \"$1\" --db \"$2\" {flags}"
         ))
         .arg(env!("CARGO_BIN_EXE_howl-server"))
         .arg(dir.join("server.key"))
@@ -144,6 +144,36 @@ async fn a_server_that_cannot_print_starts_and_runs_on() {
     assert!(matches!(answer("refused").await, ServerMsg::SayBusy(_)));
     side.execute_batch("DROP TRIGGER refuse").unwrap();
     assert!(matches!(answer("kept").await, ServerMsg::Chat { .. }));
+}
+
+/// No other account on the host can read a new database, which holds every
+/// message, file and open invite: not where `--db` is a link to a file not
+/// made yet, nor under the umask most hosts have.
+#[tokio::test]
+async fn a_new_database_is_readable_by_its_own_account_alone() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (plain, linked) = (dir.path().join("plain"), dir.path().join("linked"));
+    std::fs::create_dir(&plain).unwrap();
+    std::fs::create_dir_all(linked.join("data")).unwrap();
+    std::os::unix::fs::symlink("data/real.db", linked.join("server.db")).unwrap();
+    for (dir, db) in [(&plain, "server.db"), (&linked, "data/real.db")] {
+        let (_server, addr, key, invite) = start_server(dir);
+        let welcome = log_in(
+            addr,
+            &key,
+            &Keypair::generate(),
+            &open(invite.token.unwrap()),
+        )
+        .await;
+        assert!(matches!(welcome, ServerMsg::Welcome { .. }));
+        for end in ["", "-wal", "-shm"] {
+            let file = dir.join(format!("{db}{end}"));
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "{}", file.display());
+        }
+    }
 }
 
 #[tokio::test]
