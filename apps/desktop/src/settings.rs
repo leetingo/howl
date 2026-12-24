@@ -1173,6 +1173,7 @@ fn identity_file(state: State) -> impl IntoElement {
         .child(form_row(
             text(strings::IDENTITY_FILE).font(theme::FONT_BODY),
             view()
+    cleanup(move || live.leave_transfer());
                 .flex_row()
                 .gap(px(theme::SPACE_4))
                 .child(

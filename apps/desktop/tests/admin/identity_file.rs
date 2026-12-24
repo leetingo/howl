@@ -121,6 +121,21 @@ fn an_identity_file_exports_and_another_replaces_this_users_key() {
         shows(a, strings::IDENTITY_SAME.get())
     });
     assert!(app.pending_dialog().is_none());
+
+    // How it ended goes with the page, and so does a form left open.
+    app.press("role:tab[语音]").unwrap();
+    app.press("role:tab[个人资料]").unwrap();
+    app.wait_id("id:server-names");
+    assert!(!shows(&app, strings::IDENTITY_SAME.get()));
+    press(&mut app, strings::EXPORT_IDENTITY.get());
+    let field = format!("label:{pass}");
+    app.wait_id(&field);
+    app.press_window_close("settings").unwrap();
+    app.wait_for_gone(&field, WAIT).unwrap();
+    app.press("id:settings").unwrap();
+    app.press("role:tab[个人资料]").unwrap();
+    app.wait_id("id:server-names");
+    assert_eq!(app.count(&field), 0, "the form is closed");
 }
 
 /// In the least and the usual size of the window, what a press opens at the

@@ -5440,6 +5440,12 @@ fn identity_file(os: Os) {
     });
     assert_eq!(on_disk(&me), on_disk(&peer_dir), "{os:?}");
     drop(peer);
+    // How it ended goes with the page.
+    app.back().unwrap();
+    app.wait_gone("id:page-me-identity");
+    app.press("id:me-identity").unwrap();
+    app.wait_for_within("id:page-me-identity", WAIT).unwrap();
+    assert!(!shows(&app, strings::IDENTITY_IMPORTED), "{os:?}");
 }
 
 /// 试音 beside the meter: off in voice, with why under the group; out of
