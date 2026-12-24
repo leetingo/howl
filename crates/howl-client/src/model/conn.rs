@@ -357,7 +357,7 @@ impl Entry {
         self.saved.title = title;
         self.saved.color = Some(color);
         let asks = (self.lists).asks(admin, room.extensions(), room.commands());
-        self.messages.welcome(key, &room.channels, fx);
+        self.messages.welcome();
         fx.write(Write::Server(self.saved.clone()));
         self.messages.forget_gone(key, None, room, names, fx);
         fx.chat_changed(key);

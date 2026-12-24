@@ -144,11 +144,11 @@ pub enum Action {
     },
     /// The avatar for every server without one of its own, for `server`
     /// `None`, else this server's own. The core makes it from the middle
-    /// square of `image`, any image `Client::say` takes; `None` removes
-    /// it, and this server then shows the global one. A new avatar becomes
-    /// the setting once every online server it applies to stored it, the
-    /// others get it at their next connection; one not stored leaves the
-    /// setting as it was, with `ImageError::NotSaved`.
+    /// square of `image`, any picture `Client::attach` takes; `None`
+    /// removes it, and this server then shows the global one. A new avatar
+    /// becomes the setting once every online server it applies to stored
+    /// it, the others get it at their next connection; one not stored
+    /// leaves the setting as it was, with `ImageError::NotSaved`.
     SetAvatar {
         server: Option<ServerKey>,
         image: Option<Vec<u8>>,
@@ -835,8 +835,8 @@ pub enum Update {
     /// Every saved server, in the order they were added.
     Servers(Vec<Server>),
     Settings(Settings),
-    /// The chat of this user's channel on `server`; `None` once the server
-    /// has no room.
+    /// The chat of the channel `Room::viewing` names on `server`; `None`
+    /// once the server has no room.
     Chat {
         server: ServerKey,
         chat: Option<Chat>,
@@ -1160,8 +1160,9 @@ pub enum Refusal {
     /// `Connect` brings them back.
     Kicked,
     /// The server's key is not the one saved for it: another server
-    /// answers at the address, or the server has a new key. Only removing
-    /// the server and adding it again trusts the new key.
+    /// answers at the address, or the server has a new key. Only
+    /// `Action::TrustAgain`, or removing the server and adding it again,
+    /// trusts the new key.
     KeyChanged,
     /// The server needs a build of at least `need`. Only an update of this
     /// app gets past it, so the client connects again at its next start and

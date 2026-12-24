@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use howl_proto::{
-    ChannelInfo, ChannelRead, Chat as Said, ChatFile, ClientMsg, Invoke, KEPT_MENTIONS, Mention,
-    Picture, Posted, Presence, Quote, Recall, RecalledBy, SayId, ServerMsg, Sticker, User, now_ms,
+    ChannelRead, Chat as Said, ChatFile, ClientMsg, Invoke, KEPT_MENTIONS, Mention, Picture,
+    Posted, Presence, Quote, Recall, RecalledBy, SayId, ServerMsg, Sticker, User, now_ms,
     valid_say,
 };
 use tokio::time::Instant;
@@ -498,8 +498,8 @@ impl Messages {
         self.viewing = None;
     }
 
-    /// A login: its server's `channels` are known now.
-    pub(super) fn welcome(&mut self, _key: ServerKey, _channels: &[ChannelInfo], _fx: &mut Fx) {
+    /// A login.
+    pub(super) fn welcome(&mut self) {
         // The `Unread` to come may drop the lines held, and one of a login
         // that dropped before its `History` came did: the tail it took
         // still stands.
