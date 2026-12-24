@@ -42,6 +42,10 @@ LIMITS = {
 # minute for 企业微信, 钉钉 and a Telegram group; 5 a second and 100 a
 # minute for 飞书; 1 a second for Slack.
 SPACING = {"json": 0, "wecom": 3, "dingtalk": 3, "telegram": 3, "feishu": 0.6, "slack": 1}
+# A server that restarts says `hello` before its members are back. One who
+# connects again within this many seconds of it counts as never gone: an
+# app waits up to 30 s between its tries.
+RETURN_WAIT = 60
 # A name holds what it likes: these marks would mention people in the
 # robots that parse them, as `<at user_id="all">` in 飞书, `<@id>` in
 # 企业微信 and `@name` in Telegram. Their full-width forms read the same
@@ -144,9 +148,10 @@ def load_config():
 
 
 class Howl:
-    """What the plugin knows of the server, from `hello` and the events."""
+    """What the plugin knows of the server, from `hello`, the events, and
+    the `last` one of these before the `hello`."""
 
-    def __init__(self, hello):
+    def __init__(self, hello, last=None):
         self.me = hello["me"]["id"]
         self.server(hello["server"])
         # A user's state: None when offline, else (channel id, in voice),
@@ -157,6 +162,14 @@ class Howl:
         for u in hello["users"]:
             self.states[u["id"]] = (u["channel"], u.get("voice"))
             self.names[u["id"]] = u["name"]
+        # Who was online before the `hello` and is not in it: their state
+        # then, and until when it counts.
+        self.away = {}
+        if last is not None:
+            until = time.monotonic() + RETURN_WAIT
+            before = {id: (state, until) for id, state in last.states.items() if state}
+            before.update(last.away)
+            self.away = {id: kept for id, kept in before.items() if id not in self.states}
 
     def server(self, server):
         self.name = server["name"]
@@ -166,7 +179,8 @@ class Howl:
         return self.channels.get(id, "频道 %d" % id)
 
     def apply(self, event):
-        """The user's id and new state that `event` makes, or None."""
+        """The user whose state `event` sets, their old state and the new
+        one, or None."""
         t = event["t"]
         if t == "server":
             self.server(event)
@@ -178,6 +192,9 @@ class Howl:
             user = event["user"]
             id, new = user["id"], (user["channel"], user.get("voice"))
             self.names[id] = user["name"]
+            old, until = self.away.pop(id, (None, 0))
+            if time.monotonic() >= until:
+                old = self.states.get(id)
         else:
             id = event.get("id")
             old = self.states.get(id)
@@ -194,18 +211,20 @@ class Howl:
         if id == self.me:
             return None
         self.states[id] = new
-        return id, new
+        return id, old, new
 
 
-def changes(a, b):
+def changes(a, b, events):
     """What changed from state `a` to state `b`: (event, channel id, from
-    channel id) each, a move before a change of voice."""
+    channel id) each, a move before a change of voice. Coming online into
+    voice and quitting from it are one change each: of voice when `events`
+    leaves out `online` or `offline`."""
     if a == b:
         return []
     if a is None:
-        return [("online", b[0], None)]
+        return [("voice_on" if b[1] and "online" not in events else "online", b[0], None)]
     if b is None:
-        return [("offline", a[0], None)]
+        return [("voice_off" if a[1] and "offline" not in events else "offline", a[0], None)]
     found = []
     if a[0] != b[0]:
         found.append(("moved", b[0], a[0]))
@@ -285,7 +304,7 @@ class Window:
         for id, path in self.paths.items():
             start, end = path[0], path[-1]
             if start != end:
-                kept = [c for c in changes(start, end) if passes(c)]
+                kept = [c for c in changes(start, end, events) if passes(c)]
                 if not kept:
                     continue
                 phrase, channel = self.say(kept, end)
@@ -293,11 +312,11 @@ class Window:
                 between = [s for s in path if s != start]
                 if not between:
                     continue
-                back = changes(between[0], end)
+                back = changes(between[0], end, events)
                 kept = [c for c in back if passes(c)]
                 if not kept:
                     continue
-                there, _ = self.say(changes(start, between[0]), between[0])
+                there, _ = self.say(changes(start, between[0], events), between[0])
                 phrase, channel = self.say(back, end)
                 phrase = there + "后" + phrase
             users.append((id, kept, phrase, channel))
@@ -445,6 +464,8 @@ def read_lines(lines):
 
 
 def main():
+    # The runner reads UTF-8, whatever the locale says.
+    sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
     try:
         target, events, channels, merge = load_config()
     except (OSError, ValueError) as e:
@@ -482,16 +503,14 @@ def main():
         event = json.loads(raw)
         if event.get("t") == "hello":
             flush()
-            howl = Howl(event)
+            howl = Howl(event, howl)
             continue
         if howl is None:
             continue
-        id = event.get("id") or event.get("user", {}).get("id")
-        old = howl.states.get(id)
         changed = howl.apply(event)
         if changed is None:
             continue
-        id, new = changed
+        id, old, new = changed
         window.add(howl, id, old, new, event.get("at") or int(time.time() * 1000))
         if due is None:
             due = time.monotonic() + merge

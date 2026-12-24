@@ -17,6 +17,7 @@ import threading
 import time
 import unittest
 import urllib.parse
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _spec = importlib.util.spec_from_file_location("forward", os.path.join(HERE, "forward.py"))
@@ -129,6 +130,8 @@ class Plugin:
             cwd=self.dir,
             stdin=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            # As Python on a Chinese Windows.
+            env=dict(os.environ, PYTHONIOENCODING="gbk"),
         )
 
     def send(self, *events):
@@ -137,7 +140,7 @@ class Plugin:
         self.process.stdin.flush()
 
     def end(self):
-        """Closes stdin and returns the log."""
+        """Closes stdin and returns the log, which is UTF-8."""
         self.process.stdin.close()
         log = self.process.stderr.read().decode()
         self.process.stderr.close()
@@ -268,6 +271,19 @@ class Forward(unittest.TestCase):
         self.assertEqual(self.hook.next()["text"], "小明 从 游戏 移至 大厅")
         self.hook.none(within=0.5)
 
+    def test_a_login_into_voice_and_a_quit_from_it_are_changes_of_voice(self):
+        plugin = self.start(events=["voice_on", "voice_off"])
+        plugin.send(joined(BOB, voice=True), left(BOB), joined(CAT), left(CAT), voice(ANN, True))
+        for event, text in [
+            ("voice_on", "小明 加入语音 · 大厅"),
+            ("voice_off", "小明 离开语音 · 大厅"),
+            # Cat came and went out of voice.
+            ("voice_on", "阿青 加入语音 · 大厅"),
+        ]:
+            body = self.hook.next()
+            self.assertEqual(body["text"], text)
+            self.assertEqual([e["event"] for e in body["events"]], [event])
+
     def test_the_bot_itself_is_never_reported(self):
         plugin = self.start()
         plugin.send(
@@ -284,6 +300,24 @@ class Forward(unittest.TestCase):
         self.assertEqual(self.hook.next()["text"], "阿青 加入语音 · 大厅")
         self.hook.none(within=1)
 
+    def test_a_member_back_after_a_server_restart_shows_only_what_changed(self):
+        # The server's first hello comes before the members are back.
+        restart = dict(HELLO, users=[])
+        plugin = self.start()
+        plugin.send(restart, joined(ANN), joined(BOB))
+        self.assertEqual(self.hook.next()["text"], "小明 上线 · 大厅")
+        # Two restarts, and Ann comes back elsewhere.
+        plugin.send(restart, restart, joined(BOB), joined(ANN, channel=2))
+        self.assertEqual(self.hook.next()["text"], "阿青 从 大厅 移至 游戏")
+        # She quits and returns.
+        plugin.send(left(ANN, channel=2), joined(ANN))
+        self.assertEqual(self.hook.next()["text"], "阿青 下线 · 游戏")
+        self.assertEqual(self.hook.next()["text"], "阿青 上线 · 大厅")
+
+    def test_a_member_back_long_after_a_server_restart_is_online(self):
+        with mock.patch.object(forward, "RETURN_WAIT", 0):
+            howl = forward.Howl(dict(HELLO, users=[]), forward.Howl(HELLO))
+        self.assertEqual(howl.apply(joined(ANN)), (ANN, None, (1, False)))
 
     def test_voice_unknown_before_the_grant_is_learned_after_it(self):
         # Before presence.read the hello holds no voice: Ann's is unknown.
@@ -433,7 +467,7 @@ class Failures(unittest.TestCase):
         self.assertNotIn("dropped", log)
 
     def test_a_redirect_fails_and_an_error_logs_its_answer(self):
-        answers = {1: (302, b"", ("Location", "/landed")), 2: (400, b'{"description":"chat not found"}')}
+        answers = {1: (302, b"", ("Location", "/landed")), 2: (400, '{"description":"群不存在"}'.encode())}
         hook = Webhook(lambda n: answers.get(n, 204))
         self.addCleanup(hook.close)
         plugin = Plugin({"url": hook.url})
@@ -443,7 +477,7 @@ class Failures(unittest.TestCase):
         log = plugin.end()
         self.assertEqual(hook.gets, 0)
         self.assertIn("POST failed, trying again in 1 s: the webhook answered HTTP 302", log)
-        self.assertIn('the webhook answered HTTP 400 {"description":"chat not found"}', log)
+        self.assertIn('the webhook answered HTTP 400 {"description":"群不存在"}', log)
 
     def test_merge_seconds_is_10_when_left_out(self):
         folder = tempfile.mkdtemp()
