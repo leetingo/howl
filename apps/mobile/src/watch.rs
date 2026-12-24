@@ -220,8 +220,7 @@ fn made(
 /// reply's bar, whole over the keyboard, and enough of the messages to read
 /// the newest, as those count as read.
 fn chat_least(state: State) -> f32 {
-    let composer = PHONE.touch + state.reply_height();
-    crate::dock::page_end(state) + PHONE.bar_stack_gap + composer + PHONE.watch_list_min
+    crate::dock::composer_top(state) + PHONE.watch_list_min
 }
 
 fn chat_fit(fullscreen: bool) -> Fit {

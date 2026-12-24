@@ -3097,6 +3097,13 @@ fn reply(os: Os) {
     assert_eq!(place(&app, "id:message"), field, "{os:?}: the field stays");
     let bar = place(&app, "id:reply-bar");
     assert!(bar.1 + bar.3 <= field.1, "{os:?}: over the field");
+    // The reply puts the caret first.
+    app.settle();
+    app.type_text("id:message", "@").unwrap();
+    app.wait_id("id:mentions");
+    let list = place(&app, "id:mentions");
+    assert!(list.1 + list.3 <= bar.1, "{os:?}: a list over the bar");
+    app.clear("id:message").unwrap();
     // The × takes it back, and the draft stays.
     app.type_text("id:message", "快了").unwrap();
     app.tap("id:cancel-reply");

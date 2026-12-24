@@ -958,7 +958,8 @@ fn mention_list(state: State, composer: Composer, fit: Fit) -> impl IntoElement 
                     .absolute()
                     .left(px(l.room_x))
                     .right(px(l.room_x))
-                    .bottom(move || px(l.touch + state.reply_height() + l.bar_stack_gap))
+                    .bottom(relative(1.0))
+                    .mb(px(l.bar_stack_gap))
                     .pt(px(l.mention_top))
                     .pb(px(l.bar_stack_gap))
                     .rounded(px(l.mention_radius))
@@ -999,12 +1000,10 @@ fn list_height(state: State, rows: &[mention::Row], fit: Fit) -> f32 {
 /// chat's top and the composer, at least one row.
 fn list_room(state: State, fit: Fit) -> f32 {
     let l = &PHONE;
-    // The composer's row and its gaps, the list's padding.
+    // The composer, a gap on each side of the list, the list's padding.
     let taken = (fit.above)(state)
-        + crate::dock::page_end(state)
-        + l.touch
-        + state.reply_height()
-        + 3.0 * l.bar_stack_gap
+        + crate::dock::composer_top(state)
+        + 2.0 * l.bar_stack_gap
         + l.mention_top
         + l.bar_stack_gap;
     (window().height.0 - taken).max(l.mention_row)
@@ -1087,7 +1086,8 @@ fn command_list(state: State, composer: Composer, fit: Fit) -> impl IntoElement 
                     .absolute()
                     .left(px(l.room_x))
                     .right(px(l.room_x))
-                    .bottom(move || px(l.touch + state.reply_height() + l.bar_stack_gap))
+                    .bottom(relative(1.0))
+                    .mb(px(l.bar_stack_gap))
                     .pt(px(l.mention_top))
                     .pb(px(l.bar_stack_gap))
                     .rounded(px(l.mention_radius))
@@ -1196,7 +1196,8 @@ fn unsent(state: State) -> impl IntoElement {
                 .absolute()
                 .left(px(0.0))
                 .right(px(0.0))
-                .bottom(move || px(l.hit + state.reply_height() + l.bar_stack_gap))
+                .bottom(relative(1.0))
+                .mb(px(l.bar_stack_gap))
                 .items_center()
                 .child(
                     floating(

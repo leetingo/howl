@@ -1147,7 +1147,7 @@ fn mention_list(composer: Composer) -> impl IntoElement {
                 move || picker.choose(),
                 move || picker.close(),
             );
-            list_surface(composer)
+            list_surface()
                 .label(strings::MENTION)
                 .test_id("mentions")
                 .child(
@@ -1187,21 +1187,14 @@ fn list_keys(
     on_key_with("escape", keys(), move |_| close());
 }
 
-/// A list's surface over the composer.
-fn list_surface(composer: Composer) -> View {
+/// A list's surface, on the composer however high it is.
+fn list_surface() -> View {
     crate::look::popover_surface()
         .absolute()
         .left(px(theme::SPACE_6))
         .right(px(theme::SPACE_6))
-        // Over the composer: its field, the bar of a reply and its padding,
-        // then a gap.
-        .bottom(move || {
-            let top = match composer.original() {
-                Some(_) => theme::SPACE_2 + theme::HIT_MIN + theme::SPACE_2,
-                None => theme::SPACE_6,
-            };
-            px(top + theme::INPUT_HEIGHT + theme::SPACE_8 + theme::SPACE_4)
-        })
+        .bottom(relative(1.0))
+        .mb(px(theme::SPACE_4))
         .p(px(theme::SPACE_3))
         // A press on a row would end the field's editing first, its blur
         // would hide the list, and the click would pick nothing.
@@ -1223,7 +1216,7 @@ fn command_list(composer: Composer) -> impl IntoElement {
                 move || picker.choose(),
                 move || picker.close(),
             );
-            list_surface(composer)
+            list_surface()
                 .label(strings::COMMANDS)
                 .test_id("commands")
                 .child(

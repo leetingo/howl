@@ -94,15 +94,18 @@ pub fn page_end(state: State) -> f32 {
     }
 }
 
+/// Where a chat's composer starts, from the screen's end: the gap under it,
+/// its row and the bar of a reply.
+pub fn composer_top(state: State) -> f32 {
+    page_end(state) + PHONE.bar_stack_gap + PHONE.touch + state.reply_height()
+}
+
 /// Where floating notes stand: over the bars, and on a page with a chat
 /// over its field and the reply's bar too, so a note never covers what the
 /// user types.
 pub fn notes_end(state: State) -> f32 {
-    let l = &PHONE;
     if state.route.get().shows_chat() {
-        // One gap under the composer, one over it.
-        let composer = l.hit + state.reply_height();
-        page_end(state) + composer + 2.0 * l.bar_stack_gap
+        composer_top(state) + PHONE.bar_stack_gap
     } else {
         room(state, state.top())
     }
