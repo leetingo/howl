@@ -19,7 +19,7 @@
 //! until then.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use howl_client::{
@@ -262,8 +262,11 @@ struct Shown {
     front: bool,
     /// Notes the system has not let show yet: one per conversation.
     waiting: Vec<Note>,
-    /// The message each note on screen tells of, by the note's id.
+    /// The message each note this run shows tells of, by the note's id.
     shown: HashMap<String, u64>,
+    /// The conversations this run saw, by their notes' ids: no note an
+    /// earlier run left of them stays.
+    seen: HashSet<String>,
     /// A request for the system's permission is out.
     asking: bool,
     /// The system's answer to the last request. `Default`: the system
@@ -296,6 +299,7 @@ impl Notes {
             front: false,
             waiting: Vec::new(),
             shown: HashMap::new(),
+            seen: HashSet::new(),
             asking: false,
             answer: signal(None),
         })));
@@ -373,9 +377,9 @@ impl Notes {
 
     /// While 消息通知 is off, drops the notes waiting to show; those shown
     /// stay. Drops the note of the conversation this user sees, and closes
-    /// it if it showed. Then asks the system to let the waiting notes
-    /// show: at once, or as the app comes to the front, `came`, after the
-    /// system could not ask the user.
+    /// it if it showed, or may since an earlier run. Then asks the system
+    /// to let the waiting notes show: at once, or as the app comes to the
+    /// front, `came`, after the system could not ask the user.
     pub(crate) fn settle(&self, came: bool) {
         let mut s = self.0.borrow_mut();
         if !s.on() {
@@ -384,7 +388,8 @@ impl Notes {
         let looking = s.looking;
         if let Some(id) = s.servers.with_untracked(|all| seen(all, looking)) {
             s.waiting.retain(|n| n.id != id);
-            if s.shown.remove(&id).is_some() {
+            let first = s.seen.insert(id.clone());
+            if s.shown.remove(&id).is_some() || first {
                 close_notification(id);
             }
         }
