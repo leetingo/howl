@@ -4,7 +4,7 @@
 
 use std::collections::{HashSet, VecDeque};
 
-use howl_proto::ChatFile;
+use howl_proto::{ChatFile, safe_file_name};
 
 use super::Out;
 use super::fx::Fx;
@@ -382,7 +382,7 @@ impl Images {
         };
         MessageFile {
             hash: f.hash,
-            name: f.name.clone(),
+            name: safe_file_name(&f.name),
             size: u64::from(f.size),
             state,
         }

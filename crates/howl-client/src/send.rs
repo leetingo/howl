@@ -2,7 +2,7 @@
 //! `valid_chat` takes it, and a file under a name `ChatFile::valid` takes,
 //! or why it sends nothing.
 
-use howl_proto::{ChatFile, Hash, MAX_CHAT_CHARS, MAX_FILE, MAX_FILE_NAME};
+use howl_proto::{ChatFile, Hash, MAX_CHAT_CHARS, MAX_FILE, MAX_FILE_NAME, safe_file_name};
 
 #[cfg(test)]
 use howl_proto::valid_chat;
@@ -63,24 +63,14 @@ pub fn file_fits(size: u64, max: usize) -> Result<(), NotSent> {
 
 /// The file a message sends for the `size` bytes under `hash` the user
 /// chose as `name`, to a server that takes files of up to `max` bytes, as
-/// `ServerInfo::max_file` gives: a path's separators and control
-/// characters become `_`, and a name over `MAX_FILE_NAME` bytes is cut
-/// before its extension.
+/// `ServerInfo::max_file` gives: under what `safe_file_name` makes of the name,
+/// cut before its extension where it is over `MAX_FILE_NAME` bytes.
 pub fn chat_file(name: &str, hash: Hash, size: u64, max: usize) -> Result<ChatFile, NotSent> {
     if size == 0 {
         return Err(NotSent::EmptyFile);
     }
     file_fits(size, max)?;
-    let name: String = (name.chars())
-        .map(|c| {
-            if c.is_control() || c == '/' || c == '\\' {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let name = cut(&name);
+    let name = cut(&safe_file_name(name));
     if !name.chars().any(|c| c != '.' && c != ' ') {
         return Err(NotSent::BadName);
     }
@@ -142,6 +132,14 @@ mod tests {
         let name = |n: &str| chat_file(n, Hash([1; 32]), 1, MAX_FILE).map(|f| f.name);
         assert_eq!(name("notes\\old.txt"), Ok("notes_old.txt".into()));
         assert_eq!(name("a/b\u{1}.pdf"), Ok("a_b_.pdf".into()));
+        assert_eq!(name("Why Rust?.pdf"), Ok("Why Rust_.pdf".into()));
+        assert_eq!(name("<\"a\":b*|>.txt"), Ok("__a__b___.txt".into()));
+        assert_eq!(
+            name("invoice\u{202E}fdp.exe"),
+            Ok("invoice_fdp.exe".into()),
+            "nothing turns the text around"
+        );
+        assert_eq!(name("我的　报告 v2.pdf"), Ok("我的　报告 v2.pdf".into()));
         assert_eq!(name(".. ."), Err(NotSent::BadName));
         assert_eq!(name(""), Err(NotSent::BadName));
         let long = format!("{}.pdf", "报".repeat(100));

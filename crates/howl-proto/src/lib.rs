@@ -53,8 +53,8 @@ pub use msg::{
     STATUS_REFILL, STICKERS_REV, STILL_BURST, STILL_REFILL, STILL_REV, SayId, Scopes, ServerInfo,
     ServerMsg, ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal, Spot, Token, UNREAD_MENTIONS,
     UNREAD_PARTS, User, UserId, VoiceState, WATCH_BURST, WATCH_REFILL, WELCOME_PARTS, Wants,
-    bound_commands, check_commands, command_char, invoked, now_ms, relay_bitrates, share_fits,
-    valid_chat, valid_chat_within, valid_line, valid_mentions, valid_name, valid_say,
+    bound_commands, check_commands, command_char, invoked, now_ms, relay_bitrates, safe_file_name,
+    share_fits, valid_chat, valid_chat_within, valid_line, valid_mentions, valid_name, valid_say,
 };
 pub use rev::{Hello, MIN_PEER_REV, OutOfWindow, RELEASES, Release, VERSION, Version, WIRE_REV};
 pub use voice::{

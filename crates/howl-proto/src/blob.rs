@@ -255,9 +255,11 @@ pub struct ChatFile {
 }
 
 impl ChatFile {
-    /// A size from 1 to `MAX_FILE`, and a name another device can save
-    /// under: up to `MAX_FILE_NAME` bytes, no path, no control character,
-    /// and not only dots and spaces.
+    /// A size from 1 to `MAX_FILE`, and a name of up to `MAX_FILE_NAME`
+    /// bytes that is no path, has no control character, and is not only
+    /// dots and spaces. It may still hold what `safe_file_name` replaces: a
+    /// client ends its link on a message that is not valid, and servers
+    /// keep such names from older clients.
     pub fn valid(&self) -> bool {
         let name = &self.name;
         (1..=MAX_FILE).contains(&(self.size as usize))
@@ -858,7 +860,7 @@ mod tests {
     }
 
     #[test]
-    fn a_chat_file_has_a_size_and_a_name_any_device_saves_under() {
+    fn a_chat_file_has_a_size_and_a_name_that_is_no_path() {
         let file = |name: &str, size: usize| ChatFile {
             hash: Hash([1; 32]),
             name: name.into(),

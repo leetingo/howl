@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use howl_proto::{ChatFile, Sticker, host_of};
+use howl_proto::{ChatFile, Quote, Sticker, host_of, safe_file_name};
 
 use super::{Entry, MIC, Model, RoomState};
 use crate::view::{
@@ -257,7 +257,7 @@ impl Model {
                 delivery: l.delivery,
                 bot: l.bot,
                 command: l.command.clone(),
-                reply: l.reply.clone(),
+                reply: l.reply.clone().map(quote),
                 recalled: l.recalled,
                 may_recall: room.may_recall(l),
                 live: l.live,
@@ -313,4 +313,12 @@ impl Model {
     fn own_img(&self, hash: Hash) -> Img {
         self.images.own_img(hash)
     }
+}
+
+/// `quote` with its file under the name a message shows it by.
+fn quote(mut quote: Quote) -> Quote {
+    if let Some(name) = quote.said.as_mut().and_then(|s| s.file.as_mut()) {
+        *name = safe_file_name(name);
+    }
+    quote
 }
