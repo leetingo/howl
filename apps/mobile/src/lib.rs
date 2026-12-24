@@ -75,6 +75,11 @@ const NAV_BAR_HIDDEN: &str = "howl/nav-bar-hidden";
 /// While it is mounted, the system does not turn the screen off by itself.
 const SCREEN_KEPT_ON: &str = "howl/screen-kept-on";
 
+/// While it is mounted, Android's volume keys change the call's volume.
+/// Android 9 to 14 would change the media volume: Howl plays the call
+/// without the phone's communication mode, which they go by.
+const CALL_VOLUME_KEYS: &str = "howl/call-volume-keys";
+
 /// Fills a view `PHONE.hit` high whose drags Android must not take as its
 /// back swipe where the view reaches a side of the screen.
 const EDGE_SWIPES_KEPT: &str = "howl/edge-swipes-kept";

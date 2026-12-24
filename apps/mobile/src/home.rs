@@ -47,12 +47,19 @@ fn back_keeps_the_call(state: State) {
 }
 
 /// What the app holds of the system on every page: the screen that stays
-/// on. The hold lasts while its view is mounted.
+/// on, and Android's volume keys in a call. Each hold lasts while its view
+/// is mounted.
 pub fn holds(state: State) -> impl IntoElement {
     let awake = move || state.live.servers.with(|all| share::keeps_screen_on(all));
-    view().absolute().child(when(awake, || {
-        native(crate::SCREEN_KEPT_ON).test_id("screen-kept-on")
-    }))
+    let in_call = move || !ios() && state.live.call().is_some();
+    view()
+        .absolute()
+        .child(when(awake, || {
+            native(crate::SCREEN_KEPT_ON).test_id("screen-kept-on")
+        }))
+        .child(when(in_call, || {
+            native(crate::CALL_VOLUME_KEYS).test_id("call-volume-keys")
+        }))
 }
 
 pub fn page(state: State) -> impl IntoElement {

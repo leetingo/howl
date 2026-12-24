@@ -1379,7 +1379,8 @@ fn flows(os: Os) -> Vec<&'static str> {
     });
 
     // 离开语音 keeps 杭州 connected: the call bar goes, 加入语音 takes its
-    // place, and this user shows under 不在语音. Out of voice 查看消息
+    // place, this user shows under 不在语音, and Android's volume keys
+    // change the call's volume no more. Out of voice 查看消息
     // opens a channel's chat, which takes a message there, and moves no
     // one; 加入语音 comes back in the voice of the channel shown. Out of
     // voice a tap on a channel joins its voice and opens its room page
@@ -1389,9 +1390,11 @@ fn flows(os: Os) -> Vec<&'static str> {
     open_my_channel(&mut app);
     let cards = |a: &Headless| a.count("id:page-channel >> id:card");
     let in_voice = cards(&app);
+    assert_eq!(held(&app, "call-volume-keys"), os == Os::Android);
     app.tap("role:button[离开语音]");
     until(&mut app, "out of voice, connected", |a| {
         a.count("id:call") == 0
+            && !held(a, "call-volume-keys")
             && a.count("id:join-voice") == 1
             && a.count("id:page-channel") == 1
             && cards(a) == in_voice - 1
