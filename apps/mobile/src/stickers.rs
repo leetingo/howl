@@ -7,6 +7,7 @@ use howl_ui::core::{ImgState, MAX_STICKERS, Message, ServerKey, Set, ShownSticke
 use howl_ui::drafts::Place;
 use howl_ui::live::core;
 use howl_ui::motion::{self, Feedback};
+use howl_ui::scene::Phase;
 use howl_ui::stickers::{self, Cell, Tab};
 use howl_ui::strings;
 use howl_ui::theme::{PHONE, SPACE_1, SPACE_2, SPACE_4, SPACE_7, colors, half, weight};
@@ -65,9 +66,9 @@ fn here(shown: Option<ShownSticker>) -> bool {
 }
 
 /// The conversation of the chat in view, while its server takes stickers and
-/// is online.
+/// shows online: a picker open on it stays through a drop the app hides.
 fn place(state: State) -> Option<Place> {
-    let takes = state.live.online() && state.live.sends_stickers();
+    let takes = state.live.phase() == Phase::Online && state.live.sends_stickers();
     state.chat_place().filter(|_| takes)
 }
 
@@ -109,7 +110,10 @@ pub fn key(state: State, field: ElementRef) -> impl IntoElement {
                 })
                 .test_id("stickers")
                 .disabled(move || !state.live.online())
-                .opacity(move || if state.live.online() { 1.0 } else { l.disabled })
+                .opacity(move || match state.live.phase() {
+                    Phase::Online => 1.0,
+                    _ => l.disabled,
+                })
                 .text_color(move || {
                     if shows() {
                         colors().text_primary
@@ -142,7 +146,8 @@ pub fn height() -> f32 {
 
 /// The picker, in place of the keyboard while it is open: the server's
 /// stickers and this user's own, one tab each. A tap on one sends it and
-/// closes the picker; on one whose picture is not here yet it does nothing.
+/// closes the picker; on one whose picture is not here yet, or while the
+/// link is down, it does nothing.
 pub fn panel(state: State) -> impl IntoElement {
     motion::arrange_on(move || state.stickers.with(Option::is_some));
     dynamic(move || state.stickers.get().map(|at| picker(state, at)))
@@ -165,8 +170,8 @@ fn picker(state: State, at: Place) -> View {
         stickers::cells(mine, state.live.stickers_in(set()))
     });
     let send: Rc<dyn Fn(ShownSticker)> = Rc::new(move |shown| {
-        let here = untracked(|| place(state)).as_ref() == Some(&at);
-        if !here || state.live.send_sticker(&at, &shown) {
+        let goes = untracked(|| state.live.online() && place(state).as_ref() == Some(&at));
+        if goes && state.live.send_sticker(&at, &shown) {
             state.stickers.set(None);
         }
     });

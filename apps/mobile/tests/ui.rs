@@ -3334,13 +3334,8 @@ fn a_sticker_goes_only_once_its_picture_shows() {
         app.tap("id:sticker-cell");
         let shown = |a: &Headless| (a.count("id:sticker-picker"), a.count("id:sticker"));
         assert_eq!(shown(&app), (1, 0), "{os:?}: nothing sent");
+        // A new link brings what the held one lost.
         pipe.cut(false);
-        app.wait_gone("id:sticker-picker");
-        until(&mut app, "the link back", |a| {
-            a.screen().enabled("id:stickers").unwrap_or(false)
-        });
-        app.tap("id:stickers");
-        app.wait_id("id:sticker-cell");
         let deadline = std::time::Instant::now() + WAIT;
         while shown(&app) != (0, 1) {
             assert!(std::time::Instant::now() < deadline, "{os:?}: never sent");
@@ -3349,6 +3344,90 @@ fn a_sticker_goes_only_once_its_picture_shows() {
             }
             app.wait(Duration::from_millis(50)).unwrap();
         }
+    });
+}
+
+/// A drop the app hides changes nothing in an open chat: the sticker
+/// picker stays, and the field and its keys do not dim. A sticker tapped
+/// meanwhile goes nowhere and closes nothing; once the link is back it goes.
+#[test]
+fn a_link_back_within_the_grace_keeps_the_sticker_picker() {
+    const GRACE: Duration = Duration::from_secs(1);
+    both_os(|os, dir| {
+        let (admin, mut links) = staffed_server(1);
+        let lan = Peer::join_by_link(&dir.join("lan"), &admin, "阿岚");
+        lan.add_sticker(howl_client::harness::face(1, 60));
+        let pipe = Pipe::to(&links.pop().unwrap());
+        let mut app = enter(os, &dir.join("me"), &pipe.link);
+        open_chat(&mut app);
+        app.wait_id("id:stickers");
+        app.tap("id:stickers");
+        app.wait_id("id:sticker-cell");
+        let look = |a: &Headless| {
+            let of = |id: &str| a.screen().view_style(id).unwrap().map(|s| s.opacity);
+            [
+                "id:message",
+                "id:stickers",
+                "id:attach-image",
+                "id:attach-file",
+            ]
+            .map(of)
+        };
+        let lit = look(&app);
+        let linked = |a: &Headless| a.screen().enabled("id:stickers").unwrap_or(false);
+        let cut = std::time::Instant::now();
+        pipe.cut(false);
+        let mut dropped = false;
+        while cut.elapsed() < GRACE + Duration::from_millis(500) {
+            app.tick(10);
+            assert_eq!(
+                app.count("id:sticker-picker"),
+                1,
+                "{os:?}: {:?}",
+                cut.elapsed()
+            );
+            assert_eq!(look(&app), lit, "{os:?}: {:?}", cut.elapsed());
+            if !linked(&app) && !dropped {
+                dropped = true;
+                app.tap("id:sticker-cell");
+            }
+        }
+        assert!(dropped, "{os:?}: the link never dropped");
+        assert_eq!(app.count("id:sticker"), 0, "{os:?}: nothing sent");
+        until(&mut app, "the link back", linked);
+        app.tap("id:sticker-cell");
+        until(&mut app, "it sent, the picker closed", |a| {
+            a.count("id:sticker") == 1 && a.count("id:sticker-picker") == 0
+        });
+    });
+}
+
+/// A drop the app hides takes no action from the open sheet of a person;
+/// while the link is down they take no press.
+#[test]
+fn a_link_back_within_the_grace_keeps_an_admin_s_actions() {
+    const GRACE: Duration = Duration::from_secs(1);
+    both_os(|os, dir| {
+        let (admin, members) = staffed_server(1);
+        let _xu = Peer::join_by_link(&dir.join("xu"), &members[0], "老许");
+        let pipe = Pipe::to(&admin);
+        let mut app = enter(os, &dir.join("me"), &pipe.link);
+        until(&mut app, "老许 there", |a| named(a, "老许").is_some());
+        app.tap("role:button[老许]");
+        let ban = "role:button[封禁…]";
+        until(&mut app, "the sheet", |a| a.count(ban) == 1);
+        let cut = std::time::Instant::now();
+        pipe.cut(false);
+        let mut dropped = false;
+        while cut.elapsed() < GRACE + Duration::from_millis(500) {
+            app.tick(10);
+            assert_eq!(app.count(ban), 1, "{os:?}: {:?}", cut.elapsed());
+            dropped |= !app.screen().enabled(ban).unwrap();
+        }
+        assert!(dropped, "{os:?}: the link never dropped");
+        until(&mut app, "the link back", |a| {
+            a.screen().enabled(ban).unwrap()
+        });
     });
 }
 
@@ -4833,8 +4912,9 @@ fn a_member_has_no_settings_and_an_away_server_offers_only_removal() {
     });
 }
 
-/// An admin's 服务器设置 and the name typed there stay through a drop
-/// the app hides; a drop past the grace closes them as it shows.
+/// An admin's 服务器设置, its rows and the name typed there stay through a
+/// drop the app hides, as home's invite key does; a drop past the grace
+/// closes them as it shows.
 #[test]
 fn a_link_back_within_the_grace_keeps_server_settings_and_the_name_typed() {
     let Some(_one) = own_app() else { return };
@@ -4856,7 +4936,11 @@ fn a_link_back_within_the_grace_keeps_server_settings_and_the_name_typed() {
         app.wait_id("id:server-name");
         app.clear("id:server-name").unwrap();
         app.type_text("id:server-name", "西湖").unwrap();
-        let kept = |a: &Headless| a.screen().input_text("id:server-name").unwrap() == Some("西湖");
+        let rows = ["id:settings-stickers", "id:home-invite"];
+        let kept = |a: &Headless| {
+            a.screen().input_text("id:server-name").unwrap() == Some("西湖")
+                && rows.iter().all(|id| a.count(id) == 1)
+        };
         assert!(kept(&app), "{os:?}");
 
         let cut = std::time::Instant::now();
@@ -4874,7 +4958,7 @@ fn a_link_back_within_the_grace_keeps_server_settings_and_the_name_typed() {
         assert!(shown.is_empty(), "{os:?}: the drop showed at {shown:?}");
         assert!(
             lost.is_empty(),
-            "{os:?}: the settings or the name went at {lost:?}"
+            "{os:?}: the settings, a row or the name went at {lost:?}"
         );
 
         // A drop past the grace closes the settings, once it shows.

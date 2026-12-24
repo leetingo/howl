@@ -5,7 +5,7 @@
 use howl_ui::core::{MAX_DB, MIN_DB, ServerKey, UserId, Volume};
 use howl_ui::live::core;
 use howl_ui::motion::{self, Feedback};
-use howl_ui::scene::{self, db_label, full_name, name_tail};
+use howl_ui::scene::{self, PersonAction, db_label, full_name, name_tail};
 use howl_ui::strings;
 use howl_ui::theme::{PHONE, SPACE_2, SPACE_6, SPACE_10, box_shadow, colors, shadows, weight};
 use nsh_base::SliderValue;
@@ -203,11 +203,19 @@ fn controls(
         )
 }
 
+/// `admin::admin_actions` on the server as the app shows it: a drop the app
+/// hides takes no row from an open sheet.
+pub fn shown_actions(state: State, server: ServerKey, user: UserId) -> Vec<PersonAction> {
+    let shown = state.live.server().filter(|s| s.key == server);
+    let shown = shown.map(|s| state.live.shown(s));
+    shown.map_or_else(Vec::new, |s| admin::admin_actions(state, &s, user))
+}
+
 /// The admin's actions as a group of rows, a removal in red. The sheet
 /// closes once one is sent; a removal asks first.
 fn actions(state: State, server: ServerKey, user: UserId) -> impl IntoElement {
     let l = &PHONE;
-    let all = move || admin::admin_actions(state, server, user);
+    let all = move || shown_actions(state, server, user);
     when(
         move || !all().is_empty(),
         move || {
@@ -226,6 +234,7 @@ fn actions(state: State, server: ServerKey, user: UserId) -> impl IntoElement {
                             .role(AccessibilityRole::Button)
                             .label(move || what().get())
                             .row_feedback()
+                            .disabled(move || !state.live.online())
                             .on_press(move || {
                                 let Some(m) = state.member_on(server, user) else {
                                     return;

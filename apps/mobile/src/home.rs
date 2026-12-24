@@ -107,7 +107,8 @@ pub fn page(state: State) -> impl IntoElement {
 /// while the server offers one, which copies a member's link.
 fn card_bar(state: State) -> impl IntoElement {
     let l = &PHONE;
-    let can_invite = move || scene::server_menu(state.live.server().as_ref()).copy_invite;
+    // It stays through a drop the app hides, and does nothing meanwhile.
+    let can_invite = move || state.live.kept_open().copy_invite;
     view()
         .h(px(styled(l.card_header, l.material_card_header)))
         .pt(px(styled(l.card_header_top, 0.0)))

@@ -53,7 +53,7 @@ fn content(state: State, host: SheetHost) -> AnyElement {
             };
             // Rests tall enough to show the admin's actions too.
             let height =
-                if untracked(|| crate::admin::admin_actions(state, server, user)).is_empty() {
+                if untracked(|| crate::volume::shown_actions(state, server, user)).is_empty() {
                     PHONE.sheet_volume
                 } else {
                     PHONE.sheet_person

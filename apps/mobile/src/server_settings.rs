@@ -182,10 +182,7 @@ pub fn members(state: State, server: ServerKey, host: SheetHost) -> impl IntoEle
 
 fn main(state: State, server: ServerKey, open: impl Fn(Deep) + Copy + 'static) -> impl IntoElement {
     let rows = move || state.live.member_rows(server);
-    let offers = move || {
-        let shown = state.live.server().filter(|s| s.key == server);
-        scene::server_menu(shown.as_ref())
-    };
+    let offers = move || state.live.kept_open();
     scrolled(
         groups(state)
             .child(name(state, server))
@@ -270,8 +267,11 @@ fn channels(state: State, server: ServerKey, editing: Signal<bool>) -> impl Into
             .unwrap_or_default()
     };
     motion::arrange_on(move || (editing.get(), ids()));
-    let creates =
-        move || shown().is_some_and(|s| scene::channel_menu(&s).contains(&ChannelAction::Create));
+    // Through a drop the app hides, it stays.
+    let creates = move || {
+        let shown = shown().map(|s| state.live.shown(s));
+        shown.is_some_and(|s| scene::channel_menu(&s).contains(&ChannelAction::Create))
+    };
     scrolled(
         groups(state).child(card(
             view()

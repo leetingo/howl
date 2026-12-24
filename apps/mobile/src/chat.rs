@@ -14,8 +14,8 @@ use howl_ui::mention::{self, Picker};
 use howl_ui::motion::{self, Feedback};
 use howl_ui::picker::{self, Field};
 use howl_ui::scene::{
-    self, ChatPowers, FoldRow, Head, MessageItem, Original, PresenceRow, Quoted, RunKind, clock,
-    name_tail, spoken_message,
+    self, ChatPowers, FoldRow, Head, MessageItem, Original, Phase, PresenceRow, Quoted, RunKind,
+    clock, name_tail, spoken_message,
 };
 use howl_ui::slash;
 use howl_ui::strings;
@@ -780,6 +780,7 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
     let commands = slash::Picker::new(state.live, input, move || state.chat_place());
     howl_ui::bot_card::follow_fill(state.live, input, move || state.chat_place());
     let online = move || state.live.online();
+    let shown_online = move || state.live.phase() == Phase::Online;
     let draft = move || {
         state
             .chat_place()
@@ -803,7 +804,7 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
         bar_key(glyph)
             .label(word)
             .disabled(move || !online())
-            .opacity(move || if online() { 1.0 } else { l.disabled })
+            .opacity(move || if shown_online() { 1.0 } else { l.disabled })
             .test_id(id)
     };
     let image = attach("image", strings::ATTACH_PHOTOS, "attach-image").on_press(move || {
@@ -813,7 +814,9 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
     });
     let file = attach("plus", strings::ATTACH_FILE, "attach-file")
         .on_press(move || crate::file::pick(state));
-    let ready = move || online() && drafts::sendable(&draft()).is_ok();
+    let sendable = move || drafts::sendable(&draft()).is_ok();
+    let ready = move || online() && sendable();
+    let shown_ready = move || shown_online() && sendable();
     let send_key = view()
         .w(px(l.hit))
         .h(px(l.hit))
@@ -838,20 +841,26 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
                 .justify_center()
                 .rounded_full()
                 .bg(move || {
-                    if ready() {
+                    if shown_ready() {
                         colors().action
                     } else {
                         colors().clear
                     }
                 })
                 .text_color(move || {
-                    if ready() {
+                    if shown_ready() {
                         colors().action_on
                     } else {
                         colors().text_tertiary
                     }
                 })
-                .scale(move || if ready() { 1.0 } else { motion::scale(0.9) })
+                .scale(move || {
+                    if shown_ready() {
+                        1.0
+                    } else {
+                        motion::scale(0.9)
+                    }
+                })
                 .transition()
                 .duration(|| motion::duration(howl_ui::theme::DURATION_RELEASE))
                 .ease_out()
@@ -877,7 +886,7 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
                 // Offline, nothing is sent: the draft stays until the link is
                 // back.
                 .disabled(move || !online())
-                .opacity(move || dimmed(!online()))
+                .opacity(move || dimmed(!shown_online()))
                 .h(px(l.composer_field))
                 .text_size(px(l.body))
                 .placeholder(move || strings::write_to(&channel(state)))
