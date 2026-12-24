@@ -24,9 +24,14 @@ const MAX_DELAY: i64 = SAMPLE_RATE as i64 / 5;
 /// of a late picture rather than lag behind the room's voices.
 pub const SHARE_HOLD: Duration = Duration::from_millis(80);
 const SHARE_MOST: i64 = SHARE_HOLD.as_millis() as i64 * SAMPLE_RATE as i64 / 1000;
-/// Concealment frames worth playing. Measured on speech: libopus holds the
-/// level for two frames, then fades, and the fifth is already 40 dB down.
-const CONCEAL: u32 = 4;
+/// Frames of a voice worth concealing. Measured at 461 losses in recorded
+/// speech: `Decoder::conceal_speech` is 7 dB down in the fifth frame, 13 dB
+/// in the sixth and 23 dB in the seventh. On links that lose bursts, a
+/// seventh added at most 0.007 to the mean PESQ score.
+const CONCEAL: u32 = 6;
+/// Frames of a share's sound worth concealing, which `Decoder::conceal`
+/// does: in the fifth it is 25 dB down.
+const SHARE_CONCEAL: u32 = 4;
 
 /// What a track's delay over the floor of its route follows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -202,6 +207,14 @@ impl JitterBuffer {
         self.pace = pace;
     }
 
+    /// The most frames in a row that it conceals.
+    fn most(&self) -> u32 {
+        match self.pace {
+            Pace::Voice => CONCEAL,
+            Pace::Share { .. } => SHARE_CONCEAL,
+        }
+    }
+
     /// `now` is the playback clock in samples when the packet is handed
     /// over. It must never decrease, and `pop` runs once per `FRAME` of it.
     pub fn push(&mut self, now: u64, seq: u32, packet: &[u8], fec: bool) {
@@ -216,7 +229,7 @@ impl JitterBuffer {
         };
         // A silent track has played nothing since `next`, so its stream
         // goes on wherever the schedule now stands.
-        let fading = self.concealed >= CONCEAL;
+        let fading = self.concealed >= self.most();
         let at = if fading {
             next.max(self.due(self.clock))
         } else {
@@ -249,8 +262,8 @@ impl JitterBuffer {
         // target that grew or a sender whose clock runs slow.
         let due = self.due(clock);
         let oldest = self.oldest(clock);
-        let fading = self.concealed >= CONCEAL;
-        self.concealed = (self.concealed + 1).min(CONCEAL);
+        let fading = self.concealed >= self.most();
+        self.concealed = (self.concealed + 1).min(self.most());
         // A frame more than `MAX_DELAY` over the floor never plays: one the
         // schedule fell that far behind, as when a held-up frame started a
         // route and the frames after it pulled the floor back down, is
@@ -338,7 +351,7 @@ impl JitterBuffer {
             // allows: the talk resumed on a slower route, or the frame was
             // held up. A route starts here with the frame due, and frames
             // on time after it pull its floor back.
-            if late && self.concealed >= CONCEAL {
+            if late && self.concealed >= self.most() {
                 let jitter = (self.target - self.floor).max(F);
                 self.route = 0;
                 self.floor = delay - jitter;
@@ -438,7 +451,7 @@ impl JitterBuffer {
         // the first frame is due the track is silent, and a late first frame
         // is waited for. Concealing here would make libopus fade the first
         // word in.
-        self.concealed = CONCEAL;
+        self.concealed = self.most();
         self.next = Some(first);
         self.newest = first;
         first

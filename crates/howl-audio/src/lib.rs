@@ -244,10 +244,16 @@ impl Track {
     /// Call once per `FRAME` samples of playback. Returns false, with `out`
     /// silent, while the speaker has nothing to play.
     pub fn render(&mut self, out: &mut [Stereo; FRAME]) -> bool {
+        self.render_within(out, &mut 1)
+    }
+
+    /// `render` for one of many tracks: `neural` is how many more of them may
+    /// still conceal a loss with `Decoder::conceal_speech` in this tick, and a
+    /// track that does takes one.
+    pub(crate) fn render_within(&mut self, out: &mut [Stereo; FRAME], neural: &mut usize) -> bool {
         let Some(playout) = self.jitter.pop() else {
-            // The decoder's state after concealment fades the next word in
-            // over some 8 frames; a fresh one plays it at full level from
-            // its second frame.
+            // The decoder's state after concealment starts the next word 2
+            // to 5 dB quieter than a fresh one does, measured on speech.
             if std::mem::take(&mut self.playing) {
                 self.decoder.reset();
             }
@@ -255,7 +261,11 @@ impl Track {
             return false;
         };
         self.playing = true;
-        decode(&mut self.decoder, playout, out);
+        let speak = playout == Playout::Conceal && self.decoder.is_voice() && *neural > 0;
+        if speak {
+            *neural -= 1;
+        }
+        decode(&mut self.decoder, playout, speak, out);
         // A mean square is never negative, so its bits sort like its value.
         // Of both sides, as a deletion cuts them together.
         let samples = out.as_flattened();
@@ -267,18 +277,20 @@ impl Track {
         if self.levels.quantile(10).is_some_and(|quiet| level <= quiet)
             && let Some(next) = self.jitter.skip()
         {
-            decode(&mut self.decoder, Playout::Packet(next), out);
+            decode(&mut self.decoder, Playout::Packet(next), false, out);
         }
         true
     }
 }
 
-fn decode(decoder: &mut Decoder, playout: Playout, out: &mut [Stereo; FRAME]) {
+/// `speak`: a lost frame may be concealed as speech.
+fn decode(decoder: &mut Decoder, playout: Playout, speak: bool, out: &mut [Stereo; FRAME]) {
     let out = out.as_flattened_mut();
     let pcm = &mut out[..decoder.samples()];
     let decoded = match playout {
         Playout::Packet(packet) => decoder.decode(packet, pcm),
         Playout::Fec(next) => decoder.decode_fec(next, pcm),
+        Playout::Conceal if speak => decoder.conceal_speech(pcm),
         Playout::Conceal => decoder.conceal(pcm),
     };
     if decoded.is_err() && decoder.conceal(pcm).is_err() {
