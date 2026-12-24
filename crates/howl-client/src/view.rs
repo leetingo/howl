@@ -473,8 +473,14 @@ impl ShareQuality {
     /// Whether a share of a `width` x `height` source comes out smaller at
     /// this quality: one that would not is the same as `Original`.
     pub fn shrinks(self, width: u32, height: u32) -> bool {
-        self.largest().is_some_and(|(w, h)| width > w || height > h)
+        (self.largest()).is_some_and(|most| !fits((width, height), most))
     }
+}
+
+/// Whether a picture of `size` fits within the box `most`, either way up.
+pub(crate) fn fits(size: (u32, u32), most: (u32, u32)) -> bool {
+    let (long, short) = (size.0.max(size.1), size.0.min(size.1));
+    long <= most.0.max(most.1) && short <= most.0.min(most.1)
 }
 
 /// The pictures a second this user's shares send.

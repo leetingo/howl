@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
+use crate::view::fits;
+
 /// Under 自动 a lane moves at most once in this long, unless its layer
 /// goes: each move costs a keyframe, and an estimate swings for a while
 /// after a change.
@@ -61,12 +63,6 @@ pub fn pick(
 fn allowed(layers: &[Option<Weighed>], i: usize, relay: Option<(u32, u32)>) -> bool {
     let layer = layers.get(i).copied().flatten();
     layer.is_some_and(|l| relay.is_none_or(|most| fits(l.size, most)))
-}
-
-/// Whether a picture of `size` fits within the box `most`, either way up.
-pub fn fits(size: (u32, u32), most: (u32, u32)) -> bool {
-    let (long, short) = (size.0.max(size.1), size.0.min(size.1));
-    long <= most.0.max(most.1) && short <= most.0.min(most.1)
 }
 
 /// The layers of one lane: which it gets, which it moves to, and the
