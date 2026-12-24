@@ -4,7 +4,7 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use windows::Foundation::{TimeSpan, TypedEventHandler};
@@ -43,6 +43,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, IInspectable, Interface, PWSTR, Ref};
 
+use crate::found::Found;
 use crate::mf::{Gpu, gpu, windows_build};
 use crate::mf_encode::{Compressor, Layers};
 use crate::resize::Made;
@@ -479,11 +480,11 @@ pub fn has_encoder(codec: Codec) -> bool {
 
 /// Whether this PC shares with `codec`: it captures, runs a Windows new
 /// enough, and its GPU has a hardware encoder of it that starts. A share
-/// never falls back to a software encoder. Learned once for each codec,
-/// by starting one.
+/// never falls back to a software encoder. Learned by starting one of each
+/// codec.
 pub fn encodes(codec: Codec) -> bool {
-    static FOUND: [OnceLock<bool>; 3] = [const { OnceLock::new() }; 3];
-    *FOUND[codec as usize].get_or_init(|| {
+    static FOUND: Found = Found::new();
+    FOUND.get(codec, |codec| {
         windows_build() >= SHARE_BUILD
             && supported().is_ok()
             && Compressor::new(codec, (640, 360), 30, 1_000_000, |_| {}).is_ok()

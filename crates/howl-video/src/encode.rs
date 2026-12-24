@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{NonNull, null, null_mut};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use objc2_core_foundation::{
@@ -34,6 +34,7 @@ use objc2_video_toolbox::{
 };
 
 use crate::buffer::{NV12, dict, key, num, yes};
+use crate::found::Found;
 use crate::layers::Make;
 use crate::output::Output;
 use crate::rate::within;
@@ -98,45 +99,17 @@ fn listed(
 }
 
 /// Whether this device encodes `codec` in hardware, learned by starting
-/// a session of each codec. A share never falls back to a software
-/// encoder.
+/// a session of each codec. A share never falls back to a software encoder.
 pub fn encodes(codec: Codec) -> bool {
     static FOUND: Found = Found::new();
-    let found = FOUND.get(|| {
-        [Codec::H264, Codec::H265, Codec::Av1].map(|c| {
-            let probe = Output::new(c, |_| {});
-            // SAFETY: the probe session encodes nothing, so no callback
-            // runs after it ends.
-            new_session(c, 640, 360, 30, 1_000_000, &probe)
-                .map(|session| unsafe { session.invalidate() })
-                .is_ok()
-        })
-    });
-    found[codec as usize]
-}
-
-/// What a probe found of each codec, kept once it found one. One that
-/// found none may have met the hardware busy for a moment, so the next
-/// share probes again.
-struct Found(Mutex<Option<[bool; 3]>>);
-
-impl Found {
-    const fn new() -> Self {
-        Self(Mutex::new(None))
-    }
-
-    /// What was found, or what `probe` finds: one probe at a time.
-    fn get(&self, probe: impl FnOnce() -> [bool; 3]) -> [bool; 3] {
-        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(found) = *kept {
-            return found;
-        }
-        let found = probe();
-        if found.contains(&true) {
-            *kept = Some(found);
-        }
-        found
-    }
+    FOUND.get(codec, |codec| {
+        let probe = Output::new(codec, |_| {});
+        // SAFETY: the probe session encodes nothing, so no callback runs
+        // after it ends.
+        new_session(codec, 640, 360, 30, 1_000_000, &probe)
+            .map(|session| unsafe { session.invalidate() })
+            .is_ok()
+    })
 }
 
 /// kVTInvalidSessionErr: the system ended the session, as it may when the
@@ -870,27 +843,6 @@ mod tests {
 
     /// A probe that found no encoder, as of hardware busy for a moment,
     /// runs again; one that found one is kept.
-    #[test]
-    fn a_probe_that_found_no_encoder_runs_again() {
-        let found = Found::new();
-        let mut probes = 0;
-        let mut probe = |found: [bool; 3]| {
-            probes += 1;
-            found
-        };
-        assert_eq!(found.get(|| probe([false; 3])), [false; 3]);
-        assert_eq!(
-            found.get(|| probe([true, false, false])),
-            [true, false, false]
-        );
-        assert_eq!(
-            found.get(|| probe([false; 3])),
-            [true, false, false],
-            "kept"
-        );
-        assert_eq!(probes, 2);
-    }
-
     #[test]
     fn a_property_the_encoder_refuses_fails_the_session() {
         let probe = Output::new(Codec::H264, |_| {});

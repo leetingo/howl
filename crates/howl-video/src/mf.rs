@@ -57,6 +57,7 @@ use windows::Win32::System::LibraryLoader::{
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::core::{GUID, HRESULT, Interface, PCSTR, w};
 
+use crate::found::Found;
 use crate::wgc_rules::{self, Adapter};
 use crate::yuv::{self, Colors, Matrix, Planes};
 use crate::{Codec, Error, Frame, Shows, Still, sps};
@@ -462,15 +463,10 @@ pub(crate) fn kind(codec: Codec) -> (GUID, GUID) {
 
 /// Whether this PC decodes `codec` in hardware: the GPU has the codec, and
 /// one of the system's decoders of it starts with pictures in Direct3D
-/// textures. Learned once for each codec, by starting that decoder.
+/// textures. Learned by starting such a decoder of each codec.
 pub fn decodes(codec: Codec) -> bool {
-    static FOUND: [OnceLock<bool>; 3] = [const { OnceLock::new() }; 3];
-    let slot = match codec {
-        Codec::H264 => 0,
-        Codec::H265 => 1,
-        Codec::Av1 => 2,
-    };
-    *FOUND[slot].get_or_init(|| {
+    static FOUND: Found = Found::new();
+    FOUND.get(codec, |codec| {
         // Only whether one starts: a session starts at its stream's size.
         gpu().is_some_and(|gpu| gpu.has(codec) && Session::open(&gpu, codec, (1280, 720)).is_ok())
     })

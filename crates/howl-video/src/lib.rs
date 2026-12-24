@@ -29,6 +29,12 @@
 ))]
 #[cfg_attr(not(test), allow(dead_code))]
 mod annexb;
+#[cfg(any(target_vendor = "apple", target_os = "windows", test))]
+#[cfg_attr(
+    not(any(target_vendor = "apple", target_os = "windows")),
+    allow(dead_code, reason = "only its tests run here")
+)]
+mod found;
 #[cfg(any(
     target_vendor = "apple",
     target_os = "android",
