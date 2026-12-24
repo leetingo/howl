@@ -246,6 +246,11 @@ impl Rewind {
         Some(now.checked_sub(WINDOW).map_or(key, |edge| edge.max(key)))
     }
 
+    /// When the oldest keyframe kept came.
+    pub fn oldest(&self) -> Option<Instant> {
+        self.keys.front().map(|&k| self.at(k))
+    }
+
     /// When the newest frame came.
     pub fn newest(&self) -> Option<Instant> {
         self.frames.back().map(|k| k.at)

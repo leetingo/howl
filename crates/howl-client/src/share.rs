@@ -2476,6 +2476,16 @@ impl Watch {
         }
         let live = (self.playhead == Playhead::Live).then_some((self.cursor, self.sound_cursor));
         self.rewind.trim(now, live);
+        // A paused place that is no longer kept stays on the screen of the
+        // decoder that showed it. A decoder with no picture yet shows the
+        // oldest one kept in its stead.
+        if self.need_key
+            && let (Playhead::Paused { at }, Some(oldest)) = (self.playhead, self.rewind.oldest())
+            && at < oldest
+        {
+            self.playhead = Playhead::Paused { at: oldest };
+            self.seek(Some(oldest));
+        }
         let floor = self.rewind.floor(now);
         let clamped = self.playhead.clamp(now, floor);
         let until = clamped.at(now);
@@ -3374,6 +3384,36 @@ mod tests {
             paused: false,
         };
         assert_eq!(w.playback(now), behind);
+    }
+
+    /// Paused with no picture for longer than the rewind keeps its place:
+    /// the picture comes back with the oldest one kept, still paused.
+    #[test]
+    fn a_paused_watch_whose_place_is_gone_shows_the_oldest_picture_kept() {
+        for secs in [20, 54, 55, 65, 120, 600] {
+            let t = Instant::now();
+            let (mut w, video) = watched(t, 15);
+            let mut heard = Vec::new();
+            let now = t + 15 * S;
+            w.transport(Transport::Back, now, &mut heard);
+            w.transport(Transport::Pause, now, &mut heard);
+            settle(&mut w, now);
+            video.took();
+            w.hide();
+            for n in 1..=secs {
+                w.give(now + n * S, &mut heard);
+            }
+            let now = now + secs * S;
+            shows(&mut w, &video, now);
+            w.give(now, &mut heard);
+            settle(&mut w, now);
+            assert_eq!(video.shown().len(), 1, "after {secs} s");
+            assert!(matches!(
+                w.playback(now),
+                Playback::Behind { paused: true, .. }
+            ));
+            assert_eq!(heard, [], "silent");
+        }
     }
 
     #[test]
