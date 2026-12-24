@@ -341,6 +341,30 @@ fn only_the_users_own_end_of_a_session_says_bye() {
     assert!(out.contains(&Out::Bye(A)) && !out.contains(&Out::Hang(A)));
 }
 
+/// A new address for a server still dialing its old one is dialed at once,
+/// as the old one may never answer. The same one leaves the dial alone.
+#[test]
+fn a_new_address_is_dialed_at_once_while_the_old_one_hangs() {
+    let mut t = T::new();
+    let at = |addr: &str| Action::AddServer {
+        key: A,
+        addr: addr.into(),
+        invite: None,
+        channel: None,
+    };
+    t.act(at("old.example:7878"));
+    T::dialed(&t.act(Action::Connect(A)), A);
+    t.act(at("old.example:7878"));
+    assert!(!dials(&t.act(Action::Connect(A))), "the same address");
+    t.act(at("new.example:7878"));
+    let out = t.act(Action::Connect(A));
+    let to = out.iter().find_map(|o| match o {
+        Out::Dial { addr, .. } => Some(addr.as_str()),
+        _ => None,
+    });
+    assert_eq!(to, Some("new.example:7878"));
+}
+
 fn invited(token: u8) -> Action {
     Action::AddServer {
         key: A,

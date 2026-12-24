@@ -76,6 +76,7 @@ pub(super) enum Conn {
     Dialing {
         link: u64,
         tries: Tries,
+        addr: String,
         name: String,
         invite: Option<Token>,
     },
@@ -199,15 +200,20 @@ pub(super) fn out_of_window(out: OutOfWindow) -> Refusal {
 
 impl Entry {
     /// The tries to dial now with, at the user's request, unless a dial
-    /// with the token saved is on its way or the session is online, whose
-    /// voice stays unbroken.
+    /// to the address and with the token saved is on its way or the session
+    /// is online, whose voice stays unbroken.
     pub(super) fn connect(&self) -> Option<Tries> {
-        match self.conn {
+        let saved = &self.saved;
+        match &self.conn {
+            Conn::Online(_) => None,
+            Conn::Dialing { addr, invite, .. }
+                if (addr, invite) == (&saved.addr, &saved.invite) =>
+            {
+                None
+            }
             Conn::Off | Conn::Refused(_) => Some(Tries::default()),
             // A try now is still a retry: the count goes on.
-            Conn::Waiting { tries, .. } => Some(tries),
-            Conn::Dialing { invite, tries, .. } if invite != self.saved.invite => Some(tries),
-            Conn::Dialing { .. } | Conn::Online(_) => None,
+            Conn::Waiting { tries, .. } | Conn::Dialing { tries, .. } => Some(*tries),
         }
     }
 
@@ -265,6 +271,7 @@ impl Entry {
         self.conn = Conn::Dialing {
             link,
             tries,
+            addr: addr.clone(),
             name: name.clone(),
             invite,
         };
@@ -311,6 +318,7 @@ impl Entry {
             tries,
             name,
             invite: used,
+            ..
         } = &self.conn
         else {
             return;
