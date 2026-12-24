@@ -5,7 +5,7 @@
 //! recalled. Scrolled near its top, it asks for older messages. Over the
 //! field, the room's notice strip, then the message a draft answers.
 
-use howl_ui::core::{Delivery, Message, Older};
+use howl_ui::core::{Delivery, Message, Older, ServerKey};
 use howl_ui::files::{self, Chosen};
 use howl_ui::images::{self, Shown};
 use howl_ui::jump::Jump;
@@ -122,6 +122,7 @@ fn body(state: State) -> impl IntoElement {
     let timeline = Timeline::new(state.live, move || state.live.server().map(|s| s.key));
     let chat = Around {
         state,
+        shown: computed(move || Shell::chat_shown(state)),
         powers: computed(move || ChatPowers::of(state.live.server().as_ref())),
         jump: timeline.jump,
     };
@@ -206,6 +207,7 @@ fn older_line(state: State) -> impl IntoElement {
 #[derive(Clone, Copy)]
 struct Around {
     state: State,
+    shown: Memo<Option<ServerKey>>,
     powers: Memo<ChatPowers>,
     jump: Jump,
 }
@@ -462,7 +464,7 @@ fn said(
                                 })
                                 .child(
                                     said_text(move || {
-                                        state.live.text_runs(Shell::chat_shown(state), &get())
+                                        state.live.text_runs(chat.shown.get(), &get())
                                     })
                                     .font(theme::FONT_MESSAGE_BODY)
                                     .text_color(move || {
