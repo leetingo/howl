@@ -81,7 +81,9 @@ First pick N: `WIRE_REV` if it is not released yet, else `WIRE_REV + 1`, which t
 6. **Never** reorder fields, insert a variant before the last, or change the type of a released field. The lock test fails and names the type.
 7. **Lane packets** follow `LaneSetup.rev`, the older of the two ends' session revisions. **Voice packets** follow each receiver's session revision.
 8. **One message**: keep each "fits one message" test. The `Welcome` passes the users it cannot hold in `Online` messages.
-9. After each change, run `WIRE_LOCK=update cargo test -p howl-proto` and commit `wire.lock` and `wire.corpus` with it.
+9. **A limit** on what a peer may send (e.g. `MAX_STICKERS`, `PAGE`) rises only with a new revision: a released peer keeps its own number, and ends the link on each message beyond it.
+   Send an older session what the old limit allows, and then change `the_limits_released_peers_enforce_hold`.
+10. After each change, run `WIRE_LOCK=update cargo test -p howl-proto` and commit `wire.lock` and `wire.corpus` with it.
 
 At a release, its version PR adds its entry to `RELEASES`, and `scripts/compat-e2e.sh` runs it against each release in its window.
 
