@@ -1,5 +1,5 @@
 //! The dock's signal says the call's link: its latency while good or
-//! poor, 正在重连 while it is down. A press opens 网络 over the dock: the
+//! poor, 语音不通 while UDP is blocked, 正在重连 while it is down. A press opens 网络 over the dock: the
 //! latency now and its grade, the chart with a tip under the pointer,
 //! the span's numbers and the address; 1 小时 switches the span, and
 //! Escape closes it.
@@ -128,6 +128,45 @@ fn the_signal_says_the_link_and_opens_its_panel() {
         app.wait(Duration::from_millis(50)).unwrap();
     }
     assert!(named(&app, "重连，1次").is_some());
+}
+
+/// On a network that blocks UDP, the link is up but takes no voice: the
+/// signal and the panel say so, not a good latency, until UDP gets
+/// through.
+#[test]
+fn a_path_that_blocks_udp_shows_that_voice_does_not_work() {
+    let dirs = tempfile::tempdir().unwrap();
+    let (addr, key) = server();
+    let path = Path::to(addr);
+    path.block_udp(true);
+    let mut app = start(config(
+        dirs.path().join("me"),
+        path.addr,
+        key,
+        Some(invite(addr)),
+    ));
+    let says = |a: &Headless, name: &str| signal(a).is_some_and(|n| n.name == name);
+    until(&mut app, "blocked voice", |a| says(a, "网络详情，语音不通"));
+    app.press("id:signal").unwrap();
+    app.wait_id("id:network");
+    assert!(shows(&app, "id:network-grade >> text:语音不通"));
+    assert!(shows(&app, "id:network >> text:无法与服务器传输语音数据"));
+    let place = |a: &Headless, id: &str| a.screen().layout(id).unwrap().expect(id).bounds;
+    let (panel, line) = (place(&app, "id:network"), place(&app, "id:network-problem"));
+    assert!(panel.contains(&line.origin), "{line:?} in {panel:?}");
+    assert!(
+        line.origin.x.0 + line.size.width.0 <= panel.origin.x.0 + panel.size.width.0,
+        "{line:?} in {panel:?}"
+    );
+
+    path.block_udp(false);
+    until(&mut app, "voice back", |a| latency(a).is_some());
+    assert!(shows(&app, "id:network-grade >> text:良好"));
+    assert!(!shows(&app, "id:network-problem"));
+
+    // It dies in the call.
+    path.block_udp(true);
+    until(&mut app, "voice lost", |a| says(a, "网络详情，语音不通"));
 }
 
 /// The panel's loss is the share of the voice that the path lost on its

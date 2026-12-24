@@ -789,7 +789,7 @@ impl Shown {
             Update::Chat { .. } | Update::Invite { .. } | Update::Members { .. } => return,
             Update::Added { .. } | Update::Bans { .. } | Update::Invites { .. } => return,
             Update::Extensions { .. } | Update::ExtensionLink { .. } => return,
-            Update::Talk(_) | Update::Stickers { .. } => return,
+            Update::Talk(_) | Update::Stickers { .. } | Update::Drafts(_) => return,
             Update::Meter(level) => {
                 let open = if level.open { " open" } else { "" };
                 return println!("meter: {} dBFS{open}", level.db);
@@ -822,8 +822,10 @@ impl Shown {
             && self.notice_id != Some(notice.id)
         {
             self.notice_id = Some(notice.id);
-            if let NoticeKind::Denied(denied) = notice.kind {
-                println!("denied: {denied:?}");
+            match notice.kind {
+                NoticeKind::Denied(denied) => println!("denied: {denied:?}"),
+                NoticeKind::InviteGone => println!("invite: no longer open"),
+                _ => {}
             }
         }
         let icon = |i: &Option<Img>| i.as_ref().map_or("none".into(), img);
@@ -1031,6 +1033,7 @@ mod tests {
             me: UserId([9; 32]),
             link: Default::default(),
             online_ms: None,
+            voice_blocked: false,
             icon: None,
             channels: vec![howl_client::Channel {
                 id: ChannelId(1),

@@ -44,6 +44,10 @@
 //! one watches and no preview runs, the encoder runs for one keyframe for
 //! that alone, silent, and a watcher that comes meanwhile keeps it.
 //!
+//! A watcher whose app shows the picture nowhere wants only the sound
+//! (`Want::Nothing`): its lane gets no layer, and it stays a watcher. Its
+//! own end lets go of the decoder and keeps the sound's place.
+//!
 //! While the user previews their own share, the plane decodes its frames
 //! on this device as a watcher would, and keeps the encoder and its top
 //! layer running for it as for a watcher.
@@ -59,8 +63,8 @@ use std::ops::{Deref, DerefMut};
 
 use howl_proto::{
     Candidate, ClientMsg, Codec, Codecs, DEFAULT_RELAY_BITRATE, LaneId, LaneSetup, MAX_LAYERS,
-    MAX_WATCHERS, Offer, Opener, Packet, RELAY_BURST, Reach, Role, Sealer, ShareId, ShareRefusal,
-    Sound, Via, choose, fragments, lane_id, lane_seq, renumber,
+    MAX_WATCHERS, NO_PICTURE_REV, Offer, Opener, Packet, RELAY_BURST, Reach, Role, Sealer, ShareId,
+    ShareRefusal, Sound, Via, Want, choose, fragments, lane_id, lane_seq, renumber,
 };
 use howl_video::LEAST_BITRATE;
 use tokio::net::UdpSocket;
@@ -250,6 +254,9 @@ pub enum ToPlane {
     /// The layer of the watched share this user chose, by its place in
     /// the sharer's offer; `None` is the largest the path carries.
     Layer(Option<u8>),
+    /// Whether the app shows the watched share's picture anywhere. The
+    /// sound comes either way.
+    Picture(bool),
     /// Whether `PlaneEvent::Stats` comes, once a second.
     Stats(bool),
     /// Moves where the watch plays.
@@ -376,11 +383,33 @@ pub struct Plane {
     /// Whether the server's relay takes a lane at all: a lane with a
     /// straight path tries it only then.
     relays: bool,
-    /// The layer of the watched share this user chose.
-    want: Option<u8>,
+    wants: Wants,
     /// While the core shows the stats.
     shown: Option<Shown>,
     lanes: HashMap<LaneId, Lane>,
+}
+
+/// What this user takes of the watched share's picture.
+#[derive(Clone, Copy)]
+struct Wants {
+    /// The layer they chose; `None` is the largest the path carries.
+    layer: Option<u8>,
+    /// Whether the app shows the picture.
+    picture: bool,
+}
+
+impl Wants {
+    /// What the sharer hears on a lane of revision `rev`. One too old for
+    /// `Want::Nothing` is asked for its smallest layer, which it sends for
+    /// the last place whatever it offers.
+    fn on(self, rev: u16) -> Want {
+        match (self.picture, self.layer) {
+            (true, Some(layer)) => Want::Layer(layer),
+            (true, None) => Want::Auto,
+            (false, _) if rev >= NO_PICTURE_REV => Want::Nothing,
+            (false, _) => Want::Layer(MAX_LAYERS as u8 - 1),
+        }
+    }
 }
 
 /// The stats while shown: when they are read next and last, and the
@@ -456,6 +485,8 @@ impl DerefMut for ToWatcher {
 
 struct Lane {
     peer: UserId,
+    /// `LaneSetup::rev`.
+    rev: u16,
     seal: Sealer,
     open: Opener,
     /// Where the other end may be, as the server passed it on.
@@ -524,7 +555,9 @@ struct Preview {
 /// A watch: the decoder takes its frames from those kept, where the
 /// playhead is, and the client its sound.
 struct Watch {
-    decoder: Box<dyn Decoding>,
+    /// None while the app shows the picture nowhere. Then the frames that
+    /// come are dropped, and no keyframe is asked for.
+    decoder: Option<Box<dyn Decoding>>,
     /// Raised by the decoder, from any thread, when a frame fails.
     failed: Arc<AtomicBool>,
     frames: Reassembly,
@@ -550,6 +583,10 @@ struct Watch {
     /// When the decoder takes more of the frames due, which were too many
     /// at once or found it busy.
     more_at: Option<Instant>,
+    /// The end of the frames kept when the picture last came back. From the
+    /// next keyframe on they go, unless a paused watch shows one, so the
+    /// watch never plays through the gap.
+    cut: Option<u64>,
     /// When a paused playhead shows the next second behind, or what is
     /// kept reaches back the next.
     tell_at: Option<Instant>,
@@ -622,7 +659,10 @@ impl Plane {
             previewer: None,
             relay_bitrate: DEFAULT_RELAY_BITRATE,
             relays: true,
-            want: None,
+            wants: Wants {
+                layer: None,
+                picture: true,
+            },
             shown: None,
             lanes: HashMap::new(),
         }
@@ -708,13 +748,26 @@ impl Plane {
                 }
             }
             ToPlane::Layer(want) => {
-                self.want = want.filter(|w| usize::from(*w) < MAX_LAYERS);
+                self.wants.layer = want.filter(|w| usize::from(*w) < MAX_LAYERS);
+                self.tell_want();
+            }
+            ToPlane::Picture(on) => {
+                if self.wants.picture == on {
+                    return;
+                }
+                self.wants.picture = on;
                 for lane in self.lanes.values_mut() {
-                    if let (End::Watcher(_), Some(path)) = (&lane.end, lane.at()) {
-                        self.wire
-                            .send(&mut lane.seal, Packet::Want(self.want), path);
+                    if let End::Watcher(watch) = &mut lane.end {
+                        if on {
+                            let (failed, wake) = failed_signal(&self.wake);
+                            let decoder = self.video.watch(lane.peer, wake);
+                            watch.show(decoder, failed, Instant::now());
+                        } else {
+                            watch.hide();
+                        }
                     }
                 }
+                self.tell_want();
             }
             ToPlane::Stats(on) => {
                 let now = Instant::now();
@@ -735,6 +788,16 @@ impl Plane {
                     }
                 }
                 self.tell_playback(now);
+            }
+        }
+    }
+
+    /// Tells the sharer this user watches what they want now.
+    fn tell_want(&mut self) {
+        for lane in self.lanes.values_mut() {
+            if let (End::Watcher(_), Some(path)) = (&lane.end, lane.at()) {
+                let want = self.wants.on(lane.rev);
+                self.wire.send(&mut lane.seal, Packet::Want(want), path);
             }
         }
     }
@@ -857,15 +920,17 @@ impl Plane {
                 told: None,
                 route: Route::new(now),
             })),
-            Role::Watcher => End::Watcher(Box::new(Watch::new(
-                self.video.as_ref(),
-                peer,
-                &self.wake,
-                now,
-            ))),
+            Role::Watcher => {
+                let mut watch = Watch::new(self.video.as_ref(), peer, &self.wake, now);
+                if !self.wants.picture {
+                    watch.hide();
+                }
+                End::Watcher(Box::new(watch))
+            }
         };
         let lane = Lane {
             peer,
+            rev: setup.rev,
             seal,
             open,
             candidates,
@@ -1195,12 +1260,13 @@ impl Plane {
             .flatten()
             .collect();
         let preview = self.preview;
+        let unseen = self.unseen();
         let encoder = self.encoder.as_mut().expect("checked above");
         for (n, layer) in encoder.layers.iter_mut().enumerate() {
             let n = n as u8;
             // While its lanes still look for a path, the top layer runs:
             // the first to find one starts on it. The preview shows it.
-            let first = (wanted.is_empty() || preview) && n == 0;
+            let first = (wanted.is_empty() && !unseen || preview) && n == 0;
             let run = layer.size.is_none() || wanted.contains(&n) || first;
             if run != layer.running {
                 layer.running = run;
@@ -1214,6 +1280,16 @@ impl Plane {
         self.key_if_due(now);
         self.offer_all();
         self.retarget();
+    }
+
+    /// Whether this user's share has watchers, and each wants only its
+    /// sound.
+    fn unseen(&self) -> bool {
+        let mut wants = (self.lanes.values()).filter_map(|l| match &l.end {
+            End::Sharer(s) if l.watches() => Some(s.choice.want),
+            _ => None,
+        });
+        wants.next() == Some(Want::Nothing) && wants.all(|w| w == Want::Nothing)
     }
 
     /// Tells each watcher the layers and the one it gets, if either
@@ -1515,8 +1591,8 @@ impl Plane {
                     Packet::Path(via) => {
                         if lane.newest_path.is_none_or(|n| seq > n) {
                             if lane.path.is_none() {
-                                self.wire
-                                    .send(&mut lane.seal, Packet::Want(self.want), from);
+                                let want = self.wants.on(lane.rev);
+                                self.wire.send(&mut lane.seal, Packet::Want(want), from);
                             }
                             lane.newest_path = Some(seq);
                             lane.found(Path { at: from, via }, now);
@@ -1535,11 +1611,14 @@ impl Plane {
                     Packet::Upgrade if lane.path.is_some() => lane.probe(now),
                     Packet::Fragment(f) => {
                         watch.meter.add(f.data.len(), 0);
-                        watch.frames.add(&f, now);
+                        if watch.decoder.is_some() {
+                            watch.frames.add(&f, now);
+                        }
                         if watch.give(now, &mut self.heard)
                             && let Some(path) = lane.at()
                         {
-                            self.wire.send(&mut lane.seal, Packet::Keyframe, path);
+                            let want = self.wants.on(lane.rev);
+                            self.wire.ask_key(&mut lane.seal, want, path);
                         }
                     }
                     Packet::TooSlow => ended = Some(ShareProblem::TooSlow),
@@ -1655,6 +1734,9 @@ impl Plane {
             }
             (Packet::Want(want), End::Sharer(s)) if s.choice.want != want => {
                 s.choice.want = want;
+                if want == Want::Nothing {
+                    s.drop_queue();
+                }
                 retarget = true;
             }
             _ => {}
@@ -1716,13 +1798,14 @@ impl Plane {
             .min()
     }
 
-    /// When a share that no one watches needs a keyframe for a picture. A
-    /// camera never starts for one: its light would tell the user that
-    /// someone looks.
+    /// When a share whose picture no one watches needs a keyframe for a
+    /// still. A camera never starts for one: its light would tell the user
+    /// that someone looks.
     fn glimpse_at(&self) -> Option<Instant> {
         let source = self.source.as_ref().filter(|_| !self.paused)?;
         let starts = !matches!(source, ShareSource::Camera(_));
-        let idle = self.watchers.is_empty() && self.linger.is_none() && self.glimpse.is_none();
+        let unwatched = self.watchers.is_empty() || self.unseen();
+        let idle = unwatched && self.linger.is_none() && self.glimpse.is_none();
         (idle && (starts || self.encoder.is_some())).then(|| self.stills.due())?
     }
 
@@ -1736,7 +1819,9 @@ impl Plane {
         if self.glimpse_at().is_some_and(|at| at <= now) {
             self.stills.tried(now);
             match self.encoder.as_mut().and_then(|e| e.layers.first_mut()) {
-                // The preview alone keeps it running, in this layer.
+                // The preview keeps it running, in this layer, or those who
+                // only hear it do. A paused layer makes a keyframe of its
+                // last picture.
                 Some(top) => top.keys.wanted = true,
                 None => {
                     self.glimpse = Some(now + GLIMPSE);
@@ -1953,7 +2038,8 @@ impl Plane {
                 match &mut lane.end {
                     End::Sharer(_) => offers.push(id),
                     End::Watcher(_) => {
-                        self.wire.send(&mut lane.seal, Packet::Want(self.want), at);
+                        let want = self.wants.on(lane.rev);
+                        self.wire.send(&mut lane.seal, Packet::Want(want), at);
                     }
                 }
                 lane.keep_at = now + KEEPALIVE;
@@ -1975,10 +2061,13 @@ impl Plane {
                     if let Some(path) = path
                         && ask
                     {
-                        self.wire.send(&mut lane.seal, Packet::Keyframe, path);
+                        let want = self.wants.on(lane.rev);
+                        self.wire.ask_key(&mut lane.seal, want, path);
                     }
                 }
                 End::Sharer(sending) if path.is_some() && !sending.dropped => {
+                    // Nor is a lane too slow for a picture it does not get.
+                    let least = least.filter(|_| sending.choice.want != Want::Nothing);
                     if least.is_none_or(|least| sending.target() >= least) {
                         sending.slow_since = None;
                     } else {
@@ -2054,6 +2143,14 @@ impl Wire {
         let len = self.seal_to(seal, &plain, to);
         self.plain = plain;
         len
+    }
+
+    /// A watcher asks for a keyframe. The `Want` goes with it, as the one
+    /// that turned the picture on may be lost, and a sharer that sends no
+    /// picture makes no keyframe.
+    fn ask_key(&mut self, seal: &mut Sealer, want: Want, to: SocketAddr) {
+        self.send(seal, Packet::Want(want), to);
+        self.send(seal, Packet::Keyframe, to);
     }
 
     fn seal_to(&mut self, seal: &mut Sealer, plain: &[u8], to: SocketAddr) -> usize {
@@ -2302,7 +2399,7 @@ impl Watch {
     fn new(video: &dyn Video, sharer: UserId, wake: &Arc<Notify>, now: Instant) -> Self {
         let (failed, wake) = failed_signal(wake);
         Self {
-            decoder: video.watch(sharer, wake),
+            decoder: Some(video.watch(sharer, wake)),
             failed,
             frames: Reassembly::default(),
             arrivals: Arrivals::new(now),
@@ -2317,6 +2414,7 @@ impl Watch {
             sound_cursor: 0,
             numbers: Renumber::default(),
             more_at: None,
+            cut: None,
             tell_at: None,
             reseek_at: now,
             told: Playback::Live,
@@ -2326,12 +2424,42 @@ impl Watch {
         }
     }
 
+    /// The app shows the picture nowhere: the watch lets go of its decoder,
+    /// which clears the screen, and its sound goes on where it plays. Of
+    /// the frames kept, only a paused watch needs any later, to show its
+    /// place again.
+    fn hide(&mut self) {
+        self.decoder = None;
+        self.need_key = true;
+        self.more_at = None;
+        self.rewind.lose();
+        if !matches!(self.playhead, Playhead::Paused { .. }) {
+            self.cursor = self.rewind.end();
+            self.rewind.forget(self.cursor, 0);
+        }
+    }
+
+    /// The app shows the picture again, on `decoder`, which raises
+    /// `failed`: from the next keyframe on, which it asks for at once. A
+    /// paused watch shows its place from what it kept.
+    fn show(&mut self, decoder: Box<dyn Decoding>, failed: Arc<AtomicBool>, now: Instant) {
+        (self.decoder, self.failed) = (Some(decoder), failed);
+        self.ask_at = now;
+        self.cut = Some(self.rewind.end());
+        if let Playhead::Paused { at } = self.playhead {
+            self.seek(Some(at));
+            self.more_at = Some(now);
+        }
+    }
+
     /// Keeps each frame now whole and plays what is due. `true` when it is
     /// time to ask for a keyframe.
     fn give(&mut self, now: Instant, heard: &mut Vec<SoundPacket>) -> bool {
         let awaiting = self.arrivals.awaiting(now);
         while let Some((frame, gap)) = self.frames.next(now, awaiting) {
-            self.rewind.push(frame, gap, now);
+            if self.decoder.is_some() {
+                self.rewind.push(frame, gap, now);
+            }
         }
         self.play(now, heard);
         self.ask(now)
@@ -2340,8 +2468,24 @@ impl Watch {
     /// Gives the decoder the frames due at `now`, the newest to show and
     /// those before it only to decode, and `heard` the sound due.
     fn play(&mut self, now: Instant, heard: &mut Vec<SoundPacket>) {
+        if !matches!(self.playhead, Playhead::Paused { .. })
+            && let Some(key) = self.cut.and_then(|end| self.rewind.key_from(end))
+        {
+            self.cut = None;
+            self.rewind.forget(key, 0);
+        }
         let live = (self.playhead == Playhead::Live).then_some((self.cursor, self.sound_cursor));
         self.rewind.trim(now, live);
+        // A paused place that is no longer kept stays on the screen of the
+        // decoder that showed it. A decoder with no picture yet shows the
+        // oldest one kept in its stead.
+        if self.need_key
+            && let (Playhead::Paused { at }, Some(oldest)) = (self.playhead, self.rewind.oldest())
+            && at < oldest
+        {
+            self.playhead = Playhead::Paused { at: oldest };
+            self.seek(Some(oldest));
+        }
         let floor = self.rewind.floor(now);
         let clamped = self.playhead.clamp(now, floor);
         let until = clamped.at(now);
@@ -2358,7 +2502,7 @@ impl Watch {
             self.playhead = clamped;
             self.seek(until);
         }
-        if self.more_at.is_none_or(|at| now >= at) {
+        if self.decoder.is_some() && self.more_at.is_none_or(|at| now >= at) {
             self.more_at = None;
             let end = self.rewind.upto(until);
             let mut skims = SKIMS;
@@ -2440,7 +2584,7 @@ impl Watch {
     /// while the decoder waits for a keyframe. `false` when the decoder is
     /// too busy to take it now.
     fn take(&mut self, n: u64, show: bool) -> bool {
-        let Some(kept) = self.rewind.frame(n) else {
+        let (Some(kept), Some(decoder)) = (self.rewind.frame(n), &mut self.decoder) else {
             return true;
         };
         if kept.frame.keyframe {
@@ -2466,10 +2610,10 @@ impl Watch {
         let frame = kept.frame.clone();
         if show {
             self.meter.add(0, 1);
-            self.decoder.decode(frame);
+            decoder.decode(frame);
             true
         } else {
-            self.decoder.skim(frame)
+            decoder.skim(frame)
         }
     }
 
@@ -2481,8 +2625,9 @@ impl Watch {
             Playhead::Playing { lag } => Some(at + lag),
             _ => None,
         };
-        let frame =
-            (self.more_at).or_else(|| (self.rewind.frame(self.cursor)).and_then(|k| behind(k.at)));
+        let frame = (self.more_at)
+            .or_else(|| (self.rewind.frame(self.cursor)).and_then(|k| behind(k.at)))
+            .filter(|_| self.decoder.is_some());
         let sound = (self.rewind.sound(self.sound_cursor)).and_then(|s| behind(s.at));
         [frame, sound, self.tell_at].into_iter().flatten().min()
     }
@@ -2506,9 +2651,9 @@ impl Watch {
     /// frame, paused or still, needs no keyframe to seek, and would make
     /// none.
     /// Not while one is on its way: a newer one would take the sharer's
-    /// queue from it.
+    /// queue from it. Nor with no decoder to show it.
     fn asks_at(&self) -> Option<Instant> {
-        if self.frames.keyframe_coming() {
+        if self.decoder.is_none() || self.frames.keyframe_coming() {
             return None;
         }
         if self.rewind.broken() || self.need_key && self.playhead == Playhead::Live {
@@ -3158,6 +3303,117 @@ mod tests {
             came(&mut w, frame(false, b"p"), false, t + 40 * S),
             "frames came again"
         );
+    }
+
+    /// The app shows the picture of `w` again, on a new decoder of `video`.
+    fn shows(w: &mut Watch, video: &Noted, now: Instant) {
+        let (failed, wake) = failed_signal(&Arc::default());
+        w.show(video.watch(UserId([2; 32]), wake), failed, now);
+    }
+
+    /// A watch 10 s behind live whose picture goes off plays its sound on
+    /// from the same place, and asks for no keyframe. The picture comes
+    /// back live, with the first keyframe.
+    #[test]
+    fn a_watch_behind_live_keeps_its_place_in_the_sound_with_no_picture() {
+        let t = Instant::now();
+        let (mut w, video) = watched(t, 15);
+        let mut heard = Vec::new();
+        for n in 0..15 * 50 {
+            w.rewind.hear(n, vec![], t + ms(u64::from(n) * 20));
+        }
+        let now = t + 15 * S;
+        w.transport(Transport::Back, now, &mut heard);
+        settle(&mut w, now);
+        video.took();
+        heard.clear();
+        w.hide();
+        for n in 1..=100 {
+            assert!(!w.give(now + ms(n * 20), &mut heard), "asks for none");
+        }
+        assert_eq!(heard.len(), 100, "2 s of sound");
+        assert_eq!(video.took(), [], "no picture");
+        let behind = Playback::Behind {
+            seconds: 10,
+            paused: false,
+        };
+        let now = now + 2 * S;
+        assert_eq!((w.playback(now), w.reach(now)), (behind, 0));
+
+        shows(&mut w, &video, now);
+        assert!(w.give(now, &mut heard), "asks at once");
+        came(&mut w, frame(false, b"p"), true, now + 50 * MS);
+        assert_eq!(video.took(), [], "nothing before the keyframe");
+        came(&mut w, frame(true, b"i"), false, now + 100 * MS);
+        assert_eq!(video.shown(), [b"i"]);
+        assert_eq!(w.playback(now + 100 * MS), Playback::Live);
+    }
+
+    /// A paused watch stays paused and silent with no picture. It shows its
+    /// place again, also once newer frames come, and plays on from what
+    /// came since, not through the gap.
+    #[test]
+    fn a_paused_watch_shows_its_place_again_as_the_picture_comes_back() {
+        let t = Instant::now();
+        let (mut w, video) = watched(t, 15);
+        let mut heard = Vec::new();
+        let now = t + 15 * S;
+        w.transport(Transport::Back, now, &mut heard);
+        w.transport(Transport::Pause, now, &mut heard);
+        settle(&mut w, now);
+        video.took();
+        w.hide();
+        let now = now + 20 * S;
+        w.rewind.hear(0, vec![], now);
+        assert!(!w.give(now, &mut heard));
+        assert_eq!((video.took().len(), heard.len()), (0, 0));
+
+        shows(&mut w, &video, now);
+        assert!(w.give(now, &mut heard), "asks for what comes next");
+        // The keyframe comes before the decoder reached the place.
+        assert!(w.more_at.is_some());
+        came(&mut w, frame(true, b"i"), false, now + MS);
+        settle(&mut w, now + MS);
+        assert_eq!(video.shown(), [50u64.to_be_bytes()], "its place");
+        let now = now + 5 * S;
+        w.transport(Transport::Play, now, &mut heard);
+        settle(&mut w, now);
+        assert_eq!(video.shown(), [b"i"]);
+        let behind = Playback::Behind {
+            seconds: 5,
+            paused: false,
+        };
+        assert_eq!(w.playback(now), behind);
+    }
+
+    /// Paused with no picture for longer than the rewind keeps its place:
+    /// the picture comes back with the oldest one kept, still paused.
+    #[test]
+    fn a_paused_watch_whose_place_is_gone_shows_the_oldest_picture_kept() {
+        for secs in [20, 54, 55, 65, 120, 600] {
+            let t = Instant::now();
+            let (mut w, video) = watched(t, 15);
+            let mut heard = Vec::new();
+            let now = t + 15 * S;
+            w.transport(Transport::Back, now, &mut heard);
+            w.transport(Transport::Pause, now, &mut heard);
+            settle(&mut w, now);
+            video.took();
+            w.hide();
+            for n in 1..=secs {
+                w.give(now + n * S, &mut heard);
+            }
+            let now = now + secs * S;
+            shows(&mut w, &video, now);
+            w.give(now, &mut heard);
+            settle(&mut w, now);
+            assert_eq!(video.shown().len(), 1, "after {secs} s");
+            assert!(matches!(
+                w.playback(now),
+                Playback::Behind { paused: true, .. }
+            ));
+            assert_eq!(heard, [], "silent");
+        }
     }
 
     #[test]

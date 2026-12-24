@@ -3,7 +3,8 @@
 
 use howl_proto::{
     COMMANDS_REV, ChannelInfo, EXTENSIONS_REV, MAX_CHANNELS, PLAYING_REV, PRESENCE_REV, RECALL_REV,
-    RecalledBy, STICKERS_REV, STILL_REV, ServerInfo, ServerMsg, Sticker, User, VoiceState, now_ms,
+    REDEEMED_REV, RecalledBy, STICKERS_REV, STILL_REV, ServerInfo, ServerMsg, Sticker, User,
+    VoiceState, now_ms,
 };
 use tokio::time::Instant;
 
@@ -96,6 +97,11 @@ impl RoomState {
     /// The session speaks of bot commands: an older one never names them.
     pub(super) fn commands(&self) -> bool {
         self.rev >= COMMANDS_REV
+    }
+
+    /// The server answers each invite used.
+    pub(super) fn redeemed(&self) -> bool {
+        self.rev >= REDEEMED_REV
     }
 
     /// The session speaks of stickers.

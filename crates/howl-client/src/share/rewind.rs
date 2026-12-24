@@ -234,11 +234,21 @@ impl Rewind {
         i.checked_sub(1).map(|i| self.keys[i])
     }
 
+    /// The oldest keyframe numbered `n` or above.
+    pub fn key_from(&self, n: u64) -> Option<u64> {
+        self.keys.iter().copied().find(|&k| k >= n)
+    }
+
     /// The oldest place a playhead may go at `now`: `WINDOW` back, or the
     /// oldest keyframe kept where that is newer. `None` with no keyframe.
     pub fn floor(&self, now: Instant) -> Option<Instant> {
         let key = self.at(*self.keys.front()?);
         Some(now.checked_sub(WINDOW).map_or(key, |edge| edge.max(key)))
+    }
+
+    /// When the oldest keyframe kept came.
+    pub fn oldest(&self) -> Option<Instant> {
+        self.keys.front().map(|&k| self.at(k))
     }
 
     /// When the newest frame came.

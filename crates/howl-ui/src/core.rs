@@ -13,8 +13,8 @@ use std::task::{Context, Poll};
 
 pub use howl_client::trigger::{Hotkey, Key};
 use howl_client::{
-    Action, Added, AdminChange, CallControl, Client, Codec, IdentityError, Imported, NewSticker,
-    Opened, valid_name,
+    Action, Added, AdminChange, CallControl, Client, Codec, Draft, IdentityError, Imported,
+    NewSticker, Opened, valid_name,
 };
 pub use howl_client::{
     Audio, AudioDevice, AudioDirection, AudioError, AudioEvent, AudioPlayback, Availability, Ban,
@@ -450,6 +450,9 @@ impl Core {
         /// Moves where the share this user watches on `server` plays, as
         /// `Watch::playback` then says.
         pub fn transport(server: ServerKey, transport: Transport) => Action::Transport { server, transport };
+        /// Whether a window shows the picture of the share this user
+        /// watches; on at first. Off, the watch keeps only its sound.
+        pub fn show_watch(on: bool) => Action::ShowWatch(on);
         /// Whether the stats of the shares this user sends and watches come,
         /// once a second, into `Live::stats`. Off at first; reading them costs
         /// next to nothing while off. `feeds::Feed::Stats` turns it on and
@@ -536,6 +539,12 @@ impl Core {
             sent.reply.as_ref().map(|o| o.seq),
         );
         let _ = self.sending.send((sent, Box::pin(kept)));
+    }
+
+    /// Keeps the draft at `at` for the next start, `None` for none:
+    /// `Client::set_draft`.
+    pub(crate) fn keep_draft(&self, at: Place, draft: Option<Draft>) {
+        self.client.set_draft(at.server, at.channel, draft);
     }
 
     /// Sends a file the user chose, as its name and its bytes or path, to

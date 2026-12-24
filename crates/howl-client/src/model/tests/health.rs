@@ -77,6 +77,26 @@ fn a_drop_is_one_mark_and_leaving_clears_the_history() {
     assert_eq!(rtts(&mut t), [Some(50)]);
 }
 
+/// Whether voice is blocked belongs to the session: the link says it, a
+/// drop ends it, and the next session starts without it.
+#[test]
+fn blocked_voice_shows_only_for_the_session_that_said_it() {
+    let mut t = T::new();
+    let link = t.online(A, vec![]);
+    assert!(!t.room(A).voice_blocked);
+    t.event(A, link, LinkEvent::VoiceBlocked(true));
+    assert!(t.room(A).voice_blocked);
+    t.event(A, link, LinkEvent::VoiceBlocked(false));
+    assert!(!t.room(A).voice_blocked);
+    t.event(A, link, LinkEvent::VoiceBlocked(true));
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    assert!(!t.room(A).voice_blocked, "the link is down");
+    t.act(Action::Connect(A));
+    let link = t.link(A);
+    t.event(A, link, welcome(vec!["Lobby".into()], vec![]));
+    assert!(!t.room(A).voice_blocked, "a new session");
+}
+
 /// A first connection that fails marks nothing: the link never was up.
 #[test]
 fn a_first_connection_that_fails_marks_nothing() {

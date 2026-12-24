@@ -214,12 +214,12 @@ fn capsule(x: f32, y: f32, h: f32) -> String {
     )
 }
 
-/// The bars' ink: `ink` while online, warning when poor, else the
-/// secondary text's.
+/// The bars' ink: `ink` while online, warning when poor or voice is
+/// blocked, else the secondary text's.
 pub(crate) fn signal_ink(signal: Signal, ink: Rgba, p: &Palette) -> Rgba {
     match signal {
         Signal::Good(_) | Signal::Measuring => ink,
-        Signal::Poor(..) => p.warning,
+        Signal::Poor(..) | Signal::NoVoice => p.warning,
         _ => p.text_secondary,
     }
 }
@@ -322,6 +322,11 @@ mod tests {
         assert_eq!(
             (poor.ink, poor.rest, poor.pulse),
             (p.warning, [1.0, 1.0, unlit], Pulse::Still)
+        );
+        let blocked = of(Signal::NoVoice);
+        assert_eq!(
+            (blocked.ink, blocked.rest, blocked.pulse),
+            (p.warning, [1.0, unlit, unlit], Pulse::Still)
         );
         for connecting in [Signal::Connecting, Signal::Reconnecting] {
             let b = of(connecting);

@@ -40,6 +40,7 @@ define_flows! {
     /// 按键说话: the mode, then talking while the key or the button is held.
     PUSH_TO_TALK = "push_to_talk",
     /// Join a members-only server with an invite link, and see refusal copy.
+    /// A member who opens a link that no longer works stays in and hears so.
     INVITE_JOIN = "invite_join",
     /// The invite key copies a link valid for 14 days. 邀请链接… lists the
     /// invite links still open that this user sees, a member's own and an
@@ -193,7 +194,8 @@ define_flows! {
     IDENTITY_FILE = "identity_file",
     /// The signal in the dock, or on the phone the room page's title,
     /// opens 网络: the latency now, its trend over 10 分钟 or 1 小时 with
-    /// the loss, and the span's numbers.
+    /// the loss, and the span's numbers; and that voice cannot reach the
+    /// server, while it cannot.
     NETWORK = "network",
     /// `/` at the start of the message field lists the commands of the
     /// bots that hear them, filtered as the user types; a name two bots

@@ -30,6 +30,7 @@ use crate::share::{Plane, SoundPacket, ToPlane, any_socket, captured};
 use crate::video::Video;
 use crate::view::{Failure, ServerKey};
 use gather::{Gather, QUICK, QUICK_FOR};
+use reach::Reach;
 
 /// Covers the TCP connect, the handshake and the `Welcome`.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -530,6 +531,7 @@ impl Rules {
             | ServerMsg::Silenced { .. }
             | ServerMsg::InviteDenied(_)
             | ServerMsg::Denied(_)
+            | ServerMsg::Redeemed { .. }
             | ServerMsg::NotSaid(_)
             | ServerMsg::SayBusy(_)
             | ServerMsg::Pong
@@ -581,6 +583,7 @@ impl Online {
         // The first ping measures the latency at once.
         let mut next_ping = now;
         let mut keepalive = Keepalive::afresh(now);
+        let mut reach = Reach::new(now);
         // A Pong answers the oldest ping unanswered, so a late one does not
         // read as the round trip of a newer ping.
         let mut pings = VecDeque::new();
@@ -691,11 +694,20 @@ impl Online {
                 }
                 got = self.udp.recv(&mut buf) => {
                     let Ok(n) = got else { continue };
-                    let (Some((plain, _)), Some(seq)) = (open.open(&buf[..n]), datagram_seq(&buf[..n]))
-                    else {
+                    let voice = open.open(&buf[..n]).zip(datagram_seq(&buf[..n]));
+                    if voice.is_none() && probe::parse_answer(&buf[..n]).is_none() {
                         continue;
-                    };
-                    if let Some((speaker, frame, packet)) = parse_downlink(&plain) {
+                    }
+                    let now = Instant::now();
+                    if reach.heard(now) {
+                        // The server may have let the address go, and then
+                        // sends no voice until a keepalive comes.
+                        keepalive = Keepalive::afresh(now);
+                        tell(FromLink::Event(Box::new(LinkEvent::VoiceBlocked(false))));
+                    }
+                    if let Some(((plain, _), seq)) = voice
+                        && let Some((speaker, frame, packet)) = parse_downlink(&plain)
+                    {
                         let packet = packet.to_vec();
                         tell(FromLink::Voice { seq, speaker, frame, packet });
                     }
@@ -708,6 +720,13 @@ impl Online {
                     match ready.and_then(|()| self.udp.try_send(&seal.seal(&[]))) {
                         Err(e) if e.kind() == ErrorKind::WouldBlock => {}
                         _ => keepalive.sent(Instant::now()),
+                    }
+                }
+                () = sleep_until(reach.deadline()) => {
+                    // One the socket cannot take now is lost, as on the path.
+                    let _ = self.udp.try_send(&probe::probe());
+                    if reach.probed(Instant::now()) {
+                        tell(FromLink::Event(Box::new(LinkEvent::VoiceBlocked(true))));
                     }
                 }
                 () = sleep_until(next_ping) => {
@@ -733,6 +752,7 @@ impl Online {
                     // give it a new port now, which the server learns from
                     // the next datagram.
                     keepalive = Keepalive::afresh(now);
+                    reach.afresh(now);
                 }
                 () = sleep_until(silent) => return Some(LinkFailure::Timeout),
             }
@@ -1048,5 +1068,6 @@ async fn writable_after(udp: &UdpSocket, at: Instant) -> std::io::Result<()> {
 }
 
 mod gather;
+mod reach;
 #[cfg(test)]
 mod tests;

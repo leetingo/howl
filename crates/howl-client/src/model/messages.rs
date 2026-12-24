@@ -961,6 +961,7 @@ impl Entry {
             true => Recalled::Any,
             false => Recalled::These(recalls.iter().map(|r| (r.channel, r.seq)).collect()),
         };
+        self.drafts.recalled(key, &which, fx);
         // The login catch-up precedes History and Unread. A reconnect
         // can leave the room visible through all three.
         let live = !cut && s.messages.sent_reads.is_some();

@@ -172,6 +172,7 @@ impl Session {
             tries,
             since: now,
             since_ms: now_ms(),
+            voice_blocked: false,
             presence: presence::Sent::new(landed, name),
             messages: messages::Sent::new(now),
             pending: admin::Pending::default(),
@@ -363,7 +364,7 @@ impl Entry {
         }
         // The login used the token this dial carried. One saved after
         // this dial started is used in the session, and stays until the
-        // next login or the promotion.
+        // answer or the next login.
         if self.saved.invite == used {
             self.saved.invite = None;
         }
@@ -374,6 +375,7 @@ impl Entry {
         self.messages.welcome();
         fx.write(Write::Server(self.saved.clone()));
         self.messages.forget_gone(key, None, room, names, fx);
+        self.drafts.forget_gone(key, room, fx);
         fx.chat_changed(key);
         if let Some(token) = later {
             fx.send(key, ClientMsg::Redeem(token));

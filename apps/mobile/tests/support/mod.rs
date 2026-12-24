@@ -64,6 +64,39 @@ pub fn server(name: &str) -> (String, ServerKey) {
     (link, key)
 }
 
+/// The link to a server behind a network that blocks UDP: `link`, by way
+/// of a port that passes TCP and drops every datagram.
+#[allow(dead_code)]
+pub fn without_udp(link: &str) -> String {
+    use std::net::{TcpListener, TcpStream, UdpSocket};
+    let mut invite = howl_ui::invite::Invite::parse(link).unwrap();
+    let server = invite.addr.clone();
+    let (port, udp) = loop {
+        let port = TcpListener::bind("127.0.0.1:0").unwrap();
+        // Another socket may hold this port number for UDP.
+        if let Ok(udp) = UdpSocket::bind(port.local_addr().unwrap()) {
+            break (port, udp);
+        }
+    };
+    invite.addr = port.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        let _udp = udp;
+        for app in port.incoming().flatten() {
+            let up = TcpStream::connect(&server).unwrap();
+            for (mut from, mut to) in [
+                (app.try_clone().unwrap(), up.try_clone().unwrap()),
+                (up, app),
+            ] {
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut from, &mut to);
+                    let _ = to.shutdown(std::net::Shutdown::Both);
+                });
+            }
+        }
+    });
+    invite.link()
+}
+
 /// `server`, with `people` invites besides the link's, for a crowd larger
 /// than a test's.
 #[allow(dead_code)]

@@ -133,6 +133,7 @@ pub fn room(members: Vec<Member>) -> Room {
         me: ME,
         link: Default::default(),
         online_ms: None,
+        voice_blocked: false,
         icon: None,
         channels: channels(&["大厅", "游戏"]),
         mentions: Vec::new(),

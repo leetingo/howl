@@ -203,7 +203,8 @@ pub enum Action {
     NetworkChanged,
     /// The app is in the background, or back in front. A camera share
     /// pauses there, as the system stops the camera of an app it cannot
-    /// see; its watchers wait for it.
+    /// see; its watchers wait for it. The drafts go to the store at once, as
+    /// the system may end the app there without a word.
     Background(bool),
     /// Chooses the input device by UID; `None` follows the system default.
     SetInputDevice(Option<String>),
@@ -356,6 +357,12 @@ pub enum Action {
         server: ServerKey,
         transport: Transport,
     },
+    /// Whether the front end shows the picture of the share this user
+    /// watches; on at first, and not kept. While off, the watch goes on
+    /// with its sound alone, and its sharer sends no picture, or its
+    /// smallest if it is too old for that. On again, the picture comes
+    /// live from a keyframe, or a paused watch shows its place.
+    ShowWatch(bool),
     /// Whether `Update::Stats` comes, once a second, for each server with
     /// a share this user sends or watches. Not kept.
     ShowStats(bool),
@@ -866,6 +873,9 @@ pub enum Update {
         /// The server sent this after the login catch-up.
         live: bool,
     },
+    /// The drafts the last run kept, in the first updates. Not state: it
+    /// comes once, and not at all for none.
+    Drafts(Vec<(ServerKey, ChannelId, Draft)>),
     /// The platform's audio devices, what is running, and any failure.
     Audio(Audio),
     Talk(Talk),
@@ -943,6 +953,22 @@ pub enum Update {
         stats: ShareStats,
     },
 }
+
+/// What the user typed in a channel and has not sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Draft {
+    /// As typed. The store keeps the first `MAX_DRAFT_CHARS` of it.
+    pub text: String,
+    /// The bot command the user picked.
+    pub command: Option<Invoke>,
+    /// The message it answers. A draft may be this alone.
+    pub reply: Option<Quote>,
+}
+
+/// The most characters of a draft the store keeps. It is far over
+/// `MAX_CHAT_CHARS`, so a draft cut here still shows as too long to send
+/// after a restart, unless nearly all it kept is white space.
+pub const MAX_DRAFT_CHARS: usize = 10 * howl_proto::MAX_CHAT_CHARS;
 
 /// The messages an `Update::Recalled` tells of.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1215,6 +1241,9 @@ pub struct Room {
     /// When this session came online, by this device's clock; `None` while
     /// the link is down.
     pub online_ms: Option<u64>,
+    /// The server's UDP port does not answer this device, so no voice gets
+    /// through; only ever while online.
+    pub voice_blocked: bool,
     /// The server's icon, as an admin set it.
     pub icon: Option<Img>,
     /// In the order shown.
@@ -1529,7 +1558,7 @@ pub struct Notice {
     pub id: u64,
     pub kind: NoticeKind,
     /// Who entered or left, or whose watched share stopped; this user for
-    /// `Denied`.
+    /// `Denied`, `InviteGone` and `NotDone`.
     pub user: UserId,
     pub name: String,
     /// As `Member::suffix`, among the people present as it happened, the
@@ -1543,6 +1572,9 @@ pub enum NoticeKind {
     Entered,
     Left,
     Denied(Denied),
+    /// The invite this user opened is no longer open, and changed nothing.
+    /// The server cannot tell a member's invite from an admin's by then.
+    InviteGone,
     /// The share this user watched ended, and with it the watch; the name
     /// is the one the sharer had when the watch began.
     StoppedSharing,

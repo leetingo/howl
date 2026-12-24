@@ -24,13 +24,14 @@ use crate::send::{chat_file, chat_text_within};
 use crate::share::{self, PlaneEvent};
 use crate::store::{Kept, Mic, NamedBy, Prefs, Saved, Write};
 use crate::view::{
-    Action, Added, AudioEvent, ChannelId, Failure, Hash, ImageError, Invite, MAX_DB, MIN_DB,
+    Action, Added, AudioEvent, ChannelId, Draft, Failure, Hash, ImageError, Invite, MAX_DB, MIN_DB,
     MicLevel, NewSticker, NotAdded, NotSent, NoticeKind, Refusal, Sent, ServerKey, ShareProblem,
     ShareSource, Source, Threshold, Unfetched, Update, UserId, Version, Volume,
 };
 
 mod admin;
 mod conn;
+mod drafts;
 mod fx;
 mod health;
 mod images;
@@ -164,6 +165,9 @@ pub enum LinkEvent {
     },
     Msg(ServerMsg),
     Rtt(Duration),
+    /// The server's UDP port stopped answering this link, or answers
+    /// again. A link starts as not blocked.
+    VoiceBlocked(bool),
     Closed(CloseReason),
     /// The server's key was not the one saved.
     KeyChanged,
@@ -242,6 +246,8 @@ struct Session {
     since: Instant,
     /// `since` by this device's clock, for the front end.
     since_ms: u64,
+    /// The server's UDP port does not answer this link.
+    voice_blocked: bool,
     presence: presence::Sent,
     messages: messages::Sent,
     pending: admin::Pending,
@@ -256,6 +262,7 @@ struct Entry {
     /// The channel the user chose, sent again after each reconnect.
     want: Want,
     messages: messages::Messages,
+    drafts: drafts::Drafts,
     lists: admin::Lists,
     asked: images::Asked,
     /// What the user asks of the server in the hold of a drop, after what
@@ -323,9 +330,17 @@ impl Model {
                 e.messages.keep_read(channel, seq);
             }
         }
+        let mut fx = Fx::new();
+        if !kept.drafts.is_empty() {
+            fx.answer(Update::Drafts(kept.drafts.clone()));
+        }
+        for (server, channel, draft) in kept.drafts {
+            if let Some(e) = entry(&mut servers, server) {
+                e.drafts.keep(channel, draft);
+            }
+        }
         let mut prefs = kept.prefs;
         prefs.active = (prefs.active).filter(|a| servers.iter().any(|e| e.saved.key == *a));
-        let mut fx = Fx::new();
         let media = media::Media::new(&prefs, &mut fx);
         let images = images::Images::new(cache, kept.named, &mut fx);
         let mut model = Self {
@@ -380,9 +395,10 @@ impl Model {
                     }
                     // A session already in uses the invite at once, so an
                     // admin invite makes the member an admin and the voice
-                    // goes on. The server answers only a promotion, and a
-                    // link that died unnoticed loses the `Redeem`, so the
-                    // token stays for the next login.
+                    // goes on. A link that died unnoticed loses the
+                    // `Redeem`, so the token stays until the answer or the
+                    // next login. A server before `REDEEMED_REV` answers
+                    // only a promotion.
                     if let Some(token) = invite.filter(|_| e.conn.session().is_some()) {
                         self.fx.send(key, ClientMsg::Redeem(token));
                     }
@@ -717,6 +733,7 @@ impl Model {
             Action::Background(background) => {
                 if background {
                     self.media.background();
+                    self.save_drafts();
                 }
                 self.shares.set_background(background);
             }
@@ -777,6 +794,7 @@ impl Model {
                         .out(Out::Plane(server, share::ToPlane::Transport(transport)));
                 }
             }
+            Action::ShowWatch(on) => self.shares.set_picture(on),
             Action::ShowStats(on) => self.shares.set_show_stats(on),
             Action::RefreshAudio => {
                 self.fx.out(Out::RefreshAudio);
@@ -945,7 +963,11 @@ impl Model {
         let live = e.conn.session().is_some() && e.room.is_some();
         self.fx.server_changed();
         match event {
-            LinkEvent::Msg(_) | LinkEvent::Rtt(_) | LinkEvent::Plane(_) | LinkEvent::Blob(_)
+            LinkEvent::Msg(_)
+            | LinkEvent::Rtt(_)
+            | LinkEvent::VoiceBlocked(_)
+            | LinkEvent::Plane(_)
+            | LinkEvent::Blob(_)
                 if !live => {}
             LinkEvent::Welcome {
                 users,
@@ -968,6 +990,11 @@ impl Model {
             }
             LinkEvent::Msg(msg) => self.on_msg(key, msg, now),
             LinkEvent::Rtt(rtt) => e.health.pong(rtt.as_millis(), now_ms()),
+            LinkEvent::VoiceBlocked(blocked) => {
+                if let Some(session) = e.conn.session_mut() {
+                    session.voice_blocked = blocked;
+                }
+            }
             LinkEvent::Closed(reason) => e.closed(reason, now, &mut self.shares, &mut self.fx),
             LinkEvent::KeyChanged => {
                 let refused = Conn::Refused(Refusal::KeyChanged);
@@ -1139,6 +1166,7 @@ impl Model {
             want,
             lists,
             messages,
+            drafts,
             started,
             ..
         } = e
@@ -1227,6 +1255,7 @@ impl Model {
                 }
                 let (going, names) = (s.presence.going(), self.images.names_mut());
                 messages.forget_gone(key, going, room, names, &mut self.fx);
+                drafts.forget_gone(key, room, &mut self.fx);
             }
             ServerMsg::Stickers(set) => {
                 self.images.names_mut().set(key, &set, &mut self.fx);
@@ -1277,6 +1306,17 @@ impl Model {
                     });
                 }
             }
+            ServerMsg::Redeemed { token, open } => {
+                if saved.invite == Some(token) {
+                    saved.invite = None;
+                    self.fx.write(Write::Server(saved.clone()));
+                }
+                if !open {
+                    let me = room.me().user.clone();
+                    room.notify(NoticeKind::InviteGone, &me, id, now);
+                    noticed = true;
+                }
+            }
             msg @ (ServerMsg::Joined(_)
             | ServerMsg::Left(_)
             | ServerMsg::Moved { .. }
@@ -1310,8 +1350,10 @@ impl Model {
                 }
                 let (voices, fx) = (&mut self.voices, &mut self.fx);
                 noticed = room.on_msg(key, msg, saved.voice, lists, voices, id, now, fx);
-                // The token saved for a `Redeem` did its work.
-                if own_admin == Some(true) && saved.invite.take().is_some() {
+                // The token saved for a `Redeem` did its work: a server before
+                // `REDEEMED_REV` says so in no other way. A newer one names
+                // the token, as another may be saved by now.
+                if own_admin == Some(true) && !room.redeemed() && saved.invite.take().is_some() {
                     self.fx.write(Write::Server(saved.clone()));
                 }
                 // Which members and invites the server lists goes by this
@@ -1368,7 +1410,8 @@ impl Model {
     /// its way. With the link down it is kept as failed. The text goes as
     /// `chat_text_within` makes it. A bot command goes to `picked`, the bot
     /// the user picked it from, as `chat::command` tells. It replies to the
-    /// message `reply` of that channel, if any.
+    /// message `reply` of that channel, if any. It was the draft of that
+    /// channel, which goes in the same step.
     pub fn say(
         &mut self,
         key: ServerKey,
@@ -1378,7 +1421,35 @@ impl Model {
         reply: Option<u64>,
     ) -> Sent {
         let text = chat_text_within(text, MAX_CHAT_CHARS)?;
-        self.say_now(key, channel, text, Said::Text(picked), reply)
+        self.say_now(key, channel, text, Said::Text(picked), reply)?;
+        if let Some(e) = entry(&mut self.servers, key) {
+            e.drafts.sent(key, channel, &mut self.fx);
+        }
+        Ok(())
+    }
+
+    /// The draft in `channel` is `draft` now, `None` for none. It goes to
+    /// the store a while after the last change. One for a server or a
+    /// channel gone goes nowhere.
+    pub fn set_draft(
+        &mut self,
+        key: ServerKey,
+        channel: ChannelId,
+        draft: Option<Draft>,
+        now: Instant,
+    ) {
+        if let Some(e) = entry(&mut self.servers, key)
+            && (e.room.as_ref()).is_none_or(|r| r.channel(channel).is_some())
+        {
+            e.drafts.set(channel, draft, now);
+        }
+    }
+
+    /// Writes the drafts that wait: the app may end at any time now.
+    pub fn save_drafts(&mut self) {
+        for e in &mut self.servers {
+            e.drafts.save(e.saved.key, &mut self.fx);
+        }
     }
 
     /// Keeps what the user chose as a message of its own: a picture if
@@ -1907,7 +1978,7 @@ impl Model {
     }
 
     /// Expires notices, share problems, device holds and the waits of
-    /// watches, and starts the retries that are due.
+    /// watches, and starts the retries and writes the drafts that are due.
     pub fn on_time(&mut self, now: Instant) {
         if let Some((key, gone)) = self.shares.wait_over(now) {
             if let Some(room) = entry(&mut self.servers, key).and_then(|e| e.room.as_mut()) {
@@ -1917,6 +1988,9 @@ impl Model {
             self.fx.server_changed();
         }
         for e in &mut self.servers {
+            if e.drafts.due().is_some_and(|due| due <= now) {
+                e.drafts.save(e.saved.key, &mut self.fx);
+            }
             e.expire_hold(now);
             if e.expire_later(now, self.next_notice) {
                 self.next_notice += 1;
@@ -2001,12 +2075,14 @@ impl Model {
         let holds = self.servers.iter().filter_map(Entry::hold_until);
         let later = (self.servers.iter()).filter_map(|e| Some(e.later.as_ref()?.until));
         let waits = self.shares.wait_until();
+        let drafts = self.servers.iter().filter_map(|e| e.drafts.due());
         (notices
             .chain(problems)
             .chain(retries)
             .chain(holds)
             .chain(later)
             .chain(waits)
+            .chain(drafts)
             .chain(reads))
         .min()
     }
@@ -2323,6 +2399,7 @@ impl Entry {
             room: None,
             want: Want::First,
             messages: messages::Messages::default(),
+            drafts: drafts::Drafts::default(),
             lists: admin::Lists::default(),
             asked: images::Asked::default(),
             later: None,

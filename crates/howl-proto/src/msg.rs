@@ -179,6 +179,8 @@ pub const RECALL_REV: u16 = 8;
 /// `Say`, `ServerMsg::Stickers`, `ClientMsg::AddSticker` and
 /// `ClientMsg::RemoveSticker`.
 pub const STICKERS_REV: u16 = 8;
+/// The first revision with `ServerMsg::Redeemed`.
+pub const REDEEMED_REV: u16 = 9;
 /// The most stickers a server's set holds, and one user's own. The whole
 /// set fits one `Stickers`; a test checks it does.
 pub const MAX_STICKERS: usize = 200;
@@ -1283,7 +1285,7 @@ pub enum ClientMsg {
     },
     /// Uses an invite in the session, as a login would: an admin invite
     /// still open makes this member an admin and is spent; any other
-    /// changes nothing.
+    /// changes nothing. The answer is `Redeemed`.
     Redeem(Token),
     // Only an admin may send the requests below; anyone else gets
     // `Denied(NotAdmin)`.
@@ -1759,6 +1761,16 @@ pub enum ServerMsg {
     /// removes one.
     #[wire(since = 8)]
     Stickers(Vec<Sticker>),
+    /// The answer to each `Redeem`, after the `Admin` news it made if any,
+    /// and to the login of one who was a member already, no admin, and
+    /// brought an invite that is not open. `open` is false for a token the server does
+    /// not hold, or holds as expired: it cannot tell what such an invite
+    /// was for.
+    #[wire(since = 9)]
+    Redeemed {
+        token: Token,
+        open: bool,
+    },
 }
 
 impl Quote {
@@ -1942,6 +1954,7 @@ impl ServerMsg {
             ServerMsg::Still { .. } if rev < STILL_REV => return None,
             ServerMsg::Recalled { .. } if rev < RECALL_REV => return None,
             ServerMsg::Stickers(_) if rev < STICKERS_REV => return None,
+            ServerMsg::Redeemed { .. } if rev < REDEEMED_REV => return None,
             ServerMsg::State { id, state } if rev < 3 && state.off => {
                 Cow::Owned(ServerMsg::State {
                     id: *id,

@@ -18,8 +18,8 @@ use rusqlite::{Batch, Connection, OptionalExtension, Row, params};
 
 use crate::chat::Line;
 use crate::view::{
-    Availability, Color, Delivery, Hash, LEVEL_FLOOR, MAX_DB, MIN_DB, ServerKey, ShareBitrate,
-    ShareFps, ShareQuality, Threshold, Token, Transmit, UserId, Volume,
+    Availability, Color, Delivery, Draft, Hash, LEVEL_FLOOR, MAX_DB, MIN_DB, ServerKey,
+    ShareBitrate, ShareFps, ShareQuality, Threshold, Token, Transmit, UserId, Volume,
 };
 
 pub const STORE_FILE: &str = "howl.db";
@@ -52,7 +52,7 @@ impl fmt::Display for NewerStore {
 
 impl std::error::Error for NewerStore {}
 /// The schema, in `PRAGMA user_version`, which SQLite keeps signed.
-const VERSION: i32 = 7;
+const VERSION: i32 = 8;
 /// The oldest schema `Store::open` brings up to `VERSION`.
 const OLDEST: i32 = 1;
 /// How long the copy a migration made stays: the way back to the build
@@ -115,6 +115,25 @@ CREATE TABLE blob_mine (
     nth INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID;";
 
+/// What the user typed in each channel and has not sent. The reply columns
+/// are as those of `message`.
+const DRAFT: &str = "CREATE TABLE draft (
+    server BLOB NOT NULL,
+    channel INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    command_bot BLOB,
+    command_name TEXT,
+    reply INTEGER,
+    reply_from BLOB,
+    reply_name TEXT,
+    reply_color INTEGER,
+    reply_text TEXT,
+    reply_picture INTEGER,
+    reply_file TEXT,
+    reply_sticker INTEGER,
+    PRIMARY KEY (server, channel)
+) STRICT, WITHOUT ROWID;";
+
 /// `MIGRATIONS[i]` brings schema `OLDEST + i` to the next, in batches of
 /// statements. A migrated store's columns match a new one's, defaults
 /// included. `?1` in a statement is the identity that opens the store:
@@ -170,6 +189,7 @@ const MIGRATIONS: [&[&str]; (VERSION - OLDEST) as usize] = [
        DELETE FROM message WHERE seq IS NOT NULL;
        DELETE FROM presence;",
     ],
+    &[DRAFT],
 ];
 
 /// The microphone and the sound as one state, so sound off without mute
@@ -347,6 +367,7 @@ pub struct Kept {
     pub reads: Vec<(ServerKey, ChannelId, u64)>,
     /// What names the files of the cache.
     pub named: Vec<(Hash, NamedBy)>,
+    pub drafts: Vec<(ServerKey, ChannelId, Draft)>,
 }
 
 /// One change to what is kept.
@@ -392,6 +413,12 @@ pub enum Write {
         server: ServerKey,
         channel: ChannelId,
         seq: u64,
+    },
+    /// The draft in the channel, `None` for none any more.
+    Draft {
+        server: ServerKey,
+        channel: ChannelId,
+        draft: Option<Draft>,
     },
     Named(Hash, NamedBy),
     Unnamed(Hash, NamedBy),
@@ -542,6 +569,7 @@ impl Store {
                  {READ}
                  {PRESENCE}
                  {BLOBS}
+                 {DRAFT}
                  PRAGMA user_version = {VERSION};
                  COMMIT;"
             ))
@@ -738,6 +766,20 @@ impl Store {
         })? {
             named.push(name?);
         }
+        let drafts = (self.db.prepare(
+            "SELECT server, channel, text, command_bot, command_name, reply, reply_from,
+                 reply_name, reply_color, reply_text, reply_picture, reply_file, reply_sticker
+             FROM draft",
+        )?)
+        .query_map([], |row| {
+            let draft = Draft {
+                text: row.get(2)?,
+                command: command(row, 3)?,
+                reply: reply(row, 5, 12)?,
+            };
+            Ok((ServerKey(row.get(0)?), ChannelId(row.get(1)?), draft))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
         Ok(Kept {
             servers,
             prefs,
@@ -747,6 +789,7 @@ impl Store {
             next_line: next_line.unwrap_or(0) + 1,
             reads,
             named,
+            drafts,
         })
     }
 
@@ -954,6 +997,42 @@ impl Store {
                      VALUES (?1, ?2, ?3, ?4)",
                     params![user.0, server.0, channel.0, *seq as i64],
                 )?,
+                Write::Draft {
+                    server,
+                    channel,
+                    draft: Some(draft),
+                } => {
+                    let said = draft.reply.as_ref().and_then(|q| q.said.as_ref());
+                    tx.execute(
+                        "INSERT OR REPLACE INTO draft (server, channel, text, command_bot,
+                             command_name, reply, reply_from, reply_name, reply_color,
+                             reply_text, reply_picture, reply_file, reply_sticker)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                        params![
+                            server.0,
+                            channel.0,
+                            draft.text,
+                            draft.command.as_ref().map(|c| c.bot.0),
+                            draft.command.as_ref().map(|c| &c.name),
+                            draft.reply.as_ref().map(|q| q.seq as i64),
+                            said.map(|s| s.from.0),
+                            said.map(|s| &s.name),
+                            said.map(|s| s.color.index()),
+                            said.map(|s| &s.text),
+                            said.map(|s| s.picture),
+                            said.and_then(|s| s.file.as_ref()),
+                            said.map(|s| s.sticker),
+                        ],
+                    )?
+                }
+                Write::Draft {
+                    server,
+                    channel,
+                    draft: None,
+                } => tx.execute(
+                    "DELETE FROM draft WHERE server = ?1 AND channel = ?2",
+                    params![server.0, channel.0],
+                )?,
                 Write::Named(
                     blob,
                     NamedBy::Message {
@@ -1030,6 +1109,7 @@ fn clear_server(tx: &rusqlite::Transaction, key: ServerKey) -> rusqlite::Result<
         "blob_message",
         "blob_face",
         "blob_set",
+        "draft",
     ];
     for table in tables {
         tx.execute(&format!("DELETE FROM {table} WHERE server = ?1"), [key.0])?;
@@ -1239,33 +1319,39 @@ fn line(row: &Row) -> rusqlite::Result<Line> {
         sticker: sticker(row)?,
         delivery,
         bot: row.get(19)?,
-        command: match (row.get(20)?, row.get(21)?) {
-            (Some(bot), Some(name)) => Some(Invoke {
-                bot: UserId(bot),
-                name,
-            }),
-            _ => None,
-        },
-        reply: reply(row)?,
+        command: command(row, 20)?,
+        reply: reply(row, 22, 31)?,
         recalled: row.get::<_, Option<u8>>(29)?.map(recalled_from),
         live: false,
     })
 }
 
-/// The message a line replies to, from columns 22 to 28 and 31.
-fn reply(row: &Row) -> rusqlite::Result<Option<Quote>> {
-    let Some(seq) = row.get::<_, Option<i64>>(22)? else {
+/// The bot command of a line or a draft, from columns `at` and the next.
+fn command(row: &Row, at: usize) -> rusqlite::Result<Option<Invoke>> {
+    Ok(match (row.get(at)?, row.get(at + 1)?) {
+        (Some(bot), Some(name)) => Some(Invoke {
+            bot: UserId(bot),
+            name,
+        }),
+        _ => None,
+    })
+}
+
+/// The message a line or a draft replies to, from the seven columns `at`
+/// on, `reply` to `reply_file`, and the column `sticker`.
+fn reply(row: &Row, at: usize, sticker: usize) -> rusqlite::Result<Option<Quote>> {
+    let Some(seq) = row.get::<_, Option<i64>>(at)? else {
         return Ok(None);
     };
-    let said = match (row.get(23)?, row.get(24)?, row.get(26)?) {
+    let said = match (row.get(at + 1)?, row.get(at + 2)?, row.get(at + 4)?) {
         (Some(from), Some(name), Some(text)) => Some(Excerpt {
             from: UserId(from),
             name,
-            color: (row.get::<_, Option<u8>>(25)?.and_then(Color::new)).unwrap_or_default(),
+            color: (row.get::<_, Option<u8>>(at + 3)?.and_then(Color::new)).unwrap_or_default(),
             text,
-            picture: row.get::<_, Option<bool>>(27)?.unwrap_or_default(),
-            file: row.get(28)?,
-            sticker: row.get::<_, Option<bool>>(31)?.unwrap_or_default(),
+            picture: row.get::<_, Option<bool>>(at + 5)?.unwrap_or_default(),
+            file: row.get(at + 6)?,
+            sticker: row.get::<_, Option<bool>>(sticker)?.unwrap_or_default(),
         }),
         _ => None,
     };
@@ -1367,10 +1453,11 @@ fn is_transient(err: &rusqlite::Error) -> bool {
     )
 }
 
-/// Takes out of the store at `path` what schema 7 added, for a test that
-/// opens an older one.
+/// Takes out of the store at `path` what schema 7 added and all since, for
+/// a test that opens an older one.
 #[cfg(test)]
 pub(crate) fn before_schema_7(path: &Path) {
+    before_schema_8(path);
     let file = Connection::open(path).unwrap();
     for (table, column) in [
         ("server", "recalled"),
@@ -1391,6 +1478,13 @@ pub(crate) fn before_schema_7(path: &Path) {
     for table in ["blob_message", "blob_face", "blob_set", "blob_mine"] {
         file.execute_batch(&format!("DROP TABLE {table}")).unwrap();
     }
+}
+
+/// As `before_schema_7`, what schema 8 added.
+#[cfg(test)]
+fn before_schema_8(path: &Path) {
+    let file = Connection::open(path).unwrap();
+    file.execute_batch("DROP TABLE draft").unwrap();
 }
 
 #[cfg(test)]
@@ -2242,6 +2336,157 @@ mod tests {
         }
         let copy = dir.path().join(format!("{STORE_FILE}.schema-6.bak"));
         assert!(copy.exists());
+    }
+
+    /// A schema 7 store, from before drafts were kept, loses nothing and
+    /// takes drafts.
+    #[test]
+    fn a_schema_7_store_keeps_its_data_and_takes_drafts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STORE_FILE);
+        let (server, channel) = (saved(1).key, ChannelId(1));
+        let line = Line {
+            id: 1,
+            seq: Some(7),
+            say_id: SayId([8; 6]),
+            author: ME,
+            name: "Ann".into(),
+            color: Color::new(4).unwrap(),
+            at: 1,
+            text: "hi".into(),
+            mentions: Vec::new(),
+            image: None,
+            file: None,
+            delivery: Delivery::Sent,
+            bot: false,
+            command: None,
+            reply: None,
+            recalled: None,
+            live: false,
+            sticker: None,
+        };
+        let prefs = Prefs {
+            name: "Ann".into(),
+            ..Prefs::default()
+        };
+        let writes = [
+            Write::Server(saved(1)),
+            Write::Settings(prefs.clone()),
+            Write::Line {
+                server,
+                channel,
+                line: line.clone(),
+            },
+            Write::Read {
+                user: ME,
+                server,
+                channel,
+                seq: 7,
+            },
+        ];
+        Store::open(&path, ME).unwrap().write(&writes).unwrap();
+        before_schema_8(&path);
+        let file = Connection::open(&path).unwrap();
+        file.pragma_update(None, "user_version", 7).unwrap();
+        drop(file);
+
+        let mut store = Store::open(&path, ME).unwrap();
+        let kept = store.load(ME).unwrap();
+        assert_eq!(kept.servers, [saved(1)]);
+        assert_eq!(kept.prefs, prefs);
+        assert_eq!(kept.lines, [(server, channel, line)]);
+        assert_eq!(kept.reads, [(server, channel, 7)]);
+        assert_eq!(kept.drafts, []);
+        let fresh = Store::open(":memory:".as_ref(), ME).unwrap();
+        assert_eq!(columns(&store.db, "draft"), columns(&fresh.db, "draft"));
+        let draft = Draft {
+            text: "later".into(),
+            command: None,
+            reply: None,
+        };
+        let write = Write::Draft {
+            server,
+            channel,
+            draft: Some(draft.clone()),
+        };
+        store.write(&[write]).unwrap();
+        assert_eq!(store.load(ME).unwrap().drafts, [(server, channel, draft)]);
+        let copy = dir.path().join(format!("{STORE_FILE}.schema-7.bak"));
+        assert!(copy.exists());
+    }
+
+    /// Each draft reads back whole, a later one of its channel takes its
+    /// place, and it goes alone or with its server.
+    #[test]
+    fn drafts_read_back_and_go_with_their_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STORE_FILE);
+        let mut store = Store::open(&path, ME).unwrap();
+        let write = |server: u8, channel, draft: Option<&Draft>| Write::Draft {
+            server: ServerKey([server; 32]),
+            channel: ChannelId(channel),
+            draft: draft.cloned(),
+        };
+        let text = Draft {
+            text: " 第一行\n第二行 ".into(),
+            command: None,
+            reply: None,
+        };
+        let whole = Draft {
+            text: "/roll 2d20".into(),
+            command: Some(Invoke {
+                bot: UserId([9; 32]),
+                name: "roll".into(),
+            }),
+            reply: Some(Quote {
+                seq: 7,
+                said: Some(Excerpt {
+                    from: UserId([2; 32]),
+                    name: "Bob".into(),
+                    color: Color::new(4).unwrap(),
+                    text: "骰子".into(),
+                    picture: true,
+                    sticker: true,
+                    file: Some("报告.pdf".into()),
+                }),
+            }),
+        };
+        let reply = Draft {
+            text: String::new(),
+            command: None,
+            ..whole.clone()
+        };
+        let writes = [
+            Write::Server(saved(1)),
+            Write::Server(saved(2)),
+            write(1, 1, Some(&text)),
+            write(1, 1, Some(&whole)),
+            write(1, 2, Some(&reply)),
+            write(2, 1, Some(&text)),
+        ];
+        store.write(&writes).unwrap();
+        drop(store);
+        let mut store = Store::open(&path, ME).unwrap();
+        let drafts = |store: &Store| store.load(ME).unwrap().drafts;
+        let (one, two) = (ServerKey([1; 32]), ServerKey([2; 32]));
+        assert_eq!(
+            drafts(&store),
+            [
+                (one, ChannelId(1), whole),
+                (one, ChannelId(2), reply.clone()),
+                (two, ChannelId(1), text.clone())
+            ]
+        );
+        store.write(&[write(1, 1, None)]).unwrap();
+        assert_eq!(
+            drafts(&store),
+            [
+                (one, ChannelId(2), reply),
+                (two, ChannelId(1), text.clone())
+            ]
+        );
+        store.write(&[Write::RemoveServer(one)]).unwrap();
+        assert_eq!(drafts(&store), [(two, ChannelId(1), text)]);
     }
 
     /// A read mark is its identity's: another identity loads none of it,

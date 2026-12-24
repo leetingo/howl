@@ -2,10 +2,12 @@
 
 use std::time::Duration;
 
-use crate::common::{Session, bind, handshake, held, id, open, run, serve, start, start_running};
+use crate::common::{
+    Session, bind, handshake, held, id, open, released, run, serve, start, start_running,
+};
 use howl_proto::{
-    ChannelId, ChannelInfo, ClientMsg, CloseReason, DEFAULT_RELAY_BITRATE, Denied, Keypair,
-    MAX_FILE, RATE_BURST, ServerInfo, ServerMsg, Token, UserId, VoiceQuality,
+    ChannelId, ChannelInfo, ClientMsg, CloseReason, DEFAULT_RELAY_BITRATE, Denied, Hello, Keypair,
+    MAX_FILE, RATE_BURST, REDEEMED_REV, ServerInfo, ServerMsg, Token, UserId, VoiceQuality,
 };
 use tokio::time::timeout;
 
@@ -574,6 +576,83 @@ async fn a_member_online_redeems_an_admin_invite() {
     timeout(soon, bob.until(&ServerMsg::Pong)).await.unwrap();
     let cy = Session::log_in(addr, &key, &Keypair::generate(), &open("Cy", Some(promote))).await;
     assert_eq!(cy.err(), Some(CloseReason::BadInvite));
+}
+
+/// Each invite used in the session gets an answer, to its sender alone: it
+/// was open, or it no longer is, spent and unknown alike. A client before
+/// `REDEEMED_REV` gets none.
+#[tokio::test]
+async fn an_invite_used_in_the_session_is_answered() {
+    held(async {
+        let (addr, key, admin) = start().await;
+        let mut ann = Session::join(addr, &key, "Ann", admin).await;
+        let link = ann.invite(false).await;
+        let spent = ann.invite(true).await;
+        ann.send(ClientMsg::Redeem(spent)).await;
+        let answer = |token, open| ServerMsg::Redeemed { token, open };
+        assert_eq!(ann.answer().await, answer(spent, true), "already an admin");
+
+        let mut bob = Session::join(addr, &key, "Bob", link).await;
+        for (token, open) in [(link, true), (spent, false), (Token([9; 16]), false)] {
+            bob.send(ClientMsg::Redeem(token)).await;
+            assert_eq!(bob.answer().await, answer(token, open));
+        }
+        ann.send(ClientMsg::Ping).await;
+        assert_eq!(ann.answer().await, ServerMsg::Pong, "Bob's answers");
+
+        let cy = Keypair::generate();
+        let hello = released(REDEEMED_REV - 1);
+        let mut cy = Session::log_in_as(addr, &key, &cy, &open("Cy", Some(link)), hello)
+            .await
+            .unwrap();
+        cy.send(ClientMsg::Redeem(spent)).await;
+        cy.send(ClientMsg::Ping).await;
+        assert_eq!(cy.answer().await, ServerMsg::Pong);
+    })
+    .await;
+}
+
+/// A member who logs in with an invite that is no longer open hears so.
+/// One with an open invite does not, nor does an admin, a client before
+/// `REDEEMED_REV`, or a stranger whom an open server lets in.
+#[tokio::test]
+async fn a_members_login_hears_that_its_invite_is_gone() {
+    held(async {
+        let (addr, key, admin) = start().await;
+        let mut ann = Session::join(addr, &key, "Ann", admin).await;
+        let link = ann.invite(false).await;
+        ann.send(ClientMsg::SetOpen(true)).await;
+        ann.send(ClientMsg::Ping).await;
+        ann.until(&ServerMsg::Pong).await;
+        let gone = Token([9; 16]);
+        let first = async |me: &Keypair, token, hello| {
+            let open = open("u", Some(token));
+            let mut s = Session::log_in_as(addr, &key, me, &open, hello)
+                .await
+                .unwrap();
+            s.send(ClientMsg::Ping).await;
+            s.answer().await
+        };
+        let (bob, ours) = (Keypair::generate(), Hello::ours());
+        assert_eq!(first(&bob, gone, ours).await, ServerMsg::Pong, "a stranger");
+        let told = ServerMsg::Redeemed {
+            token: gone,
+            open: false,
+        };
+        assert_eq!(first(&bob, gone, ours).await, told);
+        assert_eq!(first(&bob, link, ours).await, ServerMsg::Pong, "open");
+        let old = released(REDEEMED_REV - 1);
+        assert_eq!(first(&bob, gone, old).await, ServerMsg::Pong, "old client");
+        let make = ClientMsg::SetAdmin {
+            id: id(&bob),
+            admin: true,
+        };
+        ann.send(make).await;
+        ann.send(ClientMsg::Ping).await;
+        ann.until(&ServerMsg::Pong).await;
+        assert_eq!(first(&bob, gone, ours).await, ServerMsg::Pong, "an admin");
+    })
+    .await;
 }
 
 /// An admin's mute holds a member's voice whatever they report, through

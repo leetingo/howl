@@ -1,12 +1,15 @@
 //! What the user typed in each conversation and has not sent. A draft
 //! belongs to the place it was written. Each version of it goes to the
 //! core once, and the draft leaves only once the core kept that version
-//! as a message.
+//! as a message. The core also keeps each draft for the next start, as
+//! `Told` tells it.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use howl_client::{
-    ChannelId, Invoke, NotSent, Recalled, Sent, Server, ServerKey, chat_text, command_char, invoked,
+    ChannelId, Draft as Kept, Invoke, NotSent, Recalled, Sent, Server, ServerKey, chat_text,
+    command_char, invoked,
 };
 
 use crate::scene::{self, Original, Phase};
@@ -72,6 +75,50 @@ pub struct Drafts {
     edits: u64,
 }
 
+impl Draft {
+    fn kept(&self) -> Kept {
+        Kept {
+            text: self.text.clone(),
+            command: self.command.clone(),
+            reply: self.reply.as_ref().map(Original::quote),
+        }
+    }
+}
+
+/// What the core was last told to keep of each draft. `None` for one that
+/// went to the core to send: it keeps the draft or drops it with the
+/// message, whichever its answer says.
+#[derive(Default)]
+pub(crate) struct Told(HashMap<Place, Option<Kept>>);
+
+impl Told {
+    /// What to tell the core now, so it keeps `drafts` as they are, with
+    /// `None` for a draft gone. A version on its way to the core is not
+    /// told: after the core took it, that would bring back a text sent.
+    pub(crate) fn changes(&mut self, drafts: &Drafts) -> Vec<(Place, Option<Kept>)> {
+        let mut changes = Vec::new();
+        self.0.retain(|at, _| {
+            let there = drafts.all.contains_key(at);
+            if !there {
+                changes.push((at.clone(), None));
+            }
+            there
+        });
+        for (at, draft) in &drafts.all {
+            if draft.sending == Some(draft.version) {
+                self.0.insert(at.clone(), None);
+                continue;
+            }
+            let now = Some(draft.kept());
+            if self.0.get(at) != Some(&now) {
+                self.0.insert(at.clone(), now.clone());
+                changes.push((at.clone(), now));
+            }
+        }
+        changes
+    }
+}
+
 /// One version of a draft on its way to the core.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sending {
@@ -125,6 +172,23 @@ pub fn unsent_line(why: NotSent) -> String {
 impl Drafts {
     pub fn get(&self, at: &Place) -> &str {
         self.all.get(at).map_or("", |d| d.text.as_str())
+    }
+
+    /// Takes in the drafts the last run kept. Where the user wrote one
+    /// since, theirs stays.
+    pub(crate) fn load(&mut self, kept: Vec<(ServerKey, ChannelId, Kept)>) {
+        for (server, channel, kept) in kept {
+            if let Entry::Vacant(free) = self.all.entry(Place { server, channel }) {
+                self.edits += 1;
+                free.insert(Draft {
+                    text: kept.text,
+                    command: kept.command,
+                    reply: kept.reply.and_then(Original::quoted),
+                    version: self.edits,
+                    sending: None,
+                });
+            }
+        }
     }
 
     /// The bot command the user picked for the draft at `at`.
@@ -412,6 +476,83 @@ mod tests {
         let again = drafts.submit(&at).expect("a refused version goes again");
         drafts.answer(answer(again, true));
         assert_eq!(drafts.get(&at), "");
+    }
+
+    fn kept(text: &str) -> Kept {
+        Kept {
+            text: text.into(),
+            command: None,
+            reply: None,
+        }
+    }
+
+    /// The core hears of each change once, and of a draft gone. One on its
+    /// way to be a message is the core's: only what the user types on, or
+    /// the draft once refused, is told again.
+    #[test]
+    fn the_core_is_told_each_change_but_never_of_a_text_sent() {
+        let (mut drafts, mut told) = (Drafts::default(), Told::default());
+        let at = Place::of(&server(&["大厅"], 1)).unwrap();
+        let now = |draft: Option<Kept>| vec![(at.clone(), draft)];
+        assert_eq!(told.changes(&drafts), []);
+        drafts.write(at.clone(), "好的");
+        assert_eq!(told.changes(&drafts), now(Some(kept("好的"))));
+        assert_eq!(told.changes(&drafts), []);
+        drafts.answers(at.clone(), Some(original(4)));
+        let reply = Kept {
+            reply: Some(original(4).quote()),
+            ..kept("好的")
+        };
+        assert_eq!(told.changes(&drafts), now(Some(reply.clone())));
+
+        let sent = drafts.submit(&at).unwrap();
+        assert_eq!(told.changes(&drafts), [], "the core has it");
+        drafts.answer(answer(sent, false));
+        assert_eq!(told.changes(&drafts), now(Some(reply)));
+
+        let sent = drafts.submit(&at).unwrap();
+        assert_eq!(told.changes(&drafts), []);
+        drafts.write(at.clone(), "好的，马上");
+        assert_eq!(told.changes(&drafts), now(Some(kept("好的，马上"))));
+        drafts.answer(answer(sent, true));
+        assert_eq!(told.changes(&drafts), []);
+
+        // The user empties the field before the core refuses the text.
+        let sent = drafts.submit(&at).unwrap();
+        assert_eq!(told.changes(&drafts), []);
+        drafts.write(at.clone(), "");
+        assert_eq!(told.changes(&drafts), now(None));
+        drafts.answer(answer(sent, false));
+        assert_eq!(drafts.get(&at), "");
+        assert_eq!(told.changes(&drafts), []);
+    }
+
+    /// A draft kept comes back whole and goes as one just typed. It never
+    /// takes the place of what the user typed since.
+    #[test]
+    fn a_draft_kept_comes_back_unless_the_user_typed_since() {
+        let place = |channel| Place {
+            server: ServerKey([1; 32]),
+            channel: ChannelId(channel),
+        };
+        let roll = Invoke {
+            bot: howl_client::UserId([9; 32]),
+            name: "roll".into(),
+        };
+        let whole = Kept {
+            command: Some(roll.clone()),
+            reply: Some(original(4).quote()),
+            ..kept("/roll 2d20")
+        };
+        let mut drafts = Drafts::default();
+        drafts.write(place(1), "新的");
+        let all = [(place(1), kept("旧的")), (place(2), whole)];
+        drafts.load(all.map(|(at, d)| (at.server, at.channel, d)).into());
+        assert_eq!(drafts.get(&place(1)), "新的");
+        assert_eq!(drafts.get(&place(2)), "/roll 2d20");
+        let sent = drafts.submit(&place(2)).unwrap();
+        assert_eq!(sent.command, Some(roll));
+        assert_eq!(sent.reply, Some(original(4)));
     }
 
     fn original(seq: i64) -> Original {

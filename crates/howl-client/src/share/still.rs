@@ -3,8 +3,9 @@
 //!
 //! A picture is a keyframe of the share's own encoder, decoded on this
 //! device. While someone watches, only a keyframe that the encoder makes
-//! anyway counts: each watcher pays for one more. While no one does, the
-//! plane runs the encoder for one, as `due` says.
+//! anyway counts: each watcher pays for one more. While no one does, or
+//! each only hears the share, the plane asks the encoder for one, as `due`
+//! says.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,8 +21,8 @@ use crate::view::UserId;
 
 /// A share takes at most one picture in this long.
 const EVERY: Duration = Duration::from_secs(60);
-/// How long after its last picture a share that no one watches runs its
-/// encoder for the next one.
+/// How long after its last picture a share whose picture no one watches
+/// runs its encoder for the next one.
 const IDLE_EVERY: Duration = Duration::from_secs(5 * 60);
 /// How long a keyframe waits for one of a smaller layer: each layer's
 /// first frame is one, and an encoder may start them a few frames apart.
@@ -93,8 +94,8 @@ impl Stills {
         self.taken.is_none_or(|at| now >= at + EVERY)
     }
 
-    /// When the encoder of a share that no one watches should run for one
-    /// keyframe; never while no one could see the picture.
+    /// When the encoder of a share whose picture no one watches should make
+    /// one keyframe; never while no one could see the picture.
     pub fn due(&self) -> Option<Instant> {
         (self.share.is_some() && !self.viewers.is_empty()).then_some(self.next)
     }
