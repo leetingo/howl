@@ -382,8 +382,12 @@ impl Follower {
             .emit_devices(lists, |[inputs, outputs]| (inputs.clone(), outputs.clone()));
         match result {
             Ok(route) => {
-                // Audio runs, so the system has let go.
-                interrupted.store(false, SeqCst);
+                // Audio runs, so the system has let go. An interruption that
+                // began during this look holds: the next look must say why
+                // its unit stopped.
+                if held {
+                    interrupted.store(false, SeqCst);
+                }
                 self.held = false;
                 self.report.clear_failed();
                 self.report.emit_switched(route, opened || chosen);
@@ -911,6 +915,12 @@ mod tests {
         assert_eq!(switches(&events), 1, "audio runs again");
         assert!(!held.load(SeqCst), "running audio ends the interruption");
         assert_eq!(opens.load(SeqCst), 2);
+        follower.unit = None;
+        follower.step(&choice, false, Some(true), &held, |shared| {
+            held.store(true, SeqCst);
+            fake(shared)
+        });
+        assert!(held.load(SeqCst), "one that began during the look is lost");
     }
 
     #[test]
