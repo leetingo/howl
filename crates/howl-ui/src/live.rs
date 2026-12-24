@@ -6,6 +6,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -248,14 +249,17 @@ pub trait Shell: Copy + 'static {
         async move { opening.await.is_ok() }
     }
 
-    /// Lets the user keep `path`, a file Howl made, where they choose:
-    /// the desktop's save dialog, which offers the file's name, then a
-    /// copy there. A phone shows the share sheet instead. After
-    /// `Kept::Shared` the app the user chose still reads `path`.
+    /// Lets the user keep `path`, the identity file Howl made, where they
+    /// choose: the desktop's save dialog, which offers the file's name and
+    /// adds its type to a name typed without one, then a copy there. A
+    /// phone shows the share sheet instead. After `Kept::Shared` the app
+    /// the user chose still reads `path`.
     fn keep_file(self, path: PathBuf) -> impl Future<Output = Kept> + 'static {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let words = |part: Option<&OsStr>| part.map(|p| p.to_string_lossy().into_owned());
+        let kind = FileFilter::new(strings::IDENTITY_FILE.get(), words(path.extension()));
         let asking = file_dialog()
-            .file_name(name.unwrap_or_default())
+            .file_name(words(path.file_name()).unwrap_or_default())
+            .filter(kind)
             .save_file();
         async move {
             let to = match asking.await {
