@@ -97,6 +97,17 @@ fn active_notice<T: Clone + 'static>(now: Signal<u64>, sig: Signal<Option<(T, u6
     (now.get() < until).then_some(val)
 }
 
+/// Drops what `all` holds under each key that is `gone`. With none, its
+/// readers do not wake.
+fn forget<K: Clone + Eq + std::hash::Hash + 'static, V: Clone + 'static>(
+    all: Signal<HashMap<K, V>>,
+    gone: impl Fn(&K) -> bool,
+) {
+    if all.with_untracked(|all| all.keys().any(&gone)) {
+        all.update(|all| all.retain(|k, _| !gone(k)));
+    }
+}
+
 /// Runs one of the core's intents; `None` before the core starts and
 /// after it ends.
 pub fn core<R>(intent: impl FnOnce(&Core) -> R) -> Option<R> {
@@ -775,34 +786,21 @@ impl Live {
                             .and_then(|s| s.room.as_ref().map(scene::is_admin))
                     })
                 };
-                // The invites a role saw go with it, until the core's
-                // answer for the new role.
-                let drop_invites: Vec<_> = (servers.iter())
+                let gone = |k: &ServerKey| !servers.iter().any(|s| s.key == *k);
+                // What a role saw goes with it, until the core's answer
+                // for the new role.
+                let changed: Vec<_> = (servers.iter())
                     .filter(|s| was_admin(s.key) != s.room.as_ref().map(scene::is_admin))
                     .map(|s| s.key)
                     .collect();
-                if self.invites.with_untracked(|all| {
-                    drop_invites.iter().any(|k| all.contains_key(k))
-                        || all.keys().any(|k| !servers.iter().any(|s| s.key == *k))
-                }) {
-                    self.invites.update(|all| {
-                        all.retain(|k, _| servers.iter().any(|s| s.key == *k));
-                        for key in &drop_invites {
-                            all.remove(key);
-                        }
-                    });
-                }
-                let listed = |k: &ServerKey| servers.iter().any(|s| s.key == *k);
-                if self
-                    .extensions
-                    .with_untracked(|all| all.keys().any(|k| !listed(k)))
-                {
-                    self.extensions.update(|all| all.retain(|k, _| listed(k)));
-                }
-                let gone = |set: &Set| set.is_some_and(|k| !listed(&k));
-                if (self.stickers).with_untracked(|all| all.keys().any(gone)) {
-                    self.stickers.update(|all| all.retain(|set, _| !gone(set)));
-                }
+                let unseen = |k: &ServerKey| gone(k) || changed.contains(k);
+                forget(self.invites, unseen);
+                forget(self.bans, unseen);
+                forget(self.extensions, gone);
+                forget(self.stats, gone);
+                // `adding_stickers` stays: it counts what is still on its
+                // way, and each such image counts it down.
+                forget(self.stickers, |set| set.is_some_and(|k| gone(&k)));
                 shell.listed(&servers);
                 self.servers.set(servers);
                 self.loaded.set(true);
@@ -2811,6 +2809,33 @@ mod tests {
             live.apply(app, Update::Servers(vec![s_a, s_b]));
             assert!(live.invites.with_untracked(|m| !m.contains_key(&A)));
             assert!(live.invites.with_untracked(|m| m.contains_key(&B)));
+        });
+    }
+
+    #[test]
+    fn the_bans_an_admin_saw_go_with_the_role_and_the_server() {
+        with_live(|live, app| {
+            let mut s_a = online(A);
+            s_a.room.as_mut().unwrap().members[0].admin = true;
+            let s_b = online(B);
+            let bans = |server| Update::Bans {
+                server,
+                bans: Vec::new(),
+            };
+            live.apply(app, Update::Servers(vec![s_a.clone(), s_b.clone()]));
+            live.apply(app, bans(A));
+            live.apply(app, bans(B));
+            assert!(untracked(|| live.ban_rows(A)).is_some());
+            s_a.room.as_mut().unwrap().members[0].admin = false;
+            live.apply(app, Update::Servers(vec![s_a.clone(), s_b.clone()]));
+            assert!(untracked(|| live.ban_rows(A)).is_none(), "demoted");
+            assert!(untracked(|| live.ban_rows(B)).is_some());
+            live.apply(app, Update::Servers(vec![s_a.clone()]));
+            live.apply(app, Update::Servers(vec![s_a, s_b]));
+            assert!(
+                untracked(|| live.ban_rows(B)).is_none(),
+                "removed and added again"
+            );
         });
     }
 
