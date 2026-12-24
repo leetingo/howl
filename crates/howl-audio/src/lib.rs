@@ -21,6 +21,8 @@ mod agc;
 #[cfg(any(target_os = "android", test))]
 mod android_focus;
 #[cfg(any(target_os = "android", test))]
+mod android_follow;
+#[cfg(any(target_os = "android", test))]
 mod android_routes;
 #[cfg_attr(
     not(any(target_os = "macos", target_os = "ios", target_os = "android", windows)),
