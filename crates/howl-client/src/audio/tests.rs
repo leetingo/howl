@@ -859,6 +859,24 @@ fn a_closed_device_plays_the_cue_that_ends_the_call() {
     rig.release_callbacks();
 }
 
+/// The loop polls an idle voice slowly, so it is idle only while there is
+/// nothing to play, to send or to close.
+#[test]
+fn the_voice_is_idle_until_a_choice_and_after_the_tail() {
+    let (voice, _rig) = FakeRig::build(
+        Box::new(|| Ok((vec![], vec![]))),
+        Overrides::default(),
+        false,
+    );
+    assert!(voice.idle(), "before any call");
+    let (mut voice, rig) = running();
+    assert!(!voice.idle(), "in a call");
+    voice.close_device();
+    assert!(!voice.idle(), "in the tail");
+    until_dropped(&mut voice, &rig.0.drops, 1);
+    assert!(voice.idle(), "after the call");
+}
+
 /// A leave while the system lists devices wins over the join before it:
 /// the worker reads what the client wants after each step (item 5).
 #[test]

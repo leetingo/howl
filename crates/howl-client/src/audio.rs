@@ -283,6 +283,11 @@ impl Media for Voice {
         });
     }
 
+    /// The worker is told to close only once `closing` has passed.
+    fn idle(&self) -> bool {
+        (self.worker.as_ref()).is_some_and(|worker| worker.control.idle())
+    }
+
     fn set_mic(&mut self, open: bool) {
         self.mute.set(!open);
         if !open {

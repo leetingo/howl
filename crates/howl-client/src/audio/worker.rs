@@ -133,6 +133,11 @@ impl WorkerControl {
         self.update(|s| s.refresh = true);
     }
 
+    /// The client wants no device.
+    pub(super) fn idle(&self) -> bool {
+        lock(&self.state).want.is_none()
+    }
+
     /// The generation of the device the client wants now.
     pub(super) fn device(&self) -> u64 {
         self.device.load(Relaxed)
