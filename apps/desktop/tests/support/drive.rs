@@ -14,9 +14,10 @@ use howl_ui::core::Media;
 pub use howl_ui::media::Silent;
 use howl_ui::theme::{Palette, Theme};
 use nsh_core::canvas::{CanvasOp, Paint};
+use nsh_core::desktop::DesktopCommand;
 use nsh_core::platform::{Languages, Lifecycle, Locale, Os};
 use nsh_core::prelude::*;
-use nsh_core::{Checked, LiveRegion, MountItem};
+use nsh_core::{Checked, Command, LiveRegion, MountItem};
 use nsh_engine::EngineConfig;
 use nsh_testing::Headless;
 use nsh_testing::menu::Entry;
@@ -389,6 +390,18 @@ pub fn place(app: &Headless, selector: &str) -> (f32, f32, f32, f32) {
     let l = app.screen().layout(selector).unwrap().expect(selector);
     let b = l.bounds;
     (b.origin.x.0, b.origin.y.0, b.size.width.0, b.size.height.0)
+}
+
+/// The least size the window `id` was opened with, if it has one.
+pub fn least_window(app: &Headless, id: &str) -> Option<Size<Points>> {
+    let opened = (app.screen().commands().iter()).rev().find_map(|(_, c)| {
+        let Command::Desktop(d) = c else { return None };
+        match &**d {
+            DesktopCommand::OpenWindow(o) if o.options.id == id => Some(&o.options),
+            _ => None,
+        }
+    });
+    opened.expect(id).attributes.min_size.flatten()
 }
 
 /// The palette of these tests' window: the light look the system has

@@ -18,7 +18,7 @@ use nsh_core::element::desktop::{OpenChange, window};
 use nsh_core::prelude::*;
 
 use crate::controls::{Button, Segments, button, footer, form_row, segmented, switch};
-use crate::parts::{Typeset, icon};
+use crate::parts::{Typeset, icon, least_size};
 use crate::state::State;
 
 /// Each still taken so far, by its source.
@@ -34,6 +34,10 @@ pub fn picker(state: State) -> impl IntoElement {
         .parent("main")
         .title(strings::SHARE_SCREEN)
         .default_size(size(px(theme::PICKER_WIDTH), px(theme::PICKER_HEIGHT)))
+        .attributes(least_size(
+            theme::PICKER_MIN_WIDTH,
+            theme::PICKER_MIN_HEIGHT,
+        ))
         .open(move || state.picking.get().is_some())
         .on_open_change(move |e: &OpenChange| {
             if !e.open {

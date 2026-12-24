@@ -11,7 +11,7 @@ use nsh_core::element::desktop::{OpenChange, window};
 use nsh_core::prelude::*;
 
 use crate::controls::{Button, button, empty_note, group, separator};
-use crate::parts::Typeset;
+use crate::parts::{Typeset, least_size};
 use crate::state::State;
 
 pub fn dialog(state: State) -> impl IntoElement {
@@ -21,6 +21,10 @@ pub fn dialog(state: State) -> impl IntoElement {
         .parent("main")
         .title(strings::INVITE_LINKS)
         .default_size(size(px(theme::INVITES_WIDTH), px(theme::INVITES_HEIGHT)))
+        .attributes(least_size(
+            theme::INVITES_MIN_WIDTH,
+            theme::INVITES_MIN_HEIGHT,
+        ))
         .open(move || state.invites_open.get().is_some())
         .on_open_change(move |e: &OpenChange| {
             if !e.open {

@@ -35,9 +35,8 @@ use crate::controls::{
 };
 use crate::extensions;
 use crate::look::bare_key;
-use crate::parts::{Face, Typeset, admin_badge, avatar, bad_image, face};
+use crate::parts::{Face, Typeset, admin_badge, avatar, bad_image, face, least_size};
 use crate::popup::{ActionMenu, MenuItem, ValueMenu, value_menu};
-use crate::settings::least_size;
 use crate::state::State;
 use crate::stickers;
 use crate::volume::ask;
@@ -112,7 +111,10 @@ pub fn dialog(state: State) -> impl IntoElement {
             title.get().to_owned()
         })
         .default_size(size(px(theme::DIALOG_WIDTH), px(theme::DIALOG_HEIGHT)))
-        .attributes(least_size())
+        .attributes(least_size(
+            theme::SETTINGS_MIN_WIDTH,
+            theme::SETTINGS_MIN_HEIGHT,
+        ))
         .open(move || state.server_settings_open.get().is_some())
         .on_open_change(move |e: &OpenChange| {
             if !e.open {
