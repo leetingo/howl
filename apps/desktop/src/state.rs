@@ -491,12 +491,12 @@ impl State {
         self.card_edited();
     }
 
-    /// The card changed: why the last 加入 did nothing, and why an address
-    /// was not reached, no longer hold. An address still on its way stays,
-    /// so its answer still lands.
+    /// The card changed: why the last 加入 did nothing, and the address it
+    /// asked for, no longer hold. The user cannot type while that address
+    /// is dialed; a link opened then, or another card, takes its place.
     pub fn card_edited(&self) {
         self.lobby.problem.set(None);
-        self.live.clear_failed_address();
+        self.live.address.set(None);
     }
 
     /// Shows `server`, or none while one is added. What the card and the

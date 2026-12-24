@@ -1,7 +1,7 @@
 //! The stage outside a call. A saved server can ask for another invitation or renewed trust.
 //! Adding another server keeps the current call in the dock.
 
-use howl_ui::core::Joined;
+use howl_ui::core::{Joined, ServerKey};
 use howl_ui::language::Word;
 use howl_ui::live::{confirmed, core};
 use howl_ui::scene::{self, Phase};
@@ -37,7 +37,11 @@ fn trust_again(state: State) {
 
 /// Joins with what the card holds, as the core's card rule says, and
 /// shows the server it joined; 重新信任 where the server's key changed.
+/// Nothing while the last press still waits for its address.
 pub fn join(state: State) {
+    if untracked(|| waits(state)) {
+        return;
+    }
     if untracked(|| trusts_again(state)) {
         return trust_again(state);
     }
@@ -213,11 +217,20 @@ fn reason(state: State) -> impl IntoElement {
     )
 }
 
-fn line(state: State) -> Option<String> {
-    let card = (!state.adds_server())
+/// The saved server whose card shows; `None` for the add form.
+fn card(state: State) -> Option<ServerKey> {
+    (!state.adds_server())
         .then(|| state.live.server().map(|s| s.key))
-        .flatten();
-    let unreached = (state.live.address.get()).and_then(|a| a.line_on(card));
+        .flatten()
+}
+
+/// The address this card asked for is still being dialed.
+fn waits(state: State) -> bool {
+    (state.live.address.get()).is_some_and(|a| a.waits_on(card(state)))
+}
+
+fn line(state: State) -> Option<String> {
+    let unreached = (state.live.address.get()).and_then(|a| a.line_on(card(state)));
     let refused = match state.live.phase() {
         Phase::Lobby(Some(r)) => Some(scene::refusal_line(r)),
         _ => None,
@@ -227,10 +240,13 @@ fn line(state: State) -> Option<String> {
         .or(refused)
 }
 
-/// 加入, the one primary button; 重新信任 where the key changed.
+/// 加入, the one primary button; 重新信任 where the key changed; 正在连接
+/// while the address is dialed.
 fn join_button(state: State) -> View {
     let label = move || {
-        if trusts_again(state) {
+        if waits(state) {
+            strings::CONNECTING
+        } else if trusts_again(state) {
             strings::TRUST_AGAIN
         } else {
             strings::JOIN
@@ -250,6 +266,7 @@ fn join_button(state: State) -> View {
         .bg(move || colors().action)
         .role(AccessibilityRole::Button)
         .label(move || label().get())
+        .disabled(move || waits(state))
         .test_id("join")
         .on_press(move || join(state))
         .child(
@@ -267,6 +284,7 @@ fn field(state: State, value: Signal<String>, label: Word, id: &'static str) -> 
             value.set(v.to_owned());
             state.card_edited();
         })
+        .readonly(move || waits(state))
         .on_submit(move |_: &str| join(state))
         .placeholder(label)
         .label(label)
@@ -284,6 +302,7 @@ fn name_field(state: State) -> impl IntoElement {
             d.name.set(Some(v.to_owned()));
             state.card_edited();
         })
+        .readonly(move || waits(state))
         .on_submit(move |_: &str| join(state))
         .placeholder(strings::NAME)
         .label(strings::NAME)

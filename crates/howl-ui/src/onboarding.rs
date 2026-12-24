@@ -148,7 +148,7 @@ impl Welcome {
     }
 
     fn waiting(self) -> bool {
-        self.live.address.get().is_some_and(|a| a.failed.is_none())
+        (self.live.address.get()).is_some_and(|a| a.waits_on(None))
     }
 
     fn ready(self) -> bool {
