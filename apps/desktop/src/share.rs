@@ -8,6 +8,7 @@
 //! 统计信息 lays a plate over each big picture.
 
 use howl_ui::core::Member;
+use howl_ui::feeds::Feed;
 use howl_ui::language::Word;
 use howl_ui::media::Shows;
 use howl_ui::motion::{self, Feedback};
@@ -20,7 +21,7 @@ use nsh_core::element::desktop::{OpenChange, window};
 use nsh_core::prelude::*;
 
 use crate::look;
-use crate::parts::{Typeset, fluent, icon, live_tag, screen, tip};
+use crate::parts::{Typeset, fluent, icon, live_tag, screen, seen, spinner, tip};
 use crate::picture::{chip, picture_key, picture_menu, plate, stats_key};
 use crate::player::{Place, player};
 use crate::popup::{ActionMenu, action_menu};
@@ -231,6 +232,32 @@ pub fn preview_big(state: State) -> bool {
     state.preview_big.get() && previews(state)
 }
 
+/// The preview's picture, in the card or big. It runs while the window
+/// shows it, which 全屏 of a watched share does not, and turns until the
+/// core decodes it.
+pub fn preview(state: State) -> impl IntoElement {
+    let live = state.live;
+    let visible = seen();
+    live.shows(Feed::Preview, move || visible() && !state.main_full());
+    view()
+        .size_full()
+        .relative()
+        .child(screen(Shows::Preview))
+        .child(when(
+            move || !live.previewing(),
+            move || {
+                view()
+                    .absolute()
+                    .inset_0()
+                    .items_center()
+                    .justify_center()
+                    .text_color(move || colors().media_text)
+                    .test_id("preview-waits")
+                    .child(spinner(theme::ICON_MD))
+            },
+        ))
+}
+
 /// The preview big on the stage, beside any watched share: 预览 at its
 /// bottom left, its menu and 关闭, which puts it back in the card, at its
 /// top right.
@@ -246,7 +273,7 @@ fn preview_tile(state: State) -> impl IntoElement {
                 .accessible(true)
                 .role(AccessibilityRole::Image)
                 .label(strings::PREVIEW)
-                .child(screen(state.live, Shows::Preview)),
+                .child(preview(state)),
         )
         .child(motion::readout(
             move || state.stats.get(),

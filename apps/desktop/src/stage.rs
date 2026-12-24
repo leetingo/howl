@@ -13,7 +13,6 @@ use std::cell::Cell;
 
 use howl_ui::core::Member;
 use howl_ui::live::{Shell, core};
-use howl_ui::media::Shows;
 use howl_ui::motion::{self, Feedback};
 use howl_ui::scene::{self, Mark};
 use howl_ui::strings;
@@ -23,7 +22,7 @@ use nsh_core::prelude::*;
 
 use crate::look::{self, header_key};
 use crate::parts::{
-    Typeset, bot_badge, face_of, fluent, mark_slot, name_line, screen, sized_avatar, stage_you_tag,
+    Typeset, bot_badge, face_of, fluent, mark_slot, name_line, sized_avatar, stage_you_tag,
 };
 use crate::popup::At;
 use crate::state::State;
@@ -329,7 +328,7 @@ fn card(
                 .bg(move || colors().surface_media)
                 .test_id("preview")
                 .map(|v| motion::enter(v, 0.0, 0.96))
-                .child(screen(state.live, Shows::Preview))
+                .child(share::preview(state))
         }))
         .on_context_menu(move |e: &ContextMenuEvent| {
             volume::context_menu(state, &m.get(), e.page_position);

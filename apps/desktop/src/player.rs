@@ -423,7 +423,7 @@ fn picture(c: Controls, window: WindowRef) -> View {
                         state.full_screen.toggle(&window);
                     }
                 })
-                .child(screen(state.live, Shows::Watch)),
+                .child(screen(Shows::Watch)),
         )
         .child(dynamic(move || {
             line().map(|line| {

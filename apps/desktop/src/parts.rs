@@ -2,9 +2,7 @@
 //! and voice marks.
 
 use howl_ui::core::Member;
-use howl_ui::feeds::Feed;
 use howl_ui::language::Word;
-use howl_ui::live::Live;
 use howl_ui::media::{Shows, screen_view};
 use howl_ui::motion::{self, Feedback};
 use howl_ui::scene::{self, Dot, Mark};
@@ -216,38 +214,12 @@ pub fn use_screens() {
 }
 
 /// Where the picture of `shows` shows: the watched share's, or the
-/// preview of this user's own share, which runs while one shows and is
-/// seen, and turns until the core decodes it.
-pub fn screen(live: Live, shows: Shows) -> AnyElement {
-    let picture = match SCREENS.get() {
+/// preview of this user's own share.
+pub fn screen(shows: Shows) -> AnyElement {
+    match SCREENS.get() {
         Some(()) => native(screen_view(shows)).size_full().into_element(),
         None => view().size_full().into_element(),
-    };
-    if shows != Shows::Preview {
-        return picture;
     }
-    live.shows(Feed::Preview, seen());
-    view()
-        .size_full()
-        .relative()
-        .child(picture)
-        .child(when(
-            move || !live.previewing(),
-            move || {
-                view()
-                    .absolute()
-                    .top(px(0.0))
-                    .bottom(px(0.0))
-                    .left(px(0.0))
-                    .right(px(0.0))
-                    .items_center()
-                    .justify_center()
-                    .text_color(move || colors().media_text)
-                    .test_id("preview-waits")
-                    .child(spinner(theme::ICON_MD))
-            },
-        ))
-        .into_element()
 }
 
 /// One of the design's icons in `color`: the system's symbol where the
