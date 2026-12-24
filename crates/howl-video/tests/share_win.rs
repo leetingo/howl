@@ -10,7 +10,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use howl_video::{
-    Codec, Decoder, Encoder, Error, Frame, Layout, Shows, Source, decodes, encodes, still_of,
+    Codec, Decoder, Encoder, Error, Frame, Layout, Shows, Source, decodes, encodes, sources,
+    still_of,
 };
 use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_MINIMIZE, SW_RESTORE};
 
@@ -317,6 +318,28 @@ fn a_share_goes_on_while_its_window_is_minimized_or_hidden() {
         let back = said.recv_timeout(WAIT).unwrap();
         assert!(back.is_none(), "{away:?}");
     }
+}
+
+/// A full-screen game minimizes itself as its player leaves it, and then
+/// a friend starts to watch.
+#[test]
+fn a_share_of_a_minimized_window_starts_and_shows_it_once_it_is_back() {
+    let window = Window::open();
+    window.show(SW_MINIMIZE);
+    // The list leaves out a minimized window.
+    while sources()
+        .unwrap()
+        .iter()
+        .any(|s| s.source == window.source())
+    {}
+    let (tx, said) = channel();
+    let _encoder = Encoder::start(&window.source(), Codec::H264, &layout(), move |made| {
+        let _ = tx.send(made.err());
+    })
+    .expect("it waits for the window");
+    assert!(!window_closed(&said, Duration::from_secs(1)));
+    window.show(SW_RESTORE);
+    assert!(said.recv_timeout(WAIT).unwrap().is_none(), "a picture");
 }
 
 /// Not a test: the window that `Window::open` opens, in a process of its

@@ -49,7 +49,7 @@ use crate::resize::Made;
 use crate::sink::Sink;
 use crate::wgc_rules::{
     self, Attached, Facts, Kind, Monitor, Panel, app_of, closed, hwnd_of, refused, regrow,
-    shareable, window_id,
+    shareable, startable, window_id,
 };
 use crate::{Codec, Encoded, Error, Layout, Shareable, Source, Still};
 
@@ -130,7 +130,7 @@ impl Encoder {
         let capture = Capture::start(source, layout.fps, |said| {
             let share = Made {
                 source,
-                said,
+                said: startable(said),
                 codec,
                 layout,
             };

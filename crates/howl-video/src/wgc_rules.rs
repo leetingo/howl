@@ -4,6 +4,7 @@
 //! goes on.
 
 use crate::Error;
+use crate::resize::too_small;
 
 const WS_EX_TOOLWINDOW: u32 = 0x80;
 
@@ -118,9 +119,18 @@ pub(crate) fn app_of(image: &str) -> String {
     }
 }
 
+/// The size a share starts at whose source the system says is `said`:
+/// one that every encoder takes where that is too small. Unverified: a
+/// minimized window is said to be as small as its button, 160 x 28. Its
+/// share starts again at its own size once a picture tells that, and one of
+/// a window that is so small shows it scaled up.
+pub(crate) fn startable(said: (u32, u32)) -> (u32, u32) {
+    if too_small(said) { (1280, 720) } else { said }
+}
+
 /// The size to remake the frame pool at, when what it shows no longer
-/// fits its textures. A pool of no pixels fails, so an empty picture,
-/// as of a window being minimized, keeps the old pool.
+/// fits its textures. A pool of no pixels fails, so an empty picture keeps
+/// the old pool.
 pub(crate) fn regrow(pool: (i32, i32), content: (i32, i32)) -> Option<(i32, i32)> {
     (content != pool && content.0 > 0 && content.1 > 0).then_some(content)
 }
