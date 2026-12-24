@@ -172,6 +172,7 @@ impl Session {
             tries,
             since: now,
             since_ms: now_ms(),
+            voice_blocked: false,
             presence: presence::Sent::new(landed, name),
             messages: messages::Sent::new(now),
             pending: admin::Pending::default(),

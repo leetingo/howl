@@ -1031,6 +1031,7 @@ mod tests {
             me: UserId([9; 32]),
             link: Default::default(),
             online_ms: None,
+            voice_blocked: false,
             icon: None,
             channels: vec![howl_client::Channel {
                 id: ChannelId(1),

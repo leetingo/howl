@@ -150,6 +150,7 @@ impl Model {
             replies: r.recalls(),
             link: e.health.marks(),
             online_ms: e.conn.session().map(|c| c.since_ms),
+            voice_blocked: e.conn.session().is_some_and(|c| c.voice_blocked),
             icon: r.icon.map(|h| self.img(e, h)),
             channels: (r.channels.iter())
                 .map(|c| Channel {

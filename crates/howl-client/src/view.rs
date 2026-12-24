@@ -1215,6 +1215,9 @@ pub struct Room {
     /// When this session came online, by this device's clock; `None` while
     /// the link is down.
     pub online_ms: Option<u64>,
+    /// The server's UDP port does not answer this device, so no voice gets
+    /// through; only ever while online.
+    pub voice_blocked: bool,
     /// The server's icon, as an admin set it.
     pub icon: Option<Img>,
     /// In the order shown.

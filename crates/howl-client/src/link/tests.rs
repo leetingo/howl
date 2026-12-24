@@ -41,6 +41,7 @@ async fn settle() {
 struct Voice {
     socket: UdpSocket,
     open: Opener,
+    seal: Sealer,
 }
 
 impl Voice {
@@ -78,8 +79,8 @@ impl Voice {
     }
 }
 
-/// The media socket probes the server's UDP port, which is also the voice
-/// socket's; the probes are not voice.
+/// The media socket and the voice socket both probe the server's UDP port;
+/// the probes are not voice.
 fn is_probe(datagram: &[u8]) -> bool {
     datagram == howl_proto::probe::probe()
 }
@@ -140,10 +141,13 @@ impl AsyncWrite for Corked {
 
 type Events = mpsc::UnboundedReceiver<(ServerKey, u64, FromLink)>;
 
-/// The next event from the link; `None` once its task has ended.
+/// The next event from the link; `None` once its task has ended. The test
+/// server answers no probe, so `VoiceBlocked` comes in any test that lasts
+/// 2 s; `blocked` reads it.
 async fn next(events: &mut Events) -> Option<LinkEvent> {
     loop {
         match events.recv().await? {
+            (_, _, FromLink::Event(event)) if matches!(*event, LinkEvent::VoiceBlocked(_)) => {}
             (_, _, FromLink::Event(event)) => return Some(*event),
             (_, _, FromLink::Voice { .. } | FromLink::Sound(_)) => {}
         }
@@ -249,6 +253,7 @@ async fn log_in_server(
     let voice = Voice {
         socket,
         open: Opener::new(&setup.c2s),
+        seal: Sealer::new(setup.id, &setup.s2c),
     };
     let dial = Dial {
         channel: None,
@@ -514,6 +519,92 @@ async fn a_keepalive_fills_every_interval_without_voice() {
         advance(KEEPALIVE_INTERVAL + second).await;
         assert!(voice.recv().await.is_empty());
         voice.keepalive_after(KEEPALIVE_INTERVAL).await;
+    })
+    .await;
+}
+
+/// Whether each `VoiceBlocked` so far says blocked.
+fn blocked(events: &mut Events) -> Vec<bool> {
+    let mut said = Vec::new();
+    while let Ok((_, _, from)) = events.try_recv() {
+        if let FromLink::Event(event) = from
+            && let LinkEvent::VoiceBlocked(blocked) = *event
+        {
+            said.push(blocked);
+        }
+    }
+    said
+}
+
+/// Passes `time` in steps shorter than any wait of the probes, and reads
+/// what the link says of voice on the way.
+async fn blocked_over(events: &mut Events, time: Duration) -> Vec<bool> {
+    let step = Duration::from_millis(125);
+    let mut said = Vec::new();
+    for _ in 0..time.as_millis() / step.as_millis() {
+        advance(step).await;
+        settle().await;
+        said.extend(blocked(events));
+    }
+    said
+}
+
+/// The voice socket's address, from the next keepalive.
+async fn voice_from(voice: &Voice) -> SocketAddr {
+    let mut buf = [0; MAX_DATAGRAM + 1];
+    loop {
+        let (n, from) = voice.socket.recv_from(&mut buf).await.unwrap();
+        if !is_probe(&buf[..n]) {
+            return from;
+        }
+    }
+}
+
+/// The link says once that voice cannot reach a server whose UDP port
+/// answers nothing, and once that it can again, at the first answer or at
+/// the first voice. A probe goes at least every 2 s meanwhile, so the end
+/// shows soon.
+#[tokio::test(start_paused = true)]
+async fn a_server_deaf_to_udp_blocks_voice_until_it_answers() {
+    held(async {
+        let (_handle, mut events, mut link, mut voice) = log_in_with(&[]).await;
+        let mut server = async |time| {
+            // The TCP link stays up throughout.
+            link.send(&ServerMsg::Pong).await.unwrap();
+            blocked_over(&mut events, time).await
+        };
+        const NOTHING: [bool; 0] = [];
+        let second = Duration::from_secs(1);
+        let at = voice_from(&voice).await;
+        assert_eq!(server(second).await, NOTHING, "the quick probes go on");
+        assert_eq!(server(2 * second).await, [true]);
+        assert_eq!(server(10 * second).await, NOTHING, "said already");
+
+        // An answer to a probe from the voice socket itself: the media
+        // socket's may take another route.
+        let mut buf = [0; MAX_DATAGRAM + 1];
+        while voice.socket.try_recv(&mut buf).is_ok() {}
+        assert_eq!(server(2 * second).await, NOTHING);
+        let mut probed = false;
+        while let Ok((n, from)) = voice.socket.try_recv_from(&mut buf) {
+            probed |= from == at && is_probe(&buf[..n]);
+        }
+        assert!(probed, "no probe from the voice socket in 2 s");
+        let answer = howl_proto::probe::answer(&howl_proto::probe::probe(), at).unwrap();
+        voice.socket.send_to(&answer, at).await.unwrap();
+        assert_eq!(server(second).await, [false]);
+
+        // It dies in the call: 5 s of quiet, then 2 s of quick probes.
+        assert_eq!(server(5 * second).await, NOTHING);
+        assert_eq!(server(2 * second).await, [true]);
+
+        // Voice proves it as an answer does; a forged datagram does not.
+        let forged = Sealer::new(VoiceId(1), &[9; 32]).seal(&[]);
+        voice.socket.send_to(&forged, at).await.unwrap();
+        assert_eq!(server(second).await, NOTHING, "forged");
+        let sealed = voice.seal.seal(&[]);
+        voice.socket.send_to(&sealed, at).await.unwrap();
+        assert_eq!(server(second).await, [false]);
     })
     .await;
 }
