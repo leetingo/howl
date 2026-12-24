@@ -1177,7 +1177,7 @@ fn settle(state: State) {
 #[cfg(test)]
 pub(crate) mod tests {
     use howl_ui::core::Settings;
-    use howl_ui::core::{Channel, ChannelId, Status, Update, VoiceQuality};
+    use howl_ui::core::{Channel, ChannelId, ShareProblem, Status, Update, VoiceQuality};
     use howl_ui::fixture::{self, member, room, server};
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
@@ -1292,6 +1292,28 @@ pub(crate) mod tests {
             settle(state);
             assert_eq!(state.sheet.get_untracked(), None);
         });
+    }
+
+    /// Why a share or a watch ended shows also while another server is in
+    /// view, as the desktop shows it.
+    #[test]
+    fn a_share_that_ends_out_of_view_says_why() {
+        #[component]
+        fn Page() -> impl IntoElement {
+            let state = State::new();
+            let mut a = mk_server(1, 2, Status::Online);
+            let b = mk_server(2, 2, Status::Online);
+            a.room.as_mut().unwrap().share_problem = Some(ShareProblem::Unreachable);
+            (state.live).apply(state, Update::Servers(vec![a, b.clone()]));
+            state.live.picked.set(Some(b.key));
+            nsh_core::element::desktop::window()
+                .id("main")
+                .content(move || view().flex_1().child(crate::home::notes(state)))
+        }
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Page>())).unwrap();
+        app.settle();
+        let texts = app.screen().texts();
+        assert_eq!(app.screen().count("id:note").unwrap(), 1, "{texts:?}");
     }
 
     fn on(server: &Server, channel: u32) -> RoomPage {

@@ -229,9 +229,8 @@ type Note = (u64, String, bool);
 
 /// What floats above the bars, so no row under it moves: the room's
 /// notice strip, by `scene::notice_lines`, as the desktop shows it under
-/// its chat; then why the last share or watch ended, which the desktop
-/// says beside its share button, or why the picker or camera could not
-/// open.
+/// its chat; then `share::went_wrong`, on whichever server, which the
+/// desktop says beside its share button.
 pub fn notes(state: State) -> impl IntoElement {
     let l = &PHONE;
     let lines = computed(move || -> Vec<Note> {
@@ -247,10 +246,10 @@ pub fn notes(state: State) -> impl IntoElement {
             .flatten();
         let room = scene::notice_lines(&server, copied, chat);
         let room = room.iter().map(|n| (n.key(), n.label(), n.problem()));
-        // Why the phone's picker or camera could not open goes first.
         let picker = state.live.pick_problem.get().map(|(why, _)| why);
-        let share = picker
-            .or(server.room.as_ref().and_then(|r| r.share_problem))
+        let call = state.live.call();
+        let share = (state.live.servers)
+            .with(|all| share::went_wrong(all, call.as_ref(), picker))
             .map(|p| (u64::MAX - 1, share::problem_line(p).get().to_owned(), true));
         room.chain(share).collect()
     });

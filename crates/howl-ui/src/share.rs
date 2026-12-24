@@ -171,22 +171,27 @@ pub fn my_source(servers: &[Server]) -> Option<(ServerKey, &ShareSource)> {
     (servers.iter()).find_map(|s| Some((s.key, s.room.as_ref()?.share.as_ref()?)))
 }
 
-/// The line beside the share button: why the picker failed (`picker`),
-/// else why a share or a watch ended on any server, the call's first, else
-/// why the button does nothing, naming the system that shares where `can`
-/// (`None` until known) says this one is too old. `None` while all is
-/// well.
+/// Why the picker failed (`picker`), else why a share or a watch ended on
+/// any server, the call's first.
+pub fn went_wrong(
+    servers: &[Server],
+    call: Option<&Server>,
+    picker: Option<ShareProblem>,
+) -> Option<ShareProblem> {
+    let ended = |s: &Server| s.room.as_ref().and_then(|r| r.share_problem);
+    (picker.or_else(|| call.and_then(ended))).or_else(|| servers.iter().find_map(ended))
+}
+
+/// The line beside the share button: `went_wrong`, else why the button
+/// does nothing, naming the system that shares where `can` (`None` until
+/// known) says this one is too old. `None` while all is well.
 pub fn share_line(
     servers: &[Server],
     call: Option<&Server>,
     can: Option<CanShare>,
     picker: Option<ShareProblem>,
 ) -> Option<Word> {
-    let problem = |s: &Server| s.room.as_ref().and_then(|r| r.share_problem);
-    let ended = call
-        .and_then(problem)
-        .or_else(|| servers.iter().find_map(problem));
-    if let Some(problem) = picker.or(ended) {
+    if let Some(problem) = went_wrong(servers, call, picker) {
         return Some(problem_line(problem));
     }
     match share_button(servers, call, can.map(starts)) {
