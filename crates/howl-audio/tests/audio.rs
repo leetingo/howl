@@ -47,6 +47,15 @@ fn assert_full_level(frame: &[f32; FRAME], what: &str) {
     assert!((0.8..1.25).contains(&ratio), "{what}: level {ratio}");
 }
 
+/// What `track`, a voice's, plays on each side.
+fn render_voice(track: &mut Track, out: &mut [f32; FRAME]) -> bool {
+    let mut played = [[9.0; 2]; FRAME];
+    let playing = track.render(&mut played);
+    assert!(played.iter().all(|[left, right]| left == right));
+    *out = played.map(|[left, _]| left);
+    playing
+}
+
 fn str(packet: &[u8]) -> &str {
     std::str::from_utf8(packet).unwrap_or("opus")
 }
@@ -63,7 +72,7 @@ fn a_clean_stream_plays_without_a_break() {
     for (seq, packet) in packets(100).iter().enumerate() {
         track.push(clock(seq), seq as u32, packet);
         // A new stream holds one frame over its first packet, in silence.
-        assert_eq!(track.render(&mut out), seq > 0, "tick {seq}");
+        assert_eq!(render_voice(&mut track, &mut out), seq > 0, "tick {seq}");
         // The decoder starts silent for its look-ahead, inside frame 0.
         if seq > 1 {
             assert_full_level(&out, &format!("tick {seq}"));
@@ -167,10 +176,10 @@ fn playout_resumes_as_soon_as_a_stall_ends() {
         // longest one, the stall's first frame, and takes the next.
         let steady = (stall - 1).min(CAP);
         // `play` deletes no frame, so the frame of margin a new stream
-        // holds stays: frame 99 plays at tick 100, and frames 100 to 103
-        // are concealed. Frame 104 is the first one left, unless a later
+        // holds stays: frame 99 plays at tick 100, and frames 100 to 105
+        // are concealed. Frame 106 is the first one left, unless a later
         // one is already due as the stall ends.
-        let first = 104.max(back - steady);
+        let first = 106.max(back - steady);
         let at = first + steady;
         let wanted: Vec<String> = (back..got.len())
             .map(|k| match k < at {
@@ -320,7 +329,7 @@ fn a_talk_on_a_slower_route_starts_at_its_oldest_frame() {
 /// from its first tick: after a pause on a route 640 ms or more slower, or
 /// from a sender that stalled 640 ms and numbers on. Its first frame is
 /// newer than any before and later than the cap, so it starts a route
-/// that makes it due at once. A stalled sender's first 4 frames were
+/// that makes it due at once. A stalled sender's first 6 frames were
 /// concealed before the stall showed, so they are gone, as after a shorter
 /// stall.
 #[test]
@@ -340,7 +349,7 @@ fn a_talk_a_window_behind_the_schedule_is_heard() {
             _ => vec![],
         });
         let wanted: Vec<String> = (back - behind..back + 100 - behind)
-            .map(|seq| match seq < sent + 4 {
+            .map(|seq| match seq < sent + 6 {
                 true => "-".to_string(),
                 false => seq.to_string(),
             })
@@ -368,7 +377,7 @@ fn a_straggler_a_window_late_is_dropped() {
         _ => talk(k),
     });
     assert_eq!(late, clean);
-    assert!(clean[114..].iter().all(|s| s == "-"));
+    assert!(clean[117..].iter().all(|s| s == "-"));
 }
 
 /// A talk whose first packet is lost is heard from its first frame, through
@@ -603,8 +612,11 @@ fn one_packet_plays() {
     let mut track = Track::new().unwrap();
     let mut out = [0.0; FRAME];
     track.push(clock(0), 7, &packets(1)[0]);
-    assert!(!track.render(&mut out), "a new stream waits a frame");
-    assert!(track.render(&mut out), "the only packet plays");
+    assert!(
+        !render_voice(&mut track, &mut out),
+        "a new stream waits a frame"
+    );
+    assert!(render_voice(&mut track, &mut out), "the only packet plays");
     assert!(level(&out) > 0.0);
 }
 
@@ -628,7 +640,7 @@ fn random_loss_is_repaired_with_fec() {
             track.push(clock(seq), seq as u32, &packets[seq]);
             jitter.push(clock(seq), seq as u32, &packets[seq], true);
         }
-        track.render(&mut out);
+        render_voice(&mut track, &mut out);
         let frame = match jitter.pop() {
             Some(Playout::Packet(packet)) => {
                 clean += 1;
@@ -644,7 +656,7 @@ fn random_loss_is_repaired_with_fec() {
             Some(Playout::Conceal) => {
                 clean = 0;
                 concealed += 1;
-                decoder.conceal(&mut expected).unwrap();
+                decoder.conceal_speech(&mut expected).unwrap();
                 None
             }
             None if seq == 0 => None,
@@ -659,9 +671,8 @@ fn random_loss_is_repaired_with_fec() {
         // look-ahead.
         quiet += usize::from(level <= 0.2 && seq > 1);
         faded += usize::from(level <= 0.8 && seq > 1);
-        // Measured: libopus fades back in over six frames after two
-        // concealed ones, and is at full level once past that.
-        if clean >= 8 {
+        // The frames right after a loss still blend into it.
+        if clean >= 3 {
             assert_full_level(&out, &format!("tick {seq}"));
         }
         played.extend(frame);
@@ -678,11 +689,11 @@ fn random_loss_is_repaired_with_fec() {
         fec >= repairable - 1,
         "{fec} of {repairable} losses repaired"
     );
-    // The first loss costs two concealed frames and the fade-in after
-    // them: the buffer has yet to measure that it needs FEC headroom.
+    // The first loss is concealed: the buffer has yet to measure that it
+    // needs FEC headroom.
     assert!(concealed <= 3, "{concealed} frames concealed");
     assert!(quiet <= 3, "{quiet} renders came out near silent");
-    assert!(faded <= 9, "{faded} renders came out below full level");
+    assert!(faded <= 4, "{faded} renders came out below full level");
 }
 
 #[test]
@@ -762,21 +773,21 @@ fn a_silent_speaker_stops_the_track() {
     let mut out = [0.0; FRAME];
     for (seq, packet) in packets.iter().enumerate() {
         track.push(clock(seq), seq as u32, packet);
-        assert_eq!(track.render(&mut out), seq > 0, "tick {seq}");
+        assert_eq!(render_voice(&mut track, &mut out), seq > 0, "tick {seq}");
     }
-    // Frame 9 plays at tick 10. Opus conceals the pause for four frames,
+    // Frame 9 plays at tick 10. Opus conceals the pause for six frames,
     // the last of its own sound, and then the track reports that it has
     // nothing to play.
-    assert!(track.render(&mut out), "frame 9");
-    let quiet = (11..40).position(|_| !track.render(&mut out));
-    assert_eq!(quiet, Some(4), "the track played on for {quiet:?} frames");
+    assert!(render_voice(&mut track, &mut out), "frame 9");
+    let quiet = (11..40).position(|_| !render_voice(&mut track, &mut out));
+    assert_eq!(quiet, Some(6), "the track played on for {quiet:?} frames");
     assert!(out.iter().all(|&s| s == 0.0));
     // The talk resumes at frame 40. Frame 39 is due at tick 40, under the
     // margin a stream holds for its first 100 arrivals. Its sender sent
     // nothing, and packet 40 carries no FEC for it, so tick 40 stays silent.
     for seq in 40..50 {
         track.push(clock(seq), seq as u32, &packets[seq % 10]);
-        assert_eq!(track.render(&mut out), seq > 40, "tick {seq}");
+        assert_eq!(render_voice(&mut track, &mut out), seq > 40, "tick {seq}");
     }
 }
 
@@ -795,18 +806,21 @@ fn a_loss_right_after_a_deletion_is_concealed() {
             None if k == 104 => track.push(clock(k), 104, lone),
             None => {}
         }
-        track.render(&mut out);
+        render_voice(&mut track, &mut out);
     }
     // Frames 100 to 103 are lost. Tick 104 conceals the fourth of them,
     // finds it quiet, and plays frame 104 there instead. The frames after
-    // it are lost as well, and get the four concealment frames in full.
+    // it are lost as well, and get the six concealment frames in full.
     assert!(level(&out) > AMPLITUDE / 4.0, "frame 104: {}", level(&out));
-    assert!(track.render(&mut out), "tick 105 went silent");
+    assert!(render_voice(&mut track, &mut out), "tick 105 went silent");
     assert!(level(&out) > 0.0);
-    for k in 106..109 {
-        assert!(track.render(&mut out), "tick {k} went silent");
+    for k in 106..111 {
+        assert!(render_voice(&mut track, &mut out), "tick {k} went silent");
     }
-    assert!(!track.render(&mut out), "tick 109 concealed a fifth frame");
+    assert!(
+        !render_voice(&mut track, &mut out),
+        "tick 111 concealed a seventh frame"
+    );
 }
 
 #[test]
@@ -1089,7 +1103,7 @@ fn run(link: &Link, seed: u32) -> Report {
                 // A break in playout: the buffer owes the listener every
                 // frame of concealment that still carries sound first.
                 assert!(
-                    concealed >= 4 || !playing,
+                    concealed >= 6 || !playing,
                     "render {k}: silence after {concealed} concealed frames"
                 );
                 // The renders after the last packet are not a break.
@@ -1266,7 +1280,7 @@ fn the_delay_stays_bounded_on_a_bad_link() {
             "{what}: the delay stayed at {calm:.1} ms"
         );
         // The 400 ms stall is 20 frames of nothing; concealment covers the
-        // first four of a break, and silence the rest.
+        // first six of a break, and silence the rest.
         assert!(r.silent < 150, "{what}: {} silent frames", r.silent);
     }
 }
@@ -1395,7 +1409,7 @@ fn the_delay_comes_back_down_after_a_burst() {
             track.push(clock(k), pushed as u32, &packets[pushed]);
             pushed += 1;
         }
-        track.render(&mut out);
+        render_voice(&mut track, &mut out);
         let loud = level(&out) > AMPLITUDE / 4.0;
         if loud && quiet {
             // Words start at frames 0, 25, 50 and so on.
@@ -1434,22 +1448,38 @@ fn the_delay_comes_back_down_after_a_burst() {
 
 #[test]
 fn the_mixer_sums_and_drops_bad_samples() {
-    let mut a = [0.0; FRAME];
-    let mut b = [0.0; FRAME];
-    (a[0], b[0]) = (0.25, 0.5);
-    (a[1], b[1]) = (0.75, 0.25);
-    (a[2], b[2]) = (-0.75, -0.25);
-    (a[3], b[3]) = (f32::NAN, 0.5);
-    (a[4], b[4]) = (f32::INFINITY, -0.25);
-    let mut out = [9.0; FRAME];
+    let mut a = [[0.0; 2]; FRAME];
+    let mut b = [[0.0; 2]; FRAME];
+    (a[0], b[0]) = ([0.25, 0.0], [0.5, -0.5]);
+    (a[1], b[1]) = ([-0.75, 0.75], [-0.25, 0.25]);
+    (a[2], b[2]) = ([f32::NAN, 0.25], [0.5, 0.5]);
+    (a[3], b[3]) = ([0.25, f32::INFINITY], [0.5, -0.25]);
+    let mut out = [[9.0; 2]; FRAME];
     Mixer::sum([&a, &b], &mut out);
-    assert_eq!(out[..5], [0.75, 1.0, -1.0, 0.5, -0.25]);
-    assert!(out[5..].iter().all(|&s| s == 0.0));
+    assert_eq!(
+        out[..4],
+        [[0.75, -0.5], [-1.0, 1.0], [0.5, 0.75], [0.75, -0.25]]
+    );
+    assert!(out[4..].iter().all(|&s| s == [0.0; 2]));
+}
+
+/// A side past full scale turns both down by one gain: a sound keeps its
+/// place between them, and a quiet side does not come up.
+#[test]
+fn the_louder_side_sets_the_mixers_gain_for_both() {
+    for (loud, quiet) in [(0, 1), (1, 0)] {
+        let mut mixer = Mixer::default();
+        let mut sum = [0.0; 2];
+        (sum[loud], sum[quiet]) = (2.0, 0.5);
+        let heard = mixer.limit(sum);
+        assert_eq!((heard[loud], heard[quiet]), (1.0, 0.25));
+        assert_eq!(mixer.gain(), 0.5);
+    }
 }
 
 /// What `mixer` plays of `frame`.
 fn limited(mixer: &mut Mixer, frame: [f32; FRAME]) -> [f32; FRAME] {
-    frame.map(|s| mixer.limit(s))
+    frame.map(|s| mixer.limit([s; 2])[0])
 }
 
 /// After a peak e^2 times full scale, the mixer's gain is 1/e^2 and comes back

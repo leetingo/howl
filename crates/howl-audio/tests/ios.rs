@@ -139,7 +139,7 @@ fn a_duplex_dropped_in_on_event_returns_at_once_and_its_callback_stops() {
             Boundary::default(),
             on_event,
             move |_, _, output, _| {
-                output.fill(0.0);
+                output.fill([0.0; 2]);
                 seen.fetch_add(1, SeqCst);
             },
         );
@@ -160,7 +160,7 @@ fn a_duplex_dropped_in_on_event_returns_at_once_and_its_callback_stops() {
             Choice::default(),
             Boundary::default(),
             record,
-            |_, _, output, _| output.fill(0.0),
+            |_, _, output, _| output.fill([0.0; 2]),
         )
         .unwrap();
         let opened = opening.elapsed();
@@ -186,7 +186,7 @@ fn a_drop_while_on_event_runs_returns_after_its_wait_and_no_event_follows() {
             Choice::default(),
             Boundary::default(),
             on_event,
-            |_, _, output, _| output.fill(0.0),
+            |_, _, output, _| output.fill([0.0; 2]),
         )
         .unwrap();
         let first = received.recv_timeout(Duration::from_secs(5)).unwrap();

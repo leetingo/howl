@@ -22,7 +22,7 @@ use objc2_core_audio::{
 };
 use objc2_core_foundation::{CFRetained, CFString};
 
-use crate::callback::Shared;
+use crate::callback::{Channels, Shared};
 use crate::control::{Backend, Control, Emit};
 use crate::follow::{Follower, Plan, Platform};
 use crate::vpio::{self, check};
@@ -627,7 +627,6 @@ struct Unit {
 impl Unit {
     fn speaker(output: AudioObjectID, shared: &Arc<Shared>) -> Result<Self, DeviceError> {
         let audio = vpio::Unit::speaker(output, MIN_INPUT, shared)?;
-        audio.start()?;
         Ok(Self {
             audio,
             input: None,
@@ -645,11 +644,8 @@ impl Unit {
         shared: &Arc<Shared>,
     ) -> Result<Self, DeviceError> {
         lock(&ECHOES).before = Some(speakers());
-        let vpio = vpio::Unit::new(Some((input, output)), MIN_INPUT, cancel_echo, shared);
-        let vpio = vpio.and_then(|vpio| {
-            vpio.hold(true);
-            vpio.start().map(|()| vpio)
-        });
+        let (devices, stereo) = (Some((input, output)), Channels::Stereo);
+        let vpio = vpio::Unit::open(devices, MIN_INPUT, cancel_echo, true, stereo, shared);
         let echoes = lock(&ECHOES).learn(speakers());
         match vpio {
             Ok(mut vpio) => {
@@ -674,6 +670,7 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+    use crate::Stereo;
     use crate::turn::{TESTS, Turn};
     use crate::vpio::tests::{LIVE, PEAK};
     use crate::{Boundary, DeviceEvent, Duplex};
@@ -940,10 +937,10 @@ mod tests {
         let seen = Arc::clone(&calls);
         let shared = Arc::new(Shared::new(
             Boundary::default(),
-            move |input: &[f32], _, output: &mut [f32], _| {
+            move |input: &[f32], _, output: &mut [Stereo], _| {
                 assert_eq!(input.len(), output.len());
                 lock(&seen).push((input.len(), input.iter().all(|&s| s == 0.0)));
-                output.fill(0.0);
+                output.fill([0.0; 2]);
             },
         ));
         let speaker = Look::read().unwrap().default(Direction::Output).unwrap();
@@ -1043,7 +1040,7 @@ mod tests {
                 let _ = events.send(event);
             },
             move |_, _, output, _| {
-                output.fill(0.0);
+                output.fill([0.0; 2]);
                 lock(&seen).push(Instant::now());
             },
         )
@@ -1133,7 +1130,7 @@ mod tests {
                         let _ = dropped.send(start.elapsed());
                     }
                 },
-                |_, _, output, _| output.fill(0.0),
+                |_, _, output, _| output.fill([0.0; 2]),
             )
             .unwrap(),
         );

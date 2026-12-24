@@ -155,7 +155,9 @@ impl FakeRig {
     }
 
     /// Runs a period as a Duplex does, with the capture boundary's epoch.
+    /// Voices and cues play the same on both sides: `output` is one of them.
     fn process(&self, input: &[f32], output: &mut [f32]) {
+        let mut played = vec![[0.0; 2]; output.len()];
         let epoch = lock(&self.0.boundary).as_ref().map_or(0, Boundary::epoch);
         if let Some(cb) = lock(&self.0.audio_cb).as_mut() {
             cb(
@@ -164,9 +166,13 @@ impl FakeRig {
                     epoch,
                     ..Mic::default()
                 },
-                output,
+                &mut played,
                 None,
             );
+        }
+        for (output, [left, right]) in output.iter_mut().zip(played) {
+            assert_eq!(left, right);
+            *output = left;
         }
     }
 
@@ -661,7 +667,7 @@ fn switching_to_the_key_drops_the_gate_pre_roll_and_the_queue_at_once() {
     let boundary = port.boundary();
     let mut voice = Voice::from_port(port);
     voice.set_mic(true);
-    let mut out = [0.0; FRAME];
+    let mut out = [[0.0; 2]; FRAME];
     let mut sent: Vec<u32> = Vec::new();
     let talk = speech(6);
     let mut talk = talk.as_chunks::<FRAME>().0.iter();

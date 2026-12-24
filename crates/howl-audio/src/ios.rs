@@ -21,7 +21,7 @@ use objc2_avf_audio::{
 };
 use objc2_foundation::{NSArray, NSError, NSNotification, NSNotificationCenter, NSNumber};
 
-use crate::callback::Shared;
+use crate::callback::{Channels, Shared};
 use crate::control::{Backend, Control, Emit, ReportState, Wait};
 use crate::ios_ports::{self, Kind, Port};
 use crate::permission::Permission;
@@ -274,6 +274,9 @@ struct Follower {
     /// Whether `unit` was built with echo cancellation. VPIO takes its
     /// bypass before it initializes, so a change builds a new unit.
     cancel_echo: bool,
+    /// The output `unit` opened on in mono, as the output has one channel
+    /// or VPIO refused two.
+    mono_on: Option<String>,
 }
 
 impl Backend for Follower {
@@ -306,6 +309,7 @@ impl Follower {
             unallowed: false,
             held: false,
             cancel_echo: true,
+            mono_on: None,
         }
     }
 
@@ -340,6 +344,10 @@ impl Follower {
         if self.cancel_echo != choice.cancel_echo {
             self.unit = None;
         }
+        let now = || route(allowed).map_or(String::new(), |(_, output)| output.uid);
+        if (self.mono_on.as_ref()).is_some_and(|on| outgrown(on, &now(), channels())) {
+            self.unit = None;
+        }
         let opened = self.unit.is_none();
         let result = if opened {
             if self.turn.is_none() {
@@ -353,6 +361,15 @@ impl Follower {
             steer(choice)
         };
         let result = result.and_then(|()| route(allowed));
+        if let Ok((_, output)) = &result {
+            let one = channels() < 2;
+            self.shared.plays_on(output.playback);
+            self.shared.has_one_channel(one);
+            if opened {
+                let mono = (self.unit.as_ref()).is_some_and(|u| u.channels() == Channels::Mono);
+                self.mono_on = mono.then(|| output.uid.clone());
+            }
+        }
         if result.is_err() {
             self.unit = None;
         }
@@ -590,9 +607,26 @@ fn routed(
     Ok((input, output))
 }
 
+/// The channels the route plays: one where a Bluetooth headset is in a call.
+fn channels() -> isize {
+    // SAFETY: the shared session is thread-safe.
+    autoreleasepool(|_| unsafe { AVAudioSession::sharedInstance().outputNumberOfChannels() })
+}
+
+/// Whether a unit that opened in mono on the output `on` needs a new one,
+/// which can play stereo `now`. Only another output counts: one whose count
+/// changes as a unit starts would have it built over and over.
+fn outgrown(on: &str, now: &str, channels: isize) -> bool {
+    channels >= 2 && !now.is_empty() && now != on
+}
+
 /// A unit on the session's route.
 fn open(shared: &Arc<Shared>, cancel_echo: bool) -> Result<Unit, DeviceError> {
-    Unit::open(None, MIN_INPUT, cancel_echo, shared)
+    let wanted = match channels() {
+        2.. => Channels::Stereo,
+        _ => Channels::Mono,
+    };
+    Unit::open(None, MIN_INPUT, cancel_echo, false, wanted, shared)
 }
 
 #[cfg(test)]
@@ -789,6 +823,18 @@ mod tests {
         follower.step(&Choice::default(), false, Some(true), &FREE, open);
         assert_eq!(switches(&events), 1, "no new unit");
         assert!(runs(&calls), "no callback after the new unit");
+    }
+
+    #[test]
+    fn a_mono_unit_is_built_again_on_another_output_with_two_channels_alone() {
+        for (now, channels, new) in [
+            ("headset", 2, false),
+            ("speaker", 1, false),
+            ("", 2, false),
+            ("speaker", 2, true),
+        ] {
+            assert_eq!(outgrown("headset", now, channels), new, "{now} {channels}");
+        }
     }
 
     #[test]
