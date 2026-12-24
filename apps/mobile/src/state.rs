@@ -973,13 +973,16 @@ fn open_asked_chat(state: State) {
 /// them to, unless they chose another chat to read. The core keeps a
 /// tap's move over an admin's while it is on its way.
 fn follow_my_channel(state: State) {
-    let last = Cell::new(None::<ChannelId>);
+    let last = Cell::new(None::<(ServerKey, Option<ChannelId>)>);
     effect(move || {
-        let mine = state.live.room().and_then(|r| scene::viewed(&r));
-        if mine == last.replace(mine) {
+        let mine = (state.live.server()).map(|s| (s.key, s.room.as_ref().and_then(scene::viewed)));
+        let before = last.replace(mine);
+        // Another server came into view: what showed it chose its page,
+        // and its channels are not those of the last one.
+        if mine == before || mine.map(|m| m.0) != before.map(|b| b.0) {
             return;
         }
-        if let Some(channel) = mine {
+        if let Some((_, Some(channel))) = mine {
             state.reroute(|r| match r {
                 Route::Room(room, over) => Route::Room(RoomPage { channel, ..room }, over),
                 root => root,
@@ -988,19 +991,28 @@ fn follow_my_channel(state: State) {
     });
 }
 
-/// In voice, a chat read with 查看消息 lasts while its page shows: then
-/// the chat, and the room page with it, follow this user's own channel
-/// again. Out of voice the chat read is what the room page shows, and
-/// stays.
+/// In voice, a chat read with 查看消息 lasts while its page shows, or is
+/// asked for again: then the chat, and the room page with it, follow this
+/// user's own channel again. Out of voice the chat read is what the room
+/// page shows, and stays.
 fn end_peek(state: State) {
     effect(move || {
         let chat = state.route.get().pages().contains(&Page::Chat);
+        let asked = state.chat_asked.get();
         let Some(server) = state.live.server() else {
             return;
         };
-        let peek =
-            (server.room.as_ref()).is_some_and(|r| scene::in_voice(r) && r.viewing.is_some());
-        if peek && !chat {
+        let read = (server.room.as_ref())
+            .filter(|r| scene::in_voice(r))
+            .and_then(|r| r.viewing);
+        let Some(channel) = read else {
+            return;
+        };
+        let page = RoomPage {
+            server: server.key,
+            channel,
+        };
+        if !chat && asked != Some(page) {
             untracked(|| core(|c| c.view_chat(server.key, None)));
         }
     });

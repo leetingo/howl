@@ -1101,7 +1101,16 @@ mod plan {
         if known && !shown {
             join_channel(server, place.channel)
         } else if scene::in_voice(room) {
-            take_call(server)
+            let mut out = take_call(server);
+            // A chat read with 查看消息 ends as its page goes, which the
+            // press may have done just now: `room` does not say so yet.
+            if room.viewing == Some(place.channel) {
+                out.push(Action::ViewChat {
+                    server: server.key,
+                    channel: room.viewing,
+                });
+            }
+            out
         } else {
             Vec::new()
         }
@@ -1440,15 +1449,22 @@ mod tests {
             [Action::SetActive(A)],
             "already there"
         );
+        // A note of the chat read with 查看消息 keeps it, and moves no one.
+        let mut reads = server(A, Status::Online, true);
+        reads.room.as_mut().unwrap().viewing = Some(ChannelId(2));
+        let view = |channel| Action::ViewChat {
+            server: A,
+            channel: Some(ChannelId(channel)),
+        };
+        assert_eq!(
+            plan::open_note(&[reads], &place(2)),
+            [Action::SetActive(A), view(2)]
+        );
         let on_its_way = [server(A, Status::Connecting { attempt: 1 }, true)];
         assert_eq!(plan::open_note(&on_its_way, &place(2)), []);
         assert_eq!(plan::open_note(&[], &place(2)), []);
         // Out of voice the note's chat shows, and the call stays.
         let out = [out_of_voice(A)];
-        let view = |channel| Action::ViewChat {
-            server: A,
-            channel: Some(ChannelId(channel)),
-        };
         assert_eq!(plan::open_note(&out, &place(2)), [view(2)]);
         assert_eq!(plan::open_note(&out, &place(1)), [], "it shows");
     }

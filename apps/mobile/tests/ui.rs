@@ -6309,6 +6309,50 @@ fn a_message_in_the_back_shows_a_note_that_opens_its_chat() {
     });
 }
 
+/// A note of the chat read with 查看消息, pressed from the back, opens
+/// that chat again, and not the one of this user's own channel: what they
+/// write next goes there. Their voice stays where it is.
+#[test]
+fn a_note_of_the_chat_read_opens_that_chat_again() {
+    both_os(|os, dir| {
+        let (link, key) = server("杭州");
+        let peer = Peer::join(&dir.join("lan"), &link, "阿岚", 1, false);
+        let mut app = enter(os, &dir.join("me"), &link);
+        app.set_environment("a platform that shows notifications", |e| {
+            e.notifications = true;
+        })
+        .unwrap();
+        to_channels(&mut app);
+        let games = channel_key(&app, "游戏开黑");
+        choose_held(&mut app, &games, "view-messages");
+        let reads = |a: &Headless| named(a, "聊天，游戏开黑").is_some();
+        until(&mut app, "游戏开黑's chat", reads);
+
+        app.set_environment("the app in the back", |e| {
+            e.lifecycle = Lifecycle::Background;
+        })
+        .unwrap();
+        peer.say("在吗");
+        until(&mut app, "the first note asks", |a| asked(a).len() == 1);
+        permit(&mut app, 0, "granted");
+        until(&mut app, "the note", |a| asked(a).len() == 2);
+        press_note(&mut app, &note_id(key, support::id_of(1)));
+        app.set_environment("the app in front", |e| {
+            e.lifecycle = Lifecycle::Active;
+        })
+        .unwrap();
+        app.wait_id("id:page-chat");
+        app.type_text("id:message", "来了").unwrap();
+        app.submit("id:message").unwrap();
+        until(&mut app, "the answer in 游戏开黑", |a| {
+            let said = |text: &str| nodes(a).iter().any(|n| n.name.ends_with(text));
+            reads(a) && said("：在吗") && said("：来了")
+        });
+        app.back().unwrap();
+        until(&mut app, "in 大厅 still", |a| in_channel(a, "大厅"));
+    });
+}
+
 /// A message in another channel marks it unread and shows no note, also
 /// when this user goes there later; one said once they are there does.
 #[test]
@@ -9754,6 +9798,35 @@ fn a_mention_from_another_channel_opens_its_chat_not_the_one_left() {
     assert_eq!(app.count("id:page-chat"), 1);
     assert!(app.screen().shows("@林舟 来"));
     assert!(!app.screen().shows("在吗"));
+}
+
+/// A mention on a server out of view opens its chat there, whatever
+/// channel this user has on the server in view.
+#[test]
+fn a_mention_on_another_server_opens_its_chat() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let (weekend, _) = server("周末车队");
+        let lan = Peer::join(&dir.join("lan"), &weekend, "阿岚", 1, false);
+        let mut app = enter(os, &dir.join("me"), &link);
+        add_server(&mut app, &weekend);
+        pick_server(&mut app, "杭州");
+        app.press("role:button[游戏开黑]").unwrap();
+        until(&mut app, "in 游戏开黑", |a| in_channel(a, "游戏开黑"));
+        to_channels(&mut app);
+        lan.say_to("林舟", "@林舟 来");
+        until(&mut app, "the bell's count", |a| {
+            named(a, "通知，1 条未读").is_some()
+        });
+        open_inbox(&mut app);
+        until(&mut app, "the mention", |a| a.count("id:note-row") == 1);
+        app.tap("id:note-row");
+        until(&mut app, "the mention's chat", |a| {
+            a.count("id:page-chat") == 1
+                && named(a, "聊天，游戏开黑").is_some()
+                && a.screen().shows("@林舟 来")
+        });
+    });
 }
 
 /// Joining by a link opened from the profile or the notifications shows
