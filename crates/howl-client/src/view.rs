@@ -1056,6 +1056,10 @@ pub struct Audio {
     /// The output chosen carries the microphone too, and `inputs` stays
     /// empty: one choice routes the whole call.
     pub output_carries_mic: bool,
+    /// A call holds the device: this user is in voice on a server, or its
+    /// link dropped less than 30 s ago. Without it a phone may put the app
+    /// in the background to sleep, so nothing runs a call there.
+    pub call: bool,
     pub mic_test: MicTest,
 }
 

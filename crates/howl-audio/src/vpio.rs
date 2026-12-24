@@ -11,9 +11,7 @@ use std::ptr::{self, NonNull};
 use std::slice;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
-#[cfg(target_os = "ios")]
-use std::time::Duration;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
 use objc2_audio_toolbox::kAudioUnitSubType_HALOutput;
@@ -182,7 +180,6 @@ impl Unit {
     /// When the unit stalls if no period reaches the callback before
     /// `stall` passes: counted from the start, or from the last period
     /// that reached the callback.
-    #[cfg(target_os = "ios")]
     pub(crate) fn stalls_at(&self, stall: Duration) -> Instant {
         let io = self.io();
         io.started + Duration::from_nanos(io.heard.load(Relaxed)) + stall
@@ -501,7 +498,7 @@ struct Io {
     held: AtomicBool,
     started: Instant,
     /// When, after `started`, the unit started or the last period that fit
-    /// the feed's buffer came, in nanoseconds, so iOS sees the unit stall.
+    /// the feed's buffer came, in nanoseconds, for `stalls_at`.
     heard: AtomicU64,
     /// The length of the feed's buffer.
     frames: usize,
@@ -542,8 +539,8 @@ unsafe extern "C-unwind" fn render(
         return 0;
     }
     // A period that the feed's buffer cannot hold never reaches the
-    // callback. It does not count, so iOS builds a new unit, which sizes
-    // the buffer from VPIO again.
+    // callback. It does not count, so the unit stalls and a new one takes
+    // its place, which sizes the buffer from VPIO again.
     if output.len() > io.frames {
         return 0;
     }
@@ -613,7 +610,6 @@ pub(crate) mod tests {
     use std::mem;
     use std::sync::atomic::AtomicUsize;
     use std::thread;
-    use std::time::Duration;
 
     use super::*;
     use crate::Boundary;
@@ -634,6 +630,14 @@ pub(crate) mod tests {
     pub(crate) fn fake(shared: &Arc<Shared>) -> Unit {
         let mic = Some(Echo::Off { levels: false });
         Unit::over(ptr::null_mut(), FRAMES, mic, shared)
+    }
+
+    /// `fake`, made `ago`, with no period since.
+    pub(crate) fn silent_for(shared: &Arc<Shared>, ago: Duration) -> Unit {
+        let mut unit = fake(shared);
+        // SAFETY: no period runs, so nothing else touches `io`.
+        unsafe { unit.io.as_mut() }.started = Instant::now() - ago;
+        unit
     }
 
     /// A Unit over `unit` that never started.
@@ -783,9 +787,7 @@ pub(crate) mod tests {
     #[test]
     fn a_slow_start_counts_a_stall_from_when_the_start_returns() {
         let shared = Arc::new(Shared::new(Boundary::default(), |_, _, _, _| {}));
-        let mut unit = fake(&shared);
-        // SAFETY: no period runs, so nothing else touches `io`.
-        unsafe { unit.io.as_mut() }.started = Instant::now() - Duration::from_secs(2);
+        let unit = silent_for(&shared, Duration::from_secs(2));
         unit.io().start(|| 0).unwrap();
         let heard = Duration::from_nanos(unit.io().heard.load(Relaxed));
         assert!(heard >= Duration::from_secs(2), "{heard:?}");

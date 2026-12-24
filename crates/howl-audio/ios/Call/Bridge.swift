@@ -54,15 +54,17 @@ private func run(_ stream: AsyncStream<Command>) async {
             if let activity = current, !gone(activity) {
                 await activity.update(ActivityContent(state: state, staleDate: nil))
             } else {
+                await remove(current)
                 current = start(state)
             }
         case .front:
             if let state = wanted, current.map(gone) ?? true {
+                await remove(current)
                 current = start(state)
             }
         case .end:
             wanted = nil
-            await current?.end(nil, dismissalPolicy: .immediate)
+            await remove(current)
             current = nil
         case .quit(let done):
             for activity in Activity<HowlCallAttributes>.activities {
@@ -79,6 +81,13 @@ private func run(_ stream: AsyncStream<Command>) async {
 /// while the call goes on.
 private func gone(_ activity: Activity<HowlCallAttributes>) -> Bool {
     activity.activityState == .ended || activity.activityState == .dismissed
+}
+
+/// Also one that is `gone`: iOS leaves an activity it ended at its time
+/// limit on the lock screen for up to four more hours, beside a new one.
+/// Unverified: `end` removes that one too.
+private func remove(_ activity: Activity<HowlCallAttributes>?) async {
+    await activity?.end(nil, dismissalPolicy: .immediate)
 }
 
 /// `nil` while Live Activities are off or the app is in the background.

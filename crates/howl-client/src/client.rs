@@ -15,7 +15,7 @@ use howl_audio::trigger::{Access, Bindings, Busy, Listener, Report};
 use howl_proto::{Invoke, Keypair, Sticker, UserId, load_or_create_keypair, replace_keypair};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::spawn_blocking;
-use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout_at};
+use tokio::time::{Instant, Interval, MissedTickBehavior, interval, sleep_until, timeout_at};
 
 use crate::blobs::Blobs;
 use crate::cache::{self, Cache, FileDone, IMAGES_DIR};
@@ -32,9 +32,13 @@ use crate::view::{
 };
 
 /// The media encodes one packet per 20 ms frame but cannot wake the loop,
-/// so the loop polls it, 100 times a second. A packet waits for the next
-/// poll, which is due at most 10 ms later; a busy loop adds to that.
+/// so the loop polls it, 100 times a second unless it is idle. A packet
+/// waits for the next poll, which is due at most 10 ms later; a busy loop
+/// adds to that.
 const COLLECT_INTERVAL: Duration = Duration::from_millis(10);
+/// The poll while the media is idle: only the device lists it was asked to
+/// refresh wait for it.
+const IDLE_INTERVAL: Duration = Duration::from_millis(250);
 pub const IDENTITY_FILE: &str = "identity.key";
 /// Held locked while a client runs, so a second client on the same
 /// directory fails at its start instead of overwriting the first's state.
@@ -60,6 +64,11 @@ pub trait Media: Send + 'static {
     fn deliver_share(&mut self, _speaker: u32, _frame: u32, _packet: &[u8], _picture: Duration) {}
     /// Hands over every packet encoded since the last call, oldest first.
     fn collect(&mut self, _send: &mut dyn FnMut(u32, &[u8])) {}
+    /// Whether no device runs, opens or waits to close, so nothing is
+    /// played or captured until the next `choose`.
+    fn idle(&self) -> bool {
+        false
+    }
     /// Whether to encode what the microphone hears. The client drops what
     /// is collected while closed, but a closed mic should send nothing at
     /// all, not even the end of a frame.
@@ -639,10 +648,8 @@ async fn run(
     let mut blobs: HashMap<ServerKey, Blobs> = HashMap::new();
     let mut dials: HashMap<ServerKey, (u64, Dial)> = HashMap::new();
     let mut answers = Answers::default();
-    let mut collect = interval(COLLECT_INTERVAL);
-    // After a stall, a collect or two take every waiting packet, not one
-    // collect per missed tick.
-    collect.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut idle = false;
+    let mut collect = polls(COLLECT_INTERVAL);
     let mut sending_to = None;
     // The share goal the video was last told of, and the captures the
     // system ended, each with the goal the device held it for.
@@ -815,6 +822,13 @@ async fn run(
                 }
             }
         }
+        if media.idle() != idle {
+            idle = !idle;
+            collect = polls(match idle {
+                true => IDLE_INTERVAL,
+                false => COLLECT_INTERVAL,
+            });
+        }
         media.events(&mut |event| model.on_audio(event));
         let writes = model.take_writes();
         if !writes.is_empty() {
@@ -917,6 +931,15 @@ async fn run(
     media.close_device();
 }
 
+/// The loop's polls of the media, the first at once.
+fn polls(every: Duration) -> Interval {
+    let mut polls = interval(every);
+    // After a stall, a collect or two take every waiting packet, not one
+    // collect per missed tick.
+    polls.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    polls
+}
+
 fn take(
     model: &mut Model,
     media: &mut dyn Media,
@@ -994,6 +1017,7 @@ fn take(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     use std::sync::{Arc, Mutex};
 
     use tokio::task::yield_now;
@@ -1003,13 +1027,51 @@ mod tests {
 
     const ME: UserId = UserId([1; 32]);
 
-    /// Media that notes when the loop collects.
+    /// Media that notes when the loop collects, idle as a test says.
     #[derive(Clone, Default)]
-    struct Polls(Arc<Mutex<Vec<Instant>>>);
+    struct Polls {
+        at: Arc<Mutex<Vec<Instant>>>,
+        idle: Arc<AtomicBool>,
+    }
 
     impl Media for Polls {
         fn collect(&mut self, _: &mut dyn FnMut(u32, &[u8])) {
-            self.0.lock().unwrap().push(Instant::now());
+            self.at.lock().unwrap().push(Instant::now());
+        }
+
+        fn idle(&self) -> bool {
+            self.idle.load(SeqCst)
+        }
+    }
+
+    /// Runs the loop on `polls`, until either sender drops.
+    fn run_on(polls: &Polls) -> (mpsc::UnboundedSender<Request>, oneshot::Sender<()>) {
+        let (actions, rx) = mpsc::unbounded_channel();
+        let me = Keypair::generate();
+        let user = UserId(*me.public());
+        let kept = Store::open(":memory:".as_ref(), user)
+            .unwrap()
+            .load(user)
+            .unwrap();
+        let model = Model::new(user, kept, Cache::empty("/".into()));
+        let (to_store, _) = std::sync::mpsc::channel();
+        let (stop, stopped) = oneshot::channel();
+        let parts = Parts {
+            me,
+            key: PathBuf::from("/nowhere"),
+            media: Box::new(polls.clone()),
+            video: Arc::new(()),
+        };
+        tokio::spawn(run(model, parts, rx, stopped, to_store, |_| {}));
+        (actions, stop)
+    }
+
+    async fn run_for(ms: u32) {
+        for _ in 0..ms {
+            advance(Duration::from_millis(1)).await;
+            for _ in 0..3 {
+                yield_now().await;
+            }
         }
     }
 
@@ -1048,46 +1110,41 @@ mod tests {
     /// poll it missed.
     #[tokio::test(start_paused = true)]
     async fn the_media_is_polled_every_10_ms_and_not_in_a_burst_after_a_stall() {
-        async fn run_for(ms: u32) {
-            for _ in 0..ms {
-                advance(Duration::from_millis(1)).await;
-                for _ in 0..3 {
-                    yield_now().await;
-                }
-            }
-        }
         let every =
             |from: Instant, polls: u32| (0..polls).map(move |k| from + k * COLLECT_INTERVAL);
         let polls = Polls::default();
-        let (_actions, rx) = mpsc::unbounded_channel();
-        let me = Keypair::generate();
-        let user = UserId(*me.public());
-        let kept = Store::open(":memory:".as_ref(), user)
-            .unwrap()
-            .load(user)
-            .unwrap();
-        let model = Model::new(user, kept, Cache::empty("/".into()));
-        let (to_store, _batches) = std::sync::mpsc::channel();
-        let (_stop, stopped) = oneshot::channel();
-        let parts = Parts {
-            me,
-            key: PathBuf::from("/nowhere"),
-            media: Box::new(polls.clone()),
-            video: Arc::new(()),
-        };
-        tokio::spawn(run(model, parts, rx, stopped, to_store, |_| {}));
+        let _running = run_on(&polls);
         yield_now().await;
         let start = Instant::now();
         run_for(100).await;
         let on_time: Vec<_> = every(start, 11).collect();
-        assert_eq!(*polls.0.lock().unwrap(), on_time);
+        assert_eq!(*polls.at.lock().unwrap(), on_time);
 
         advance(12 * COLLECT_INTERVAL).await;
         yield_now().await;
         let late = Instant::now();
         run_for(30).await;
         let after: Vec<_> = on_time.into_iter().chain(every(late, 4)).collect();
-        assert_eq!(*polls.0.lock().unwrap(), after);
+        assert_eq!(*polls.at.lock().unwrap(), after);
+    }
+
+    /// Without a device there is no voice to carry, so the process mostly
+    /// sleeps. The change that ends it brings the full pace at once.
+    #[tokio::test(start_paused = true)]
+    async fn idle_media_is_polled_4_times_a_second_until_a_device_opens() {
+        let polls = Polls::default();
+        polls.idle.store(true, SeqCst);
+        let (actions, _stop) = run_on(&polls);
+        run_for(1).await;
+        polls.at.lock().unwrap().clear();
+        run_for(1000).await;
+        assert_eq!(polls.at.lock().unwrap().len(), 4);
+
+        polls.at.lock().unwrap().clear();
+        polls.idle.store(false, SeqCst);
+        let _ = actions.send(Request::Act(Action::Meter(true)));
+        run_for(100).await;
+        assert_eq!(polls.at.lock().unwrap().len(), 100 / 10);
     }
 
     #[test]

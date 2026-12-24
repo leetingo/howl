@@ -37,7 +37,8 @@ pub(crate) trait Platform {
     fn device(pick: Self::Pick) -> Device;
     /// Keeps `unit` if the Choice resolves to its devices and it still
     /// works. The follower passes no unit whose echo cancellation differs
-    /// from the Choice's. Fails only without a speaker.
+    /// from the Choice's, nor one that ran before the user allowed its
+    /// microphone. Fails only without a speaker.
     fn plan(
         look: &Self::Look,
         choice: &Choice,
@@ -128,6 +129,8 @@ pub(crate) struct Follower<P: Platform> {
     permission: Permission,
     /// `unit` has a microphone.
     hears: bool,
+    /// `unit` has a microphone, and ran while the user had not allowed it.
+    unallowed: bool,
     /// Whether `unit` opened with echo cancellation. Each platform sets it
     /// up as a unit opens, so a change opens a new unit.
     cancel_echo: bool,
@@ -149,6 +152,7 @@ impl<P: Platform> Follower<P> {
             report: ReportState::new(emit),
             permission: Permission::default(),
             hears: false,
+            unallowed: false,
             cancel_echo: true,
         }
     }
@@ -163,7 +167,10 @@ impl<P: Platform> Follower<P> {
                 Err(error) => break Err(error),
             };
             self.report(&look);
-            let same = self.cancel_echo == choice.cancel_echo;
+            // Unverified: a microphone that opened before the user allowed
+            // it may stay silent until it opens again.
+            let granted = self.unallowed && P::allowed(&look, None) == Some(true);
+            let same = self.cancel_echo == choice.cancel_echo && !granted;
             let plan = P::plan(&look, &choice, self.unit.as_ref().filter(|_| same));
             let ran = match plan {
                 // What the system says of a device that keeps running can
@@ -208,21 +215,15 @@ impl<P: Platform> Follower<P> {
         match ran {
             Ok((input, output, opened, allowed)) => {
                 self.hears = input.is_ok();
+                self.unallowed = self.hears && allowed != Some(true);
                 self.report.clear_failed();
                 let running = match input {
                     Ok(input) => DeviceEvent::Switched { input, output },
                     Err(error) => DeviceEvent::SpeakerOnly { output, error },
                 };
                 self.report.emit_running(running, opened || chosen);
-                if let Some(event) = self.permission.report(allowed) {
-                    let allowed = event == DeviceEvent::Microphone { allowed: true };
+                if let Some(event) = self.permission.report(allowed, chosen) {
                     self.report.emit(event);
-                    // Unverified: a microphone that opened before the user
-                    // allowed it may stay silent until it opens again.
-                    if allowed && self.hears && !opened {
-                        self.unit = None;
-                        self.step(choice, false);
-                    }
                 }
             }
             Err(error) => {
@@ -876,6 +877,23 @@ mod tests {
         assert_eq!(*lock(&rig.opened), ["", "mic"]);
     }
 
+    /// The user may leave a call and join again while the device still
+    /// runs, which then says again that the microphone is denied.
+    #[test]
+    fn a_denied_microphone_is_reported_again_after_a_choice() {
+        let _turn = lock(&TESTS);
+        let rig = rig(FakeLook::all(), None);
+        *lock(&rig.allowed) = Some(false);
+        let denied = DeviceEvent::Microphone { allowed: false };
+        assert_eq!(recv(&rig.events), FakeLook::all().listed());
+        assert_eq!(recv(&rig.events), on_mic());
+        assert_eq!(recv(&rig.events), denied);
+        rig.duplex.choose(Choice::default());
+        assert_eq!(recv(&rig.events), on_mic());
+        assert_eq!(recv(&rig.events), denied);
+        assert_eq!(*lock(&rig.opened), ["mic"], "the unit stays");
+    }
+
     /// No change of a device tells of the user's answer. One that allows
     /// the microphone opens it again.
     #[test]
@@ -890,8 +908,8 @@ mod tests {
             assert_eq!(recv(&rig.events), mic(false));
             assert!(rig.plays());
             *lock(&rig.allowed) = Some(true);
-            assert_eq!(recv(&rig.events), mic(true));
             assert_eq!(recv(&rig.events), on_mic());
+            assert_eq!(recv(&rig.events), mic(true));
         }
         assert_eq!(
             rig.events.recv_timeout(POLL * 4),
@@ -899,6 +917,31 @@ mod tests {
             "news without a change"
         );
         assert_eq!(*lock(&rig.opened), ["mic", "mic", "mic"]);
+    }
+
+    /// The first unit raises the system's prompt, so it opens before the
+    /// user answers.
+    #[test]
+    fn a_microphone_allowed_after_its_unit_opened_opens_again() {
+        let _turn = lock(&TESTS);
+        let rig = rig(FakeLook::all(), None);
+        assert_eq!(recv(&rig.events), FakeLook::all().listed());
+        assert_eq!(recv(&rig.events), on_mic());
+        assert_eq!(
+            rig.events.recv_timeout(POLL * 4),
+            Err(RecvTimeoutError::Timeout),
+            "news before the answer"
+        );
+        assert_eq!(*lock(&rig.opened), ["mic"], "opened again unanswered");
+        *lock(&rig.allowed) = Some(true);
+        assert_eq!(recv(&rig.events), on_mic());
+        assert!(rig.plays());
+        assert_eq!(
+            rig.events.recv_timeout(POLL * 4),
+            Err(RecvTimeoutError::Timeout),
+            "news without a change"
+        );
+        assert_eq!(*lock(&rig.opened), ["mic", "mic"]);
     }
 
     #[test]

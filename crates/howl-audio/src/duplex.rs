@@ -10,9 +10,6 @@ use crate::callback::Shared;
 use crate::control::{Backend, Control, Emit, Wait};
 use crate::{Boundary, Choice, DeviceError, DeviceEvent, Mic, backend};
 
-/// Whether this target has device code.
-pub const HAS_DEVICES: bool = true;
-
 /// How long a drop waits for the audio to stop. Built-in Mac devices stop
 /// well within it; an iPhone's microphone took up to 10 s.
 pub(crate) const DROP_WAIT: Duration = Duration::from_secs(2);
@@ -126,7 +123,8 @@ impl Duplex {
     /// Samples it leaves unwritten play as silence. A switch silences it
     /// until the old audio has gone and the new one runs: on macOS about
     /// 1 s between built-in devices, 1.1 to 1.6 s to or from an iPhone's
-    /// microphone, which once took up to 10 s to stop. On iOS, when periods
+    /// microphone, which once took up to 10 s to stop. When periods stop
+    /// for 5 s there, the Duplex opens the unit again. On iOS, when periods
     /// stop for a second, as after an interruption such as a phone call
     /// (Unverified), the Duplex builds the session and the unit again, once
     /// a second until audio runs. From the session's notification that an

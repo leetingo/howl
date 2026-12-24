@@ -1262,14 +1262,15 @@ fn a_microphone_no_platform_levels_goes_out_leveled_and_gated_as_before() {
     assert!(leveled > as_is + 10.0, "{as_is} -> {leveled}");
 }
 
-/// The gain AGC learned in 12 s of quiet speech holds over a mute and a
-/// press of the talk key, which cross the capture boundary, and a new
-/// unit, a new microphone, starts again at 0 dB. Returns the gain in dB
-/// over the speech of the second after the change, and the frames it
-/// counts.
-fn gain_after(new_unit: bool) -> (f32, usize) {
+/// The gain AGC learned in 12 s of quiet speech, with the talk key down or
+/// up, holds over a mute and a press of the key, which cross the capture
+/// boundary, and a new unit, a new microphone, starts again at 0 dB.
+/// Returns the gain in dB over the speech of the second after the change,
+/// and the frames it counts.
+fn gain_after(new_unit: bool, down: bool) -> (f32, usize) {
     let talk = quiet_speech();
     let (mut media, mut port) = keyed();
+    port.talk().set(Some(down));
     let (mut decoder, mut sent) = (Decoder::new().unwrap(), Vec::new());
     let change = 12 * SAMPLE_RATE as usize / FRAME;
     for (k, frame) in talk.chunks(FRAME).enumerate().take(change + 50) {
@@ -1307,10 +1308,15 @@ fn gain_after(new_unit: bool) -> (f32, usize) {
 
 #[test]
 fn agc_keeps_its_gain_on_one_microphone_and_starts_anew_on_the_next() {
-    let ((kept, n), (fresh, m)) = (gain_after(false), gain_after(true));
+    let ((kept, n), (fresh, m)) = (gain_after(false, true), gain_after(true, true));
     println!("after a mute and a press: {kept:.1} dB; a new unit: {fresh:.1} dB");
     assert!(n > 10 && m > 10, "{n} {m} speech frames");
     assert!(kept > 10.0, "the gain went: {kept:.1} dB");
+    let (up, n) = gain_after(false, false);
+    assert!(
+        n > 10 && up > 10.0,
+        "the first talk: {up:.1} dB, {n} frames"
+    );
     assert!(fresh.abs() < 4.0, "the gain stayed: {fresh:.1} dB");
 }
 
@@ -1764,6 +1770,25 @@ fn the_talk_key_sends_from_the_press_to_a_tail_after_the_release() {
     want.extend([held; 10]);
     want.push(idle);
     assert_eq!(got, want);
+}
+
+/// With the key up no packet waits for the network side, so one that does
+/// not collect for a second overflows nothing: no capture boundary is
+/// crossed, and the frames still count.
+#[test]
+fn the_key_up_leaves_nothing_to_send() {
+    let (mut sender, mut link) = media().unwrap();
+    link.talk().set(Some(false));
+    let boundary = link.boundary();
+    let before = boundary.epoch();
+    let tone = sine(440.0, 0.5, 1);
+    process(&mut sender, &boundary, &tone, &mut vec![0.0; tone.len()]);
+    assert_eq!(boundary.epoch(), before, "the outbox overflowed");
+    link.talk().set(Some(true));
+    process(&mut sender, &boundary, &tone[..FRAME], &mut [0.0; FRAME]);
+    let mut sent = Vec::new();
+    link.collect(|frame, _| sent.push(frame));
+    assert_eq!(sent, [(tone.len() / FRAME) as u32]);
 }
 
 /// Only a real release has a tail: switching from the voice gate to the
