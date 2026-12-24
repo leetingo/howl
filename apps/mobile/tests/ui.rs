@@ -107,6 +107,13 @@ fn until(app: &mut Headless, what: &str, done: impl Fn(&Headless) -> bool) {
     }
 }
 
+/// Whether what the app holds of the system by the view `id`, which has
+/// no size and so is on no screen, is held.
+fn held(app: &Headless, id: &str) -> bool {
+    let nodes = app.screen().layout_nodes();
+    nodes.iter().any(|n| n.test_id.as_deref() == Some(id))
+}
+
 /// The pages pushed over the root, by their ids.
 const PAGES: [&str; 12] = [
     "id:page-watch",
@@ -2658,9 +2665,10 @@ fn call_line(app: &Headless) -> String {
 
 /// 共享屏幕 on the call bar: 屏幕 shares the pick and 停止共享 stops it at
 /// once; 摄像头 asks for the camera and says so when refused, and a camera
-/// shared offers 切换镜头 and 停止共享 and pauses while the app is in the
-/// back, as `xu`, in the channel, sees. While a share runs, its tile
-/// names who watches; the call bar keeps its place.
+/// shared offers 切换镜头 and 停止共享, keeps the phone's screen on, and
+/// pauses while the app is in the back, as `xu`, in the channel, sees.
+/// While a share runs, its tile names who watches; the call bar keeps its
+/// place.
 fn share(app: &mut Headless, video: &FakeVideo, xu: &Peer) {
     use howl_ui::core::{Lens, ShareSource};
     struct Reset;
@@ -2694,6 +2702,7 @@ fn share(app: &mut Headless, video: &FakeVideo, xu: &Peer) {
     until(app, "the screen shared", |a| {
         sharing(a) == Some(Checked::True)
     });
+    assert!(!held(app, "screen-kept-on"), "a share of the screen");
     choose(app, "停止共享");
     until(app, "the share stopped at once", |a| {
         sharing(a) == Some(Checked::False)
@@ -2704,8 +2713,8 @@ fn share(app: &mut Headless, video: &FakeVideo, xu: &Peer) {
     until(app, "no camera", |a| named(a, "没有摄像头权限").is_some());
     howl_mobile::set_camera_hook(Some(Box::new(|| true)));
     choose(app, "摄像头");
-    until(app, "the camera shared", |a| {
-        sharing(a) == Some(Checked::True)
+    until(app, "the camera shared, the screen kept on", |a| {
+        sharing(a) == Some(Checked::True) && held(a, "screen-kept-on")
     });
     until(app, "老许 sees the camera", sees(false));
     // While it shares, its tile names who watches.
@@ -2733,7 +2742,7 @@ fn share(app: &mut Headless, video: &FakeVideo, xu: &Peer) {
     });
     choose(app, "停止共享");
     until(app, "the camera stopped", |a| {
-        sharing(a) == Some(Checked::False)
+        sharing(a) == Some(Checked::False) && !held(a, "screen-kept-on")
     });
     until(app, "老许 sees it end", |_| {
         xu.sees_sharing("林舟").is_none()
@@ -3802,7 +3811,8 @@ fn behind(app: &Headless) -> Option<u32> {
 /// A tap on the watched picture shows its keys. 暂停 holds the picture
 /// and keeps the keys up while it falls behind; 后退 10 秒 steps back,
 /// 播放 plays on behind, and the keys go 3 s after the last touch.
-/// 回到直播 goes live again, where 前进 10 秒 is off.
+/// 回到直播 goes live again, where 前进 10 秒 is off. The phone's screen
+/// stays on while the picture moves, and not while it is held.
 #[test]
 fn the_watch_keys_pause_step_back_and_go_live() {
     both_os(|os, dir| {
@@ -3835,12 +3845,13 @@ fn the_watch_keys_pause_step_back_and_go_live() {
         until(&mut app, "held, falling behind, the keys still up", |a| {
             named(a, "播放").is_some() && behind(a) >= Some(4)
         });
-        let held = behind(&app).unwrap();
+        assert!(!held(&app, "screen-kept-on"), "{os:?}");
+        let lag = behind(&app).unwrap();
         app.tap("role:button[后退 10 秒]");
-        until(&mut app, "further back", |a| behind(a) > Some(held));
+        until(&mut app, "further back", |a| behind(a) > Some(lag));
         app.tap("role:button[播放]");
         until(&mut app, "playing behind", |a| {
-            named(a, "暂停").is_some() && behind(a).is_some()
+            named(a, "暂停").is_some() && behind(a).is_some() && held(a, "screen-kept-on")
         });
         let touched = std::time::Instant::now();
         until(&mut app, "the keys gone", |a| !keys(a));

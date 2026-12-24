@@ -72,6 +72,9 @@ const MENU_VIEW: &str = "howl/menu";
 /// from an edge shows it for a while. NSH hides only the status bar.
 const NAV_BAR_HIDDEN: &str = "howl/nav-bar-hidden";
 
+/// While it is mounted, the system does not turn the screen off by itself.
+const SCREEN_KEPT_ON: &str = "howl/screen-kept-on";
+
 /// Fills a view `PHONE.hit` high whose drags Android must not take as its
 /// back swipe where the view reaches a side of the screen.
 const EDGE_SWIPES_KEPT: &str = "howl/edge-swipes-kept";

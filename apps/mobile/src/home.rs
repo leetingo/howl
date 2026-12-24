@@ -46,6 +46,15 @@ fn back_keeps_the_call(state: State) {
     });
 }
 
+/// What the app holds of the system on every page: the screen that stays
+/// on. The hold lasts while its view is mounted.
+pub fn holds(state: State) -> impl IntoElement {
+    let awake = move || state.live.servers.with(|all| share::keeps_screen_on(all));
+    view().absolute().child(when(awake, || {
+        native(crate::SCREEN_KEPT_ON).test_id("screen-kept-on")
+    }))
+}
+
 pub fn page(state: State) -> impl IntoElement {
     let l = &PHONE;
     back_keeps_the_call(state);

@@ -283,6 +283,13 @@ pub fn shares_camera(servers: &[Server]) -> bool {
     matches!(my_source(servers), Some((_, ShareSource::Camera(_))))
 }
 
+/// Whether a phone's screen stays on with no touch: a watched share's
+/// picture moves, or this user shares a camera, which stops in the back.
+pub fn keeps_screen_on(servers: &[Server]) -> bool {
+    let plays = |s: &Server| s.room.as_ref().and_then(watch).is_some_and(|w| w.plays());
+    shares_camera(servers) || servers.iter().any(plays)
+}
+
 /// The camera share after `SwitchLens`: the other lens.
 pub fn switched(source: &ShareSource) -> Option<ShareSource> {
     match source {
@@ -1498,6 +1505,31 @@ mod tests {
         assert!(!shares_camera(std::slice::from_ref(&sharing)));
         assert_eq!(offered(&[sharing], can(true, 2)), [Stop]);
         assert_eq!(switched(&ShareSource::Screen(0)), None);
+    }
+
+    /// The screen stays on while a watched picture moves, on any server,
+    /// and while this user shares a camera; a held picture, a share of the
+    /// screen and a call alone let it turn off.
+    #[test]
+    fn a_moving_watch_and_a_camera_share_keep_the_screen_on() {
+        let call = server(1, room(vec![member(1, 1, false)]));
+        let kept = |r: Room| keeps_screen_on(&[call.clone(), server(2, r)]);
+        let mut r = room(vec![member(1, 1, false), member(2, 1, true)]);
+        assert!(!kept(r.clone()));
+        r.watch = Some(goal(2, ShareKind::Screen));
+        assert!(!kept(r.clone()), "no picture yet");
+        r.watching = feed(2, true);
+        assert!(kept(r.clone()));
+        r.playback = Playback::Behind {
+            seconds: 9,
+            paused: true,
+        };
+        assert!(!kept(r.clone()), "held");
+        r.watch = None;
+        r.share = Some(ShareSource::Camera(Lens::Back));
+        assert!(kept(r.clone()));
+        r.share = Some(ShareSource::Screen(0));
+        assert!(!kept(r));
     }
 
     /// The call's strip names a watch on a server out of view, and nothing

@@ -57,6 +57,7 @@ pub fn App() -> impl IntoElement {
                         )
                         .child(settings::tour(state))
                         .child(home::notes(state))
+                        .child(home::holds(state))
                         .child(sheets::sheets(state))
                         .child(when(
                             move || state.live.viewed().is_some(),

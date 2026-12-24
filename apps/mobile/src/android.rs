@@ -1,8 +1,9 @@
 //! The Android entry: the device's video, whose decoders draw into the
 //! surface of the newest native view of their screen: the watch's or the
 //! preview's; the system's switch, which only draws; the navigation bar
-//! hidden while the watch fills the screen; the watch's progress line kept
-//! from the back swipe; and the app's move to the background.
+//! hidden while the watch fills the screen; the screen kept on; the watch's
+//! progress line kept from the back swipe; and the app's move to the
+//! background.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -17,7 +18,7 @@ use nsh_core::prelude::{native_components, run_on_main_thread};
 
 use howl_ui::theme::PHONE;
 
-use crate::{EDGE_SWIPES_KEPT, NAV_BAR_HIDDEN, REWIND, SWITCH_VIEW};
+use crate::{EDGE_SWIPES_KEPT, NAV_BAR_HIDDEN, REWIND, SCREEN_KEPT_ON, SWITCH_VIEW};
 
 /// The device's video, which shows on the newest view of each screen.
 pub fn video() -> Option<Arc<dyn Video>> {
@@ -85,15 +86,26 @@ fn components(components: &Components) {
                     // Without the bar the watch still plays, so a failure
                     // only leaves it shown.
                     let _ = nav_bar(env, context.as_obj(), false);
-                    let view = env.new_object(
-                        "android/view/View",
-                        "(Landroid/content/Context;)V",
-                        &[JValue::Object(context.as_obj())],
-                    )?;
+                    let view = empty_view(env, context.as_obj())?;
                     env.new_global_ref(view)
                 })
                 .expect("Android has its views");
             Box::new(NavBarHidden { view, context }) as Box<dyn NativeComponent>
+        }),
+    );
+    components.register(
+        SCREEN_KEPT_ON,
+        Rc::new(|cx: ComponentContext| {
+            let view = cx
+                .with_env(|env| {
+                    let view = empty_view(env, cx.android_context().as_obj())?;
+                    // It counts while the view is in a window that shows.
+                    let on = JValue::from(true);
+                    env.call_method(&view, "setKeepScreenOn", "(Z)V", &[on])?;
+                    env.new_global_ref(view)
+                })
+                .expect("Android has its views");
+            Box::new(Shown(view)) as Box<dyn NativeComponent>
         }),
     );
     components.register(
@@ -102,11 +114,7 @@ fn components(components: &Components) {
             let view = cx
                 .with_env(|env| {
                     let context = cx.android_context().as_obj();
-                    let view = env.new_object(
-                        "android/view/View",
-                        "(Landroid/content/Context;)V",
-                        &[JValue::Object(context)],
-                    )?;
+                    let view = empty_view(env, context)?;
                     // Without it the line still works away from the edges.
                     let _ = keep_edge_swipes(env, context, &view);
                     env.new_global_ref(view)
@@ -115,6 +123,18 @@ fn components(components: &Components) {
             Box::new(Shown(view)) as Box<dyn NativeComponent>
         }),
     );
+}
+
+/// A view that draws nothing.
+fn empty_view<'a>(
+    env: &mut JNIEnv<'a>,
+    context: &JObject<'_>,
+) -> nsh::jni::errors::Result<JObject<'a>> {
+    env.new_object(
+        "android/view/View",
+        "(Landroid/content/Context;)V",
+        &[JValue::Object(context)],
+    )
 }
 
 /// The navigation bar hidden while it is mounted.
