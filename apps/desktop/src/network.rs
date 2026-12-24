@@ -43,6 +43,12 @@ pub fn popover(state: State) -> View {
         .gap(px(theme::SPACE_6))
         .child(head(server))
         .child(hero(state, server, trend, signal))
+        .child(dynamic(move || {
+            let problem = signal().problem()?;
+            Some(
+                line(move || problem.get().to_owned(), theme::FONT_NOTE).test_id("network-problem"),
+            )
+        }))
         .child(card(state, trend, span))
         .child(stats(trend))
         .child(foot(server))

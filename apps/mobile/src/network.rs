@@ -65,6 +65,14 @@ fn panel(state: State, key: ServerKey) -> impl IntoElement {
             .gap(px(SPACE_8))
             .on_layout(move |b: &Bounds<Points>| width.set(b.size.width.0))
             .child(hero(state, server, link, trend))
+            .child(dynamic(move || {
+                let problem = link().problem()?;
+                Some(
+                    label(problem, l.caption)
+                        .text_color(move || colors().text_secondary)
+                        .test_id("net-problem"),
+                )
+            }))
             .child(card(span, trend, width))
             .child(stats(trend))
             .child(footer(server)),
@@ -139,8 +147,7 @@ fn hero(
         .child(chip(link))
 }
 
-/// 良好 or 较差 with the glyph, in the link's ink; while the link has no
-/// round trip, what it does instead.
+/// The link's grade with the glyph, in the link's ink.
 fn chip(link: impl Fn() -> Link + Copy + 'static) -> impl IntoElement {
     let l = &PHONE;
     let ink = move || chip_ink(link(), &colors());

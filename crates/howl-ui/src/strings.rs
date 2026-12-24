@@ -155,6 +155,10 @@ words! {
     NOT_CONNECTED: "未连接", "Not connected";
     /// The signal before the first round trip.
     MEASURING: "延迟测量中", "Measuring latency";
+    /// Online, but the server's UDP port does not answer: the signal's
+    /// word, in voice or out of it, and the network panel's line.
+    NO_VOICE: "语音不通", "No voice";
+    VOICE_BLOCKED: "语音数据无法到达服务器", "Voice cannot reach the server";
 
     // The room's notice: what someone did, after their name.
     ENTERED: "进入了频道", "joined the channel";

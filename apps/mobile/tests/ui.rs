@@ -32,7 +32,7 @@ use support::video::FakeVideo;
 use support::{
     Peer, Pipe, System, admin_bot_server, admin_server, bot_server, crowded_server,
     extension_server, id_of, join_by_address, open_server, server, staffed_server,
-    stoppable_server,
+    stoppable_server, without_udp,
 };
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -611,12 +611,18 @@ fn shows_destination(app: &Headless, link: &str) -> bool {
 
 /// Joins the server of `link` from the first-launch screen as 林舟.
 fn welcome(app: &mut Headless, link: &str) {
-    app.wait_for_within("role:button[加入]", WAIT).unwrap();
+    welcome_by(app, link, "加入", "粘贴");
+}
+
+/// `welcome` in a language that calls its two buttons `join` and `paste`.
+fn welcome_by(app: &mut Headless, link: &str, join: &str, paste: &str) {
+    let join = format!("role:button[{join}]");
+    app.wait_for_within(&join, WAIT).unwrap();
     app.type_text("id:name", "林舟").unwrap();
     app.set_clipboard(Some(link.to_owned()));
-    app.press("role:button[粘贴]").unwrap();
+    app.press(&format!("role:button[{paste}]")).unwrap();
     until(app, "the link pasted", |a| shows_destination(a, link));
-    app.press("role:button[加入]").unwrap();
+    app.press(&join).unwrap();
     until(app, "the room", |a| named(a, "大厅").is_some());
 }
 
@@ -6374,6 +6380,56 @@ fn room_title(app: &Headless) -> String {
         .ok()
         .flatten();
     node.map(|n| n.name).unwrap_or_default()
+}
+
+/// On a network that blocks UDP, the link is up but takes no voice: the
+/// room page's title and 网络 say so, not a good latency, and the sheet's
+/// line stays within it in both languages.
+#[test]
+fn a_network_that_blocks_udp_shows_that_voice_does_not_work() {
+    let says = [
+        (
+            "zh-Hans-CN",
+            "加入",
+            "粘贴",
+            "语音不通",
+            "语音数据无法到达服务器",
+        ),
+        (
+            "en-US",
+            "Join",
+            "Paste",
+            "No voice",
+            "Voice cannot reach the server",
+        ),
+    ];
+    both_os(|os, dir| {
+        for (language, join, paste, word, line) in says {
+            let (link, _) = server("杭州");
+            let device = Device {
+                language,
+                ..Device::default()
+            };
+            let mut app = boot(os, &dir.join(language), device);
+            welcome_by(&mut app, &without_udp(&link), join, paste);
+            app.tap("role:button[大厅]");
+            until(&mut app, "the title", |a| room_title(a).ends_with(word));
+            app.tap("id:room-title");
+            until(&mut app, "the sheet's line", |a| {
+                a.count("id:net-problem") == 1 && a.screen().shows(line)
+            });
+            let now = app.screen().accessibility(Some("id:net-now")).unwrap();
+            let now = now.expect("the latency").name;
+            assert!(now.starts_with(word), "{os:?}: {now}");
+            let sheet = place(&app, "id:page-network");
+            let (x, y, w, h) = place(&app, "id:net-problem");
+            assert!(
+                x >= sheet.0 && x + w <= sheet.0 + sheet.2 && y + h <= sheet.1 + sheet.3,
+                "{os:?} {language}: {:?} in {sheet:?}",
+                (x, y, w, h)
+            );
+        }
+    });
 }
 
 fn in_channel(app: &Headless, channel: &str) -> bool {
