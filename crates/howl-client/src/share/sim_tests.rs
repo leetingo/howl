@@ -1298,6 +1298,49 @@ fn a_lane_asks_the_relay_again_after_a_full_one() {
     assert_eq!((sim.ended(), sim.via(1)), (None, RELAY));
 }
 
+/// A still window changes at random moments of random trouble: a frame of
+/// any size, on a path that loses none, some or all, or is slow and queues,
+/// for up to seconds. After it the straight path is back, or gone, and the
+/// relay carries on. The last frame shows, and the watch goes on.
+#[test]
+fn a_still_picture_shows_its_last_update_after_any_trouble() {
+    for seed in 1..=20u64 {
+        let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let mut pick = |n: usize| {
+            (0..4).for_each(|_| _ = dice.roll());
+            (dice.roll() * n as f64) as usize
+        };
+        let mut sim = Sim::new(FAST, false);
+        sim.run(5.0);
+        sim.still = true;
+        sim.run(1.0);
+        for _ in 0..6 {
+            let loss = [0.0, 0.1, 0.3, 1.0][pick(4)];
+            let up = Uplink {
+                loss,
+                buffer: QUEUES[pick(3)],
+                ..[FAST, link(1.0, 60, 0.0, 0)][pick(2)]
+            };
+            let (bytes, secs) = (
+                [50, 3000, 20_000][pick(3)],
+                [0.0, 0.01, 0.5, 2.5, 5.0][pick(5)],
+            );
+            let cut = pick(2) == 0;
+            let what =
+                format!("seed {seed}: {bytes} bytes, {loss} lost for {secs} s, then cut: {cut}");
+            sim.hosts[0].up = up;
+            let last = sim.frame_of(bytes);
+            sim.flush();
+            sim.run(secs);
+            sim.cut = cut;
+            sim.hosts[0].up = FAST;
+            sim.run(16.0);
+            assert_eq!(sim.ended(), None, "{what}");
+            assert!(sim.last_shown() >= Some(last), "{what}");
+        }
+    }
+}
+
 /// A keyframe as large as Howl's H.264 encoder makes, with the share's
 /// sound, goes under the relay's budget: the relay drops nothing, the
 /// encoder pays the keyframe back from the frames after it, and the
