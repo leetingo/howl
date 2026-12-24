@@ -14,7 +14,7 @@ use crate::gate::{LEVEL_FLOOR, MicLevel, PreRoll, Step, Threshold, level};
 use crate::loopback::Loopback;
 use crate::{
     Cue, DEFAULT_BITRATE, Decoder, Denoiser, Encoder, FRAME, Gate, MAX_PACKET, Mixer, OpusError,
-    Pace, SAMPLE_RATE, Track, Vad,
+    Pace, SAMPLE_RATE, Stereo, Track, Vad,
 };
 
 /// Longer than a Track keeps a stream without packets, so a track is never
@@ -104,7 +104,7 @@ struct Voice {
     /// Its gain in `Shared::gains`.
     slot: usize,
     track: Track,
-    frame: [f32; FRAME],
+    frame: [Stereo; FRAME],
 }
 
 /// Boxed, so a swap moves pointers.
@@ -220,7 +220,7 @@ pub fn media() -> Result<(Media, Port), OpusError> {
         ended: None,
         voices: Vec::new(),
         mixer: Mixer::default(),
-        mixed: [0.0; FRAME],
+        mixed: [[0.0; 2]; FRAME],
         cursor: FRAME,
         cue: None,
         fading: None,
@@ -299,7 +299,7 @@ pub struct Media {
     ended: Option<Instant>,
     voices: Voices,
     mixer: Mixer,
-    mixed: [f32; FRAME],
+    mixed: [Stereo; FRAME],
     cursor: usize,
     cue: Option<Playing>,
     /// The cue the one playing took the place of, fading out.
@@ -351,13 +351,13 @@ impl Media {
     /// the Duplex.
     ///
     /// `own`, where the Duplex gives it, is as long as `output` and silent:
-    /// this adds to it the part of `output` that is the user's own voice
-    /// in 试音, which a canceller must not take for echo.
+    /// this adds to it the part of each side of `output` that is the user's
+    /// own voice in 试音, which a canceller must not take for echo.
     pub fn process(
         &mut self,
         input: &[f32],
         mic: Mic,
-        output: &mut [f32],
+        output: &mut [Stereo],
         mut own: Option<&mut [f32]>,
     ) {
         // From the last call's end, so a slow call is no stall.
@@ -390,7 +390,7 @@ impl Media {
             self.playback_epoch = playback_epoch;
             for voice in &mut self.voices {
                 voice.track.reset();
-                voice.frame.fill(0.0);
+                voice.frame.fill([0.0; 2]);
             }
             self.mixer.reset();
             // The next sample mixes a frame anew.
@@ -470,8 +470,8 @@ impl Media {
             if self.cursor == FRAME {
                 self.tick();
             }
-            let voice = if deafened {
-                0.0
+            let [left, right] = if deafened {
+                [0.0; 2]
             } else {
                 self.mixed[self.cursor]
             };
@@ -480,7 +480,8 @@ impl Media {
             // own voice plays deafened too: they asked for it.
             let cue = self.next_cue();
             let mine = self.heard.next();
-            *sample = self.mixer.limit(voice + cue + mine);
+            let sum = [left + cue + mine, right + cue + mine];
+            *sample = self.mixer.limit(sum);
             if let Some(own) = own.as_mut().and_then(|own| own.get_mut(i)) {
                 *own += mine * self.mixer.gain();
             }
@@ -712,7 +713,8 @@ impl Media {
         for voice in &mut self.voices {
             voice.track.render(&mut voice.frame);
             let gain = f32::from_bits(self.shared.gains[voice.slot].load(Relaxed));
-            voice.frame.iter_mut().for_each(|s| *s *= gain);
+            let samples = voice.frame.as_flattened_mut();
+            samples.iter_mut().for_each(|s| *s *= gain);
         }
         Mixer::sum(self.voices.iter().map(|v| &v.frame), &mut self.mixed);
         self.cursor = 0;
@@ -862,7 +864,8 @@ impl Port {
     }
 
     /// A packet of a share's sound, which `speaker` names as it names a
-    /// voice, mixed with the voices at its gain. Its picture shows
+    /// voice, by a number no voice has. It plays in stereo, mixed with the
+    /// voices at its gain. Its picture shows
     /// `picture` after the first of its packets came, and the sound waits
     /// for it, as `Pace::Share` says.
     pub fn deliver_share(&mut self, speaker: u32, frame: u32, packet: &[u8], picture: Duration) {
@@ -878,14 +881,18 @@ impl Port {
         known.last = Some(self.shared.played.load(Relaxed));
         if known.slot.is_none() {
             // Checked before the track is built: one that cannot be sent
-            // would cost some 70 KB of heap for nothing.
+            // would cost over 70 KB of heap for nothing.
             let Some(&slot) = self.free.last() else {
                 return;
             };
             if self.inbox.slots() < 2 {
                 return;
             }
-            let Ok(track) = Track::new() else {
+            let track = match pace {
+                Pace::Voice => Track::new(),
+                Pace::Share { .. } => Track::share(),
+            };
+            let Ok(track) = track else {
                 return;
             };
             self.free.pop();
@@ -896,7 +903,7 @@ impl Port {
                 speaker,
                 slot,
                 track,
-                frame: [0.0; FRAME],
+                frame: [[0.0; 2]; FRAME],
             }));
             let sent = self.inbox.push(Msg::Swap(voices, None));
             debug_assert!(sent.is_ok(), "only the Port pushes");
@@ -1134,7 +1141,7 @@ mod tests {
                         epoch,
                         ..Mic::default()
                     },
-                    &mut [0.0; FRAME],
+                    &mut [[0.0; 2]; FRAME],
                     None,
                 );
                 port.collect(|_, _| {});

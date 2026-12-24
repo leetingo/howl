@@ -18,7 +18,7 @@ use ndk_sys as ffi;
 use crate::android_focus::Focus;
 use crate::android_routes::{self, Listing, Steer};
 use crate::backlog::Backlog;
-use crate::callback::{Echo, Feed, Shared};
+use crate::callback::{Channels, Echo, Feed, Shared};
 use crate::control::{Backend, Control, Emit, ReportState, Wait};
 use crate::permission::Permission;
 use crate::turn::Turn;
@@ -1197,7 +1197,7 @@ impl Streams {
         // twice gave one in 20 s.
         let period = Period {
             mic: mic_stream.as_ref().map(|mic| mic.0),
-            feed: Feed::new(shared, MAX_PERIOD, echo),
+            feed: Feed::new(shared, MAX_PERIOD, Channels::Mono, echo),
             health: Arc::clone(health),
             chunk: vec![0.0; CHUNK].into(),
             reads: mic_capacity / CHUNK + 1,
@@ -1498,7 +1498,12 @@ mod tests {
     fn idle_period(shared: &Arc<Shared>) -> Box<Period> {
         Box::new(Period {
             mic: None,
-            feed: Feed::new(shared, MAX_PERIOD, Echo::Platform { levels: true }),
+            feed: Feed::new(
+                shared,
+                MAX_PERIOD,
+                Channels::Mono,
+                Echo::Platform { levels: true },
+            ),
             health: health(),
             chunk: Box::new([]),
             reads: 0,
@@ -1598,7 +1603,7 @@ mod tests {
             Boundary::default(),
             move |input, _, output, _| {
                 assert_eq!(input.len(), output.len());
-                output.fill(1.0);
+                output.fill([1.0; 2]);
                 lock(&seen).push(output.len());
             },
         ));

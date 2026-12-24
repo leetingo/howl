@@ -670,6 +670,7 @@ impl Unit {
 
 #[cfg(test)]
 mod tests {
+    use crate::Stereo;
     use std::sync::atomic::Ordering::SeqCst;
     use std::sync::mpsc;
 
@@ -940,10 +941,10 @@ mod tests {
         let seen = Arc::clone(&calls);
         let shared = Arc::new(Shared::new(
             Boundary::default(),
-            move |input: &[f32], _, output: &mut [f32], _| {
+            move |input: &[f32], _, output: &mut [Stereo], _| {
                 assert_eq!(input.len(), output.len());
                 lock(&seen).push((input.len(), input.iter().all(|&s| s == 0.0)));
-                output.fill(0.0);
+                output.fill([0.0; 2]);
             },
         ));
         let speaker = Look::read().unwrap().default(Direction::Output).unwrap();
@@ -1043,7 +1044,7 @@ mod tests {
                 let _ = events.send(event);
             },
             move |_, _, output, _| {
-                output.fill(0.0);
+                output.fill([0.0; 2]);
                 lock(&seen).push(Instant::now());
             },
         )
@@ -1133,7 +1134,7 @@ mod tests {
                         let _ = dropped.send(start.elapsed());
                     }
                 },
-                |_, _, output, _| output.fill(0.0),
+                |_, _, output, _| output.fill([0.0; 2]),
             )
             .unwrap(),
         );

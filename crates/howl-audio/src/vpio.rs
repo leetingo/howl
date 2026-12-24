@@ -35,7 +35,7 @@ use objc2_core_audio_types::{
     kAudioFormatLinearPCM,
 };
 
-use crate::callback::{Echo, Feed, Shared};
+use crate::callback::{Channels, Echo, Feed, Shared};
 use crate::{DeviceError, SAMPLE_RATE};
 
 /// VPIO's speaker side is bus 0 and its microphone side bus 1.
@@ -163,7 +163,7 @@ impl Unit {
             started: Instant::now(),
             heard: AtomicU64::new(0),
             frames,
-            feed: Feed::new(shared, frames, echo),
+            feed: Feed::new(shared, frames, Channels::Mono, echo),
         };
         Self {
             io: NonNull::from(Box::leak(Box::new(io))),
@@ -763,7 +763,7 @@ pub(crate) mod tests {
     #[test]
     fn a_period_that_the_input_cannot_hold_plays_silence_and_does_not_count() {
         let shared = Arc::new(Shared::new(Boundary::default(), |_, _, output, _| {
-            output.fill(1.0)
+            output.fill([1.0; 2])
         }));
         // CoreAudio refuses a null unit, so the microphone reads as silence.
         let unit = fake(&shared);

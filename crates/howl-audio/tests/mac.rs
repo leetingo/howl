@@ -135,7 +135,7 @@ fn lists_never_offer_the_speaker_as_a_microphone() {
             (polls, wrong)
         });
         let before = speaker_inputs();
-        let (duplex, _events, _) = open(Choice::default(), |_, _, output, _| output.fill(0.0));
+        let (duplex, _events, _) = open(Choice::default(), |_, _, output, _| output.fill([0.0; 2]));
         thread::sleep(Duration::from_millis(300));
         assert_eq!(speaker_inputs(), before + 1, "no echo stream to hide");
         drop(duplex);

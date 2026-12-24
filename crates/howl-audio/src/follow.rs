@@ -216,6 +216,7 @@ impl<P: Platform> Follower<P> {
             Ok((input, output, opened, allowed)) => {
                 self.hears = input.is_ok();
                 self.unallowed = self.hears && allowed != Some(true);
+                self.shared.plays_on(output.playback, false);
                 self.report.clear_failed();
                 let running = match input {
                     Ok(input) => DeviceEvent::Switched { input, output },
@@ -311,7 +312,8 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::callback::{Echo, Feed};
+    use crate::Stereo;
+    use crate::callback::{Channels, Echo, Feed};
     use crate::duplex::{DROP_WAIT, Duplex};
     use crate::turn::TESTS;
     use crate::{Boundary, Mic, lock};
@@ -324,7 +326,7 @@ mod tests {
         choice: Choice,
         boundary: Boundary,
         on_event: impl FnMut(DeviceEvent) + Send + 'static,
-        callback: impl FnMut(&[f32], Mic, &mut [f32], Option<&mut [f32]>) + Send + 'static,
+        callback: impl FnMut(&[f32], Mic, &mut [Stereo], Option<&mut [f32]>) + Send + 'static,
         start: impl FnOnce(&Arc<Control>) -> Result<FakePlatform, DeviceError> + Send + 'static,
     ) -> Result<Duplex, DeviceError> {
         Duplex::start(
@@ -771,7 +773,10 @@ mod tests {
                 lock(&opened_f).push(uid(&input));
                 let runs = Arc::new(AtomicBool::new(true));
                 let echo = Echo::Off { levels: false };
-                *lock(&feed_f) = Some((Feed::new(shared, 4, echo), Arc::clone(&runs)));
+                *lock(&feed_f) = Some((
+                    Feed::new(shared, 4, Channels::Mono, echo),
+                    Arc::clone(&runs),
+                ));
                 Ok(FakeUnit::with_drop(input, output, move || {
                     runs.store(false, SeqCst);
                 }))
@@ -785,7 +790,7 @@ mod tests {
             move |event| {
                 let _ = tx.send(event);
             },
-            |_, _, output, _| output.fill(0.5),
+            |_, _, output, _| output.fill([0.5; 2]),
             move |_| Ok(platform),
         )
         .unwrap();
@@ -1250,8 +1255,12 @@ mod tests {
                     Ok(FakePlatform::new(
                         || Ok(FakeLook::all()),
                         move |i, o, shared| {
-                            *lock(&feed_slot) =
-                                Some(Feed::new(shared, 4, Echo::Platform { levels: true }));
+                            *lock(&feed_slot) = Some(Feed::new(
+                                shared,
+                                4,
+                                Channels::Mono,
+                                Echo::Platform { levels: true },
+                            ));
                             let gone = gone.clone();
                             Ok(FakeUnit::with_drop(i, o, move || {
                                 let _ = gone.send(());
@@ -1405,7 +1414,12 @@ mod tests {
                     || Ok(FakeLook::all()),
                     move |i, o, shared| {
                         if let Some(tx) = lock(&feed_tx).take() {
-                            let _ = tx.send(Feed::new(shared, 4, Echo::Platform { levels: true }));
+                            let _ = tx.send(Feed::new(
+                                shared,
+                                4,
+                                Channels::Mono,
+                                Echo::Platform { levels: true },
+                            ));
                         }
                         let gone_tx = lock(&gone_tx).take().unwrap();
                         Ok(FakeUnit::with_drop(i, o, move || {

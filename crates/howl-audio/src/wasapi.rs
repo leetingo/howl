@@ -33,7 +33,7 @@ use windows::core::{BSTR, HSTRING, PCWSTR, w};
 use windows_core::implement;
 
 use crate::backlog::Backlog;
-use crate::callback::{Echo, Feed, Shared};
+use crate::callback::{Channels, Echo, Feed, Shared};
 use crate::control::{Backend, Control, Emit};
 use crate::follow::{Follower, Plan, Platform, RETRY};
 use crate::{Choice, Device, DeviceError, DeviceName, Direction, Playback, SAMPLE_RATE};
@@ -678,7 +678,7 @@ impl Streams {
                     .map(|input| Mic::open(enumerator, input, frames, period))
                     .transpose()?,
                 mic_failed: false,
-                feed: Feed::new(shared, frames as usize, echo),
+                feed: Feed::new(shared, frames as usize, Channels::Mono, echo),
                 frames,
                 speaker,
                 render,
@@ -1312,7 +1312,7 @@ mod tests {
                 clean.copy_from_slice(input);
                 canceller.capture(clean);
                 for sample in output.iter_mut() {
-                    *sample = voice.get(at).copied().unwrap_or(0.0);
+                    *sample = [voice.get(at).copied().unwrap_or(0.0); 2];
                     at += 1;
                 }
                 canceller.render(output);
