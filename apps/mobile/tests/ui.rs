@@ -1374,6 +1374,15 @@ fn flows(os: Os) -> Vec<&'static str> {
     until(&mut app, "the second server", |a| {
         a.count("id:invite") == 0 && named(a, "小周").is_some()
     });
+    // A member who opens a link that no longer works stays in and hears so.
+    let gone = howl_ui::invite::Invite {
+        token: Some(howl_client::Token([0x55; 16])),
+        ..howl_ui::invite::Invite::parse(&weekend).unwrap()
+    };
+    add_server(&mut app, &gone.link());
+    until(&mut app, "the word that the link is gone", |a| {
+        named(a, "邀请链接已失效，成员身份不变").is_some() && named(a, "小周").is_some()
+    });
     pick_server(&mut app, "杭州");
     until(&mut app, "the first server again", |a| {
         named(a, "老许").is_some()

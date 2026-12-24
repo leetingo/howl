@@ -1,6 +1,6 @@
 //! Joining a closed (members-only) server: uninvited refusal copy, invalid
 //! invite refusal copy, pasting a real invite link to join, seeing the
-//! admin mark, and seeing the removed refusal copy after being removed.
+//! admin mark, opening a link that no longer works as a member, and seeing the removed refusal copy after being removed.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -124,6 +124,17 @@ fn invite_join_refusals_and_removal_copy() {
         named(a, "离开语音").is_some() && named(a, "阿岚，管理员").is_some()
     });
     assert!(app.screen().texts().contains(&"管理员"));
+
+    // A member who opens a link that no longer works stays in and hears so.
+    app.open_with_url(&bogus.link()).unwrap();
+    until(&mut app, "the dead link in the card", |a| {
+        a.screen().input_text("id:address").unwrap() == Some(bogus.link().as_str())
+    });
+    app.press("role:button[加入]").unwrap();
+    until(&mut app, "the word that the link is gone", |a| {
+        named(a, "邀请链接已失效，成员身份不变").is_some()
+    });
+    assert!(named(&app, "离开语音").is_some());
 
     // Non-admin does not see 服务器设置… in the server menu.
     app.press("id:server").unwrap();
