@@ -1689,6 +1689,12 @@ pub fn write_batch(db: &mut Connection, batch: &mut Batch) -> rusqlite::Result<L
                 sp.commit()
             });
             if let Err(e) = saved {
+                // SQLite ended the whole transaction with it, as it may on a
+                // full disk: the writes before it are undone, and any after
+                // it would land on its own.
+                if tx.is_autocommit() {
+                    return Err(e);
+                }
                 log(format_args!("a chat message was not saved: {e}"));
                 ends.dropped.push(chat.seq);
             }
@@ -1699,6 +1705,9 @@ pub fn write_batch(db: &mut Connection, batch: &mut Batch) -> rusqlite::Result<L
                 sp.commit()
             });
             if let Err(e) = saved {
+                if tx.is_autocommit() {
+                    return Err(e);
+                }
                 log(format_args!("a presence line was not saved: {e}"));
                 ends.dropped.push(event.seq);
             }
@@ -1713,6 +1722,7 @@ pub fn write_batch(db: &mut Connection, batch: &mut Batch) -> rusqlite::Result<L
             });
             match saved {
                 Ok(end) => ends.recalls.push((recall.number, end)),
+                Err(e) if tx.is_autocommit() => return Err(e),
                 Err(e) => {
                     log(format_args!("a recall was not saved: {e}"));
                     ends.dropped.push(recall.number);
@@ -1738,10 +1748,18 @@ pub fn write_batch(db: &mut Connection, batch: &mut Batch) -> rusqlite::Result<L
             .execute(params![user.0, channel.0, *seq as i64])?;
         }
         let members = match &batch.book {
-            Some(book) => tx.savepoint().and_then(|sp| {
-                write_book(&sp, book)?;
-                sp.commit()
-            }),
+            Some(book) => {
+                let saved = tx.savepoint().and_then(|sp| {
+                    write_book(&sp, book)?;
+                    sp.commit()
+                });
+                match saved {
+                    // As for a line. The commit would fail too, but not say
+                    // why.
+                    Err(e) if tx.is_autocommit() => return Err(e),
+                    saved => saved,
+                }
+            }
             None => Ok(()),
         };
         for (hash, at) in &batch.used {
@@ -2921,6 +2939,69 @@ mod tests {
         assert_eq!(parts, 2, "no part of the refused one stays");
         let chats: i64 = (side.query_row("SELECT count(*) FROM chat", [], |r| r.get(0))).unwrap();
         assert_eq!(chats, 3);
+    }
+
+    /// SQLite may end the whole transaction with the statement that found no
+    /// room, not that statement alone. The lines before it wait with it then,
+    /// and those after it do not land apart.
+    #[test]
+    fn a_disk_that_fills_in_the_middle_of_a_batch_takes_all_of_it_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, _lock) = open(&dir.path().join("chat.db")).unwrap();
+        let mut batch = Batch::default();
+        batch.chats.push_back((LOBBY, chat(1, "recalled below")));
+        write_batch(&mut db, &mut batch).unwrap();
+        leave_room(&db, 16 << 10).unwrap();
+        let large = "x".repeat(64 << 10);
+        for (seq, text) in [(2, "before"), (4, &large), (6, "after")] {
+            batch.chats.push_back((LOBBY, chat(seq, text)));
+        }
+        batch
+            .events
+            .push_back((LOBBY, line(3, None, Some((1, true)))));
+        batch.recalls.push_back(recall_of(5, 1));
+        assert!(write_batch(&mut db, &mut batch).is_err());
+        let seqs = |db: &Connection| {
+            let page = page(db, LOBBY, u64::MAX, (9, 9), WIRE_REV).unwrap();
+            let chats = page.chats.iter().map(|c| (c.seq, c.recalled.is_some()));
+            let events = page.events.iter().map(|e| e.seq);
+            (chats.collect::<Vec<_>>(), events.collect::<Vec<_>>())
+        };
+        assert_eq!(seqs(&db), (vec![(1, false)], vec![]), "all of it waits");
+
+        leave_room(&db, 1 << 20).unwrap();
+        let ends = write_batch(&mut db, &mut batch).unwrap().ends;
+        assert!(ends.dropped.is_empty());
+        assert!(matches!(&ends.recalls[..], [(5, RecallEnd::Done(_))]));
+        let all = vec![(1, true), (2, false), (4, false), (6, false)];
+        assert_eq!(seqs(&db), (all, vec![3]));
+    }
+
+    /// The same with a book that found no room, and the error is that of the
+    /// disk: the operator reads it.
+    #[test]
+    fn a_book_that_fills_the_disk_leaves_its_batch_to_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, _lock) = open(&dir.path().join("chat.db")).unwrap();
+        let mut live = book(&db, 0).unwrap();
+        let (_, member) = bob();
+        let many = (0..=u8::MAX).map(|n| (UserId([n; 32]), member.clone()));
+        live.members.extend(many);
+        let mut batch = Batch {
+            chats: [(LOBBY, chat(1, "waits"))].into(),
+            book: Some(live),
+            ..Batch::default()
+        };
+        leave_room(&db, 4 << 10).unwrap();
+        let e = write_batch(&mut db, &mut batch).err().unwrap();
+        assert_eq!(e.sqlite_error_code(), Some(ErrorCode::DiskFull), "{e}");
+        assert_eq!((batch.chats.len(), batch.book.is_some()), (1, true));
+
+        leave_room(&db, 1 << 20).unwrap();
+        let landed = write_batch(&mut db, &mut batch).unwrap();
+        assert!(landed.ends.dropped.is_empty());
+        assert!(landed.book.is_ok());
+        assert!(holds(&db, bob().0));
     }
 
     /// A blob kept before is not lost when the disk refuses it again.
