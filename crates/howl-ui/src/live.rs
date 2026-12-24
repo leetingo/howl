@@ -1770,16 +1770,16 @@ impl Live {
 
     /// 统计信息 over the share this user watches on `server`.
     pub fn watch_overlay(&self, server: ServerKey) -> stats::Overlay {
-        let (layers, shows) = self
+        let (layers, comes) = self
             .with_room(server, |r| {
-                (r.watch_layers.clone(), share::watch(r).map(|w| w.shows))
+                (r.watch_layers.clone(), r.watching.map(|f| f.sharer))
             })
             .unwrap_or_default();
-        // The stats of the share whose pictures show, not of one shown
-        // before on the server.
+        // The stats of the share whose pictures come now: the last ones of
+        // a share that ended, or of a lost link, stay in `stats`.
         (self.stats).with(|all| {
             let watched = all.get(&server).and_then(|s| s.watch.as_ref());
-            stats::watched(watched.filter(|w| Some(w.sharer) == shows), &layers)
+            stats::watched(watched.filter(|w| Some(w.sharer) == comes), &layers)
         })
     }
 
@@ -1789,8 +1789,11 @@ impl Live {
         (self.servers).with(|servers| {
             let shared = servers.iter().find(|s| Some(s.key) == server);
             let room = shared.and_then(|s| s.room.as_ref());
+            // Nothing goes out while the link is lost, and `stats` keeps
+            // the last numbers.
+            let sends = shared.filter(|s| Phase::of(Some(s)) == Phase::Online);
             (self.stats).with(|all| {
-                let sent = server.and_then(|k| all.get(&k)?.send.as_ref());
+                let sent = sends.and_then(|s| all.get(&s.key)?.send.as_ref());
                 stats::sent(sent, room)
             })
         })
@@ -2354,6 +2357,43 @@ mod tests {
             assert_eq!(round_trip(), "—", "another sharer's numbers");
             live.stats.set(HashMap::from([(A, stats(three))]));
             assert_eq!(round_trip(), "10 ms");
+            live.servers.update(|all| {
+                let room = all[0].room.as_mut().expect("in the room");
+                room.watching = None;
+            });
+            assert_eq!(round_trip(), "—", "no pictures come");
+        });
+    }
+
+    /// 统计信息 over this user's own share tells who watches it only while
+    /// the link to its server is up.
+    #[test]
+    fn the_stats_of_a_share_go_with_its_link() {
+        with_live(|live, _app| {
+            let mut room = fixture::room(vec![member(1, 1)]);
+            room.share = Some(ShareSource::Screen(1));
+            let server = fixture::server(A, Status::Online, Some(room));
+            live.stats.set(HashMap::from([(
+                A,
+                ShareStats {
+                    watch: None,
+                    send: Some(howl_client::SendStats {
+                        fps: 60,
+                        bitrate: 8_000_000,
+                        layers: Vec::new(),
+                        watchers: Vec::new(),
+                        history: Vec::new(),
+                    }),
+                },
+            )]));
+            let watchers = || untracked(|| live.send_overlay()).lines[0].value.clone();
+            live.servers.set(vec![server.clone()]);
+            assert_eq!(watchers(), "0");
+            live.servers.set(vec![Server {
+                status: Status::Off,
+                ..server
+            }]);
+            assert_eq!(watchers(), "—");
         });
     }
 
