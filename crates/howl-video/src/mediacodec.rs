@@ -50,8 +50,8 @@ fn mime(codec: Codec) -> &'static CStr {
     }
 }
 
-/// Whether this device decodes `codec` in hardware, at the size of the
-/// largest share. The first ask opens its decoder once. Before Android 9
+/// Whether this device decodes `codec` in hardware, at whatever sizes its
+/// decoder takes. The first ask opens the decoder once. Before Android 9
 /// (API 28) it decodes nothing.
 pub fn decodes(codec: Codec) -> bool {
     // H.265 and AV1 wait for a test on a real device: the emulator's H.265
@@ -61,7 +61,7 @@ pub fn decodes(codec: Codec) -> bool {
 }
 
 /// Whether the decoder the system picks for `codec`, which a watch opens
-/// too, is hardware and takes the largest share.
+/// too, is hardware.
 fn probe(codec: Codec) -> bool {
     let Some(decoder) = api28().and_then(|_| Owned::create(codec)) else {
         return false;

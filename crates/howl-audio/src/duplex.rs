@@ -88,7 +88,8 @@ pub(crate) const DROP_WAIT: Duration = Duration::from_secs(2);
 /// call: from Android 12 (API 31) as AudioManager's communication device,
 /// which also picks the microphone, so no inputs are listed and
 /// `Choice::input` has no effect; before, as the device the speaker stream
-/// opens. The audio mode is the app's to set through AudioManager.
+/// opens. No audio mode is set: a call's mode would take the call off A2DP
+/// headphones, and without one Android counts no call as active.
 ///
 /// The voice communication settings need Android 9 (API 28). On Android 8
 /// the streams open without them, so without the platform's echo

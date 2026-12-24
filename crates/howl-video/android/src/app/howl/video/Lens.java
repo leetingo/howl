@@ -37,7 +37,7 @@ public final class Lens {
     private final Context context;
     private final String id;
     private final Range<Integer> fps;
-    /** The native side's hold on the sink, given back with `failed`. */
+    /** The native side's hold on the sink, given back with `failed` and `reshape`, on the relay's thread. */
     private final long handle;
     private final Relay relay;
     private final Handler handler;
@@ -53,6 +53,9 @@ public final class Lens {
     private volatile boolean closed;
     /** It said the phone turned to the other shape. */
     private boolean told;
+
+    /** The next open. One at most is due, as a camera may tell of one failure twice. */
+    private final Runnable nextOpen = this::openCamera;
 
     // On the relay's thread.
     private CameraDevice device;
@@ -97,10 +100,9 @@ public final class Lens {
         String id = find(context, front);
         if (id == null) return null;
         Lens lens = new Lens(context, id, output, width, height, rate, handle);
-        if (lens.relay == null) {
-            lens.tilt.disable();
-            return null;
-        }
+        if (lens.relay == null) return null;
+        // Not before the relay's thread runs, which hears of a turn.
+        if (lens.tilt.canDetectOrientation()) lens.tilt.enable();
         lens.handler.post(lens::openCamera);
         return lens;
     }
@@ -122,15 +124,18 @@ public final class Lens {
             @Override
             public void onOrientationChanged(int degrees) {
                 if (degrees == ORIENTATION_UNKNOWN) return;
-                turned = ((degrees + 45) / 90 % 4) * 90;
+                turned = quarter(degrees, turned);
                 lastTurned = turned;
-                if (!told && !closed && (turn(sensor, front, turned) % 180 != 0) != portrait) {
+                if (!told && (turn(sensor, front, turned) % 180 != 0) != portrait) {
                     told = true;
-                    reshape(handle);
+                    // `close` waits for the relay's thread, not for this
+                    // one, before the native side frees the handle.
+                    handler.post(() -> {
+                        if (!closed) reshape(handle);
+                    });
                 }
             }
         };
-        if (tilt.canDetectOrientation()) tilt.enable();
         relay = Relay.start(output, width, height, size.getWidth(), size.getHeight(), rate,
                 () -> turn(sensor, front, turned));
         handler = relay == null ? null : relay.handler;
@@ -150,7 +155,8 @@ public final class Lens {
     }
 
     private void openCamera() {
-        if (closed) return;
+        // A second open of the camera would take it from the first.
+        if (closed || device != null) return;
         CameraManager manager = context.getSystemService(CameraManager.class);
         try {
             manager.openCamera(id, new CameraDevice.StateCallback() {
@@ -161,7 +167,7 @@ public final class Lens {
                         return;
                     }
                     device = camera;
-                    startSession();
+                    startSession(camera);
                 }
 
                 @Override
@@ -177,42 +183,47 @@ public final class Lens {
         } catch (SecurityException e) {
             failed(handle, DENIED);
         } catch (CameraAccessException | RuntimeException e) {
-            handler.postDelayed(this::openCamera, RETRY_MS);
+            openLater();
         }
+    }
+
+    private void openLater() {
+        handler.removeCallbacks(nextOpen);
+        handler.postDelayed(nextOpen, RETRY_MS);
     }
 
     /** Another app, or the system, took the camera: open it again later. */
     private void retry(CameraDevice camera) {
         if (camera == device) shut();
         else camera.close();
-        handler.postDelayed(this::openCamera, RETRY_MS);
+        openLater();
     }
 
-    private void startSession() {
+    private void startSession(CameraDevice camera) {
         Surface input = relay.input();
         try {
-            device.createCaptureSession(Arrays.asList(input), new CameraCaptureSession.StateCallback() {
+            camera.createCaptureSession(Arrays.asList(input), new CameraCaptureSession.StateCallback() {
                 @Override
                 public void onConfigured(CameraCaptureSession s) {
-                    if (device == null || closed) return;
+                    if (camera != device || closed) return;
                     session = s;
                     try {
-                        CaptureRequest.Builder request = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
+                        CaptureRequest.Builder request = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
                         request.addTarget(input);
                         if (fps != null) request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fps);
                         s.setRepeatingRequest(request.build(), null, handler);
                     } catch (CameraAccessException | RuntimeException e) {
-                        retry(device);
+                        retry(camera);
                     }
                 }
 
                 @Override
                 public void onConfigureFailed(CameraCaptureSession s) {
-                    retry(device);
+                    retry(camera);
                 }
             }, handler);
         } catch (CameraAccessException | RuntimeException e) {
-            retry(device);
+            retry(camera);
         }
     }
 
@@ -308,6 +319,12 @@ public final class Lens {
         }
         return best;
     }
+
+    /**
+     * The native rule of how the phone is held: `turned` once its sensor
+     * says `degrees`, from the `turned` before.
+     */
+    private static native int quarter(int degrees, int turned);
 
     /** The lens cannot go on: DENIED. */
     private native void failed(long handle, int why);

@@ -49,7 +49,8 @@ So the trigger adds no Howl crate and no edge between Howl crates.
 Android decodes a watched share with AMediaCodec, which draws each picture into the surface of a view of its own (`app.howl.video.Screen`, a TextureView, which the app packs).
 `howl-video` already holds the decoders of the other platforms, their unsafe code, and their screen views.
 So it takes `ndk-sys` for AMediaCodec and the native window, and `jni` to make the view and to get its surface.
-No picture crosses into Rust, and no Howl crate or edge between Howl crates is added.
+No picture of a watch crosses into Rust. Only the picture of a share's still does.
+This adds no Howl crate and no edge between Howl crates.
 
 ### Why the WebP Encoder Lives in `howl-video`
 
