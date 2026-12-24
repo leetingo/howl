@@ -790,8 +790,6 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
     let send = move || {
         // A name two bots declare goes nowhere until the user picks one
         // in the / list, which shows it: Return picks there on a desktop.
-        // The phone's return key takes the focus first, so this asks the
-        // draft, not the list.
         if commands.holds() {
             return;
         }
@@ -902,7 +900,9 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
                     }
                 })
                 // A field focused as the link dropped still takes Return.
-                .on_submit(move |_: &str| send()),
+                .on_submit(move |_: &str| send())
+                // The keyboard stays for the next message.
+                .submit_behavior(SubmitBehavior::Submit),
         )
         .child(crate::stickers::key(state, input.at))
         .child(send_key);

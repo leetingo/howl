@@ -7166,6 +7166,29 @@ fn a_note_on_a_room_page_floats_above_the_field() {
     }
 }
 
+/// The keyboard's send key sends and leaves the field its focus, so the
+/// next message is typed at once.
+#[test]
+fn the_keyboard_s_send_key_keeps_the_keyboard() {
+    both_room(|os, mut app, _, _| {
+        open_chat(&mut app);
+        app.wait_id("id:message");
+        app.type_text("id:message", "第一条").unwrap();
+        app.submit("id:message").unwrap();
+        let field = |a: &Headless| {
+            a.screen()
+                .input_text("id:message")
+                .unwrap()
+                .map(str::to_owned)
+        };
+        until(&mut app, "it sent", |a| {
+            sent(a, "第一条") == 1 && field(a).as_deref() == Some("")
+        });
+        app.press_keys(&["2"]).unwrap();
+        assert_eq!(field(&app).as_deref(), Some("2"), "{os:?}");
+    });
+}
+
 /// Who comes into this user's call shows on the open chat page of its
 /// channel as a quiet row of their own, and no note floats over it.
 #[test]
