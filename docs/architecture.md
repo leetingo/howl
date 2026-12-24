@@ -82,7 +82,7 @@ First pick N: `WIRE_REV` if it is not released yet, else `WIRE_REV + 1`, which t
 8. **One message**: keep each "fits one message" test. The `Welcome` passes the users it cannot hold in `Online` messages.
 9. After each change, run `WIRE_LOCK=update cargo test -p howl-proto` and commit `wire.lock` and `wire.corpus` with it.
 
-At a release, its version PR adds its entry to `RELEASES`, and `scripts/compat-e2e.sh` runs it against each release in its window.
+At a release, its version PR adds its entry to `RELEASES`, with `WIRE_REV` as `scripts/package.sh` checks, and `scripts/compat-e2e.sh` runs it against each release in its window.
 
 ## Rules
 

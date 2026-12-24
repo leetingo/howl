@@ -44,8 +44,9 @@
 #    commit the Cargo.lock that the next build writes. Set the same
 #    version and build in apps/mobile/nsh.json (package.sh refuses a
 #    mismatch), and add the release to RELEASES in
-#    crates/howl-proto/src/rev.rs. Run scripts/compat-e2e.sh against each
-#    release in the window.
+#    crates/howl-proto/src/rev.rs, with WIRE_REV as its revision (a run
+#    of every target refuses another). Run scripts/compat-e2e.sh against
+#    each release in the window.
 # 2. On the merge commit, in a clean checkout: scripts/package.sh
 # 3. Before a server update: howl-server backup --db <db> <new file>, and
 #    keep the server's key file (--key) with the copy, which lacks it.
@@ -109,6 +110,40 @@ read_version() {
     version=$(cargo metadata --locked --no-deps --format-version 1 --manifest-path "$root/Cargo.toml" |
         jq -r '[.packages[].version] | unique | if length == 1 then .[0] else "crates differ: \(join(", "))" end')
     check_version "$version"
+}
+
+# Prints which of the targets that latest.json lists are not among $@, or
+# build nothing for a release. An app whose platform latest.json leaves out
+# tells its user that it is up to date.
+unbuilt() {
+    local target
+    for target in mac windows android ios server; do
+        if [[ " $* " != *" $target "* ]] || { [ "$target" = mac ] && $team; }; then
+            printf ' %s' "$target"
+        fi
+    done
+}
+
+# Fails unless RELEASES in rev.rs, $1, gives $version the wire revision that
+# this build writes, when the targets $2... make a release: between releases
+# WIRE_REV may be ahead. With a lower one in RELEASES, WIRE_LOCK=update would
+# rewrite a layout that users already run.
+check_release() {
+    local speaks says
+    [ -z "$(unbuilt "${@:2}")" ] || return 0
+    speaks=$(awk '$3 == "WIRE_REV:" {print $6 + 0}' "$1")
+    says=$(awk -v version="$version" '
+        /^pub const RELEASES/ {on = 1}
+        /^];/ {on = 0}
+        !on {next}
+        $1 == "major:" {major = $2 + 0}
+        $1 == "minor:" {minor = $2 + 0}
+        $1 == "patch:" {patch = $2 + 0}
+        $1 == "rev:" && major "." minor "." patch == version {print $2 + 0}' "$1")
+    if [ -z "$speaks" ] || [ "$speaks" != "$says" ]; then
+        echo "$version writes wire revision ${speaks:-unknown}, and RELEASES in $1 says ${says:-nothing}" >&2
+        return 1
+    fi
 }
 
 # Sets build to the build number of every package (CFBundleVersion,
@@ -742,6 +777,7 @@ main() {
     check_checkout "$root"
     cd "$root"
     read_version
+    check_release "$root/crates/howl-proto/src/rev.rs" "${targets[@]}"
     read_build "$version"
     read_scheme
     check_nsh_json "$root/apps/mobile/nsh.json"

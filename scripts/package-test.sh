@@ -70,6 +70,22 @@ test_build() {
         fail "this checkout's build number is out of range"
 }
 
+test_release() {
+    # rev.rs, writing revision $1. Between releases it writes one that
+    # RELEASES lacks.
+    rev_rs() {
+        sed "s/^\\(pub const WIRE_REV: u16 = \\)[0-9]*/\\1$1/" "$here/../crates/howl-proto/src/rev.rs" >"$tmp/rev.rs"
+    }
+    local all=(mac windows android ios server bot)
+    rev_rs 9
+    version=0.1.14 run check_release "$tmp/rev.rs" "${all[@]}" || fail "0.1.14 with its revision failed: $(cat "$tmp/err")"
+    version=99.9.9 run check_release "$tmp/rev.rs" "${all[@]}" && fail "a release that RELEASES lacks passed"
+    rev_rs 10
+    version=0.1.14 run check_release "$tmp/rev.rs" ios || fail "a phone app between releases failed: $(cat "$tmp/err")"
+    version=0.1.14 run check_release "$tmp/rev.rs" "${all[@]}" && fail "0.1.14 with a later revision passed"
+    rg -qF "revision 10" "$tmp/err" && rg -qF "says 9" "$tmp/err" || fail "the revisions' report: $(cat "$tmp/err")"
+}
+
 # A package of kind $2 at $1 holding the file content $3 and the notices $4.
 package_with() {
     local files=$tmp/pack
@@ -397,7 +413,7 @@ test_bot_manifest() {
     rg -qF "$tmp/no-key" "$tmp/err" && fail "a run of only bot looked for the update key"
 }
 
-for t in checkout version build scan setup licences phone_lock nsh nsh_json weak_framework sign_apk sign_mac tools minos mac_icon sums tar manifest bot_manifest; do
+for t in checkout version build release scan setup licences phone_lock nsh nsh_json weak_framework sign_apk sign_mac tools minos mac_icon sums tar manifest bot_manifest; do
     "test_$t"
 done
 if [ "$failed" -ne 0 ]; then
