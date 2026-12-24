@@ -519,17 +519,21 @@ impl CallSession {
 
 impl Drop for CallSession {
     fn drop(&mut self) {
-        let ended = lock(&FOCUS)
+        // Locked to the end, so a session that starts now asks for its
+        // focus and service only once this one gave them up.
+        let mut slot = lock(&FOCUS);
+        let ended = slot
             .take_if(|(control, _)| Arc::ptr_eq(control, &self.control))
             .is_some();
         if let Some(bridge) = android_bridge() {
-            // Calls of other apps go where Android picks again.
+            // Calls of other apps go where Android picks again. The next
+            // call routes only once this one gave up the Turn.
             bridge.route(-1);
-            // A session that started meanwhile keeps its focus.
+            // A session that started meanwhile keeps its focus and service.
             if ended {
                 bridge.abandon_focus();
+                bridge.stop_service();
             }
-            bridge.stop_service();
         }
     }
 }

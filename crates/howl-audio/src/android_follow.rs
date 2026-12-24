@@ -163,20 +163,36 @@ impl<S: Pair> Follower<S> {
         opener: &mut impl Opener<S>,
         router: &mut impl Router,
     ) {
-        let listing = router.listing();
-        let outputs = android_routes::outputs(&listing);
-        self.report
-            .emit_devices(outputs, |outputs| (Vec::new(), outputs.clone()));
+        let mut listing = self.listing(router);
         if self.control.stopped() {
             return;
         }
         if focus_lost {
             self.streams = None;
+            // As after an open, below: a close can outlast the drop's wait.
+            if self.control.stopped() {
+                return;
+            }
             self.turn = None;
             self.report.clear_route();
             self.hears = false;
             self.report.emit_failed(DeviceError::Interrupted, chosen);
             return;
+        }
+        // Before it routes: a call that still holds the Turn gives its own
+        // route back before it passes the Turn on. What a wait held up may
+        // be old by now: a new choice or a change, such as a phone call,
+        // brings a look of its own.
+        if self.turn.is_none() {
+            self.turn = Hold::take(&self.health);
+            let mut now = self.control.state();
+            if self.turn.is_none() || now.changed || now.choice != choice {
+                // It answers this look's choice too.
+                now.chosen |= chosen;
+                return;
+            }
+            drop(now);
+            listing = self.listing(router);
         }
         let now = Instant::now();
         let steered = self.steered.map(|(id, at)| (id, now >= at + SETTLE));
@@ -232,10 +248,7 @@ impl<S: Pair> Follower<S> {
             }
             _ => {
                 self.streams = None;
-                if self.turn.is_none() {
-                    self.turn = Hold::take(&self.health);
-                }
-                if self.turn.is_none() || self.control.stopped() {
+                if self.control.stopped() {
                     return;
                 }
                 // A failure the old streams reported on the way out is
@@ -265,8 +278,9 @@ impl<S: Pair> Follower<S> {
                 }
             }
         };
+        // The drop that follows gives up the Turn, after the call's route.
         if self.control.stopped() {
-            self.streams = None;
+            return;
         }
         if self.streams.is_none() {
             self.turn = None;
@@ -301,6 +315,15 @@ impl<S: Pair> Follower<S> {
             }
             Err(error) => self.report.emit_failed(error, chosen),
         }
+    }
+
+    /// The devices now. Reports the outputs if they changed.
+    fn listing(&mut self, router: &mut impl Router) -> Listing {
+        let listing = router.listing();
+        let outputs = android_routes::outputs(&listing);
+        self.report
+            .emit_devices(outputs, |outputs| (Vec::new(), outputs.clone()));
+        listing
     }
 
     /// When to look again without a wake: as soon as the streams stall, or
@@ -360,13 +383,13 @@ mod tests {
     use crate::Boundary;
     use crate::turn::TESTS;
 
-    /// Streams that touch no device. They count their drops, and report a
-    /// failure as they close if `fail` is set.
+    /// Streams that touch no device. They count their drops, and call
+    /// `closing` as they close.
     struct Fake {
         ids: (i32, i32),
         has_mic: bool,
         open: Arc<AtomicI32>,
-        fail: bool,
+        closing: Option<Box<dyn FnOnce() + Send>>,
     }
 
     impl Fake {
@@ -376,7 +399,7 @@ mod tests {
                 ids: (if has_mic { 3 } else { 0 }, 4),
                 has_mic,
                 open: Arc::clone(open),
-                fail: false,
+                closing: None,
             }
         }
     }
@@ -442,9 +465,8 @@ mod tests {
     impl Drop for Fake {
         fn drop(&mut self) {
             self.open.fetch_sub(1, SeqCst);
-            // As a speaker that fails while it closes.
-            if self.fail {
-                report_failure();
+            if let Some(closing) = self.closing.take() {
+                closing();
             }
         }
     }
@@ -454,6 +476,8 @@ mod tests {
     struct FakeRouter {
         listing: Listing,
         steers: Vec<Option<i32>>,
+        /// The streams of a call that ends.
+        last: Arc<AtomicI32>,
     }
 
     impl Router for FakeRouter {
@@ -462,6 +486,8 @@ mod tests {
         }
 
         fn steer(&mut self, id: Option<i32>) {
+            let last = self.last.load(SeqCst);
+            assert_eq!(last, 0, "routed under a call that still runs");
             self.steers.push(id);
         }
     }
@@ -839,7 +865,7 @@ mod tests {
         let _turns = lock(&TESTS);
         let mut rig = setup(|_| false);
         rig.follow(true, false);
-        rig.follower.streams.as_mut().unwrap().fail = true;
+        rig.follower.streams.as_mut().unwrap().closing = Some(Box::new(report_failure));
         choose_earpiece(&mut rig);
         rig.follow(true, false);
         assert_eq!(rig.opens.load(SeqCst), 2);
@@ -878,8 +904,17 @@ mod tests {
             Ok((Fake::new(&open, true), None))
         });
         assert_eq!(rig.taken(), [listed()], "dropped during the open");
+        assert!(rig.follower.turn.is_some(), "the next call could route");
+        drop(rig.follower);
         assert_eq!(rig.open.load(SeqCst), 0, "streams kept after the drop");
-        assert!(rig.follower.turn.is_none());
+
+        let mut rig = setup(|_| false);
+        rig.follow(true, false);
+        let control = Arc::clone(&rig.follower.control);
+        rig.follower.streams.as_mut().unwrap().closing = Some(Box::new(move || control.stop()));
+        rig.focus_lost = true;
+        rig.follow(false, false);
+        assert!(rig.follower.turn.is_some(), "dropped as a phone call began");
     }
 
     #[test]
@@ -897,6 +932,58 @@ mod tests {
         drop(first);
         let second = waiter.join().unwrap();
         assert_eq!(second.open.load(SeqCst), 1);
+    }
+
+    /// The last call takes long to close, and the user chooses another
+    /// output meanwhile.
+    #[test]
+    fn a_call_that_waits_for_the_last_one_routes_after_it_and_by_the_newest_choice() {
+        let _turns = lock(&TESTS);
+        let mut last = setup(|_| false);
+        last.follow(true, false);
+        let mut next = setup(|_| false);
+        next.router.listing = android_routes::parse("c\no\t2\t1\t0\t\t\no\t3\t2\t1\t\t");
+        next.router.last = Arc::clone(&last.open);
+        let control = Arc::clone(&next.follower.control);
+        let choose = |uid: &str| {
+            control.choose(Choice {
+                output: Some(uid.into()),
+                ..Choice::default()
+            });
+        };
+        choose("2:");
+        let waiter = thread::spawn(move || {
+            next.follow(true, false);
+            next
+        });
+        thread::sleep(Duration::from_millis(100));
+        choose("1:");
+        drop(last);
+        let mut next = waiter.join().unwrap();
+        next.follow(true, false);
+        assert_eq!(next.router.steers, [Some(2)]);
+        assert_eq!(next.opens.load(SeqCst), 1);
+    }
+
+    #[test]
+    fn a_phone_call_that_begins_while_a_call_waits_for_its_turn_keeps_it_closed() {
+        let _turns = lock(&TESTS);
+        let mut last = setup(|_| false);
+        last.follow(true, false);
+        let mut next = setup(|_| false);
+        let control = Arc::clone(&next.follower.control);
+        control.state().chosen = false;
+        let waiter = thread::spawn(move || {
+            next.follow(true, false);
+            next
+        });
+        thread::sleep(Duration::from_millis(100));
+        // As a loss of the audio focus does.
+        control.set(|state| state.changed = true);
+        drop(last);
+        let next = waiter.join().unwrap();
+        assert_eq!(next.opens.load(SeqCst), 0, "opened before it looked again");
+        assert!(control.state().chosen, "the choice got no answer");
     }
 
     #[test]
