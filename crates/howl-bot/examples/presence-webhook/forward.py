@@ -197,15 +197,17 @@ class Howl:
         return id, new
 
 
-def changes(a, b):
+def changes(a, b, events):
     """What changed from state `a` to state `b`: (event, channel id, from
-    channel id) each, a move before a change of voice."""
+    channel id) each, a move before a change of voice. Coming online into
+    voice and quitting from it are one change each: of voice when `events`
+    leaves out `online` or `offline`."""
     if a == b:
         return []
     if a is None:
-        return [("online", b[0], None)]
+        return [("voice_on" if b[1] and "online" not in events else "online", b[0], None)]
     if b is None:
-        return [("offline", a[0], None)]
+        return [("voice_off" if a[1] and "offline" not in events else "offline", a[0], None)]
     found = []
     if a[0] != b[0]:
         found.append(("moved", b[0], a[0]))
@@ -285,7 +287,7 @@ class Window:
         for id, path in self.paths.items():
             start, end = path[0], path[-1]
             if start != end:
-                kept = [c for c in changes(start, end) if passes(c)]
+                kept = [c for c in changes(start, end, events) if passes(c)]
                 if not kept:
                     continue
                 phrase, channel = self.say(kept, end)
@@ -293,11 +295,11 @@ class Window:
                 between = [s for s in path if s != start]
                 if not between:
                     continue
-                back = changes(between[0], end)
+                back = changes(between[0], end, events)
                 kept = [c for c in back if passes(c)]
                 if not kept:
                     continue
-                there, _ = self.say(changes(start, between[0]), between[0])
+                there, _ = self.say(changes(start, between[0], events), between[0])
                 phrase, channel = self.say(back, end)
                 phrase = there + "后" + phrase
             users.append((id, kept, phrase, channel))

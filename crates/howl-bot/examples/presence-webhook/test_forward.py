@@ -270,6 +270,19 @@ class Forward(unittest.TestCase):
         self.assertEqual(self.hook.next()["text"], "小明 从 游戏 移至 大厅")
         self.hook.none(within=0.5)
 
+    def test_a_login_into_voice_and_a_quit_from_it_are_changes_of_voice(self):
+        plugin = self.start(events=["voice_on", "voice_off"])
+        plugin.send(joined(BOB, voice=True), left(BOB), joined(CAT), left(CAT), voice(ANN, True))
+        for event, text in [
+            ("voice_on", "小明 加入语音 · 大厅"),
+            ("voice_off", "小明 离开语音 · 大厅"),
+            # Cat came and went out of voice.
+            ("voice_on", "阿青 加入语音 · 大厅"),
+        ]:
+            body = self.hook.next()
+            self.assertEqual(body["text"], text)
+            self.assertEqual([e["event"] for e in body["events"]], [event])
+
     def test_the_bot_itself_is_never_reported(self):
         plugin = self.start()
         plugin.send(

@@ -198,6 +198,7 @@ It has no `presence` scope, so it never shows in a channel or the online list. I
 - `url`: the webhook, `http://` or `https://`. Required.
 - `format`: the body each POST has, as in [Formats](#formats). Left out: `json`.
 - `events`: which changes to send. `online`, `offline`, `voice_on`, `voice_off` and `moved`. Empty or left out: all of them.
+  Coming online into voice is one change, `online`, and quitting from voice is `offline`. Where `events` leaves that one out, the change is `voice_on` or `voice_off`.
 - `channels`: channel names or ids. A change is sent when its channel is one of them; a move also when the channel it left is. Empty or left out: all channels.
 - `merge_seconds`: changes within this many seconds of the first one go out together. Left out: `10`. `0` sends each change at once.
 
