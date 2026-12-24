@@ -656,11 +656,12 @@ pub fn open(path: &Path, seed: &[String]) -> io::Result<(Connection, DbLock)> {
     Ok((db, lock))
 }
 
-/// Copies the database at `path`, of schema `version`, to
+/// Copies the database that `path` leads to, of schema `version`, to
 /// `<name>.schema-<version>.<unix ms>.bak` beside it, and deletes all but
 /// the newest `KEPT_COPIES` such copies. A migration may lose what a later
 /// release finds it needed; the copy keeps it, and the copy's name says
 /// which build reads it. A copy that fails refuses the migration.
+    let path = &fs::canonicalize(path)?;
 fn copy_before_migration(path: &Path, version: i32) -> io::Result<()> {
     let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
         io::Error::new(
@@ -2739,6 +2740,30 @@ mod tests {
             "an up-to-date database makes no copy"
         );
     }
+    /// The copy goes where the database is, whose disk held it so far, and
+    /// not beside a symbolic link that leads there.
+    #[cfg(unix)]
+    #[test]
+    fn a_migration_copies_the_database_beside_the_file_a_link_leads_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let (link, data) = (dir.path().join("server.db"), dir.path().join("data"));
+        fs::create_dir(&data).unwrap();
+        std::os::unix::fs::symlink(data.join("real.db"), &link).unwrap();
+        drop(open(&link).unwrap());
+        super::copy_before_migration(&link, VERSION).unwrap();
+        let copies = |dir: &Path| {
+            let names =
+                (fs::read_dir(dir).unwrap()).map(|e| e.unwrap().file_name().into_string().unwrap());
+            names.filter(|n| n.ends_with(".bak")).collect::<Vec<_>>()
+        };
+        assert_eq!(copies(dir.path()), [""; 0]);
+        let beside = copies(&data);
+        assert!(
+            matches!(&beside[..], [name] if name.starts_with("real.db.schema-")),
+            "{beside:?}"
+        );
+    }
+
 
     /// A blob on the disk reads back a `PART` at a time, and it is gone once
     /// dropped.
