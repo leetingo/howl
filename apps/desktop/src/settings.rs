@@ -649,8 +649,8 @@ fn threshold(state: State) -> impl IntoElement {
                         .w_full()
                         .test_id("threshold")
                         .track_style(|s| s.h(px(theme::SLIDER)).justify_center())
-                        .indicator_style(|s| s.h(px(theme::METER)).bg(colors().clear))
-                        .range_style(|s| s.bg(colors().clear))
+                        .indicator_style(|s| s.h(px(theme::METER)).bg(|| colors().clear))
+                        .range_style(|s| s.bg(|| colors().clear))
                         .thumb_style(|s| s.w(px(theme::METER_MARK)).h(px(theme::SLIDER)))
                         .render_thumb(|_: &nsh_base::SliderThumbContext| {
                             motion::slider_thumb().bg(|| colors().text_primary)
@@ -737,6 +737,7 @@ fn under_row(line: impl IntoElement) -> View {
 /// is.
 fn key_row(state: State, hotkey: Hotkey) -> View {
     let problem = move || state.talk_settings().row(hotkey)?.problem;
+    let bound = move || Some(state.talk_settings().row(hotkey)?.value.clone());
     let row = view()
         .child(form_row(
             text(scene::key_label(hotkey)).font(theme::FONT_BODY),
@@ -1172,11 +1173,11 @@ fn identity_file(state: State) -> impl IntoElement {
     let export =
         move || live.export_identity(state, &first.get_untracked(), &second.get_untracked());
     let import = move || live.import_identity(&first.get_untracked(), crate::volume::ask);
+    cleanup(move || live.leave_transfer());
     let forms = group()
         .child(form_row(
             text(strings::IDENTITY_FILE).font(theme::FONT_BODY),
             view()
-    cleanup(move || live.leave_transfer());
                 .flex_row()
                 .gap(px(theme::SPACE_4))
                 .child(
@@ -1331,13 +1332,13 @@ fn status_field(state: State) -> impl IntoElement {
             task::owned(async move {
                 next_frame().await;
                 at.focus();
+                // Last: the write runs the effect again, which ends the
+                // task of the run before.
+                state.note_asked.set(false);
             });
         }
     });
     let note = move || {
-                // Last: the write runs the effect again, which ends the
-                // task of the run before.
-                state.note_asked.set(false);
         let settings = state.live.settings.get();
         settings.and_then(|s| s.note).unwrap_or_default()
     };

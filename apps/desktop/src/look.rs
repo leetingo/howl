@@ -118,12 +118,11 @@ fn key(
         .tooltip(tip(move || label().get()));
     let key = if fluent() {
         key.rounded(px(theme::RADIUS_FLUENT_ROW))
-            .hover(move |s| s.bg(colors().fill_pressed))
+            .hover(|s| s.bg(|| colors().fill_pressed))
     } else if glass {
         floating(key.rounded_full())
     } else {
-        key.rounded_full()
-            .hover(move |s| s.bg(colors().fill_pressed))
+        key.rounded_full().hover(|s| s.bg(|| colors().fill_pressed))
     };
     key.child(
         view()

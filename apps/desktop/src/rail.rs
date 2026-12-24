@@ -86,7 +86,7 @@ fn add_key(state: State, adding: impl Fn() -> bool + Copy + 'static) -> impl Int
         .border(move || px(if mica() { theme::SPACE_HAIRLINE } else { 0.0 }))
         .border_color(move || colors().line)
         .key_feedback()
-        .hover(move |s| s.bg(colors().fill_key))
+        .hover(|s| s.bg(|| colors().fill_key))
         .role(AccessibilityRole::Button)
         .label(strings::ADD_SERVER)
         .accessibility_state(move || AccessibilityState {

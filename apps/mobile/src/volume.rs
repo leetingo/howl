@@ -166,9 +166,11 @@ fn controls(
                         // 6 pt rail centered inside it.
                         .track_style(move |s| s.h(px(l.touch)).justify_center())
                         .indicator_style(move |s| {
-                            s.h(px(l.track)).rounded_full().bg(colors().line_strong)
+                            s.h(px(l.track)).rounded_full().bg(|| colors().line_strong)
                         })
-                        .range_style(move |s| s.h(px(l.track)).rounded_full().bg(colors().action))
+                        .range_style(move |s| {
+                            s.h(px(l.track)).rounded_full().bg(|| colors().action)
+                        })
                         .thumb_style(move |s| {
                             slider_thumb(s).w(px(styled(l.slider, l.threshold_mark)))
                         })

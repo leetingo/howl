@@ -543,8 +543,8 @@ pub fn slider(
         .w_full()
         // No class sheet is loaded, so every part is styled here.
         .track_style(|s| s.h(px(theme::SLIDER)).justify_center())
-        .indicator_style(move |s| s.h(px(theme::TRACK)).rounded_full().bg((rail.rest)()))
-        .range_style(move |s| s.rounded_full().bg((rail.run)()))
+        .indicator_style(move |s| s.h(px(theme::TRACK)).rounded_full().bg(rail.rest))
+        .range_style(move |s| s.rounded_full().bg(rail.run))
         .thumb_style(|s| s.size(px(theme::THUMB)))
         .render_thumb(|_: &nsh_base::SliderThumbContext| {
             motion::slider_thumb()

@@ -1085,8 +1085,10 @@ fn threshold(state: State) -> impl IntoElement {
                                     .test_id("threshold")
                                     .opacity(move || dimmed(gate().auto))
                                     .track_style(move |s| s.h(px(l.touch)).justify_center())
-                                    .indicator_style(move |s| s.h(px(l.track)).bg(colors().clear))
-                                    .range_style(move |s| s.h(px(l.track)).bg(colors().clear))
+                                    .indicator_style(move |s| {
+                                        s.h(px(l.track)).bg(|| colors().clear)
+                                    })
+                                    .range_style(move |s| s.h(px(l.track)).bg(|| colors().clear))
                                     .thumb_style(move |s| slider_thumb(s).w(px(l.threshold_mark)))
                                     .render_thumb(|_: &nsh_base::SliderThumbContext| {
                                         motion::slider_thumb().bg(|| colors().action)
