@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use howl_proto::Want;
 use tokio::time::Instant;
 
 use crate::view::fits;
@@ -68,8 +69,8 @@ fn allowed(layers: &[Option<Weighed>], i: usize, relay: Option<(u32, u32)>) -> b
 /// The layers of one lane: which it gets, which it moves to, and the
 /// frame numbers it carries them under.
 pub struct Choice {
-    /// What the watcher chose; `None` is 自动.
-    pub want: Option<u8>,
+    /// What the watcher wants, 自动 until it says.
+    pub want: Want,
     /// The layer whose frames the lane carries now.
     pub on: Option<u8>,
     /// The layer it moves to at that layer's next keyframe.
@@ -86,7 +87,7 @@ pub struct Choice {
 impl Choice {
     pub fn new() -> Self {
         Self {
-            want: None,
+            want: Want::Auto,
             on: None,
             next: None,
             number: 0,
@@ -102,6 +103,8 @@ impl Choice {
 
     /// Weighs again which layer the lane gets; the new one it moves to,
     /// if any. While no layer it may have is known yet, it keeps its own.
+    /// A lane that wants no picture gets no layer, and waits for a
+    /// keyframe once it wants one again.
     pub fn weigh(
         &mut self,
         layers: &[Option<Weighed>],
@@ -109,15 +112,23 @@ impl Choice {
         relay: Option<(u32, u32)>,
         now: Instant,
     ) -> Option<u8> {
+        let want = match self.want {
+            Want::Auto => None,
+            Want::Layer(layer) => Some(layer),
+            Want::Nothing => {
+                (self.on, self.next) = (None, None);
+                return None;
+            }
+        };
         let current = self.target();
-        let best = pick(layers, self.want, estimate, relay, current)?;
-        let held = self.want.is_none()
+        let best = pick(layers, want, estimate, relay, current)?;
+        let held = want.is_none()
             && current.is_some_and(|c| allowed(layers, usize::from(c), relay))
             && self.moved.is_some_and(|at| now < at + HOLD);
         if current == Some(best) || held {
             return None;
         }
-        if self.want.is_none() {
+        if want.is_none() {
             self.moved = Some(now);
         }
         self.next = Some(best).filter(|b| Some(*b) != self.on);
@@ -245,13 +256,13 @@ mod tests {
         assert_eq!(c.carry(0, 56, false), None);
         assert_eq!(c.carry(1, 902, false), Some(6));
         assert_eq!(c.weigh(&ALL, 1_000_000, None, t + HOLD), None, "no change");
-        c.want = Some(0);
+        c.want = Want::Layer(0);
         assert_eq!(
             c.weigh(&ALL, 1_000_000, None, t + HOLD),
             Some(0),
             "a choice at once"
         );
-        c.want = None;
+        c.want = Want::Auto;
         let gone = [None, Some(L720), Some(L360)];
         assert_eq!(
             c.weigh(&gone, 8_000_000, None, t + HOLD),
@@ -266,5 +277,16 @@ mod tests {
         c.restart();
         assert_eq!(c.carry(1, 3, false), None, "a new encoder's keyframe first");
         assert_eq!(c.carry(1, 4, true), Some(7));
+        c.want = Want::Nothing;
+        assert_eq!(c.weigh(&ALL, 8_000_000, None, t + HOLD), None);
+        assert_eq!(c.carry(1, 5, true), None, "no picture");
+        c.want = Want::Auto;
+        assert_eq!(
+            c.weigh(&ALL, 8_000_000, None, t + HOLD),
+            Some(0),
+            "again at once"
+        );
+        assert_eq!(c.carry(0, 6, false), None);
+        assert_eq!(c.carry(0, 7, true), Some(8), "from a keyframe, numbered on");
     }
 }

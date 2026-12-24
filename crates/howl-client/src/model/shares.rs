@@ -50,6 +50,8 @@ pub(super) struct Shares {
     pub(super) preview: bool,
     /// Whether the front end shows the shares' stats.
     show_stats: bool,
+    /// Whether the front end shows the watched share's picture.
+    picture: bool,
     /// The app is in the background, where a camera share pauses.
     background: bool,
     /// What this device encodes, learned as its first share began. No
@@ -190,6 +192,7 @@ impl Shares {
             next: ShareId::generate(),
             preview: false,
             show_stats: false,
+            picture: true,
             background: false,
             encodes: None,
         }
@@ -222,6 +225,10 @@ impl Shares {
 
     pub(super) fn set_show_stats(&mut self, on: bool) {
         self.show_stats = on;
+    }
+
+    pub(super) fn set_picture(&mut self, on: bool) {
+        self.picture = on;
     }
 
     pub(super) fn set_background(&mut self, on: bool) {
@@ -703,6 +710,10 @@ impl Shares {
             sent.layer = layer;
             fx.out(Out::Plane(key, share::ToPlane::Layer(layer)));
         }
+        if self.picture != sent.picture {
+            sent.picture = self.picture;
+            fx.out(Out::Plane(key, share::ToPlane::Picture(self.picture)));
+        }
         if self.show_stats != sent.stats {
             sent.stats = self.show_stats;
             fx.out(Out::Plane(key, share::ToPlane::Stats(self.show_stats)));
@@ -853,6 +864,9 @@ pub(super) struct Sent {
     /// The layer the link's plane was last told this user chose; a link
     /// starts with none.
     layer: Option<u8>,
+    /// Whether the link's watch shows its picture, as last told; a link
+    /// starts with it.
+    picture: bool,
     /// Whether the link reads its shares' stats, as last told.
     stats: bool,
 }
@@ -868,6 +882,7 @@ impl Default for Sent {
             sound: true,
             preview: false,
             layer: None,
+            picture: true,
             stats: false,
         }
     }

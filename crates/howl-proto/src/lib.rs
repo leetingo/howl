@@ -35,9 +35,10 @@ pub use invite::{DEFAULT_PORT, Invite, dial_addr, host_of};
 pub use key::{Keypair, PublicKey, ServerKey, fingerprint, hex, load_or_create_keypair, parse_key};
 pub use lane::{
     Candidate, Codec, Codecs, DEFAULT_RELAY_BITRATE, Feedback, Fragment, LaneId, LaneSetup,
-    MAX_FRAGMENT, MAX_FRAGMENTS, MAX_LAYERS, MAX_NACK, MAX_REPORT, MAX_SOUND, Nack, Offer, Packet,
-    RELAY_BITRATES, RELAY_BURST, Reach, Role, Sound, TICK, Via, benchmarking_v4, choose,
-    feedback_entry, fragments, global_v6, lane_id, lane_seq, nack_entry, private_ip, renumber,
+    MAX_FRAGMENT, MAX_FRAGMENTS, MAX_LAYERS, MAX_NACK, MAX_REPORT, MAX_SOUND, NO_PICTURE_REV, Nack,
+    Offer, Packet, RELAY_BITRATES, RELAY_BURST, Reach, Role, Sound, TICK, Via, Want,
+    benchmarking_v4, choose, feedback_entry, fragments, global_v6, lane_id, lane_seq, nack_entry,
+    private_ip, renumber,
 };
 pub use link::{Link, LinkError, accept, accept_as, connect, connect_as, server_key};
 pub use log::log;

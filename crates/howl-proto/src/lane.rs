@@ -254,10 +254,16 @@ const OFFER: u8 = 10;
 const WANT: u8 = 11;
 const UPGRADE: u8 = 12;
 const KEYFRAME_FLAG: u8 = 1;
+/// The first revision whose sharer reads `Want::Nothing`. An older one
+/// drops the packet, and goes on with what the watcher wanted before.
+pub const NO_PICTURE_REV: u16 = 9;
 /// The most layers a share is encoded in at once.
 pub const MAX_LAYERS: usize = 3;
-/// What `Offer` and `Want` write for no layer and no round trip.
+/// What `Offer` writes for no layer, and `Want` for `Want::Auto`.
 const NONE: u8 = u8::MAX;
+/// What `Want` writes for `Want::Nothing`.
+const NOTHING: u8 = u8::MAX - 1;
+/// What `Offer` writes for no round trip.
 const NO_RTT: u16 = u16::MAX;
 /// The unit of a watcher's times in `Feedback`.
 pub const TICK: Duration = Duration::from_micros(250);
@@ -317,14 +323,24 @@ pub enum Packet<'a> {
     /// From the sharer, with each `Path` it sends as its keepalive and
     /// whenever it changes: what the watcher may choose among.
     Offer(Offer),
-    /// From the watcher, with each keepalive and whenever it changes: the
-    /// layer it chose, by its place in the offer, or `None` for the one
-    /// its path carries best.
-    Want(Option<u8>),
+    /// From the watcher, with each keepalive and each `Keyframe`, and
+    /// whenever it changes.
+    Want(Want),
     /// From the sharer, along its path, every 250 ms while it
     /// punches for a better one: the watcher punches too, so that a punch
     /// each way passes both NATs while each lets the other in.
     Upgrade,
+}
+
+/// What a watcher takes of the share's picture. The sound comes with each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Want {
+    /// The layer its path carries best.
+    Auto,
+    /// The layer the watcher chose, by its place in the offer.
+    Layer(u8),
+    /// No picture: only for a lane of `NO_PICTURE_REV` or later.
+    Nothing,
 }
 
 /// The layers a share is encoded in, largest first, by their size in
@@ -487,9 +503,13 @@ impl Packet<'_> {
                     out.extend_from_slice(&h.to_be_bytes());
                 }
             }
-            Packet::Want(layer) => {
+            Packet::Want(want) => {
                 out.push(WANT);
-                out.push(layer.unwrap_or(NONE));
+                out.push(match want {
+                    Want::Auto => NONE,
+                    Want::Layer(layer) => *layer,
+                    Want::Nothing => NOTHING,
+                });
             }
         }
     }
@@ -521,8 +541,11 @@ impl Packet<'_> {
             }
             (OFFER, false) => parse_offer(rest).map(Packet::Offer),
             (WANT, false) => match *rest {
-                [NONE] => Some(Packet::Want(None)),
-                [layer] if usize::from(layer) < MAX_LAYERS => Some(Packet::Want(Some(layer))),
+                [NONE] => Some(Packet::Want(Want::Auto)),
+                [NOTHING] => Some(Packet::Want(Want::Nothing)),
+                [layer] if usize::from(layer) < MAX_LAYERS => {
+                    Some(Packet::Want(Want::Layer(layer)))
+                }
                 _ => None,
             },
             _ => None,
@@ -740,11 +763,15 @@ mod tests {
             [(8192, 4320), (1, 1), (2, 2)],
             "three at most"
         );
-        for want in [None, Some(0), Some(2)] {
-            assert_eq!(
-                Packet::parse(&written(Packet::Want(want))),
-                Some(Packet::Want(want))
-            );
+        for (want, byte) in [
+            (Want::Auto, 255),
+            (Want::Layer(0), 0),
+            (Want::Layer(2), 2),
+            (Want::Nothing, 254),
+        ] {
+            let plain = written(Packet::Want(want));
+            assert_eq!(plain, [WANT, byte], "as each release reads it");
+            assert_eq!(Packet::parse(&plain), Some(Packet::Want(want)));
         }
         let mut past = written(Packet::Offer(Offer::new(Some(0), None, &layers[..2])));
         past[1] = 2;
