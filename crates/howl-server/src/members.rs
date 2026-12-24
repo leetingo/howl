@@ -265,7 +265,7 @@ impl Book {
         if self.extensions.contains_key(&id) {
             return Err(CloseReason::NotMember);
         }
-        let invite = token.filter(|t| self.invites.get(t).is_some_and(|i| i.live(now)));
+        let invite = token.filter(|t| self.open(*t, now));
         let known = self.members.contains_key(&id);
         if !known && invite.is_none() && !self.info.open {
             return Err(match token {
@@ -299,6 +299,11 @@ impl Book {
         member.seen = now;
         self.changed = true;
         Ok(())
+    }
+
+    /// Whether the book holds the invite `token`, not expired.
+    pub fn open(&self, token: Token, now: u64) -> bool {
+        self.invites.get(&token).is_some_and(|i| i.live(now))
     }
 
     /// A member's invite: an admin invite still open is spent and makes
@@ -1066,6 +1071,8 @@ mod tests {
         );
         let (admin, _) = book.invite(ANN, 1, true, NOW).unwrap();
         assert!(!book.redeem(BOB, admin, NOW + DAY_MS), "expired");
+        assert!(!book.open(admin, NOW + DAY_MS));
+        assert!(book.open(admin, NOW));
         assert!(book.redeem(BOB, admin, NOW));
         assert!(book.is_admin(BOB));
         assert!(!book.invites.contains_key(&admin));
