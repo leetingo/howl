@@ -269,16 +269,15 @@ fn pane(
     let denied = move || state.live.server().as_ref().and_then(scene::denied);
     let pointed = stickers::Pointed::new();
     // How many the page shows, right after its title.
-    let count = move || match page() {
+    let count = computed(move || match page() {
         _ if opened.get().is_some() => None,
-        Page::Members => {
-            let server = state.live.server()?;
-            let n = (state.live.members).with(|all| all.get(&server.key).map_or(0, Vec::len));
-            Some(n.to_string())
-        }
+        // This user is a member, so no rows means that none came yet.
+        Page::Members => Some(state.live.member_rows(key).len())
+            .filter(|n| *n > 0)
+            .map(|n| n.to_string()),
         Page::Stickers => Some(stickers::held(state, key)),
         _ => None,
-    };
+    });
     view()
         .flex_1()
         .min_w(px(0.0))
@@ -298,11 +297,12 @@ fn pane(
                     None => page().label().get().to_owned(),
                 }))
                 .child(when(
-                    move || count().is_some(),
+                    move || count.with(Option::is_some),
                     move || {
-                        text(move || count().unwrap_or_default())
+                        text(move || count.get().unwrap_or_default())
                             .font(theme::FONT_NOTE)
                             .text_color(move || colors().text_tertiary)
+                            .test_id("pane-count")
                     },
                 )),
         )
@@ -326,7 +326,7 @@ fn pane(
                 None => controls::page(page, &Page::ALL, move |p| match p {
                     Page::Overview => overview(state, key).into_element(),
                     Page::Channels => channels(state, key).into_element(),
-                    Page::Members => members(state, open).into_element(),
+                    Page::Members => members(state, key, open).into_element(),
                     Page::Stickers => stickers::page(state, key, pointed).into_element(),
                     Page::Extensions => extensions::page(state, open).into_element(),
                     Page::Bans => bans(state).into_element(),
@@ -690,14 +690,8 @@ fn new_channel(state: State, key: ServerKey) -> impl IntoElement {
 
 /// 成员: the members this user may see, online first, with what they may do
 /// to each; then the server's extensions.
-fn members(state: State, open: Signal<Option<UserId>>) -> impl IntoElement {
-    let rows = move || -> Vec<MemberRow> {
-        state
-            .live
-            .server()
-            .map(|s| state.live.member_rows(s.key))
-            .unwrap_or_default()
-    };
+fn members(state: State, key: ServerKey, open: Signal<Option<UserId>>) -> impl IntoElement {
+    let rows = move || state.live.member_rows(key);
     view()
         .child(group().child(each(rows, |r| r.id, move |r, _| member_row(state, r))))
         .child(extensions::members_group(state, open))
