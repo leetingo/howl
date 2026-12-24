@@ -33,10 +33,17 @@ const STALL: Duration = Duration::from_millis(250);
 /// passes 10^(dB / 20), so -30 dB is about 0.0316, and its mute is 0.
 pub const MAX_GAIN: f32 = 3.162_277_7;
 /// Speakers decoded at once; a new one past these is not heard until one
-/// goes quiet. A track costs the audio thread about 13 us per 20 ms in a
-/// release build on the dev Mac, so 64 take 0.84 ms, 4 % of the time, and
+/// goes quiet. A track costs the audio thread about 14 us per 20 ms in a
+/// release build on the dev Mac, so 64 take 0.89 ms, 4 % of the time, and
 /// a few servers connected at once, each at the cap, still fit.
 const TRACKS: usize = 64;
+/// Tracks that may conceal a lost frame with `Decoder::conceal_speech` in one
+/// tick; the rest use `Decoder::conceal`. In a release build on the dev Mac
+/// the first frame of a loss takes 0.42 ms and each later one 0.1 ms. A loss
+/// on the listener's own link hits every speaker at once, and 64 took 27 ms,
+/// more than the tick has. With 4, a tick of 64 tracks took 2.6 ms at most,
+/// and 10 ms on that Mac's efficiency cores.
+const NEURAL_TRACKS: usize = 4;
 /// Frames that still go out after the talk key comes up, 200 ms, so the
 /// end of the last word goes too.
 const TAIL: u32 = 10;
@@ -709,8 +716,9 @@ impl Media {
         // A track with no stream renders silence, so every track is mixed.
         // Deafened, the tracks still play out what arrives, so sound comes
         // back with the talk as it is then, not with what queued up.
+        let mut neural = NEURAL_TRACKS;
         for voice in &mut self.voices {
-            voice.track.render(&mut voice.frame);
+            voice.track.render_within(&mut voice.frame, &mut neural);
             let gain = f32::from_bits(self.shared.gains[voice.slot].load(Relaxed));
             voice.frame.iter_mut().for_each(|s| *s *= gain);
         }
@@ -878,7 +886,7 @@ impl Port {
         known.last = Some(self.shared.played.load(Relaxed));
         if known.slot.is_none() {
             // Checked before the track is built: one that cannot be sent
-            // would cost some 70 KB of heap for nothing.
+            // would cost some 140 KB of heap for nothing.
             let Some(&slot) = self.free.last() else {
                 return;
             };
@@ -1117,6 +1125,49 @@ impl Port {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A burst on the listener's own link hits every speaker at once. No more
+    /// of them than the tick allows run the networks, the rest are concealed
+    /// all the same, and a share's sound, which is no speech, never takes a
+    /// place.
+    #[test]
+    fn a_loss_on_every_track_runs_the_networks_for_a_bounded_number() {
+        let tone = |k: usize| -> [f32; FRAME] {
+            array::from_fn(|i| 0.3 * ((k * FRAME + i) as f32 * 0.03).sin())
+        };
+        let mut encoder = Encoder::new(DEFAULT_BITRATE).unwrap();
+        let mut tracks: Vec<_> = (0..NEURAL_TRACKS + 3)
+            .map(|_| Track::new().unwrap())
+            .collect();
+        tracks[0].set_pace(Pace::Share {
+            picture: Duration::ZERO,
+        });
+        let mut out = [0.0; FRAME];
+        for k in 0..20 {
+            let mut packet = [0; MAX_PACKET];
+            let len = encoder.encode(&tone(k), &mut packet).unwrap();
+            for track in &mut tracks {
+                track.push((k * FRAME) as u64, k as u32, &packet[..len]);
+                track.render(&mut out);
+            }
+        }
+        // Frame 19 plays at tick 20, and 20 is lost.
+        for track in &mut tracks {
+            assert!(track.render(&mut out));
+        }
+        let mut left = NEURAL_TRACKS;
+        let mut lost = Vec::new();
+        for track in &mut tracks {
+            assert!(track.render_within(&mut out, &mut left));
+            assert!(level(&out) > -30.0, "a track went quiet");
+            lost.push((left, out));
+        }
+        let places: Vec<_> = lost.iter().map(|l| l.0).collect();
+        assert_eq!(places, [4, 3, 2, 1, 0, 0, 0]);
+        // Equal streams, so equal ways to conceal give equal frames.
+        assert!(lost[1].1 == lost[4].1 && lost[5].1 == lost[0].1);
+        assert!(lost[4].1 != lost[5].1);
+    }
 
     /// With the talk key down, then up, nothing reads Silero's score, so
     /// it hears nothing.

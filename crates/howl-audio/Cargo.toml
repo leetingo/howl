@@ -6,7 +6,8 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-opusic-sys = "0.7.9"
+# `dred` for the neural concealment, which no feature of its own turns on.
+opusic-sys = { version = "0.7.9", features = ["dred"] }
 rtrb = "0.4.1"
 # WebRTC's AEC3 in pure Rust, for devices whose platform cancels no echo.
 sonora = "0.3.0"

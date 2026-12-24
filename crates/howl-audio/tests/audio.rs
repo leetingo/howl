@@ -167,10 +167,10 @@ fn playout_resumes_as_soon_as_a_stall_ends() {
         // longest one, the stall's first frame, and takes the next.
         let steady = (stall - 1).min(CAP);
         // `play` deletes no frame, so the frame of margin a new stream
-        // holds stays: frame 99 plays at tick 100, and frames 100 to 103
-        // are concealed. Frame 104 is the first one left, unless a later
+        // holds stays: frame 99 plays at tick 100, and frames 100 to 105
+        // are concealed. Frame 106 is the first one left, unless a later
         // one is already due as the stall ends.
-        let first = 104.max(back - steady);
+        let first = 106.max(back - steady);
         let at = first + steady;
         let wanted: Vec<String> = (back..got.len())
             .map(|k| match k < at {
@@ -320,7 +320,7 @@ fn a_talk_on_a_slower_route_starts_at_its_oldest_frame() {
 /// from its first tick: after a pause on a route 640 ms or more slower, or
 /// from a sender that stalled 640 ms and numbers on. Its first frame is
 /// newer than any before and later than the cap, so it starts a route
-/// that makes it due at once. A stalled sender's first 4 frames were
+/// that makes it due at once. A stalled sender's first 6 frames were
 /// concealed before the stall showed, so they are gone, as after a shorter
 /// stall.
 #[test]
@@ -340,7 +340,7 @@ fn a_talk_a_window_behind_the_schedule_is_heard() {
             _ => vec![],
         });
         let wanted: Vec<String> = (back - behind..back + 100 - behind)
-            .map(|seq| match seq < sent + 4 {
+            .map(|seq| match seq < sent + 6 {
                 true => "-".to_string(),
                 false => seq.to_string(),
             })
@@ -368,7 +368,7 @@ fn a_straggler_a_window_late_is_dropped() {
         _ => talk(k),
     });
     assert_eq!(late, clean);
-    assert!(clean[114..].iter().all(|s| s == "-"));
+    assert!(clean[117..].iter().all(|s| s == "-"));
 }
 
 /// A talk whose first packet is lost is heard from its first frame, through
@@ -644,7 +644,7 @@ fn random_loss_is_repaired_with_fec() {
             Some(Playout::Conceal) => {
                 clean = 0;
                 concealed += 1;
-                decoder.conceal(&mut expected).unwrap();
+                decoder.conceal_speech(&mut expected).unwrap();
                 None
             }
             None if seq == 0 => None,
@@ -659,9 +659,8 @@ fn random_loss_is_repaired_with_fec() {
         // look-ahead.
         quiet += usize::from(level <= 0.2 && seq > 1);
         faded += usize::from(level <= 0.8 && seq > 1);
-        // Measured: libopus fades back in over six frames after two
-        // concealed ones, and is at full level once past that.
-        if clean >= 8 {
+        // The frames right after a loss still blend into it.
+        if clean >= 3 {
             assert_full_level(&out, &format!("tick {seq}"));
         }
         played.extend(frame);
@@ -678,11 +677,11 @@ fn random_loss_is_repaired_with_fec() {
         fec >= repairable - 1,
         "{fec} of {repairable} losses repaired"
     );
-    // The first loss costs two concealed frames and the fade-in after
-    // them: the buffer has yet to measure that it needs FEC headroom.
+    // The first loss is concealed: the buffer has yet to measure that it
+    // needs FEC headroom.
     assert!(concealed <= 3, "{concealed} frames concealed");
     assert!(quiet <= 3, "{quiet} renders came out near silent");
-    assert!(faded <= 9, "{faded} renders came out below full level");
+    assert!(faded <= 4, "{faded} renders came out below full level");
 }
 
 #[test]
@@ -764,12 +763,12 @@ fn a_silent_speaker_stops_the_track() {
         track.push(clock(seq), seq as u32, packet);
         assert_eq!(track.render(&mut out), seq > 0, "tick {seq}");
     }
-    // Frame 9 plays at tick 10. Opus conceals the pause for four frames,
+    // Frame 9 plays at tick 10. Opus conceals the pause for six frames,
     // the last of its own sound, and then the track reports that it has
     // nothing to play.
     assert!(track.render(&mut out), "frame 9");
     let quiet = (11..40).position(|_| !track.render(&mut out));
-    assert_eq!(quiet, Some(4), "the track played on for {quiet:?} frames");
+    assert_eq!(quiet, Some(6), "the track played on for {quiet:?} frames");
     assert!(out.iter().all(|&s| s == 0.0));
     // The talk resumes at frame 40. Frame 39 is due at tick 40, under the
     // margin a stream holds for its first 100 arrivals. Its sender sent
@@ -799,14 +798,17 @@ fn a_loss_right_after_a_deletion_is_concealed() {
     }
     // Frames 100 to 103 are lost. Tick 104 conceals the fourth of them,
     // finds it quiet, and plays frame 104 there instead. The frames after
-    // it are lost as well, and get the four concealment frames in full.
+    // it are lost as well, and get the six concealment frames in full.
     assert!(level(&out) > AMPLITUDE / 4.0, "frame 104: {}", level(&out));
     assert!(track.render(&mut out), "tick 105 went silent");
     assert!(level(&out) > 0.0);
-    for k in 106..109 {
+    for k in 106..111 {
         assert!(track.render(&mut out), "tick {k} went silent");
     }
-    assert!(!track.render(&mut out), "tick 109 concealed a fifth frame");
+    assert!(
+        !track.render(&mut out),
+        "tick 111 concealed a seventh frame"
+    );
 }
 
 #[test]
@@ -1089,7 +1091,7 @@ fn run(link: &Link, seed: u32) -> Report {
                 // A break in playout: the buffer owes the listener every
                 // frame of concealment that still carries sound first.
                 assert!(
-                    concealed >= 4 || !playing,
+                    concealed >= 6 || !playing,
                     "render {k}: silence after {concealed} concealed frames"
                 );
                 // The renders after the last packet are not a break.
@@ -1266,7 +1268,7 @@ fn the_delay_stays_bounded_on_a_bad_link() {
             "{what}: the delay stayed at {calm:.1} ms"
         );
         // The 400 ms stall is 20 frames of nothing; concealment covers the
-        // first four of a break, and silence the rest.
+        // first six of a break, and silence the rest.
         assert!(r.silent < 150, "{what}: {} silent frames", r.silent);
     }
 }

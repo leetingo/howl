@@ -2,6 +2,7 @@
 
 use std::ffi::c_int;
 use std::ptr::{self, NonNull};
+use std::sync::Once;
 
 use opusic_sys as sys;
 
@@ -17,6 +18,9 @@ pub const MAX_PACKET: usize = 1164;
 /// tonal frame in CELT-only mode, which has no FEC. Measured at 32 kb/s: at
 /// 5 % a 440 Hz tone had FEC in 17 of 100 packets, at 10 % in 99.
 const EXPECTED_LOSS_PERC: c_int = 10;
+/// The least decoder complexity at which libopus conceals a loss with its
+/// neural networks. Nothing else in this build's decoder reads it.
+const NEURAL: c_int = 5;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum OpusError {
@@ -144,6 +148,25 @@ unsafe impl Send for Decoder {}
 impl Decoder {
     /// Mono: libopus mixes a stereo packet down as it decodes it.
     pub fn new() -> Result<Self, OpusError> {
+        // The networks' weights are mapped from the binary and paged in on
+        // first read. Concealing here moves those page faults out of the
+        // first loss on the audio thread.
+        static WEIGHTS: Once = Once::new();
+        WEIGHTS.call_once(|| {
+            let _ = Self::page_weights_in();
+        });
+        Self::create()
+    }
+
+    fn page_weights_in() -> Result<(), OpusError> {
+        let (mut packet, mut frame) = ([0; MAX_PACKET], [0.0; FRAME]);
+        let len = Encoder::new(DEFAULT_BITRATE)?.encode(&frame, &mut packet)?;
+        let mut decoder = Self::create()?;
+        decoder.decode(&packet[..len], &mut frame)?;
+        decoder.conceal_speech(&mut frame)
+    }
+
+    fn create() -> Result<Self, OpusError> {
         let mut err = sys::OPUS_OK;
         // SAFETY: valid rate and channel count; `err` outlives the call.
         let raw = unsafe { sys::opus_decoder_create(SAMPLE_RATE as i32, 1, &mut err) };
@@ -162,8 +185,34 @@ impl Decoder {
         self.run(Some(one_frame(next)?), true, out)
     }
 
+    /// Extrapolates a lost frame from the signal before it, whatever it is.
     pub fn conceal(&mut self, out: &mut [f32; FRAME]) -> Result<(), OpusError> {
         self.run(None, false, out)
+    }
+
+    /// Speaks a lost frame on with libopus's neural vocoder, which holds a
+    /// voice for longer than `conceal` does and costs far more: `NEURAL_TRACKS`
+    /// has the numbers. For speech alone: it knows no other sound, and none
+    /// over 8 kHz.
+    pub fn conceal_speech(&mut self, out: &mut [f32; FRAME]) -> Result<(), OpusError> {
+        // Only for this call: libopus also conceals inside a decode, when a
+        // packet holds no frame, and a sender must not choose the cost.
+        self.set_complexity(NEURAL)?;
+        let concealed = self.run(None, false, out);
+        self.set_complexity(0)?;
+        concealed
+    }
+
+    fn set_complexity(&mut self, complexity: c_int) -> Result<(), OpusError> {
+        // SAFETY: OPUS_SET_COMPLEXITY_REQUEST takes one opus_int32 argument.
+        check(unsafe {
+            sys::opus_decoder_ctl(
+                self.0.as_ptr(),
+                sys::OPUS_SET_COMPLEXITY_REQUEST,
+                complexity,
+            )
+        })?;
+        Ok(())
     }
 
     /// Forgets the last stream, so concealment and FEC never draw on it.
@@ -237,6 +286,112 @@ mod tests {
             let t = (i * FRAME + n) as f32 / SAMPLE_RATE as f32;
             0.5 * (2.0 * std::f32::consts::PI * 440.0 * t).sin()
         })
+    }
+
+    /// The packets of 2 s of recorded speech, and what they decode to.
+    fn speech() -> (Vec<Vec<u8>>, Vec<[f32; FRAME]>) {
+        let pcm = include_bytes!("../silero/fixture.pcm").as_chunks().0.iter();
+        let pcm: Vec<f32> = pcm
+            .map(|&s| f32::from(i16::from_le_bytes(s)) / 32768.0)
+            .collect();
+        let mut enc = Encoder::new(DEFAULT_BITRATE).unwrap();
+        let mut dec = Decoder::new().unwrap();
+        let (mut out, mut heard) = ([0u8; MAX_PACKET], [0.0; FRAME]);
+        pcm.as_chunks::<FRAME>()
+            .0
+            .iter()
+            .map(|frame| {
+                let len = enc.encode(frame, &mut out).unwrap();
+                dec.decode(&out[..len], &mut heard).unwrap();
+                (out[..len].to_vec(), heard)
+            })
+            .unzip()
+    }
+
+    fn power(frame: &[f32; FRAME]) -> f32 {
+        frame.iter().map(|s| s * s).sum::<f32>() / FRAME as f32
+    }
+
+    /// A decoder that heard `packets`.
+    fn heard(packets: &[Vec<u8>]) -> Decoder {
+        let mut dec = Decoder::new().unwrap();
+        for packet in packets {
+            dec.decode(packet, &mut [0.0; FRAME]).unwrap();
+        }
+        dec
+    }
+
+    /// In the middle of a word the listener still hears the voice in the
+    /// fifth lost frame in a row, where `conceal` has long faded.
+    #[test]
+    fn concealed_speech_holds_the_voice_for_five_frames() {
+        let (packets, truth) = speech();
+        let (mut before, mut spoken, mut faded) = (0.0, 0.0, 0.0);
+        let mut losses = 0;
+        for at in (10..packets.len() - 5).filter(|&at| power(&truth[at - 1]) > 1e-3) {
+            losses += 1;
+            before += power(&truth[at - 1]);
+            let mut out = [0.0; FRAME];
+            let mut dec = heard(&packets[..at]);
+            (0..5).for_each(|_| dec.conceal_speech(&mut out).unwrap());
+            spoken += power(&out);
+            let mut dec = heard(&packets[..at]);
+            (0..5).for_each(|_| dec.conceal(&mut out).unwrap());
+            faded += power(&out);
+        }
+        let db = |power: f32| 10.0 * (power / before).log10();
+        assert!(losses > 20, "{losses} losses in speech");
+        assert!(
+            db(spoken) > db(faded) + 15.0,
+            "spoken on at {:.1} dB, faded to {:.1} dB",
+            db(spoken),
+            db(faded)
+        );
+    }
+
+    /// libopus conceals inside a decode when a packet holds no frame. A
+    /// sender of such packets must not run the networks: their cost is only
+    /// bounded where the caller asks for them.
+    #[test]
+    fn a_packet_without_a_frame_runs_no_network() {
+        let (packets, truth) = speech();
+        let at = (10..packets.len())
+            .find(|&at| power(&truth[at - 1]) > 1e-3)
+            .unwrap();
+        let empty = &packets[at][..1];
+        let mut out = [[0.0; FRAME]; 3];
+        heard(&packets[..at]).decode(empty, &mut out[0]).unwrap();
+        heard(&packets[..at]).conceal(&mut out[1]).unwrap();
+        heard(&packets[..at]).conceal_speech(&mut out[2]).unwrap();
+        assert!(out[0] == out[1], "not what `conceal` gives");
+        assert!(out[0] != out[2], "what `conceal_speech` gives");
+    }
+
+    /// After a reset nothing of the speech before it is heard, not even
+    /// from the networks' memory.
+    #[test]
+    fn decoder_reset_leaves_no_speech_to_conceal_with() {
+        let (packets, _) = speech();
+        let mut dec = heard(&packets[..60]);
+        let mut out = [0.0; FRAME];
+        (0..3).for_each(|_| dec.conceal_speech(&mut out).unwrap());
+        assert!(power(&out) > 1e-6, "nothing to leave behind");
+        dec.reset();
+        let mut quiet = [0u8; MAX_PACKET];
+        let len = Encoder::new(DEFAULT_BITRATE)
+            .unwrap()
+            .encode(&[0.0; FRAME], &mut quiet)
+            .unwrap();
+        for lost in 0..6 {
+            dec.conceal_speech(&mut out).unwrap();
+            assert!(power(&out) < 1e-9, "{lost} right after the reset");
+        }
+        dec.reset();
+        dec.decode(&quiet[..len], &mut out).unwrap();
+        for lost in 0..6 {
+            dec.conceal_speech(&mut out).unwrap();
+            assert!(power(&out) < 1e-9, "{lost} after silence: {}", power(&out));
+        }
     }
 
     /// What a share sends plays on the voice's mono decoder, as the mix

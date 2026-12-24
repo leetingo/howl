@@ -191,6 +191,8 @@ pub struct Track {
     levels: Window<u32, 100>,
     /// Whether the last tick played a frame.
     playing: bool,
+    /// It carries a voice, not a share's sound.
+    voice: bool,
 }
 
 impl Track {
@@ -200,6 +202,7 @@ impl Track {
             decoder: Decoder::new()?,
             levels: Window::new(),
             playing: false,
+            voice: true,
         })
     }
 
@@ -213,6 +216,7 @@ impl Track {
 
     /// What the track's delay follows, from the next packet on.
     pub fn set_pace(&mut self, pace: Pace) {
+        self.voice = pace == Pace::Voice;
         self.jitter.set_pace(pace);
     }
 
@@ -224,10 +228,16 @@ impl Track {
     /// Call once per `FRAME` samples of playback. Returns false, with `out`
     /// silent, while the speaker has nothing to play.
     pub fn render(&mut self, out: &mut [f32; FRAME]) -> bool {
+        self.render_within(out, &mut 1)
+    }
+
+    /// `render` for one of many tracks: `neural` is how many more of them may
+    /// still conceal a loss with `Decoder::conceal_speech` in this tick, and a
+    /// track that does takes one.
+    pub(crate) fn render_within(&mut self, out: &mut [f32; FRAME], neural: &mut usize) -> bool {
         let Some(playout) = self.jitter.pop() else {
-            // The decoder's state after concealment fades the next word in
-            // over some 8 frames; a fresh one plays it at full level from
-            // its second frame.
+            // The decoder's state after concealment starts the next word 2
+            // to 5 dB quieter than a fresh one does, measured on speech.
             if std::mem::take(&mut self.playing) {
                 self.decoder.reset();
             }
@@ -235,7 +245,11 @@ impl Track {
             return false;
         };
         self.playing = true;
-        decode(&mut self.decoder, playout, out);
+        let speak = playout == Playout::Conceal && self.voice && *neural > 0;
+        if speak {
+            *neural -= 1;
+        }
+        decode(&mut self.decoder, playout, speak, out);
         // A mean square is never negative, so its bits sort like its value.
         let level = (out.iter().map(|s| s * s).sum::<f32>() / FRAME as f32).to_bits();
         self.levels.push(level);
@@ -245,16 +259,18 @@ impl Track {
         if self.levels.quantile(10).is_some_and(|quiet| level <= quiet)
             && let Some(next) = self.jitter.skip()
         {
-            decode(&mut self.decoder, Playout::Packet(next), out);
+            decode(&mut self.decoder, Playout::Packet(next), false, out);
         }
         true
     }
 }
 
-fn decode(decoder: &mut Decoder, playout: Playout, out: &mut [f32; FRAME]) {
+/// `speak`: a lost frame may be concealed as speech.
+fn decode(decoder: &mut Decoder, playout: Playout, speak: bool, out: &mut [f32; FRAME]) {
     let decoded = match playout {
         Playout::Packet(packet) => decoder.decode(packet, out),
         Playout::Fec(next) => decoder.decode_fec(next, out),
+        Playout::Conceal if speak => decoder.conceal_speech(out),
         Playout::Conceal => decoder.conceal(out),
     };
     if decoded.is_err() && decoder.conceal(out).is_err() {
