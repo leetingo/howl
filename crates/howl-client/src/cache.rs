@@ -378,13 +378,13 @@ impl FileJob {
     pub(crate) fn run(self, dir: &Path) -> Option<FileDone> {
         match self {
             Self::Write(hash, content) => {
-                let to = path(dir, hash);
-                let written = match content {
-                    Content::Bytes(bytes) => write(dir, hash, &bytes),
-                    // On the disk already, so it needs only its name.
-                    Content::Part(part) => part.path.persist(&to).map_err(|e| e.error),
+                let part = match content {
+                    Content::Bytes(bytes) => part_of(dir, &bytes),
+                    Content::Part(part) => Ok(part),
                 };
-                Some(FileDone::Saved(hash, written.is_ok()))
+                let to = path(dir, hash);
+                let saved = part.is_ok_and(|part| part.path.persist(to).is_ok());
+                Some(FileDone::Saved(hash, saved))
             }
             Self::Delete(hashes) => {
                 for hash in hashes {
@@ -423,17 +423,12 @@ fn hash_of(path: &Path) -> io::Result<Hash> {
     }
 }
 
-/// Writes the bytes as the file of `hash` through a file of its own, on the
-/// disk before it takes the name, so no reader, nor a start after a crash,
-/// sees part of one.
-fn write(dir: &Path, hash: Hash, bytes: &[u8]) -> io::Result<()> {
-    let part = dir.join(format!("{hash}.{PART_EXT}"));
-    let mut file = std::fs::File::create(&part)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    std::fs::rename(&part, path(dir, hash)).inspect_err(|_| {
-        let _ = std::fs::remove_file(&part);
-    })
+/// The bytes in a part file, on the disk before it takes the blob's name, so
+/// no reader, nor a start after a crash, sees part of one.
+fn part_of(dir: &Path, bytes: &[u8]) -> io::Result<Part> {
+    let mut part = PartWriter::new(dir)?;
+    part.write(bytes)?;
+    part.finish().map(|(_, part)| part)
 }
 
 #[cfg(test)]

@@ -45,8 +45,8 @@ const STORE_RETRY: Duration = Duration::from_millis(200);
 /// The longest it waits between two tries: each writes all that waits,
 /// which grows for as long as the disk stays full.
 const STORE_RETRY_MAX: Duration = Duration::from_secs(5);
-/// Upper bound on SQLite's wait during final flush on `Client::drop`, keeping
-/// teardown within the documented 5 s budget.
+/// How long the last try, as the client goes, waits for a store that another
+/// process holds locked.
 const STORE_SHUTDOWN_WAIT: Duration = Duration::from_secs(4);
 
 /// The one audio device of the client, for every server at once. No method
@@ -503,10 +503,10 @@ impl Client {
 
 /// Ends every link, each online one after its `Bye`, closes the mic and
 /// the sound, and waits for the threads, so the sink is not called after
-/// this returns. Actions still queued are kept but not carried out. A
-/// server that does not close a link after its `Bye` delays the return by
-/// `BYE_WAIT`, 1 s, and a store that another process holds locked by
-/// SQLite's wait, 5 s.
+/// this returns. Actions still queued are kept but not carried out. Servers
+/// that do not close a link after its `Bye` delay the return by `BYE_WAIT`,
+/// an audio device that hangs by its worker's `EXIT_WAIT`, and a store that
+/// another process holds locked by `STORE_SHUTDOWN_WAIT`.
 impl Drop for Client {
     fn drop(&mut self) {
         if let Some(stop) = self.stop.take() {
