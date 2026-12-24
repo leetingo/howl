@@ -111,7 +111,7 @@ const PROBE: Duration = Duration::from_millis(1500);
 const KEEPALIVE: Duration = Duration::from_secs(2);
 /// A path with no answer for three keepalives is gone: the lane punches
 /// for a new one.
-const PATH_TIMEOUT: Duration = Duration::from_secs(6);
+const PATH_TIMEOUT: Duration = KEEPALIVE.saturating_mul(3);
 /// How often a sharer that punches for a better path tells the watcher to
 /// punch too: a port-restricted NAT lets a punch in only while its own
 /// host punches back.
@@ -195,6 +195,7 @@ const MAX_LANES: usize = MAX_WATCHERS + 1;
 /// The lowest budget a layer gets, however slow a watcher's path, unless
 /// a quarter of its ceiling is less: `floor`.
 pub const FLOOR: u32 = 1_500_000;
+const _: () = assert!(LEAST_BITRATE <= FLOOR);
 
 /// The lowest budget of a layer whose encoder is given at most `ceiling`:
 /// no encoder makes less than `LEAST_BITRATE`.

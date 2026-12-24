@@ -33,6 +33,7 @@ const MOST_REPORTED: u64 = 16 * MAX_REPORT as u64;
 /// The most frames held at once, as fragments of each come: more than come
 /// in `FRAME_DEADLINE` at 120 fps, so a frame has that long for a resend.
 const MOST_FRAMES: usize = 32;
+const _: () = assert!(MOST_FRAMES as u128 * 1000 > FRAME_DEADLINE.as_millis() * 120);
 /// The frames whose time to come whole measures how late the picture is:
 /// half a second at 60 fps.
 const LAGS: usize = 30;
