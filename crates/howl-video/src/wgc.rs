@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use windows::Foundation::TypedEventHandler;
+use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureAccess,
     GraphicsCaptureAccessKind, GraphicsCaptureItem, GraphicsCaptureSession,
@@ -242,6 +242,13 @@ impl Capture {
             GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless);
         let _ = borderless.and_then(|asked| asked.join());
         let _ = session.SetIsBorderRequired(false);
+        // Unverified: from Windows 11 24H2 on, a session gives 60 pictures
+        // a second at most unless it is told, and rounds this up to whole
+        // refreshes of the display. So half a frame's time, as a whole one
+        // would round up to more than a frame's. An older Windows refuses it
+        // and gives each picture.
+        let half = TimeSpan::from_micros(500_000 / i64::from(fps.max(1)));
+        let _ = session.SetMinUpdateInterval(half);
         let mut capture = Self {
             outlet: Arc::new(Outlet::new(fps, sink)),
             item,
