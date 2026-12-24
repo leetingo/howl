@@ -1748,7 +1748,7 @@ async fn a_watchers_choice_holds_whatever_its_estimate() {
     let (mut p, [mut one, _]) = layered(t, original()).await;
     each_layer(&mut p, 0, true, t);
     got(&mut one).await;
-    one.send(0, &p, Packet::Want(Some(1))).await;
+    one.send(0, &p, Packet::Want(Want::Layer(1))).await;
     take(&mut p, t).await;
     each_layer(&mut p, 1, false, t + 16 * MS);
     assert_eq!(got(&mut one).await.0, [0], "until the keyframe");
@@ -1762,7 +1762,152 @@ async fn a_watchers_choice_holds_whatever_its_estimate() {
     let End::Sharer(s) = &p.lanes[&LaneId(1)].end else {
         panic!("a sharer's lane")
     };
-    assert_eq!(s.choice.want, Some(1));
+    assert_eq!(s.choice.want, Want::Layer(1));
+}
+
+/// The packets a watcher's end sent, but its reports and answers.
+async fn wanted(peer: &mut Peer) -> Vec<Vec<u8>> {
+    let mut all = peer.drain_all(0).await;
+    all.retain(|p| matches!(Packet::parse(p), Some(Packet::Want(_) | Packet::Keyframe)));
+    all
+}
+
+/// With its picture shown nowhere, a watch wants none of a sharer that can
+/// send none, and the smallest layer of an older one. It asks neither for
+/// a keyframe. Its sound plays on. Shown again, it wants the layer the
+/// user chose and a keyframe, at once.
+#[tokio::test]
+async fn a_watch_with_no_picture_shown_wants_only_the_sound() {
+    let t = Instant::now();
+    for (rev, off) in [
+        (howl_proto::NO_PICTURE_REV, Want::Nothing),
+        (howl_proto::NO_PICTURE_REV - 1, Want::Layer(2)),
+    ] {
+        let mut p = plane().await;
+        watch(&mut p, Some(PEER));
+        let setup = LaneSetup::generate(LaneId(1), rev);
+        p.open(&setup, PEER, Role::Watcher, Vec::new(), t);
+        let mut peer = Peer::new(&setup, &sharer()).await;
+        peer.send(0, &p, Packet::Path(LAN)).await;
+        take(&mut p, t).await;
+        p.command(ToPlane::Layer(Some(1)));
+        peer.drain_all(0).await;
+
+        p.command(ToPlane::Picture(false));
+        p.command(ToPlane::Picture(false));
+        assert_eq!(wanted(&mut peer).await, [written(Packet::Want(off))]);
+        let small = fragments(0, Codec::H264, false, b"p").unwrap().next();
+        peer.send(0, &p, Packet::Fragment(small.unwrap())).await;
+        take(&mut p, t + S).await;
+        p.tick(t + S);
+        assert_eq!(wanted(&mut peer).await, [[0u8; 0]; 0], "no keyframe");
+        let sound = Sound {
+            frame: 1,
+            data: b"opus",
+        };
+        peer.send(0, &p, Packet::Sound(sound)).await;
+        assert!(take(&mut p, t + S).await.is_some(), "its sound");
+
+        p.command(ToPlane::Picture(true));
+        p.tick(Instant::now());
+        let want = written(Packet::Want(Want::Layer(1)));
+        let key = written(Packet::Keyframe);
+        assert_eq!(wanted(&mut peer).await, [want.clone(), want, key]);
+    }
+}
+
+/// A watcher who wants no picture gets the sound alone and stays one of
+/// the share's watchers, however slow its path. A layer only it got stops.
+/// The picture comes back with a keyframe of the layer it chose.
+#[tokio::test]
+async fn a_watcher_who_wants_no_picture_gets_the_sound_alone() {
+    let t = Instant::now();
+    let video = LayeredPreviews::default();
+    let keys = video.1.clone();
+    let (mut p, [mut one, mut two]) = layered_on(Arc::new(video), t, original()).await;
+    one.send(0, &p, Packet::Want(Want::Layer(1))).await;
+    take(&mut p, t).await;
+    two.send(0, &p, Packet::Want(Want::Layer(0))).await;
+    take(&mut p, t).await;
+    each_layer(&mut p, 0, true, t);
+    let running = |p: &Bound| -> Vec<bool> {
+        let layers = &p.encoder.as_ref().unwrap().layers;
+        layers.iter().map(|l| l.running).collect()
+    };
+    assert_eq!(running(&p), [true, true, false]);
+    got(&mut one).await;
+    got(&mut two).await;
+    asks(&p, &keys).await;
+    p.events.clear();
+
+    one.send(0, &p, Packet::Want(Want::Nothing)).await;
+    take(&mut p, t).await;
+    assert_eq!(running(&p), [true, false, false], "only the other's");
+    two.send(0, &p, Packet::Want(Want::Nothing)).await;
+    take(&mut p, t).await;
+    assert_eq!(running(&p), [false; 3], "no one's");
+    // An estimate under any layer's floor.
+    cap_lane(&mut p, 1, 50_000, t);
+    let mut heard = 0;
+    for s in 1..=30 {
+        let now = t + s * S;
+        for peer in [&mut one, &mut two] {
+            peer.send(0, &p, Packet::Answer(LAN)).await;
+            take(&mut p, now).await;
+        }
+        one.send(0, &p, Packet::Keyframe).await;
+        take(&mut p, now).await;
+        p.captured(Ok(Item::Sound(s, b"opus".to_vec())), now);
+        p.tick(now);
+        while let Ok(Ok(n)) = timeout(5 * MS, one.sockets[0].recv(&mut [0; 2048])).await {
+            assert!(n > 0);
+            heard += 1;
+        }
+    }
+    assert!(heard >= 30, "{heard}");
+    assert_eq!(p.events, [], "both still watch");
+    assert!(p.msgs.iter().all(|m| !matches!(m, ClientMsg::Relay(_))));
+    assert_eq!(running(&p), [false; 3]);
+    assert_eq!(asks(&p, &keys).await, [0; 0], "no keyframe for no picture");
+
+    let now = t + 31 * S;
+    one.send(0, &p, Packet::Want(Want::Layer(1))).await;
+    take(&mut p, now).await;
+    assert_eq!(running(&p), [false, true, false]);
+    assert_eq!(asks(&p, &keys).await, [1], "at once");
+    got(&mut one).await;
+    each_layer(&mut p, 1, false, now + 16 * MS);
+    each_layer(&mut p, 2, true, now + 32 * MS);
+    let (marks, offer) = got(&mut one).await;
+    assert_eq!((marks, offer.and_then(|o| o.on)), (vec![1], Some(1)));
+}
+
+/// The rest of a picture on its way out is not sent to a watcher who wants
+/// no picture any more.
+#[tokio::test]
+async fn a_picture_on_its_way_out_stops_with_the_want() {
+    let t = Instant::now();
+    let (mut p, [mut one, _]) = layered(t, original()).await;
+    cap_lane(&mut p, 1, 1_000_000, t);
+    let frame = VideoFrame {
+        codec: Codec::H264,
+        keyframe: true,
+        data: vec![0; 60_000],
+    };
+    for (n, size) in SIZES.into_iter().enumerate() {
+        let (layer, frame) = (n as u8, frame.clone());
+        let frame = LayerFrame { layer, size, frame };
+        p.captured(Ok(Item::Frame(0, frame)), t);
+    }
+    p.tick(t + MS);
+    assert!(!got(&mut one).await.0.is_empty(), "it started");
+    one.send(0, &p, Packet::Want(Want::Nothing)).await;
+    take(&mut p, t + MS).await;
+    got(&mut one).await;
+    for n in 1..100 {
+        p.tick(t + n * 20 * MS);
+    }
+    assert_eq!(got(&mut one).await.0, [0; 0]);
 }
 
 /// A chosen bitrate is the top layer's ceiling, and each layer below gets
@@ -1894,14 +2039,14 @@ async fn a_start_asks_for_no_keyframe_and_a_move_for_one() {
     let keys = video.1.clone();
     let (mut p, [mut one, mut two]) = layered_on(Arc::new(video), t, original()).await;
     // With no report its estimate falls, which must not move it.
-    two.send(0, &p, Packet::Want(Some(0))).await;
+    two.send(0, &p, Packet::Want(Want::Layer(0))).await;
     take(&mut p, t).await;
     p.command(ToPlane::Preview(true));
     each_layer(&mut p, 0, true, t);
     p.tick(t + S);
     assert_eq!(asks(&p, &keys).await, [0; 0], "a start");
 
-    one.send(0, &p, Packet::Want(Some(1))).await;
+    one.send(0, &p, Packet::Want(Want::Layer(1))).await;
     take(&mut p, t + S).await;
     p.tick(t + S + 10 * MS);
     each_layer(&mut p, 1, true, t + S + 30 * MS);
@@ -1961,7 +2106,7 @@ async fn a_preview_alone_gets_the_top_layer_at_its_ceiling() {
     let (mut p, [mut one, _]) =
         layered_on(Arc::new(LayeredPreviews::default()), t, Shape::default()).await;
     p.command(ToPlane::Preview(true));
-    one.send(0, &p, Packet::Want(Some(0))).await;
+    one.send(0, &p, Packet::Want(Want::Layer(0))).await;
     take(&mut p, t).await;
     for id in [1, 2] {
         cap_lane(&mut p, id, 500_000, t);
@@ -2552,6 +2697,39 @@ async fn a_new_source_takes_the_picture_of_the_one_before_back() {
     p.msgs.clear();
     film(&mut p, Some(WINDOW), true);
     assert_eq!(taken_back(&mut p), 0, "the server has none");
+}
+
+/// Members who do not watch still see new pictures of a share whose one
+/// watcher only hears it: its encoder makes a keyframe for each.
+#[tokio::test]
+async fn a_share_one_only_hears_still_shows_pictures_to_the_rest() {
+    let (mut p, _) = filmed().await;
+    film(&mut p, Some(WINDOW), false);
+    let t = Instant::now();
+    let setup = LaneSetup::generate(LaneId(1), howl_proto::WIRE_REV);
+    let mut peer = Peer::new(&setup, &Role::Watcher).await;
+    p.open(&setup, PEER, sharer(), vec![peer.addr(0)], t);
+    peer.send(0, &p, Packet::Answer(LAN)).await;
+    take(&mut p, t).await;
+    for layer in 0..3 {
+        key_of(&mut p, layer, t);
+    }
+    peer.send(0, &p, Packet::Want(Want::Nothing)).await;
+    take(&mut p, t).await;
+    viewers(&mut p, &[OTHER]);
+    let t = t + S;
+    p.tick(t);
+    let top = top_layer(&p).unwrap();
+    assert!(top.keys.pending && !top.running, "one keyframe");
+    key_of(&mut p, 0, t);
+    assert_eq!(shown(&mut p, t).await, [MY_SHARE]);
+    let next = t + 5 * MINUTE;
+    peer.send(0, &p, Packet::Answer(LAN)).await;
+    take(&mut p, next).await;
+    p.tick(next - MS);
+    assert!(!top_layer(&p).unwrap().keys.pending);
+    p.tick(next);
+    assert!(top_layer(&p).unwrap().keys.pending, "and the next");
 }
 
 /// A preview keeps the encoder running for this user alone, so a picture

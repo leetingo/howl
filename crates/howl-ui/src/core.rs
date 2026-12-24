@@ -450,6 +450,9 @@ impl Core {
         /// Moves where the share this user watches on `server` plays, as
         /// `Watch::playback` then says.
         pub fn transport(server: ServerKey, transport: Transport) => Action::Transport { server, transport };
+        /// Whether a window shows the picture of the share this user
+        /// watches; on at first. Off, the watch keeps only its sound.
+        pub fn show_watch(on: bool) => Action::ShowWatch(on);
         /// Whether the stats of the shares this user sends and watches come,
         /// once a second, into `Live::stats`. Off at first; reading them costs
         /// next to nothing while off. `feeds::Feed::Stats` turns it on and

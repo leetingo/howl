@@ -6,10 +6,13 @@
 //! ends first, so the user leaves the room rather than stay in it unseen.
 //! Drives `flows::KEEP_RUNNING`.
 
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use crate::support::drive::{Driver, WAIT, named, start_on, until};
+use crate::support::drive::{Driver, WAIT, named, point_at_picture, start_on, until};
+use crate::support::video::{self, FakeVideo};
 use crate::support::{Peer, server};
+use howl_client::ShareSource;
 use howl_desktop::Config;
 use nsh_core::desktop::DesktopCommand;
 use nsh_core::platform::Os;
@@ -81,6 +84,62 @@ fn closing_the_window_keeps_the_call_until_the_app_quits() {
             app.press_key("cmd+q").unwrap();
         }
         ends(app, &peer, &format!("{os:?} quit"));
+    }
+}
+
+/// A watch goes on with the window closed, but only its sound: the app
+/// lets go of its decoder. The picture comes back with the window, also
+/// where the share was in a window of its own, which closes with the main
+/// one. While that one is open, it shows the picture.
+#[test]
+fn a_watch_keeps_only_its_sound_while_the_window_is_closed() {
+    let (addr, key) = server();
+    let dirs = tempfile::tempdir().unwrap();
+    let shares = FakeVideo::default();
+    let source = ShareSource::Window(7);
+    let dir = dirs.path().join("peer");
+    let peer = Peer::sharing(&dir, addr, key, "老许", 0, shares.clone(), source);
+    for (os, dir) in [(Os::Windows, "win"), (Os::MacOs, "mac")] {
+        let video = FakeVideo::default();
+        let mut app = open(os, video::config(&dirs.path().join(dir), addr, key, &video));
+        until(&mut app, "the share", |a| {
+            named(a, "观看老许的窗口").is_some()
+        });
+        app.press("id:tree >> role:button[观看老许的窗口]").unwrap();
+        until(&mut app, "the picture", |_| video.decoded() > 0);
+        for own_window in [false, true] {
+            if own_window {
+                point_at_picture(&mut app);
+                app.press("id:pop-out").unwrap();
+                until(&mut app, "its own window", |a| {
+                    a.screen().count("id:popped").unwrap() == 1
+                });
+                let before = video.decoded();
+                until(&mut app, "the picture there", |_| {
+                    video.decoded() > before + 5
+                });
+            }
+            let watches = video.watches.load(Ordering::Relaxed);
+            app.press_window_close("main").unwrap();
+            until(&mut app, "no decoder", |_| !video.watching());
+            assert!(!open_window(&mut app, "share"), "{os:?}");
+            let kept = peer.watchers() == 1 && shares.hearing() == 1;
+            assert!(kept, "{os:?}: the watch and its sound go on");
+
+            let before = video.decoded();
+            app.reopen().unwrap();
+            until(&mut app, "the picture again", |a| {
+                video.decoded() > before + 5 && a.screen().count("id:share-view").unwrap() == 1
+            });
+            let again = video.watches.load(Ordering::Relaxed) - watches;
+            assert_eq!(again, 1, "{os:?}: one decoder more, of the same watch");
+        }
+        drop(app);
+        let left = Instant::now() + WAIT;
+        while peer.watchers() > 0 {
+            assert!(Instant::now() < left, "{os:?}: still watching");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 

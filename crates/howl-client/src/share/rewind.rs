@@ -234,6 +234,11 @@ impl Rewind {
         i.checked_sub(1).map(|i| self.keys[i])
     }
 
+    /// The oldest keyframe numbered `n` or above.
+    pub fn key_from(&self, n: u64) -> Option<u64> {
+        self.keys.iter().copied().find(|&k| k >= n)
+    }
+
     /// The oldest place a playhead may go at `now`: `WINDOW` back, or the
     /// oldest keyframe kept where that is newer. `None` with no keyframe.
     pub fn floor(&self, now: Instant) -> Option<Instant> {

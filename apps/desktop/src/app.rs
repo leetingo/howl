@@ -184,6 +184,12 @@ pub fn App() -> impl IntoElement {
         set_quit_request_options(QuitRequestOptions::default().system(true));
     }
     if let Ok(state) = started {
+        // The share's own window closes with the main one, so with that
+        // closed nothing shows a watch.
+        effect(move || {
+            let open = state.window_open.get();
+            core(|c| c.show_watch(open));
+        });
         on_reopen(move || state.show_window());
         tray::tray(state);
         crate::idle::watch();

@@ -357,6 +357,12 @@ pub enum Action {
         server: ServerKey,
         transport: Transport,
     },
+    /// Whether the front end shows the picture of the share this user
+    /// watches; on at first, and not kept. While off, the watch goes on
+    /// with its sound alone, and its sharer sends no picture, or its
+    /// smallest if it is too old for that. On again, the picture comes
+    /// live from a keyframe, or a paused watch shows its place.
+    ShowWatch(bool),
     /// Whether `Update::Stats` comes, once a second, for each server with
     /// a share this user sends or watches. Not kept.
     ShowStats(bool),

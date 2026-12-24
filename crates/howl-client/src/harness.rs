@@ -727,6 +727,7 @@ pub struct FakeVideo {
     no_encoder: bool,
     system_too_old: bool,
     pub watches: Arc<AtomicUsize>,
+    watching: Arc<AtomicUsize>,
     hearing: Arc<AtomicUsize>,
     no_sound: bool,
     layers: usize,
@@ -826,6 +827,11 @@ impl FakeVideo {
         self.previews.load(Ordering::Relaxed) > 0
     }
 
+    /// Whether a decoder of a watched share is there.
+    pub fn watching(&self) -> bool {
+        self.watching.load(Ordering::Relaxed) > 0
+    }
+
     pub fn decoded(&self) -> usize {
         self.decoded.load(Ordering::Relaxed)
     }
@@ -889,22 +895,23 @@ impl Decoding for FakeDecoder {
     }
 }
 
-struct FakePreview {
+/// A decoder for the screen of a watch or of the preview.
+struct FakeScreen {
     decoder: FakeDecoder,
     held: Arc<AtomicUsize>,
 }
 
-impl Decoding for FakePreview {
+impl Decoding for FakeScreen {
     fn decode(&mut self, frame: VideoFrame) {
         self.decoder.decode(frame);
     }
 
-    fn skim(&mut self, _: VideoFrame) -> bool {
-        unreachable!("a preview shows each frame")
+    fn skim(&mut self, frame: VideoFrame) -> bool {
+        self.decoder.skim(frame)
     }
 }
 
-impl Drop for FakePreview {
+impl Drop for FakeScreen {
     fn drop(&mut self) {
         self.held.fetch_sub(1, Ordering::Relaxed);
     }
@@ -1075,12 +1082,16 @@ impl Video for FakeVideo {
 
     fn watch(&self, _: UserId, _: Failed) -> Box<dyn Decoding> {
         self.watches.fetch_add(1, Ordering::Relaxed);
-        Box::new(FakeDecoder(self.decoded.clone()))
+        self.watching.fetch_add(1, Ordering::Relaxed);
+        Box::new(FakeScreen {
+            decoder: FakeDecoder(self.decoded.clone()),
+            held: self.watching.clone(),
+        })
     }
 
     fn preview(&self, _: Failed) -> Box<dyn Decoding> {
         self.previews.fetch_add(1, Ordering::Relaxed);
-        Box::new(FakePreview {
+        Box::new(FakeScreen {
             decoder: FakeDecoder(self.previewed.clone()),
             held: self.previews.clone(),
         })

@@ -794,6 +794,7 @@ impl Model {
                         .out(Out::Plane(server, share::ToPlane::Transport(transport)));
                 }
             }
+            Action::ShowWatch(on) => self.shares.set_picture(on),
             Action::ShowStats(on) => self.shares.set_show_stats(on),
             Action::RefreshAudio => {
                 self.fx.out(Out::RefreshAudio);

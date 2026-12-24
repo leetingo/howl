@@ -911,6 +911,35 @@ fn the_preview_reaches_every_link_once_and_the_room_shows_the_planes_word() {
     assert_eq!(t.act(Action::Preview(false)), [preview(false)]);
 }
 
+/// A watch goes on with its picture off, as the room shows it. Each link hears of a change once, a new link only of
+/// a picture that is off.
+#[test]
+fn a_watch_with_no_picture_goes_on() {
+    let mut t = T::new();
+    let two = user(2, 0);
+    let link = t.online(A, vec![two.clone()]);
+    t.msg(A, link, started(two.id));
+    t.act(Action::Watch {
+        server: A,
+        share: Some(lobby_share(two.id).id),
+    });
+    t.event(A, link, watching(Some(two.id)));
+    let picture = |on| Out::Plane(A, share::ToPlane::Picture(on));
+    assert_eq!(t.act(Action::ShowWatch(true)), [], "on at first");
+    let watch = t.room(A).watch.clone();
+    assert!(watch.is_some());
+    assert_eq!(t.act(Action::ShowWatch(false)), [picture(false)]);
+    assert_eq!(t.act(Action::ShowWatch(false)), []);
+    assert_eq!(t.room(A).watch, watch);
+
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    let out = t.pass(Duration::from_secs(1));
+    let link = T::dialed(&out, A);
+    let out = t.welcome(A, link, &["Lobby"]);
+    assert!(out.contains(&picture(false)), "{out:?}");
+    assert_eq!(t.act(Action::ShowWatch(true)), [picture(true)]);
+}
+
 /// A user watches one share at a time, across servers.
 #[test]
 fn watching_on_one_server_ends_the_watch_on_another() {

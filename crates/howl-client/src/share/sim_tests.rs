@@ -1894,6 +1894,59 @@ fn a_seek_moves_the_picture_and_the_sound_together() {
     }
 }
 
+/// The app of a watcher closes its window for 30 s. The sound goes on
+/// whole and the watch never ends. A sharer that can send no picture stops
+/// its encoder's layers, and an older one sends the smallest, which no one
+/// decodes. The picture comes back at once, in the layer the user chose.
+#[test]
+fn a_watch_with_no_window_keeps_its_sound_and_its_picture_comes_back() {
+    for rev in [howl_proto::WIRE_REV, howl_proto::NO_PICTURE_REV - 1] {
+        let up = Uplink { loss: 0.01, ..FAST };
+        let mut sim = Sim::layered(up, [AT_HOME; 2], 3);
+        sim.rev(rev);
+        sim.rewinds(true);
+        sim.hosts[1].plane.command(ToPlane::Layer(Some(0)));
+        sim.next_sound = Some(sim.now);
+        sim.run(5.0);
+        assert_eq!(layer_on(&sim), Some(0));
+
+        sim.hosts[1].plane.command(ToPlane::Picture(false));
+        sim.run(0.5);
+        let (since, made, keys) = (sim.now, sim.made, sim.keys.len());
+        sim.hosts[1].plane.heard.clear();
+        for h in &mut sim.hosts {
+            h.plane.events.clear();
+        }
+        sim.run(30.0);
+        assert_eq!(sim.shown_since(since).0, 0.0, "rev {rev}: no picture");
+        let heard = sim.hosts[1].plane.heard.len();
+        assert!(heard >= 1450, "rev {rev}: {heard} of 1500 packets");
+        for h in &sim.hosts {
+            let kept = |e: &PlaneEvent| matches!(e, PlaneEvent::Offer { .. });
+            assert!(h.plane.events.iter().all(kept), "{:?}", h.plane.events);
+        }
+        if rev >= howl_proto::NO_PICTURE_REV {
+            assert_eq!(sim.made, made, "the encoder rests");
+            assert_eq!(layer_on(&sim), None);
+        } else {
+            assert_eq!(layer_on(&sim), Some(1), "720p, the smallest");
+        }
+        assert_eq!(sim.keys.len(), keys, "rev {rev}: no keyframe");
+
+        let since = sim.now;
+        sim.hosts[1].plane.command(ToPlane::Picture(true));
+        sim.run(0.3);
+        let first = sim.shown.iter().find(|(at, _)| *at >= since);
+        let wait = first.expect("the picture").0 - since;
+        assert!(wait <= 250 * MS, "rev {rev}: {wait:?}");
+        assert_eq!(layer_on(&sim), Some(0));
+        let since = sim.now;
+        sim.run(5.0);
+        let (shown, longest) = sim.shown_since(since);
+        assert!(shown >= 0.95 && longest <= 600 * MS, "{shown} {longest:?}");
+    }
+}
+
 /// A dip to 2 Mbit/s for 1.5 s cuts the estimate; once the dip passes,
 /// the top layer comes back within seconds.
 #[test]
