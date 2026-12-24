@@ -5044,6 +5044,37 @@ fn rail_names(app: &Headless) -> Vec<String> {
         .collect()
 }
 
+/// A server out of view that waits to reconnect has a dot on its mark,
+/// which says why; both go once the link is back.
+#[test]
+fn a_server_out_of_view_that_retries_is_marked() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let (weekend, _) = server("周末车队");
+        let pipe = Pipe::to(&weekend);
+        let mut app = enter(os, &dir.join("me"), &link);
+        add_server(&mut app, &pipe.link);
+        take_call(&mut app, "杭州");
+        let marked = |a: &Headless| {
+            let says = rail_names(a)
+                .into_iter()
+                .find(|n| n.starts_with("周末车队"));
+            (a.count("id:needs-user"), says.unwrap_or_default())
+        };
+        until(&mut app, "both online", |a| {
+            marked(a) == (0, "周末车队".to_owned())
+        });
+        pipe.cut(true);
+        until(&mut app, "周末车队 marked", |a| {
+            marked(a) == (1, "周末车队，正在重连".to_owned())
+        });
+        pipe.resume();
+        until(&mut app, "周末车队 back", |a| {
+            marked(a) == (0, "周末车队".to_owned())
+        });
+    });
+}
+
 /// The name of the mark of `label` on the rail.
 fn server_row(app: &Headless, label: &str) -> Option<String> {
     let prefix = format!("{label}，");
