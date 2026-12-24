@@ -118,6 +118,9 @@ pub(super) struct Sent {
     unread_news: Option<bool>,
     /// When the next read marks may go.
     read_at: Instant,
+    /// By channel: the seq of its newest line as this login's `Unread`
+    /// told it.
+    tails: HashMap<ChannelId, u64>,
     /// The recalls this session heard of, by the message's seq. A page the
     /// server read before one of them may come after it, and still hold the
     /// text.
@@ -134,6 +137,7 @@ impl Sent {
             sent_reads: None,
             unread_news: None,
             read_at: now,
+            tails: HashMap::new(),
             recalled: HashMap::new(),
         }
     }
@@ -471,9 +475,14 @@ impl Messages {
 
     pub(super) fn discard(&mut self, key: ServerKey, id: i64, names: &mut Names, fx: &mut Fx) {
         let found = self.chats.find(id).map(|(_, l)| l);
-        if let Some(line) = found.filter(|l| l.delivery == Delivery::Failed) {
+        if found.is_some_and(|l| l.delivery == Delivery::Failed) {
+            self.drop_line(key, id, names, fx);
+        }
+    }
+
+    fn drop_line(&mut self, key: ServerKey, id: i64, names: &mut Names, fx: &mut Fx) {
+        if let Some((_, line)) = self.chats.take(id) {
             names.release(line.blobs());
-            self.chats.take(id);
             fx.write(Write::RemoveLine(id));
             fx.chat_changed(key);
         }
@@ -599,6 +608,7 @@ impl Messages {
             self.lasts.insert(r.channel, r.last);
             let tail = r.tail.max(r.last);
             self.tails.insert(r.channel, tail);
+            s.tails.insert(r.channel, tail);
             if self.chats.tail(r.channel).unwrap_or(0) < tail {
                 let gone = self.chats.cut(r.channel, tail);
                 fx.writes(removes(key, gone));
@@ -657,6 +667,13 @@ impl Messages {
         true
     }
 
+    /// Whether message `seq` of `channel` is from before the login, and
+    /// lines this device lacks may lie between it and those held.
+    fn past_a_gap(&self, channel: ChannelId, seq: u64, s: &Sent) -> bool {
+        s.tails.get(&channel).is_some_and(|tail| seq < *tail)
+            && self.chats.oldest(channel).is_none_or(|oldest| seq < oldest)
+    }
+
     /// Keeps a message from the server, once: the seq names it. A
     /// message of this user's turns the line of its `say_id` sent, whether
     /// it comes live, in a history or in a page, so a line that failed as
@@ -712,6 +729,16 @@ impl Messages {
             true => self.chats.unsent(said.say_id).map(|l| l.id),
             false => None,
         };
+        // This user sent it again, and the server took it long ago. Kept
+        // here, it would hide the lines between it and those held, as pages
+        // go back from the oldest. The page on its way, or one the user
+        // scrolls back to, brings it with them.
+        if !history && self.past_a_gap(channel, said.seq, &s.messages) {
+            if let Some(id) = waiting {
+                self.drop_line(key, id, names, fx);
+            }
+            return;
+        }
         if waiting.is_none()
             && let Some(kept) = self.chats.numbered(said.seq)
         {
