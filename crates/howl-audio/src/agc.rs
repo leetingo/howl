@@ -5,10 +5,16 @@ use crate::{FRAME, SAMPLE_RATE};
 
 /// The 10 ms that AGC2 takes at a time.
 const CHUNK: usize = SAMPLE_RATE as usize / 100;
+/// The most the gain moves, in dB a second of speech. AGC2's own 6 leaves a
+/// very quiet microphone hard to hear for long: speech at -55 dBFS came
+/// within 3 dB of its final gain after 20.5 s, and after 6.5 s at 30. The
+/// level it settles at, and how much it moves from then on, were the same,
+/// as its estimate of the speech level moves far slower than either.
+const CLIMB: f32 = 30.0;
 
 /// Automatic gain control: WebRTC's AGC2 as Sonora ports it, its adaptive
 /// digital gain and limiter. It raises speech toward about -24 dBFS by at
-/// most 6 dB a second, only once its own voice detector hears speech, and
+/// most `CLIMB`, only once its own voice detector hears speech, and
 /// never lowers what is already louder. It raises the noise between words
 /// to about -50 dBFS at most. Its limiter keeps peaks under full scale.
 ///
@@ -24,6 +30,7 @@ impl Agc {
             gain_controller2: Some(GainController2 {
                 adaptive_digital: Some(AdaptiveDigital {
                     initial_gain_db: 0.0,
+                    max_gain_change_db_per_second: CLIMB,
                     ..AdaptiveDigital::default()
                 }),
                 ..GainController2::default()
@@ -138,6 +145,18 @@ mod tests {
             println!("speech {db} dBFS: {level:.1} dBFS after 8 s");
             assert!(after.contains(&level), "{db}: {level}");
         }
+    }
+
+    /// Speech at -50 dBFS, some 26 dB under the target, is within 6 dB of it
+    /// after 6 s.
+    #[test]
+    fn very_quiet_speech_is_loud_enough_within_seconds() {
+        let talk = speech();
+        let out = agc(&at(&talk, -50.0));
+        let from = 6 * SAMPLE_RATE as usize;
+        let level = speech_level(&out[from..], &talk[from..]);
+        println!("speech -50 dBFS: {level:.1} dBFS from 6 s on");
+        assert!(level > -30.0, "{level}");
     }
 
     /// Speech that peaks just under full scale is not raised, and speech

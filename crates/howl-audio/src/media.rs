@@ -435,7 +435,7 @@ impl Media {
             self.reset_capture();
         }
         // A gain learned on another microphone would raise this one's
-        // noise for seconds: AGC2 lowers its gain by 6 dB a second at most.
+        // noise until speech on this one taught a new gain.
         if mic.unit != self.unit {
             self.unit = mic.unit;
             if let Some(spare) = self.spare.take() {
@@ -598,7 +598,10 @@ impl Media {
             return;
         }
         let mut pcm = match self.shared.denoise.load(Relaxed) {
-            true => clean,
+            true => {
+                self.denoiser.restore(&mut clean);
+                clean
+            }
             false => self.captured,
         };
         // After the gate, which rates the frame as its constants were
