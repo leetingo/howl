@@ -9,7 +9,7 @@ use std::f32::consts::PI;
 use std::time::{Duration, Instant};
 
 use howl_audio::{
-    Canceller, Encoder, FRAME, MAX_PACKET, Media, Mic, Port, SAMPLE_RATE, Stereo, media,
+    Canceller, Encoder, FRAME, MAX_PACKET, Media, Period, Port, SAMPLE_RATE, Stereo, media,
 };
 
 #[global_allocator]
@@ -198,11 +198,7 @@ fn run_with_share(
         let start = Instant::now();
         let ((), captured) = counting(|| canceller.capture(&mut mic[..n]));
         let capture = start.elapsed();
-        let mic_at = Mic {
-            epoch: boundary.epoch(),
-            ..Mic::default()
-        };
-        media.process(&mic[..n], mic_at, &mut out[..n], None);
+        media.process(Period::new(&mic[..n], &mut out[..n], boundary.epoch()));
         let start = Instant::now();
         let ((), rendered) = counting(|| canceller.render(&out[..n]));
         took.push(capture + start.elapsed());

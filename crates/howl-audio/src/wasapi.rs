@@ -944,7 +944,7 @@ mod tests {
 
     use super::*;
     use crate::turn::TESTS;
-    use crate::{Boundary, Canceller, DeviceEvent, Duplex, lock};
+    use crate::{Boundary, Canceller, DeviceEvent, Duplex, Period, lock};
 
     /// A `Speakers` endpoint may be the jack with headphones in it, so it
     /// plays no surer into the room than an endpoint with no form.
@@ -1142,7 +1142,7 @@ mod tests {
             move |event| {
                 let _ = events.send(event);
             },
-            move |input, _, _, _| {
+            move |Period { input, .. }| {
                 let now = Instant::now();
                 if let Some(last) = last {
                     seen.gap.fetch_max((now - last).as_micros() as u64, SeqCst);
@@ -1343,7 +1343,7 @@ mod tests {
             move |event| {
                 let _ = events.send(event);
             },
-            move |input, _, output, _| {
+            move |Period { input, output, .. }| {
                 let clean = &mut clean[..input.len()];
                 clean.copy_from_slice(input);
                 canceller.capture(clean);

@@ -7,10 +7,11 @@ use std::cell::UnsafeCell;
 use std::mem;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::*};
 use std::thread;
 
-use crate::{Boundary, Canceller, Mic, Playback, Stereo, mono};
+use crate::agc::Agc;
+use crate::{Boundary, Canceller, Period, Playback, Stereo, mono};
 use flush::Flush;
 
 /// Gate states. A period enters only from OPEN, and nothing leaves CLOSED.
@@ -18,11 +19,7 @@ const OPEN: u8 = 0;
 const IN_CALL: u8 = 1;
 const CLOSED: u8 = 2;
 
-/// The units made so far, which `Mic::unit` counts: for the process, as a
-/// `Media` outlives the Duplex that runs it.
-static UNITS: AtomicU64 = AtomicU64::new(0);
-
-type Callback = Box<dyn FnMut(&[f32], Mic, &mut [Stereo], Option<&mut [f32]>) + Send>;
+type Callback = Box<dyn FnMut(Period<'_>) + Send>;
 
 /// What outlives each unit: the callback, which holds the call's state, and
 /// the gate that lets one period at a time touch it, whichever unit runs it.
@@ -45,7 +42,7 @@ unsafe impl Sync for Shared {}
 impl Shared {
     pub(crate) fn new(
         boundary: Boundary,
-        callback: impl FnMut(&[f32], Mic, &mut [Stereo], Option<&mut [f32]>) + Send + 'static,
+        callback: impl FnMut(Period<'_>) + Send + 'static,
     ) -> Self {
         Self {
             gate: AtomicU8::new(OPEN),
@@ -118,7 +115,7 @@ pub(crate) enum Echo {
 }
 
 /// The channels a unit's speaker plays, interleaved. The callback plays
-/// two sides on every unit, alike where `Mic::mix` asks for it.
+/// two sides on every unit, alike where `Period::mix` asks for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Channels {
     Mono = 1,
@@ -141,7 +138,7 @@ impl Channels {
     }
 
     /// Writes `played` to `output`, which has room for it in these
-    /// channels. Where one plays, `Mic::mix` had the callback fill both
+    /// channels. Where one plays, `Period::mix` had the callback fill both
     /// sides alike.
     fn write(self, played: &[Stereo], output: &mut [f32]) {
         match self {
@@ -171,13 +168,17 @@ struct Capture {
     /// One per unit, so a new device starts with a canceller that has
     /// learned nothing, built off the audio thread.
     canceller: Option<Box<Canceller>>,
+    /// Where the platform does not level the microphone. One per unit too: a
+    /// gain learned on another microphone would raise this one's noise until
+    /// speech taught a new one. A crossing leaves it alone, so a mute or a
+    /// press of the talk key keeps the gain.
+    agc: Option<Box<Agc>>,
     /// With a canceller: the part of each side of a period's output that
     /// is the user's own voice.
     own: Box<[f32]>,
     /// The capture boundary's epoch at the last period.
     epoch: u64,
     echo: Echo,
-    unit: u64,
 }
 
 // SAFETY: a period touches `capture` only inside the gate of `shared`.
@@ -190,6 +191,10 @@ impl Feed {
         shared.boundary.cross();
         let canceller = (echo == Echo::Software).then(|| Box::new(Canceller::new()));
         let own = if canceller.is_some() { frames } else { 0 };
+        let agc = match echo {
+            Echo::Platform { levels: true } | Echo::Off { levels: true } => None,
+            _ => Some(Box::new(Agc::default())),
+        };
         Self {
             shared: Arc::clone(shared),
             capture: UnsafeCell::new(Capture {
@@ -197,10 +202,10 @@ impl Feed {
                 played: vec![[0.0; 2]; frames].into(),
                 channels,
                 canceller,
+                agc,
                 own: vec![0.0; own].into(),
                 epoch: shared.boundary.epoch(),
                 echo,
-                unit: UNITS.fetch_add(1, Relaxed) + 1,
             }),
         }
     }
@@ -231,10 +236,10 @@ impl Feed {
             played,
             channels,
             canceller,
+            agc,
             own,
             epoch: last,
             echo,
-            unit,
         } = capture;
         let frames = output.len() / channels.count();
         if let (Some(input), Some(callback)) = (input.get_mut(..frames), callback) {
@@ -257,33 +262,27 @@ impl Feed {
                     }
                     canceller.capture(input);
                 }
-                let mic = Mic {
-                    epoch,
-                    leveled: matches!(
-                        echo,
-                        Echo::Platform { levels: true } | Echo::Off { levels: true }
-                    ),
-                    unit: *unit,
-                    mix: *channels == Channels::Mono || self.shared.mixes(*echo),
-                };
                 // As long as `input`, which holds the period.
                 let played = &mut played[..frames];
                 played.fill([0.0; 2]);
-                match canceller {
-                    Some(canceller) => {
-                        let own = &mut own[..frames];
-                        own.fill(0.0);
-                        callback(input, mic, played, Some(&mut *own));
-                        channels.write(played, output);
-                        for (played, own) in played.iter_mut().zip(own) {
-                            *played = played.map(|side| side - *own);
-                        }
-                        canceller.render(played);
+                let mut own = canceller.is_some().then(|| &mut own[..frames]);
+                if let Some(own) = &mut own {
+                    own.fill(0.0);
+                }
+                callback(Period {
+                    input,
+                    output: played,
+                    own: own.as_deref_mut(),
+                    agc: agc.as_deref_mut(),
+                    epoch,
+                    mix: *channels == Channels::Mono || self.shared.mixes(*echo),
+                });
+                channels.write(played, output);
+                if let (Some(canceller), Some(own)) = (canceller, own) {
+                    for (played, own) in played.iter_mut().zip(own) {
+                        *played = played.map(|side| side - *own);
                     }
-                    None => {
-                        callback(input, mic, played, None);
-                        channels.write(played, output);
-                    }
+                    canceller.render(played);
                 }
             }));
             if let Err(payload) = result {
@@ -379,9 +378,7 @@ mod tests {
 
     const FRAMES: usize = 4;
 
-    fn feed(
-        callback: impl FnMut(&[f32], Mic, &mut [Stereo], Option<&mut [f32]>) + Send + 'static,
-    ) -> Feed {
+    fn feed(callback: impl FnMut(Period<'_>) + Send + 'static) -> Feed {
         Feed::new(
             &Arc::new(Shared::new(Boundary::default(), callback)),
             FRAMES,
@@ -400,15 +397,18 @@ mod tests {
         let mine = Arc::clone(&got);
         let mut phase = 0.0_f32;
         let boundary = Boundary::default();
-        let shared = Arc::new(Shared::new(boundary.clone(), move |input, _, output, _| {
-            for sample in output.iter_mut() {
-                phase += 0.05;
-                *sample = [0.3 * phase.sin(); 2];
-            }
-            let mut got = mine.lock().unwrap();
-            got.0.extend_from_slice(input);
-            got.1.extend(output.iter().copied().map(mono));
-        }));
+        let shared = Arc::new(Shared::new(
+            boundary.clone(),
+            move |Period { input, output, .. }| {
+                for sample in output.iter_mut() {
+                    phase += 0.05;
+                    *sample = [0.3 * phase.sin(); 2];
+                }
+                let mut got = mine.lock().unwrap();
+                got.0.extend_from_slice(input);
+                got.1.extend(output.iter().copied().map(mono));
+            },
+        ));
         let feed = Feed::new(&shared, 1024, Channels::Mono, echo);
         let mic = microphone();
         let mut at = 0;
@@ -517,13 +517,10 @@ mod tests {
         talk.set(Some(false));
         let got = Arc::new(Mutex::new(Vec::new()));
         let mine = Arc::clone(&got);
-        let shared = Arc::new(Shared::new(
-            port.boundary(),
-            move |input, epoch, output, own| {
-                mine.lock().unwrap().extend_from_slice(input);
-                media.process(input, epoch, output, own);
-            },
-        ));
+        let shared = Arc::new(Shared::new(port.boundary(), move |period| {
+            mine.lock().unwrap().extend_from_slice(period.input);
+            media.process(period);
+        }));
         let feed = Feed::new(&shared, period, Channels::Mono, Echo::Software);
         let mut decoder = Decoder::new().unwrap();
         let (mut sent, mut start) = (Vec::new(), 0);
@@ -595,6 +592,16 @@ mod tests {
         }
     }
 
+    /// 2 s of recorded speech with a pause, `times` over, turned down 20 dB
+    /// to about -40 dBFS: `silero/export.py fixture`.
+    fn quiet_speech(times: usize) -> Vec<f32> {
+        let pcm = include_bytes!("../silero/fixture.pcm").as_chunks().0.iter();
+        let once: Vec<f32> = pcm
+            .map(|b| 0.1 * f32::from(i16::from_le_bytes(*b)) / 32768.0)
+            .collect();
+        once.repeat(times)
+    }
+
     /// 试音 over a microphone that hears no echo, as with headphones:
     /// recorded speech 20 dB down, the talk key down, so no gate decides.
     /// With `deaf`, the canceller runs ahead of the callback and hears
@@ -602,26 +609,22 @@ mod tests {
     fn mic_test(deaf: bool) -> Vec<f32> {
         use std::sync::Mutex;
 
-        let pcm = include_bytes!("../silero/fixture.pcm").as_chunks().0.iter();
-        let once: Vec<f32> = pcm
-            .map(|b| 0.1 * f32::from(i16::from_le_bytes(*b)) / 32768.0)
-            .collect();
-        let talk = once.repeat(5);
+        let talk = quiet_speech(5);
         let (mut media, port) = crate::media().unwrap();
         port.mute().set(true);
         port.talk().set(Some(true));
         port.set_loopback(true);
         let played = Arc::new(Mutex::new(Vec::new()));
         let mine = Arc::clone(&played);
-        let shared = Arc::new(Shared::new(
-            port.boundary(),
-            move |input, mic, output, own| {
-                media.process(input, mic, output, own);
-                mine.lock()
-                    .unwrap()
-                    .extend(output.iter().copied().map(mono));
-            },
-        ));
+        let shared = Arc::new(Shared::new(port.boundary(), move |period| {
+            media.process(Period {
+                output: &mut *period.output,
+                ..period
+            });
+            mine.lock()
+                .unwrap()
+                .extend(period.output.iter().copied().map(mono));
+        }));
         let echo = if deaf {
             Echo::Off { levels: false }
         } else {
@@ -672,7 +675,7 @@ mod tests {
         let seen = Arc::clone(&quiet);
         let shared = Arc::new(Shared::new(
             Boundary::default(),
-            move |input, _, output, _| {
+            move |Period { input, output, .. }| {
                 output.fill([0.1; 2]);
                 seen.fetch_and(input.iter().all(|&s| s == 0.0), SeqCst);
             },
@@ -697,7 +700,7 @@ mod tests {
     #[test]
     fn each_feed_crosses_the_capture_boundary_before_its_unit_runs() {
         let boundary = Boundary::default();
-        let shared = Arc::new(Shared::new(boundary.clone(), |_, _, _, _| {}));
+        let shared = Arc::new(Shared::new(boundary.clone(), |_| {}));
         let before = boundary.epoch();
         let _first = Feed::new(&shared, FRAMES, Channels::Mono, Echo::Off { levels: false });
         let second = Feed::new(&shared, FRAMES, Channels::Mono, Echo::Off { levels: false });
@@ -712,35 +715,59 @@ mod tests {
         assert_eq!(seen, Some(before + 3));
     }
 
-    /// Each unit's periods name it, so Media tells a new microphone from a
-    /// crossing on the same one.
-    #[test]
-    fn each_feed_names_its_unit_in_every_period() {
-        let units = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let duplex = || {
-            let seen = Arc::clone(&units);
-            Arc::new(Shared::new(
-                Boundary::default(),
-                move |_, mic: Mic, _, _| {
-                    seen.lock().unwrap().push(mic.unit);
-                },
-            ))
-        };
-        let (one, next) = (duplex(), duplex());
-        let first = Feed::new(&one, FRAMES, Channels::Mono, Echo::Off { levels: false });
-        let second = Feed::new(&one, FRAMES, Channels::Mono, Echo::Software);
-        // Its first unit, of a call after the one above.
-        let third = Feed::new(&next, FRAMES, Channels::Mono, Echo::Off { levels: false });
-        for feed in [&first, &second, &third, &first] {
-            feed.run(&mut [0.0; FRAMES], |_, _| true);
+    /// The gain in dB over the speech of one second, 12 s into quiet speech
+    /// with the talk key down or up. Just before that second come a mute and
+    /// a press of the key, which cross the capture boundary, and with
+    /// `new_unit` another unit.
+    fn gain_after(new_unit: bool, down: bool) -> f32 {
+        use crate::{Decoder, FRAME, SAMPLE_RATE};
+        let (mut media, mut port) = crate::media().unwrap();
+        port.talk().set(Some(down));
+        let shared = Arc::new(Shared::new(port.boundary(), move |period| {
+            media.process(period)
+        }));
+        let unit = || Feed::new(&shared, FRAME, Channels::Mono, Echo::Off { levels: false });
+        let (mut feed, mut decoder) = (unit(), Decoder::new().unwrap());
+        let talk = quiet_speech(7);
+        let change = 12 * SAMPLE_RATE as usize / FRAME;
+        let (mut said, mut heard) = (Vec::new(), Vec::new());
+        for (k, frame) in talk.chunks(FRAME).enumerate().take(change + 50) {
+            if k == change {
+                port.mute().set(true);
+                feed.run(&mut [0.0; FRAME], |_, _| true);
+                port.mute().set(false);
+                port.talk().set(Some(false));
+                port.talk().set(Some(true));
+                if new_unit {
+                    feed = unit();
+                }
+            }
+            feed.run(&mut [0.0; FRAME], |input, _| {
+                input.copy_from_slice(frame);
+                true
+            });
+            port.collect(|_, packet| {
+                let mut pcm = [0.0; FRAME];
+                decoder.decode(packet, &mut pcm).unwrap();
+                // Of the frames that hold words.
+                if k >= change && rms(frame) > 0.003 {
+                    said.extend_from_slice(frame);
+                    heard.extend(pcm);
+                }
+            });
         }
-        let units = units.lock().unwrap();
-        let [a, b, c, again] = units[..] else {
-            panic!("{units:?}");
-        };
-        assert_eq!(a, again);
-        assert!(a != b && b != c && a != c, "{units:?}");
-        assert!(!units.contains(&0), "Mic::default names no unit");
+        assert!(said.len() > 10 * FRAME, "{} samples", said.len());
+        20.0 * (rms(&heard) / rms(&said)).log10()
+    }
+
+    #[test]
+    fn the_gain_holds_on_one_unit_and_starts_anew_on_the_next() {
+        let (kept, fresh) = (gain_after(false, true), gain_after(true, true));
+        println!("after a mute and a press: {kept:.1} dB; a new unit: {fresh:.1} dB");
+        assert!(kept > 10.0, "the gain went: {kept:.1} dB");
+        assert!(fresh.abs() < 4.0, "the gain stayed: {fresh:.1} dB");
+        let up = gain_after(false, false);
+        assert!(up > 10.0, "the first talk: {up:.1} dB");
     }
 
     /// Media levels every microphone but one whose platform levels it.
@@ -755,12 +782,9 @@ mod tests {
         ] {
             let heard = Arc::new(AtomicUsize::new(0));
             let seen = Arc::clone(&heard);
-            let shared = Arc::new(Shared::new(
-                Boundary::default(),
-                move |_, mic: Mic, _, _| {
-                    seen.store(1 + usize::from(mic.leveled), SeqCst);
-                },
-            ));
+            let shared = Arc::new(Shared::new(Boundary::default(), move |period| {
+                seen.store(1 + usize::from(period.agc.is_none()), SeqCst);
+            }));
             Feed::new(&shared, FRAMES, Channels::Mono, echo).run(&mut [0.0; FRAMES], |_, _| true);
             assert_eq!(heard.load(SeqCst), 1 + usize::from(leveled), "{echo:?}");
         }
@@ -778,7 +802,7 @@ mod tests {
         }
         let (back, returned) = std::sync::mpsc::channel();
         let held = Back(back);
-        let feed = feed(move |_, _, output, _| {
+        let feed = feed(move |Period { output, .. }| {
             let _held = &held;
             output.fill([1.0; 2]);
         });
@@ -806,7 +830,7 @@ mod tests {
         let product = || black_box(f32::MIN_POSITIVE / 4.0) * black_box(1.0);
         let seen = Arc::new(AtomicU32::new(u32::MAX));
         let mine = Arc::clone(&seen);
-        let feed = feed(move |_, _, _, _| mine.store(product().to_bits(), SeqCst));
+        let feed = feed(move |_| mine.store(product().to_bits(), SeqCst));
         feed.run(&mut [0.0; FRAMES], |_, _| true);
         assert_eq!(f32::from_bits(seen.load(SeqCst)), 0.0);
         assert_eq!(product(), f32::MIN_POSITIVE / 4.0, "after the period");
@@ -828,10 +852,9 @@ mod tests {
     ) -> Vec<f32> {
         use crate::{Encoder, FRAME, MAX_PACKET};
         let (mut media, mut port) = crate::media().unwrap();
-        let shared = Arc::new(Shared::new(
-            port.boundary(),
-            move |input, mic, output, own| media.process(input, mic, output, own),
-        ));
+        let shared = Arc::new(Shared::new(port.boundary(), move |period| {
+            media.process(period)
+        }));
         shared.plays_on(playback);
         shared.has_one_channel(one_channel);
         let feed = Feed::new(&shared, FRAME, channels, echo);
@@ -950,7 +973,7 @@ mod tests {
 
     #[test]
     fn a_failed_mic_reads_as_silence() {
-        let feed = feed(|input, _, output, _| {
+        let feed = feed(|Period { input, output, .. }| {
             for (output, input) in output.iter_mut().zip(input) {
                 *output = [input + 1.0; 2];
             }
@@ -965,7 +988,7 @@ mod tests {
 
     #[test]
     fn a_period_longer_than_the_mic_buffer_plays_silence() {
-        let feed = feed(|_, _, output, _| output.fill([1.0; 2]));
+        let feed = feed(|Period { output, .. }| output.fill([1.0; 2]));
         let mut output = [0.0; FRAMES + 1];
         feed.run(&mut output, |_, _| true);
         assert_eq!(output, [0.0; FRAMES + 1]);
@@ -974,7 +997,7 @@ mod tests {
     #[test]
     fn a_panicking_callback_plays_silence_and_is_not_called_again() {
         let mut first = true;
-        let feed = feed(move |_, _, output, _| {
+        let feed = feed(move |Period { output, .. }| {
             output.fill([1.0; 2]);
             if mem::take(&mut first) {
                 panic!("a bug in the callback");
@@ -990,7 +1013,7 @@ mod tests {
     #[test]
     fn close_waits_for_a_running_callback_and_keeps_later_ones_out() {
         static PHASE: AtomicUsize = AtomicUsize::new(0);
-        let feed = feed(|_, _, _, _| {
+        let feed = feed(|_| {
             PHASE.fetch_add(1, SeqCst);
             thread::sleep(Duration::from_millis(50));
             PHASE.fetch_add(1, SeqCst);
@@ -1009,7 +1032,7 @@ mod tests {
 
     #[test]
     fn a_microphone_read_that_panics_plays_silence_and_lets_close_return() {
-        let feed = feed(|_, _, output, _| output.fill([1.0; 2]));
+        let feed = feed(|Period { output, .. }| output.fill([1.0; 2]));
         let mut output = [0.0; FRAMES];
         feed.run(&mut output, |_, _| panic!("a bug in the microphone read"));
         assert_eq!(output, [0.0; FRAMES]);
@@ -1032,10 +1055,9 @@ mod tests {
         let (mut media, mut port) = crate::media().unwrap();
         port.talk().set(Some(true));
         port.set_loopback(true);
-        let shared = Arc::new(Shared::new(
-            port.boundary(),
-            move |input, mic, output, own| media.process(input, mic, output, own),
-        ));
+        let shared = Arc::new(Shared::new(port.boundary(), move |period| {
+            media.process(period)
+        }));
         let mic = microphone();
         for echo in [Echo::Software, Echo::Off { levels: false }, Echo::Software] {
             let feed = Feed::new(&shared, 1024, Channels::Stereo, echo);

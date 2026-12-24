@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use contract::{recorder, switched, within};
-use howl_audio::{Boundary, Choice, Device, DeviceEvent, Direction, Duplex, devices};
+use howl_audio::{Boundary, Choice, Device, DeviceEvent, Direction, Duplex, Period, devices};
 
 duplex_contract!(contract::DuplexExpect {
     // AVAudioSession exposes no process-recording query, so the panic test
@@ -65,7 +65,7 @@ fn a_chosen_input_runs_and_a_missing_one_falls_back_to_the_default() {
             choice,
             Boundary::default(),
             record,
-            move |_, _, output, _| {
+            move |Period { output, .. }| {
                 seen.fetch_add(output.len() as u64, Relaxed);
             },
         )
@@ -138,7 +138,7 @@ fn a_duplex_dropped_in_on_event_returns_at_once_and_its_callback_stops() {
             Choice::default(),
             Boundary::default(),
             on_event,
-            move |_, _, output, _| {
+            move |Period { output, .. }| {
                 output.fill([0.0; 2]);
                 seen.fetch_add(1, SeqCst);
             },
@@ -160,7 +160,7 @@ fn a_duplex_dropped_in_on_event_returns_at_once_and_its_callback_stops() {
             Choice::default(),
             Boundary::default(),
             record,
-            |_, _, output, _| output.fill([0.0; 2]),
+            |Period { output, .. }| output.fill([0.0; 2]),
         )
         .unwrap();
         let opened = opening.elapsed();
@@ -186,7 +186,7 @@ fn a_drop_while_on_event_runs_returns_after_its_wait_and_no_event_follows() {
             Choice::default(),
             Boundary::default(),
             on_event,
-            |_, _, output, _| output.fill([0.0; 2]),
+            |Period { output, .. }| output.fill([0.0; 2]),
         )
         .unwrap();
         let first = received.recv_timeout(Duration::from_secs(5)).unwrap();

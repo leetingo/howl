@@ -20,12 +20,12 @@ const CLIMB: f32 = 30.0;
 ///
 /// It starts at 0 dB rather than AGC2's 15, so a loud microphone does not
 /// go out limited until the gain has come down.
-pub(crate) struct Agc {
+pub struct Agc {
     apm: AudioProcessing,
 }
 
-impl Agc {
-    pub(crate) fn new() -> Self {
+impl Default for Agc {
+    fn default() -> Self {
         let config = Config {
             gain_controller2: Some(GainController2 {
                 adaptive_digital: Some(AdaptiveDigital {
@@ -45,10 +45,12 @@ impl Agc {
                 .build(),
         }
     }
+}
 
+impl Agc {
     /// Levels `frame` in place, with no delay: AGC2 runs on the full band,
     /// which Sonora does not split. Allocates nothing.
-    pub(crate) fn process(&mut self, frame: &mut [f32; FRAME]) {
+    pub fn process(&mut self, frame: &mut [f32; FRAME]) {
         for chunk in frame.as_chunks_mut::<CHUNK>().0 {
             let input = *chunk;
             // Fails only for a stream shape other than the one built.
@@ -112,7 +114,7 @@ mod tests {
     }
 
     fn agc(input: &[f32]) -> Vec<f32> {
-        let mut agc = Agc::new();
+        let mut agc = Agc::default();
         let mut out = input.to_vec();
         for frame in out.as_chunks_mut::<FRAME>().0 {
             agc.process(frame);

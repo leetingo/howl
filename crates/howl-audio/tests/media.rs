@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use std::{iter, thread};
 
 use howl_audio::{
-    Boundary, CUE_LATE, Cue, Decoder, Denoiser, Encoder, FRAME, Gate, MAX_GAIN, MAX_PACKET, Media,
-    Mic, MicLevel, Mixer, Port, PreRoll, SAMPLE_RATE, Stereo, Threshold, Vad, media,
+    Agc, Boundary, CUE_LATE, Cue, Decoder, Denoiser, Encoder, FRAME, Gate, MAX_GAIN, MAX_PACKET,
+    Media, MicLevel, Mixer, Period, Port, PreRoll, SAMPLE_RATE, Stereo, Threshold, Vad, media,
 };
 
 #[global_allocator]
@@ -25,24 +25,23 @@ fn without_heap(what: &str, f: impl FnOnce()) {
 /// read for `input`, from a platform that levels the microphone, so what
 /// goes out is what came in.
 fn process(media: &mut Media, boundary: &Boundary, input: &[f32], output: &mut [f32]) {
-    capture(media, boundary, input, output, true);
+    capture(media, boundary, input, output, None);
 }
 
-/// `process`, from a platform that levels the microphone or not.
+/// `process`, from a unit that levels the microphone by `agc`, if any.
 fn capture(
     media: &mut Media,
     boundary: &Boundary,
     input: &[f32],
     output: &mut [f32],
-    leveled: bool,
+    agc: Option<&mut Agc>,
 ) {
-    let mic = Mic {
-        epoch: boundary.epoch(),
-        leveled,
-        ..Mic::default()
-    };
+    let epoch = boundary.epoch();
     centred("process", output, |played| {
-        media.process(input, mic, played, None)
+        media.process(Period {
+            agc,
+            ..Period::new(input, played, epoch)
+        })
     });
 }
 
@@ -758,13 +757,11 @@ fn own_holds_the_mic_test_and_nothing_else() {
         let (mut rest, mut mine) = (Vec::new(), 0.0_f32);
         for period in tone.chunks(FRAME / 2) {
             let (mut out, mut own) = ([0.0; FRAME / 2], [0.0; FRAME / 2]);
-            let mic = Mic {
-                epoch: boundary.epoch(),
-                leveled: true,
-                ..Mic::default()
-            };
             centred("process", &mut out, |out| {
-                media.process(period, mic, out, Some(&mut own))
+                media.process(Period {
+                    own: Some(&mut own),
+                    ..Period::new(period, out, boundary.epoch())
+                })
             });
             rest.extend(out.iter().zip(&own).map(|(out, own)| out - own));
             mine = own.iter().fold(mine, |m, s| m.max(s.abs()));
@@ -1149,13 +1146,14 @@ fn voice_and_share(game: f32, mix: bool, mut act: impl FnMut(&mut Port)) -> [Vec
         act(&mut port);
         port.deliver(1, n as u32, voice);
         port.deliver_share(2, n as u32, share, Duration::ZERO);
-        let mic = Mic {
-            epoch: port.boundary().epoch(),
-            mix,
-            ..Mic::default()
-        };
+        let epoch = port.boundary().epoch();
         let mut out = [[0.0; 2]; FRAME];
-        without_heap("process", || media.process(&[], mic, &mut out, None));
+        without_heap("process", || {
+            media.process(Period {
+                mix,
+                ..Period::new(&[], &mut out, epoch)
+            })
+        });
         port.collect(|_, _| {});
         heard.extend(out);
     }
@@ -1215,13 +1213,10 @@ fn fifth_lost_frame(speakers: u32, period: usize, act: impl Fn(&mut Port)) -> Ve
         if !(last + 1..=last + 6).contains(&n) {
             (0..speakers).for_each(|who| port.deliver(who, n as u32, packet));
         }
-        let mic = Mic {
-            epoch: port.boundary().epoch(),
-            ..Mic::default()
-        };
+        let epoch = port.boundary().epoch();
         for _ in 0..FRAME / period {
             let mut out = vec![[0.0; 2]; period];
-            media.process(&[], mic, &mut out, None);
+            media.process(Period::new(&[], &mut out, epoch));
             heard.extend(out);
         }
         port.collect(|_, _| {});
@@ -1332,11 +1327,12 @@ fn a_microphone_no_platform_levels_goes_out_leveled_and_gated_as_before() {
     let talk = quiet_speech();
     let run = |leveled: bool| {
         let (mut media, mut port) = media().unwrap();
+        let mut agc = (!leveled).then(Agc::default);
         let mut decoder = Decoder::new().unwrap();
         let (mut sent, mut heard, mut levels) = (Vec::new(), Vec::new(), Vec::new());
         for chunk in talk.chunks(480) {
             let boundary = port.boundary();
-            capture(&mut media, &boundary, chunk, &mut [0.0; 480], leveled);
+            capture(&mut media, &boundary, chunk, &mut [0.0; 480], agc.as_mut());
             port.collect(|frame, packet| {
                 let mut pcm = [0.0; FRAME];
                 decoder.decode(packet, &mut pcm).unwrap();
@@ -1360,65 +1356,6 @@ fn a_microphone_no_platform_levels_goes_out_leveled_and_gated_as_before() {
     assert_eq!(sent, sent_leveled);
     assert_eq!(levels, levels_leveled);
     assert!(leveled > as_is + 10.0, "{as_is} -> {leveled}");
-}
-
-/// The gain AGC learned in 12 s of quiet speech, with the talk key down or
-/// up, holds over a mute and a press of the key, which cross the capture
-/// boundary, and a new unit, a new microphone, starts again at 0 dB.
-/// Returns the gain in dB over the speech of the second after the change,
-/// and the frames it counts.
-fn gain_after(new_unit: bool, down: bool) -> (f32, usize) {
-    let talk = quiet_speech();
-    let (mut media, mut port) = keyed();
-    port.talk().set(Some(down));
-    let (mut decoder, mut sent) = (Decoder::new().unwrap(), Vec::new());
-    let change = 12 * SAMPLE_RATE as usize / FRAME;
-    for (k, frame) in talk.chunks(FRAME).enumerate().take(change + 50) {
-        if k == change {
-            port.mute().set(true);
-            port.mute().set(false);
-            port.talk().set(Some(false));
-            port.talk().set(Some(true));
-        }
-        let mic = Mic {
-            epoch: port.boundary().epoch(),
-            leveled: false,
-            unit: if new_unit && k >= change { 2 } else { 1 },
-            ..Mic::default()
-        };
-        let mut out = [[0.0; 2]; FRAME];
-        without_heap("process", || media.process(frame, mic, &mut out, None));
-        port.collect(|frame, packet| {
-            let mut pcm = [0.0; FRAME];
-            decoder.decode(packet, &mut pcm).unwrap();
-            sent.push((frame as usize, pcm));
-        });
-    }
-    let after = sent.iter().filter(|(k, _)| *k >= change);
-    let said = |k: usize| &talk[k * FRAME..(k + 1) * FRAME];
-    let top = (change..change + 50)
-        .map(|k| level(said(k)))
-        .fold(0.0, f32::max);
-    let speech: Vec<_> = after
-        .filter(|(k, _)| level(said(*k)) > top / 30.0)
-        .collect();
-    let heard: Vec<f32> = speech.iter().flat_map(|(_, pcm)| *pcm).collect();
-    let said: Vec<f32> = speech.iter().flat_map(|(k, _)| said(*k).to_vec()).collect();
-    (20.0 * (level(&heard) / level(&said)).log10(), speech.len())
-}
-
-#[test]
-fn agc_keeps_its_gain_on_one_microphone_and_starts_anew_on_the_next() {
-    let ((kept, n), (fresh, m)) = (gain_after(false, true), gain_after(true, true));
-    println!("after a mute and a press: {kept:.1} dB; a new unit: {fresh:.1} dB");
-    assert!(n > 10 && m > 10, "{n} {m} speech frames");
-    assert!(kept > 10.0, "the gain went: {kept:.1} dB");
-    let (up, n) = gain_after(false, false);
-    assert!(
-        n > 10 && up > 10.0,
-        "the first talk: {up:.1} dB, {n} frames"
-    );
-    assert!(fresh.abs() < 4.0, "the gain stayed: {fresh:.1} dB");
 }
 
 /// What `port` sends and the levels it reads, per 20 ms, for `input`
@@ -2333,13 +2270,10 @@ fn cost() {
                     false => port.deliver(speaker, n as u32, packet),
                 }
             }
-            let mic = Mic {
-                epoch: port.boundary().epoch(),
-                ..Mic::default()
-            };
+            let epoch = port.boundary().epoch();
             let mut out = [[0.0; 2]; FRAME];
             let start = Instant::now();
-            media.process(&[0.0; FRAME], mic, &mut out, None);
+            media.process(Period::new(&[0.0; FRAME], &mut out, epoch));
             took.push(start.elapsed());
             port.collect(|_, _| {});
         }

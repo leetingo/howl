@@ -59,6 +59,7 @@ mod permission;
 pub mod trigger;
 mod vad;
 
+pub use agc::Agc;
 pub use canceller::Canceller;
 pub use cue::Cue;
 pub use denoise::Denoiser;
@@ -71,7 +72,7 @@ use hasten::Hasten;
 use jitter::Window;
 pub use jitter::{JitterBuffer, Pace, Playout, SHARE_HOLD};
 pub use media::{
-    Boundary, CUE_LATE, LoopbackStop, MAX_GAIN, Media, Mic, Mute, Port, TalkSwitch, media,
+    Boundary, CUE_LATE, LoopbackStop, MAX_GAIN, Media, Mute, Period, Port, TalkSwitch, media,
 };
 pub use network::{NetworkWatch, watch_network};
 pub use opus::{DEFAULT_BITRATE, Decoder, Encoder, MAX_PACKET, OpusError, SHARE_BITRATE};

@@ -4,19 +4,12 @@ use std::sync::atomic::AtomicUsize;
 use std::thread;
 
 use howl_audio::{
-    DEFAULT_BITRATE, Decoder, Device, DeviceError, DeviceEvent, Direction, Encoder, FRAME, Mic,
+    DEFAULT_BITRATE, Decoder, Device, DeviceError, DeviceEvent, Direction, Encoder, FRAME, Period,
     SAMPLE_RATE,
 };
 
 use super::worker::{AudioCb, DeviceHandle, EventCb, lock};
 use super::*;
-
-fn mic(boundary: &Boundary) -> Mic {
-    Mic {
-        epoch: boundary.epoch(),
-        ..Mic::default()
-    }
-}
 
 fn sine(frames: usize) -> Vec<f32> {
     (0..frames * FRAME)
@@ -160,15 +153,7 @@ impl FakeRig {
         let mut played = vec![[0.0; 2]; output.len()];
         let epoch = lock(&self.0.boundary).as_ref().map_or(0, Boundary::epoch);
         if let Some(cb) = lock(&self.0.audio_cb).as_mut() {
-            cb(
-                input,
-                Mic {
-                    epoch,
-                    ..Mic::default()
-                },
-                &mut played,
-                None,
-            );
+            cb(Period::new(input, &mut played, epoch));
         }
         for (output, [left, right]) in output.iter_mut().zip(played) {
             assert_eq!(left, right);
@@ -667,22 +652,25 @@ fn switching_to_the_key_drops_the_gate_pre_roll_and_the_queue_at_once() {
     let boundary = port.boundary();
     let mut voice = Voice::from_port(port);
     voice.set_mic(true);
-    let mut out = [[0.0; 2]; FRAME];
+    let mut capture = |frame: &[f32; FRAME]| {
+        let mut out = [[0.0; 2]; FRAME];
+        media.process(Period::new(frame, &mut out, boundary.epoch()));
+    };
     let mut sent: Vec<u32> = Vec::new();
     let talk = speech(6);
     let mut talk = talk.as_chunks::<FRAME>().0.iter();
     // Frame 0: Silero has no full window yet, so the gate holds it.
-    media.process(talk.next().unwrap(), mic(&boundary), &mut out, None);
+    capture(talk.next().unwrap());
     voice.collect(&mut |f, _| sent.push(f));
     assert!(sent.is_empty());
     // Frame 1 waits in the queue.
-    media.process(talk.next().unwrap(), mic(&boundary), &mut out, None);
+    capture(talk.next().unwrap());
     voice.set_talk(Some(false));
     voice.collect(&mut |f, _| sent.push(f));
     assert!(sent.is_empty(), "the key is up: {sent:?}");
     voice.set_talk(None);
     for chunk in talk {
-        media.process(chunk, mic(&boundary), &mut out, None);
+        capture(chunk);
         voice.collect(&mut |f, _| sent.push(f));
     }
     assert!(!sent.is_empty(), "the gate sends speech again");

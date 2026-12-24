@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use howl_audio::{
     Boundary, Choice, Device, DeviceError, DeviceEvent, Direction, Duplex, LoopbackStop,
-    Media as AudioMedia, Mic, Stereo, devices,
+    Media as AudioMedia, Period, Stereo, devices,
 };
 
 use crate::view::AudioEvent;
@@ -42,7 +42,7 @@ impl DeviceHandle for Duplex {
 }
 
 pub(super) type EventCb = Box<dyn FnMut(DeviceEvent) + Send>;
-pub(super) type AudioCb = Box<dyn FnMut(&[f32], Mic, &mut [Stereo], Option<&mut [f32]>) + Send>;
+pub(super) type AudioCb = Box<dyn FnMut(Period<'_>) + Send>;
 pub(super) type Opener = Box<
     dyn FnMut(Choice, Boundary, EventCb, AudioCb) -> Result<Box<dyn DeviceHandle>, DeviceError>
         + Send,
@@ -175,22 +175,22 @@ struct CallbackGuard {
 }
 
 impl CallbackGuard {
-    fn call(
-        &mut self,
-        input: &[f32],
-        mic: Mic,
-        output: &mut [Stereo],
-        mut own: Option<&mut [f32]>,
-    ) {
+    fn call(&mut self, mut period: Period<'_>) {
         let Some((media, tap)) = &mut self.state else {
             return;
         };
         if let Some(tap) = tap {
-            tap(input, output, &mut |i, o| {
-                media.process(i, mic, o, own.as_deref_mut())
+            tap(period.input, period.output, &mut |input, output| {
+                media.process(Period {
+                    input,
+                    output,
+                    own: period.own.as_deref_mut(),
+                    agc: period.agc.as_deref_mut(),
+                    ..period
+                })
             });
         } else {
-            media.process(input, mic, output, own);
+            media.process(period);
         }
     }
 }
@@ -363,8 +363,7 @@ fn run(control: &WorkerControl, init: WorkerInit) {
                     }
                     let _ = to.send((tag.load(Relaxed), event));
                 });
-                let callback: AudioCb =
-                    Box::new(move |input, mic, output, own| guard.call(input, mic, output, own));
+                let callback: AudioCb = Box::new(move |period| guard.call(period));
                 match open(choice, boundary.clone(), on_event, callback) {
                     Ok(handle) => duplex = Some(handle),
                     Err(error) => {

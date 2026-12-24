@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::common::TestServer;
-use howl_audio::{Boundary, FRAME, Media, Mic, SAMPLE_RATE, media};
+use howl_audio::{Boundary, FRAME, Media, Period, SAMPLE_RATE, media};
 use howl_client::{
     Action, Captured, Client, Codec, Codecs, Decoding, Encoding, Failed, Heard, LayerFrame, Layout,
     Made, Server, ShareProblem, ShareSource, Update, UserId, Video, VideoFrame, Voice, Volume,
@@ -170,11 +170,8 @@ fn talk(phones: &mut [Phone], periods: usize, clock: &mut usize) -> Vec<f32> {
         for (i, phone) in phones.iter_mut().enumerate() {
             let mut out = [[0.0; 2]; PERIOD];
             let input = if i == 0 { &said[..] } else { &silence };
-            let mic = Mic {
-                epoch: phone.boundary.epoch(),
-                ..Mic::default()
-            };
-            phone.media.process(input, mic, &mut out, None);
+            let epoch = phone.boundary.epoch();
+            (phone.media).process(Period::new(input, &mut out, epoch));
             let peak = out
                 .as_flattened()
                 .iter()
