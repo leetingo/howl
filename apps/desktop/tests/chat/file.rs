@@ -75,6 +75,58 @@ fn a_file_goes_by_pick_and_drop_and_saves_where_the_user_chooses() {
     });
 }
 
+/// A file saved to a disk that takes no more for a while, here a pipe
+/// nobody reads yet, holds up nothing else in the app.
+#[test]
+fn the_app_goes_on_while_a_file_is_saved_to_a_slow_disk() {
+    use std::io::Read;
+    use std::sync::mpsc;
+
+    let (addr, key) = crate::support::server();
+    let dirs = tempfile::tempdir().unwrap();
+    let peer = Peer::join(&dirs.path().join("lan"), addr, key, "阿岚", 0, false);
+    let mut app = start(crate::support::config(
+        dirs.path().join("me"),
+        addr,
+        key,
+        Some(crate::support::invite(addr)),
+    ));
+    open_chat(&mut app);
+    until(&mut app, "the room", |a| named(a, "阿岚").is_some());
+    // More than a pipe holds.
+    let bytes = vec![7; 1_000_000];
+    let source = howl_client::Source::Bytes(bytes.clone());
+    drop((peer.client).attach(peer.server, peer.channel, "数据.zip".into(), source, None));
+    let theirs = row("数据.zip", bytes.len() as u64);
+    until(&mut app, "their file", |a| named(a, &theirs).is_some());
+
+    let slow = dirs.path().join("slow.zip");
+    let mkfifo = std::process::Command::new("mkfifo").arg(&slow).status();
+    let Ok(made) = mkfifo else {
+        return; // Windows has no such pipe.
+    };
+    assert!(made.success());
+    app.on_save_dialog(Some(slow.clone())).unwrap();
+    let (opened, copying) = mpsc::channel();
+    let (go, wait) = mpsc::channel::<()>();
+    let reader = std::thread::spawn(move || {
+        // Opens once the copy does.
+        let mut file = std::fs::File::open(&slow).unwrap();
+        opened.send(()).unwrap();
+        // Dropped unread if the test fails, which ends the copy.
+        wait.recv().ok()?;
+        let mut read = Vec::new();
+        file.read_to_end(&mut read).unwrap();
+        Some(read)
+    });
+    app.press(&format!("role:button[{theirs}]")).unwrap();
+    until(&mut app, "the copy", |_| copying.try_recv().is_ok());
+    app.press("id:settings").unwrap();
+    app.wait_id("role:tab[通用]");
+    go.send(()).unwrap();
+    assert!(reader.join().unwrap() == Some(bytes), "the whole file");
+}
+
 /// Every kind of message, a long text, a wide picture and a file, ends
 /// inside the chat panel's margin, however wide the kind's own rule.
 #[test]

@@ -7,6 +7,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use howl_client::{FileState, MAX_FILE, MAX_IMAGE_BYTES, MessageFile, Source};
 use nsh_core::element::FileDropEvent;
@@ -150,7 +151,10 @@ pub fn problem_line(why: FileProblem) -> String {
 /// Copies the core's file, named by its hash, under the file's own name
 /// into `dir`, which holds only the file handed on last, and gives the
 /// copy's path. Another app reads the copy, so the core may drop its own.
+/// Two at once go one after the other: each empties `dir` first.
 pub fn named_copy(from: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir)?;
     let to = dir.join(name);
