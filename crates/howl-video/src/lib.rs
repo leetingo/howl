@@ -180,6 +180,8 @@ mod mf_encode;
     test
 ))]
 mod pace;
+#[cfg(any(target_os = "windows", test))]
+mod quiet;
 mod rate;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 #[cfg_attr(
