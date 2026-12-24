@@ -2,6 +2,7 @@
 
 use std::net::SocketAddr;
 use std::path::Path;
+use std::time::Duration;
 
 use crate::common::{Bot, Session, held, id, open, released, start_at, start_with, wait_for};
 use howl_proto::{
@@ -9,7 +10,7 @@ use howl_proto::{
     ExtAct, ExtEvent, ExtensionInfo, HISTORY, Invoke, Keypair, MAX_ABOUT_CHARS, Mention, PublicKey,
     RATE_BURST, RATE_WINDOW, SayId, Scopes, ServerMsg, Token, User, UserId, Wants,
 };
-use tokio::time::advance;
+use tokio::time::{advance, timeout};
 
 const LOBBY: ChannelId = ChannelId(1);
 const SIDE: ChannelId = ChannelId(2);
@@ -116,6 +117,27 @@ async fn joined(session: &mut Session, id: UserId) -> User {
             return user;
         }
     }
+}
+
+/// While the disk refuses the membership, an extension it holds still
+/// links, whatever its link changed.
+#[tokio::test]
+async fn an_extension_the_disk_holds_links_while_it_refuses_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("server.db");
+    let mut s = Setup::new(&db).await;
+    let (bot, me) = s.bot("Dice", READ, READ).await;
+    drop(bot);
+    wait_for(&db, "SELECT count(*) = 1 FROM extension WHERE granted != 0").await;
+    let side = rusqlite::Connection::open(&db).unwrap();
+    side.execute_batch(
+        "CREATE TRIGGER refuse BEFORE INSERT ON extension
+         BEGIN SELECT RAISE(ABORT, 'disk error'); END;",
+    )
+    .unwrap();
+    let back = s.connect(&me, "Dice", None, READ | WRITE);
+    let back = timeout(Duration::from_secs(5), back).await;
+    assert_eq!(back.expect("it waits for the disk").unwrap().grant, READ);
 }
 
 /// Without `PRESENCE` an extension is in no list and may not move; with it

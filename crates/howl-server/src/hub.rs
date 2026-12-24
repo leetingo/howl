@@ -192,7 +192,7 @@ pub struct Login {
     pub rev: u16,
     pub out: Outbox,
     pub stills: Stills,
-    /// Hears once the login's membership write is on the disk; the link
+    /// Hears once the disk holds the membership the login goes by; the link
     /// holds the `Welcome`, and its requests, until then.
     pub saved: oneshot::Sender<()>,
 }
@@ -348,6 +348,9 @@ struct Hub {
     reads: Reads,
     recalls: Recalls,
     online: HashMap<UserId, Session>,
+    /// The members and extensions whose place, or right as an admin, the
+    /// disk may lack yet, each with the number of the book that has it.
+    unsaved_places: HashMap<UserId, u64>,
     /// By user, while online or while what they spent still counts.
     budgets: HashMap<UserId, Budget>,
     /// The links each extension's key opened lately, kept while it is
@@ -517,6 +520,7 @@ impl Hub {
             reads,
             recalls,
             online: HashMap::new(),
+            unsaved_places: HashMap::new(),
             budgets: HashMap::new(),
             ext_logins: HashMap::new(),
             ext_said: HashMap::new(),
@@ -636,6 +640,7 @@ impl Hub {
         };
         let online_full = !self.online.contains_key(&id) && self.online.len() >= MAX_ONLINE;
         let new = !self.book.members.contains_key(&id);
+        let was_admin = self.book.is_admin(id);
         if let Err(reason) = (self.book).admit(id, ip, &name, invite, now_ms(), online_full) {
             let _ = out.close.send(reason);
             return;
@@ -649,7 +654,7 @@ impl Hub {
         let members = &self.book.members;
         self.last_ips.retain(|m, _| members.contains_key(m));
         self.last_ips.insert(id, ip);
-        let kept = self.keep_book();
+        let kept = self.keep_place(id, new || self.book.is_admin(id) != was_admin);
         // The session this login replaces, or one lost within the grace,
         // makes no presence line: the login makes one only when its whole
         // spot differs, as a login to the same channel may come in or out
@@ -1651,6 +1656,19 @@ impl Hub {
         self.writes.send_book(self.book.clone())
     }
 
+    /// Queues the book that a login of `id` changed, and gives the number of
+    /// the one its Welcome waits for: the first with the place the login
+    /// `gained` them, or an earlier one did, and 0 once the disk has it. The
+    /// rest a login changes, such as when they were last seen, holds no one:
+    /// those the disk knows get in while it refuses writes.
+    fn keep_place(&mut self, id: UserId, gained: bool) -> u64 {
+        let kept = self.keep_book();
+        if gained {
+            self.unsaved_places.insert(id, kept);
+        }
+        self.unsaved_places.get(&id).copied().unwrap_or(0)
+    }
+
     /// Gives `held` to the session of `id` once the disk reaches the book
     /// numbered `kept`, and after all it holds already: a client pairs
     /// answers with its requests in order.
@@ -1743,6 +1761,7 @@ impl Hub {
                 self.publish_recall(unsaved);
             }
         }
+        self.unsaved_places.retain(|_, kept| *kept > saved.book);
         let ids: Vec<UserId> = self.online.keys().copied().collect();
         for id in ids {
             self.give_held(id, saved.book);
@@ -2095,10 +2114,12 @@ impl Hub {
             .filter(|(_, s)| matches!(s.out, Out::Session(..)))
             .map(|(id, s)| (self.user(*id, s), spot(&s.place)))
             .collect();
+        let now = now_ms();
         for (user, at) in members {
             self.book.saw(user.id, now);
             self.went(&user, Some(at), None, now);
         }
+        self.keep_book();
     }
 
     /// Ends the session of `id`, if any: tells its link why, unless the
@@ -2115,11 +2136,9 @@ impl Hub {
             // A new login of the same user replaced it: the login tells.
             // One lost waits for the grace, in which a login tells.
             if shown && why != Ending::Closed(CloseReason::Replaced) {
-        let now = now_ms();
                 let (user, was, at) = (self.user(id, &s), spot(&s.place), now_ms());
                 if why.may_return() {
                     let due = Instant::now() + OFFLINE_GRACE;
-        self.keep_book();
                     let dropped = Dropped {
                         user,
                         spot: was,
@@ -2322,6 +2341,7 @@ impl Hub {
         }
         let online_full = !self.online.contains_key(&id) && self.online.len() >= MAX_ONLINE;
         let avatar = avatar.filter(|h| self.index.fits(*h, Purpose::Avatar));
+        let new = !self.book.extensions.contains_key(&id);
         let (now, book) = (now_ms(), &mut self.book);
         if let Err(reason) =
             book.admit_extension(id, ip, &name, avatar, link, &wants, now, online_full)
@@ -2333,7 +2353,7 @@ impl Hub {
             return;
         }
         self.ext_logins.get_mut(&id).unwrap().spend(1, at);
-        let kept = self.keep_book();
+        let kept = self.keep_place(id, new);
         let was = (self.online.get(&id).filter(|s| s.shown)).map(|s| spot(&s.place));
         let was = was.or_else(|| self.dropped.remove(&id).map(|d| d.spot));
         self.end(id, Ending::Closed(CloseReason::Replaced));
@@ -5305,6 +5325,10 @@ mod tests {
         let [ann, bob] = links.each_ref().map(|l| l.id);
         hub.leave(2, Ending::Lost);
         hub.dropped.get_mut(&bob).unwrap().at = DROPPED_AT;
+        for id in [ann, bob] {
+            hub.book.saw(id, DROPPED_AT);
+        }
+        hub.keep_book();
         hub.stop();
         drop(hub);
         writer.join().unwrap().unwrap();
@@ -5325,10 +5349,9 @@ mod tests {
             ]
         );
         assert_eq!(lines[2].at, DROPPED_AT, "as of when its link was lost");
-        for id in [ann, bob] {
-            hub.book.saw(id, DROPPED_AT);
-        }
-        hub.keep_book();
+        let members = crate::store::book(&db, now_ms()).unwrap().members;
+        assert_eq!(members[&ann].seen, lines[3].at);
+        assert_eq!(members[&bob].seen, DROPPED_AT);
     }
 
     /// A member lost in a channel deleted within the grace goes offline in
@@ -5349,9 +5372,6 @@ mod tests {
         hub.leave(1, Ending::Lost);
         hub.act(UserId([3; 32]), 3, Act::Msg(ClientMsg::DeleteChannel(SIDE)));
         // The channel is gone on the disk long before the grace passes.
-        let members = crate::store::book(&db, now_ms()).unwrap().members;
-        assert_eq!(members[&ann].seen, lines[3].at);
-        assert_eq!(members[&bob].seen, DROPPED_AT);
         let kept = hub.keep_book();
         let mut saved = hub.writes.saved();
         saved.wait_for(|s| s.book >= kept).await.unwrap();
