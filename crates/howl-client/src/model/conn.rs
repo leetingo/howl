@@ -364,7 +364,7 @@ impl Entry {
         }
         // The login used the token this dial carried. One saved after
         // this dial started is used in the session, and stays until the
-        // next login or the promotion.
+        // answer or the next login.
         if self.saved.invite == used {
             self.saved.invite = None;
         }

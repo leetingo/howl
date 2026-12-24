@@ -1039,6 +1039,7 @@ pub fn notice_action(kind: NoticeKind) -> Word {
         NoticeKind::Entered => strings::ENTERED,
         NoticeKind::Left => strings::LEFT,
         NoticeKind::Denied(d) => denied_line(d),
+        NoticeKind::InviteGone => strings::INVITE_GONE,
         NoticeKind::StoppedSharing => strings::STOPPED_SHARING,
         NoticeKind::Moved(_) => strings::MOVED_YOU,
         NoticeKind::Removed => strings::REMOVED_FROM_SERVER,
@@ -1048,18 +1049,21 @@ pub fn notice_action(kind: NoticeKind) -> Word {
 
 /// Whether the notice shows an avatar and user name before the text.
 pub fn notice_shows_user(kind: NoticeKind) -> bool {
-    !matches!(kind, NoticeKind::Denied(_) | NoticeKind::NotDone)
+    !matches!(
+        kind,
+        NoticeKind::Denied(_) | NoticeKind::InviteGone | NoticeKind::NotDone
+    )
 }
 
 /// Who a notice names, with the suffix that tells them from another
-/// person of the same name; `None` for a denial, which names no one.
+/// person of the same name; `None` for one that names no one.
 pub fn notice_who(notice: &Notice) -> Option<String> {
     (notice_shows_user(notice.kind))
         .then(|| full_name(&notice.name, notice.suffix.as_deref(), false))
 }
 
-/// What a screen reader hears of a notice: who, then what they did; a
-/// denial is only what this user may not do.
+/// What a screen reader hears of a notice: who, if it names anyone, then
+/// what happened.
 pub fn notice_label(notice: &Notice) -> String {
     let what = notice_action(notice.kind).get();
     match notice_who(notice) {
@@ -1085,7 +1089,8 @@ pub fn room_notice(server: &Server) -> Option<&Notice> {
 pub enum NoticeLine {
     /// The room's newest notice: someone came, went or stopped sharing,
     /// an admin moved this user, the server refused this user's last
-    /// request, or a drop left it unsent.
+    /// request, the invite they opened is gone, or a drop left a request
+    /// unsent.
     Room(Notice),
     /// An invite link of this server is on the clipboard.
     Copied,
@@ -1108,9 +1113,11 @@ impl NoticeLine {
         }
     }
 
-    /// The line says why what this user asked went nowhere.
+    /// The line says why what this user asked went nowhere. An invite that
+    /// is gone is none: this user is in, as they were.
     pub fn problem(&self) -> bool {
-        matches!(self, NoticeLine::Room(n) if !notice_shows_user(n.kind))
+        matches!(self, NoticeLine::Room(n)
+            if matches!(n.kind, NoticeKind::Denied(_) | NoticeKind::NotDone))
     }
 }
 
@@ -1147,6 +1154,7 @@ pub fn denied(server: &Server) -> Option<Denied> {
         | NoticeKind::StoppedSharing
         | NoticeKind::Moved(_)
         | NoticeKind::Removed
+        | NoticeKind::InviteGone
         | NoticeKind::NotDone => None,
     }
 }
@@ -3235,6 +3243,13 @@ mod tests {
         let lines = notice_lines(&s, false, None);
         assert!(!lines[0].problem());
         assert_eq!(lines[0].label(), "阿岚 被移出了服务器");
+
+        // It names no one, and this user lost nothing.
+        let gone = notice(9, NoticeKind::InviteGone);
+        s.room.as_mut().unwrap().notice = Some(gone);
+        let lines = notice_lines(&s, false, None);
+        assert!(!lines[0].problem());
+        assert_eq!(lines[0].label(), strings::INVITE_GONE);
 
         s.room.as_mut().unwrap().notice = None;
         assert_eq!(notice_lines(&s, true, None), [NoticeLine::Copied]);

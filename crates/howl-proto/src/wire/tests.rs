@@ -989,6 +989,14 @@ fn samples() -> Vec<(String, Sample, u16)> {
         Server(S::Stickers(vec![])),
         Server(S::Denied(D::TooManyStickers)),
     ]);
+    // Revision 9: the answer to an invite used.
+    let from_9 = out.len();
+    out.extend([true, false].map(|open| {
+        Server(S::Redeemed {
+            token: Token([8; 16]),
+            open,
+        })
+    }));
     let mut named = Vec::new();
     for (i, sample) in out.into_iter().enumerate() {
         let n = named
@@ -1001,7 +1009,8 @@ fn samples() -> Vec<(String, Sample, u16)> {
             _ if i < from_6 => 5,
             _ if i < from_7 => 6,
             _ if i < from_8 => 7,
-            _ => 8,
+            _ if i < from_9 => 8,
+            _ => 9,
         };
         named.push((format!("{}.{n}", sample.root()), sample, first));
     }

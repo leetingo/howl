@@ -631,16 +631,22 @@ impl Hub {
         // queue. Such a login changes nothing, so no one hears of a user who
         // was never reachable.
         // The Welcome's parts, the Recalled, the History, the Unread's
-        // parts, the Shares, the Admins and the Stickers. A link's queue holds `OUTBOX`; a
-        // test may make one too small for a split Welcome.
-        let first = (WELCOME_PARTS + UNREAD_PARTS + 5).min(out.tx.max_capacity());
+        // parts, the Shares, the Admins, the Stickers and the Redeemed. A
+        // link's queue holds `OUTBOX`; a test may make one too small for a
+        // split Welcome.
+        let first = (WELCOME_PARTS + UNREAD_PARTS + 6).min(out.tx.max_capacity());
         let Ok(first) = out.tx.try_reserve_many(first) else {
             return;
         };
         let online_full = !self.online.contains_key(&id) && self.online.len() >= MAX_ONLINE;
         let new = !self.book.members.contains_key(&id);
         let was_admin = self.book.is_admin(id);
-        if let Err(reason) = (self.book).admit(id, ip, &name, invite, now_ms(), online_full) {
+        let at = now_ms();
+        // Only a member hears it: anyone else came in by an open server. An
+        // admin gains nothing by an invite, and may have spent this one
+        // with a `Redeem` whose answer the link lost.
+        let gone = invite.filter(|token| !new && !was_admin && !self.book.open(*token, at));
+        if let Err(reason) = (self.book).admit(id, ip, &name, invite, at, online_full) {
             let _ = out.close.send(reason);
             return;
         }
@@ -700,12 +706,14 @@ impl Hub {
         let unread = self.reads.unread(id, &self.lasts(rev), mentions, rev);
         let shares = ServerMsg::Shares(self.shares.all());
         let admins = self.book.admins();
-        debug_assert!(welcome.len() + recalls.iter().len() + unread.len() + 4 <= first.len());
+        let parts = welcome.len() + recalls.iter().len() + unread.len() + gone.iter().len();
+        debug_assert!(parts + 4 <= first.len());
         let stickers = ServerMsg::Stickers(self.book.stickers.clone());
         let rest = [shares, ServerMsg::Admins(admins), stickers];
         let all = (welcome.into_iter().chain(recalls).chain([history]))
             .chain(unread)
-            .chain(rest);
+            .chain(rest)
+            .chain(gone.map(|token| ServerMsg::Redeemed { token, open: false }));
         for (permit, msg) in first.zip(all) {
             permit.send(msg);
         }
@@ -1133,6 +1141,8 @@ impl Hub {
                 return self.hold(by, kept, Held::Answer(Box::new(answer)));
             }
             ClientMsg::Redeem(token) => {
+                // A redeem spends an admin's.
+                let open = self.book.open(token, now);
                 if self.book.redeem(by, token, now) {
                     let news = ServerMsg::Admin {
                         id: by,
@@ -1140,7 +1150,7 @@ impl Hub {
                     };
                     self.send(To::All, news);
                 }
-                return;
+                return self.send(To::User(by), ServerMsg::Redeemed { token, open });
             }
             ClientMsg::SetAdmin { id, admin } => {
                 self.book.set_admin(by, id, admin).map(|changed| {

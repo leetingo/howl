@@ -40,6 +40,7 @@ define_flows! {
     /// 按键说话: the mode, then talking while the key or the button is held.
     PUSH_TO_TALK = "push_to_talk",
     /// Join a members-only server with an invite link, and see refusal copy.
+    /// A member who opens a link that no longer works stays in and hears so.
     INVITE_JOIN = "invite_join",
     /// The invite key copies a link valid for 14 days. 邀请链接… lists the
     /// invite links still open that this user sees, a member's own and an

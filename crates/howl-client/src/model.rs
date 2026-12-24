@@ -395,9 +395,10 @@ impl Model {
                     }
                     // A session already in uses the invite at once, so an
                     // admin invite makes the member an admin and the voice
-                    // goes on. The server answers only a promotion, and a
-                    // link that died unnoticed loses the `Redeem`, so the
-                    // token stays for the next login.
+                    // goes on. A link that died unnoticed loses the
+                    // `Redeem`, so the token stays until the answer or the
+                    // next login. A server before `REDEEMED_REV` answers
+                    // only a promotion.
                     if let Some(token) = invite.filter(|_| e.conn.session().is_some()) {
                         self.fx.send(key, ClientMsg::Redeem(token));
                     }
@@ -1304,6 +1305,17 @@ impl Model {
                     });
                 }
             }
+            ServerMsg::Redeemed { token, open } => {
+                if saved.invite == Some(token) {
+                    saved.invite = None;
+                    self.fx.write(Write::Server(saved.clone()));
+                }
+                if !open {
+                    let me = room.me().user.clone();
+                    room.notify(NoticeKind::InviteGone, &me, id, now);
+                    noticed = true;
+                }
+            }
             msg @ (ServerMsg::Joined(_)
             | ServerMsg::Left(_)
             | ServerMsg::Moved { .. }
@@ -1337,7 +1349,8 @@ impl Model {
                 }
                 let (voices, fx) = (&mut self.voices, &mut self.fx);
                 noticed = room.on_msg(key, msg, saved.voice, lists, voices, id, now, fx);
-                // The token saved for a `Redeem` did its work.
+                // The token saved for a `Redeem` did its work: a server before
+                // `REDEEMED_REV` says so in no other way.
                 if own_admin == Some(true) && saved.invite.take().is_some() {
                     self.fx.write(Write::Server(saved.clone()));
                 }

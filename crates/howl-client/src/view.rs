@@ -1552,7 +1552,7 @@ pub struct Notice {
     pub id: u64,
     pub kind: NoticeKind,
     /// Who entered or left, or whose watched share stopped; this user for
-    /// `Denied`.
+    /// `Denied`, `InviteGone` and `NotDone`.
     pub user: UserId,
     pub name: String,
     /// As `Member::suffix`, among the people present as it happened, the
@@ -1566,6 +1566,9 @@ pub enum NoticeKind {
     Entered,
     Left,
     Denied(Denied),
+    /// The invite this user opened is no longer open, and changed nothing.
+    /// The server cannot tell a member's invite from an admin's by then.
+    InviteGone,
     /// The share this user watched ended, and with it the watch; the name
     /// is the one the sharer had when the watch began.
     StoppedSharing,
