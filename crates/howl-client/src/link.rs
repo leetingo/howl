@@ -364,7 +364,7 @@ async fn login(dial: &Dial) -> Result<Welcome, LinkFailure> {
             }
             let udp = any_socket(peer).await?;
             udp.connect(peer).await?;
-            let mut media = Media::bind()?;
+            let mut media = Media::bind(from.ip())?;
             let own = media.own(from.ip(), |v6| route_for(from.ip(), v6));
             Ok(Welcome {
                 link,
@@ -783,9 +783,16 @@ struct Media {
 }
 
 impl Media {
-    fn bind() -> std::io::Result<Self> {
-        let v4 = bind_media(false);
-        let v6 = bind_media(true);
+    /// The sockets of a link whose own IP is `link`. The server relays a
+    /// lane only from that IP. On any address, the system picks the source
+    /// anew for each datagram, and from IPv6's temporary ones it picks the
+    /// newest, which changes about once a day while the link stays: so on
+    /// an IPv6 link the socket takes the link's own.
+    fn bind(link: IpAddr) -> std::io::Result<Self> {
+        let v4 = bind_media(Ipv4Addr::UNSPECIFIED.into());
+        let own = Some(link.to_canonical()).filter(|ip| global_v6(*ip));
+        let v6 = (own.and_then(|ip| bind_media(ip).ok()))
+            .map_or_else(|| bind_media(Ipv6Addr::UNSPECIFIED.into()), Ok);
         match (v4, v6) {
             (Err(e), Err(_)) => Err(e),
             (v4, v6) => Ok(Self {
@@ -867,21 +874,17 @@ impl Media {
     }
 }
 
-/// A socket of the family on any local address, IPv6 alone on an IPv6
+/// A socket on the local address `ip`, any port: IPv6 alone on an IPv6
 /// one, as Windows has it by default and others do not.
-fn bind_media(v6: bool) -> std::io::Result<UdpSocket> {
+fn bind_media(ip: IpAddr) -> std::io::Result<UdpSocket> {
     use socket2::{Domain, Protocol, Socket, Type};
-    let (domain, any): (_, IpAddr) = if v6 {
-        (Domain::IPV6, Ipv6Addr::UNSPECIFIED.into())
-    } else {
-        (Domain::IPV4, Ipv4Addr::UNSPECIFIED.into())
-    };
-    let socket = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
-    if v6 {
+    let at = SocketAddr::new(ip, 0);
+    let socket = Socket::new(Domain::for_address(at), Type::DGRAM, Some(Protocol::UDP))?;
+    if ip.is_ipv6() {
         socket.set_only_v6(true)?;
     }
     socket.set_nonblocking(true)?;
-    socket.bind(&SocketAddr::new(any, 0).into())?;
+    socket.bind(&at.into())?;
     UdpSocket::from_std(socket.into())
 }
 

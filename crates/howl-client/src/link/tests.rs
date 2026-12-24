@@ -1089,13 +1089,33 @@ async fn a_write_the_server_never_takes_times_out() {
     .await;
 }
 
+/// The server relays only what comes from the link's IP, so on an IPv6 link
+/// the media socket keeps that one, whichever temporary address the system
+/// prefers later. On any other link it takes what the route gives, as it
+/// does for an address this host lost.
+#[tokio::test]
+async fn the_media_socket_of_an_ipv6_link_stays_on_the_links_address() {
+    let on = |link: IpAddr| {
+        let socket = Media::bind(link).unwrap().v6.unwrap();
+        socket.local_addr().unwrap().ip()
+    };
+    let any = IpAddr::from(Ipv6Addr::UNSPECIFIED);
+    for link in ["192.168.1.2", "::1", "fdfe:dcba:9876::1", "2001:4860::1"] {
+        assert_eq!(on(link.parse().unwrap()), any, "{link}");
+    }
+    // Vacuous on a host with no IPv6 of its own.
+    for own in if_entries().into_iter().filter(|e| e.up && global_v6(e.ip)) {
+        assert_eq!(on(own.ip), own.ip);
+    }
+}
+
 /// Each media socket states its own address: the link's IP for the
 /// link's family, the route's for the other, loopback for both on a link
 /// from loopback. The server hears them again when the route moves, as a
 /// new IPv6 prefix does, and not when nothing moved.
 #[tokio::test]
 async fn the_server_hears_new_addresses_when_the_route_moves() {
-    let mut media = Media::bind().unwrap();
+    let mut media = Media::bind(Ipv4Addr::LOCALHOST.into()).unwrap();
     let port = |media: &Media, v6: bool| {
         let socket = if v6 { &media.v6 } else { &media.v4 };
         socket.as_ref().unwrap().local_addr().unwrap().port()
@@ -1140,7 +1160,7 @@ async fn the_server_hears_new_addresses_when_the_route_moves() {
 
 #[tokio::test]
 async fn media_own_skips_tun_benchmarking_v4_and_non_global_v6() {
-    let mut media = Media::bind().unwrap();
+    let mut media = Media::bind(Ipv4Addr::LOCALHOST.into()).unwrap();
     let port = |media: &Media, v6: bool| {
         let socket = if v6 { &media.v6 } else { &media.v4 };
         socket.as_ref().unwrap().local_addr().unwrap().port()
