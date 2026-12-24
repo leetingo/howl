@@ -1571,6 +1571,7 @@ impl Plane {
                             let target = relay_target(self.relay_bitrate);
                             sending.new_path(relayed.then_some(target), now);
                             sending.told = None;
+                            sending.choice.renew();
                         }
                     }
                     if let Some(carried) = carried {

@@ -244,11 +244,26 @@ impl Ord for Datagram {
     }
 }
 
-/// Decodes into a list of frame numbers; encodes nothing itself, as the
-/// simulation makes the frames.
+/// Decodes a watch into a list of frame numbers; encodes nothing itself,
+/// as the simulation makes the frames.
 struct Device {
     decoded: Arc<Mutex<Vec<u32>>>,
     layers: usize,
+}
+
+/// Decodes into a list of frame numbers.
+struct Takes(Arc<Mutex<Vec<u32>>>);
+
+impl Decoding for Takes {
+    fn decode(&mut self, frame: VideoFrame) {
+        let number = u32::from_be_bytes(frame.data[..4].try_into().unwrap());
+        self.0.lock().unwrap().push(number);
+    }
+
+    fn skim(&mut self, frame: VideoFrame) -> bool {
+        self.decode(frame);
+        true
+    }
 }
 
 impl Video for Device {
@@ -279,19 +294,11 @@ impl Video for Device {
     }
 
     fn watch(&self, _: UserId, _: crate::video::Failed) -> Box<dyn Decoding> {
-        struct Takes(Arc<Mutex<Vec<u32>>>);
-        impl Decoding for Takes {
-            fn decode(&mut self, frame: VideoFrame) {
-                let number = u32::from_be_bytes(frame.data[..4].try_into().unwrap());
-                self.0.lock().unwrap().push(number);
-            }
-
-            fn skim(&mut self, frame: VideoFrame) -> bool {
-                self.decode(frame);
-                true
-            }
-        }
         Box::new(Takes(self.decoded.clone()))
+    }
+
+    fn preview(&self, _: crate::video::Failed) -> Box<dyn Decoding> {
+        Box::new(Takes(Default::default()))
     }
 }
 
@@ -1310,6 +1317,26 @@ fn a_moving_picture_halves_its_estimate_each_second_of_a_stall() {
     sim.run(3.5);
     let after = sim.sample().expect("a lane").estimate;
     assert!(after <= before / 8, "{before} to {after}");
+}
+
+/// The path dies as a still picture's last update goes, while the user's
+/// own preview keeps the encoder running. The lane that finds a path again
+/// shows the update, for one keyframe.
+#[test]
+fn a_still_picture_shows_its_last_update_on_the_next_path() {
+    let mut sim = Sim::new(FAST, false);
+    sim.hosts[0].plane.command(ToPlane::Preview(true));
+    sim.run(3.0);
+    sim.still = true;
+    sim.run(0.2);
+    sim.cut = true;
+    let last = sim.frame_of(100);
+    let keys = sim.keys.len();
+    sim.run(15.0);
+    assert_eq!(sim.via(1), RELAY);
+    let shown = sim.last_shown();
+    assert!(shown >= Some(last), "{shown:?} of {last}");
+    assert_eq!(sim.keys.len() - keys, 1);
 }
 
 /// A still picture's last update goes in one datagram, which is lost.

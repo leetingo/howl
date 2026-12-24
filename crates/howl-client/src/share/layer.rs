@@ -140,6 +140,13 @@ impl Choice {
         Some(n)
     }
 
+    /// The lane has a new path, and what the old one lost never goes
+    /// again. No later frame of a still picture shows the watcher the gap:
+    /// the lane goes on, and waits for a keyframe of the layer it gets.
+    pub fn renew(&mut self) {
+        self.next = self.target();
+    }
+
     /// The encoder of its layers started again: the lane takes the first
     /// keyframe of the layer it gets, as it would another's.
     pub fn restart(&mut self) {
