@@ -1887,9 +1887,12 @@ impl Live {
             .with(|s| Mark::in_server(server, m, s.as_ref()))
     }
 
-    /// This user's voice goes out now: the talk key is down, or the call's
-    /// server hears them speak, unmuted.
+    /// This user's voice goes out now: the microphone is on and works, and
+    /// the talk key is down, or the call's server hears them speak.
     pub fn sending(&self) -> bool {
+        if self.mic() != (MicButton::Toggle { muted: false }) {
+            return false;
+        }
         if self.talk.with(|t| t.held) {
             return true;
         }
@@ -2100,6 +2103,35 @@ mod tests {
             assert_eq!(draft(&at_a), "");
             assert_eq!(draft(&at_b), "给B的草稿");
             assert_eq!(live.picked.get_untracked(), None);
+        });
+    }
+
+    /// The talk key held sends only through a microphone that works, as
+    /// the mic key shows it.
+    #[test]
+    fn a_held_key_sends_only_with_a_microphone() {
+        with_live(|live, _| {
+            let sends = |muted, mic_denied| {
+                live.settings.set(Some(Settings {
+                    active: Some(A),
+                    muted,
+                    ..fixture::settings()
+                }));
+                live.audio.set(Audio {
+                    mic_denied,
+                    ..Audio::default()
+                });
+                untracked(|| live.sending())
+            };
+            live.servers.set(vec![online(A)]);
+            assert!(!sends(false, false), "silent");
+            live.talk.set(Talk {
+                held: true,
+                ..Talk::default()
+            });
+            assert!(sends(false, false));
+            assert!(!sends(false, true), "no microphone");
+            assert!(!sends(true, false), "muted");
         });
     }
 
