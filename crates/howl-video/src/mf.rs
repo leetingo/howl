@@ -484,7 +484,8 @@ pub struct Decoder {
 type Out = dyn Fn(Result<Picture, Error>) + Send + Sync;
 
 // SAFETY: one thread at a time uses the decoder, and Media Foundation's
-// decoders take calls from any thread of the MTA, which `Gpu::new` keeps up.
+// decoders take calls from any thread of the MTA, which `Mf::start` keeps
+// up.
 unsafe impl Send for Decoder {}
 
 impl Decoder {
