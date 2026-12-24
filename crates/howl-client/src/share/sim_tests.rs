@@ -333,8 +333,8 @@ struct Sim {
     relay: LaneRelay,
     /// How many lanes the relay may still take.
     relay_room: usize,
-    /// The watcher runs v0.2.0, which takes no relay while it has a path.
-    old_watcher: bool,
+    /// The relay opens no path to a watcher that has a straight one.
+    relay_shut: bool,
     setup: LaneSetup,
     flight: BinaryHeap<Reverse<Datagram>>,
     /// How many datagrams went.
@@ -436,7 +436,7 @@ impl Sim {
             server,
             relay: LaneRelay::default(),
             relay_room: 1,
-            old_watcher: false,
+            relay_shut: false,
             setup: LaneSetup::generate(LANE, howl_proto::WIRE_REV),
             flight: BinaryHeap::new(),
             sent: 0,
@@ -534,7 +534,7 @@ impl Sim {
                     self.relay.open(&self.setup, ips);
                     for (n, h) in self.hosts.iter_mut().enumerate() {
                         let has_path = h.plane.lanes.get(&LANE).is_some_and(|l| l.path.is_some());
-                        if !(n == 1 && self.old_watcher && has_path) {
+                        if !(n == 1 && self.relay_shut && has_path) {
                             h.plane.relayed(LANE, self.now);
                         }
                     }
@@ -1599,12 +1599,12 @@ fn a_slow_straight_path_tries_no_relay_the_server_does_not_run() {
     assert!(!sim.hosts[1].plane.events.iter().any(ended));
 }
 
-/// A v0.2.0 watcher with a path takes no relay, so each trial fails: the
-/// sharer stays straight, tries ever more rarely, and the watch goes on.
+/// The relay opens no path to the watcher, so each trial fails: the sharer
+/// stays straight, tries ever more rarely, and the watch goes on.
 #[test]
-fn a_trial_a_v0_2_0_watcher_never_takes_backs_off() {
+fn a_relay_that_never_opens_is_tried_ever_more_rarely() {
     let mut sim = two_paths(link(1.2, 20, 0.01, 5), FAST, 3);
-    sim.old_watcher = true;
+    sim.relay_shut = true;
     sim.run(300.0);
     let start = sim.start;
     let at = |t: &Instant| (*t - start).as_secs_f64().round();

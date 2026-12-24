@@ -296,7 +296,7 @@ pub enum PlaneEvent {
     /// user asked for it, and its encoder runs.
     Previewing(bool),
     /// The layers the watched share is sent in, largest first, and the
-    /// one this user gets; empty when the watch ends.
+    /// one this user gets. The end of the watch ends them, unsaid.
     Offer {
         layers: Vec<(u32, u32)>,
         on: Option<u8>,
@@ -373,9 +373,8 @@ pub struct Plane {
     previewer: Option<Preview>,
     /// Each relayed lane's bound, as the server's admins set it.
     relay_bitrate: u32,
-    /// Whether the server's relay takes a lane at all. A lane with a
-    /// straight path tries it only then: a full relay ends a v0.2.0
-    /// watcher's watch.
+    /// Whether the server's relay takes a lane at all: a lane with a
+    /// straight path tries it only then.
     relays: bool,
     /// The layer of the watched share this user chose.
     want: Option<u8>,
