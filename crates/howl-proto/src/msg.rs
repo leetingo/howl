@@ -12,6 +12,7 @@ use crate::lane::{
     Candidate, Codecs, DEFAULT_RELAY_BITRATE, LaneId, LaneSetup, RELAY_BITRATES, Role,
 };
 use crate::link::MAX_MESSAGE;
+use crate::rev::gate;
 use crate::voice::{VoiceId, VoiceQuality, VoiceSetup};
 use crate::wire::{self, Reader, Schema, Wire, WireError, Writer};
 
@@ -55,7 +56,7 @@ pub const KEPT_MENTIONS: usize = 100;
 pub const UNREAD_PARTS: usize = 17;
 /// The first revision whose login hears of every mention up to
 /// `KEPT_MENTIONS`, in as many `Unread` messages as they need.
-const UNREAD_SPLIT: u16 = 2;
+const UNREAD_SPLIT: u16 = gate(2);
 /// The most chat messages a user gets on entering a channel: the channel's
 /// last ones, as many as fit one `History`.
 pub const HISTORY: usize = 24;
@@ -155,32 +156,32 @@ pub const MAX_BANS: usize = 256;
 /// The first revision with extensions: `Open::Extension`, the bot mark on
 /// `User` and `Chat`, and the requests that manage extensions. A client
 /// hides them from an older server.
-pub const EXTENSIONS_REV: u16 = 3;
+pub const EXTENSIONS_REV: u16 = gate(3);
 /// The first revision with bot commands: `about` and `commands` of
 /// `Wants` and `ExtensionInfo`, `CHAT_COMMANDS`, and `Invoke` on `Say`
 /// and `Chat`.
-pub const COMMANDS_REV: u16 = 4;
+pub const COMMANDS_REV: u16 = gate(4);
 /// The first revision with presence events: `Presence` lines in a
 /// channel's `History`, `Page` and news, `ChannelRead::tail`, the channel
 /// a login asks for, `PRESENCE_READ`, and the presence fields and `Voice`
 /// of `ExtEvent`.
-pub const PRESENCE_REV: u16 = 5;
+pub const PRESENCE_REV: u16 = gate(5);
 /// The first revision with a share's still: `ClientMsg::Still` and
 /// `ServerMsg::Still`.
-pub const STILL_REV: u16 = 7;
+pub const STILL_REV: u16 = gate(7);
 /// The first revision with the game a user plays: `User::playing`,
 /// `ClientMsg::SetPlaying` and `ServerMsg::Playing`.
-pub const PLAYING_REV: u16 = 6;
+pub const PLAYING_REV: u16 = gate(6);
 /// The first revision with recalls and replies: `Chat::reply` and
 /// `Chat::recalled`, the reply of a `Say`, `ClientMsg::Recall`,
 /// `ServerMsg::Recalled` and the recall a login names.
-pub const RECALL_REV: u16 = 8;
+pub const RECALL_REV: u16 = gate(8);
 /// The first revision with stickers: `Chat::sticker`, the sticker of a
 /// `Say`, `ServerMsg::Stickers`, `ClientMsg::AddSticker` and
 /// `ClientMsg::RemoveSticker`.
-pub const STICKERS_REV: u16 = 8;
+pub const STICKERS_REV: u16 = gate(8);
 /// The first revision with `ServerMsg::Redeemed`.
-pub const REDEEMED_REV: u16 = 9;
+pub const REDEEMED_REV: u16 = gate(9);
 /// The most stickers a server's set holds, and one user's own. The whole
 /// set fits one `Stickers`; a test checks it does.
 pub const MAX_STICKERS: usize = 200;

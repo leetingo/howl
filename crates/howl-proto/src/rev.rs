@@ -13,6 +13,17 @@ pub const WIRE_REV: u16 = 9;
 /// bounds it by `RELEASES`.
 pub const MIN_PEER_REV: u16 = 1;
 
+/// `rev`, the first revision of a feature that some peer may still lack.
+/// Once `MIN_PEER_REV` reaches it the build stops here: the code for peers
+/// without the feature is dead.
+pub(crate) const fn gate(rev: u16) -> u16 {
+    assert!(
+        rev > MIN_PEER_REV,
+        "every peer has this feature: delete the constant and the code for older peers"
+    );
+    rev
+}
+
 /// A release's number. Howl numbers its releases `major.minor.patch`, with
 /// no suffix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Wire)]
