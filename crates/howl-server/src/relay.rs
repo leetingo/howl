@@ -1,5 +1,6 @@
-//! The relay of the lanes on which no path opened. It passes each
-//! datagram on as it came: it opens one only to learn where an end is.
+//! The relay of the lanes whose straight path never opened or is too slow.
+//! It passes each datagram on as it came: it opens one only to learn where
+//! an end is.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};

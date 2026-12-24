@@ -19,13 +19,13 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep_until, timeout};
 
-use crate::WRITE_TIMEOUT;
 use crate::blobs::{self, Shared};
 use crate::extension;
 use crate::hub::{Act, Ending, Login, OUTBOX, Outbox, ToHub};
 use crate::pace::{Bucket, Window};
 use crate::stills::Stills;
 use crate::store::{Lines, PageRead};
+use crate::{WRITE_TIMEOUT, log};
 
 /// The requests of one link that wait, at most: it reads no more until one
 /// goes, so a client cannot make the server hold what it sends.
@@ -302,7 +302,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     // A later revision's message, from a client that skipped
                     // its own check: it costs the read budget and nothing more.
                     Err(LinkError::Unknown(e)) => {
-                        eprintln!("dropped a message from {id}: {e}");
+                        log(format_args!("dropped a message from {id}: {e}"));
                         continue;
                     }
                     Err(LinkError::Decode(_)) => {
@@ -455,14 +455,14 @@ fn reach(at: SocketAddr, link: IpAddr) -> Option<Reach> {
 /// here.
 fn log_window(out: OutOfWindow) {
     match out {
-        OutOfWindow::PeerTooOld { peer } => eprintln!(
+        OutOfWindow::PeerTooOld { peer } => log(format_args!(
             "refused a client of Howl {}: it speaks wire revision {}, and this server needs {MIN_PEER_REV} or later",
             peer.version, peer.rev
-        ),
-        OutOfWindow::WeAreTooOld { peer } => eprintln!(
+        )),
+        OutOfWindow::WeAreTooOld { peer } => log(format_args!(
             "refused a client of Howl {}: it needs a server of Howl {} or later, and this one is {VERSION}",
             peer.version, peer.min_version
-        ),
+        )),
     }
 }
 

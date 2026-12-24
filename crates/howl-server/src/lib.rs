@@ -2,6 +2,9 @@
 //! list of users online and their channels, relays voice, passes on and
 //! keeps chat, and keeps the images and files its users share.
 
+// They panic when the line cannot be written; `log` does not.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 mod blobs;
 mod conn;
 mod extension;
@@ -22,7 +25,8 @@ mod voice;
 
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::io;
+use std::fmt::Display;
+use std::io::{self, Write as _};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -83,6 +87,13 @@ const _: () = assert!(
 /// lanes at the default relay bitrate.
 pub const RELAY_MBPS: u32 = 50;
 
+/// Writes a line to the server's log, its stderr. The log may be on the full
+/// disk that the line tells of, or a pipe whose reader has ended, and the
+/// server runs on without the line.
+pub fn log(line: impl Display) {
+    let _ = writeln!(io::stderr(), "{line}");
+}
+
 /// TCP carries the links and UDP the voice and relayed lanes, both on one
 /// port number.
 pub struct Server {
@@ -103,9 +114,7 @@ impl Server {
     /// `db` holds the channels, the chat, the members, the images and the
     /// files, and is created when missing; `:memory:` keeps them only while
     /// the server runs. A new one lets in only whom it invites, and has the
-    /// channels `seed` names, in order: users land in the first. A
-    /// database from before channels had ids takes them too, and keeps
-    /// its other channels after them.
+    /// channels `seed` names, in order: users land in the first.
     pub async fn bind(
         addr: impl ToSocketAddrs,
         key: Keypair,

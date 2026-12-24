@@ -422,6 +422,48 @@ async fn a_new_member_is_welcomed_only_once_the_disk_keeps_them() {
     ));
 }
 
+/// While the disk refuses the membership, a member it holds still logs in,
+/// as a login changes only their name and when they were last seen. One it
+/// does not hold yet waits, on a second link too.
+#[tokio::test]
+async fn a_member_the_disk_holds_logs_in_while_it_refuses_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("server.db");
+    let (addr, key, admin, _running) = start_running(&["Lobby"], &db).await;
+    let mut ann = Session::join(addr, &key, "Ann", admin).await;
+    let (bob_invite, cy_invite) = (ann.invite(false).await, ann.invite(false).await);
+    let (bob, cy) = (Keypair::generate(), Keypair::generate());
+    let bob_in = Session::log_in(addr, &key, &bob, &open("Bob", Some(bob_invite))).await;
+    drop(bob_in.unwrap());
+    let side = rusqlite::Connection::open(&db).unwrap();
+    side.execute_batch(
+        "CREATE TRIGGER refuse BEFORE INSERT ON member
+         BEGIN SELECT RAISE(ABORT, 'disk error'); END;",
+    )
+    .unwrap();
+
+    let mut first = handshake(addr, &key, &cy).await;
+    first.send(&open("Cy", Some(cy_invite))).await.unwrap();
+    while !matches!(ann.next().await, ServerMsg::Joined(u) if u.id == id(&cy)) {}
+    drop(first);
+    let mut second = handshake(addr, &key, &cy).await;
+    second.send(&open("Cy", None)).await.unwrap();
+
+    let soon = Duration::from_secs(5);
+    let bob_open = open("Bob", None);
+    let back = Session::log_in(addr, &key, &bob, &bob_open);
+    let back = timeout(soon, back).await.expect("Bob waits for the disk");
+    assert!(back.unwrap().users.iter().any(|u| u.id == id(&bob)));
+    let early = timeout(Duration::from_millis(1500), second.recv::<ServerMsg>()).await;
+    assert!(early.is_err(), "{early:?}");
+    side.execute_batch("DROP TRIGGER refuse").unwrap();
+    let welcome = timeout(soon, second.recv::<ServerMsg>()).await;
+    assert!(
+        matches!(welcome, Ok(Ok(ServerMsg::Welcome { .. }))),
+        "{welcome:?}"
+    );
+}
+
 /// An admin hears an invite only once the disk keeps it, so a link they
 /// pass on still works after the server restarts.
 #[tokio::test]

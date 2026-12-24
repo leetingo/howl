@@ -1099,11 +1099,15 @@ pub fn bound_commands(about: &mut String, commands: &mut Vec<Command>) {
     }
     let mut kept: Vec<Command> = Vec::new();
     for c in commands.drain(..) {
+        // Not after the loop: a link not let in yet may bring thousands,
+        // and each is compared with all kept before it.
+        if kept.len() == MAX_COMMANDS {
+            break;
+        }
         if c.valid() && !kept.iter().any(|k| k.name == c.name) {
             kept.push(c);
         }
     }
-    kept.truncate(MAX_COMMANDS);
     while commands_bytes(about, &kept) > MAX_COMMANDS_BYTES {
         kept.pop();
     }
@@ -1340,10 +1344,11 @@ pub enum ClientMsg {
     },
     /// Must be in `ServerInfo::relay_bitrates`.
     SetRelayBitrate(u32),
-    /// From the sharer of a lane on which no path opened: the server
-    /// relays the lane and tells both ends `Relayed`, or tells the watcher
-    /// `RelayFull` when one more lane at `ServerInfo::relay_bitrate` would
-    /// take its relays past `--relay-mbps`.
+    /// From the sharer of a lane on which no path opened, or whose straight
+    /// path is too slow: the server relays the lane and tells both ends
+    /// `Relayed`, or tells the watcher `RelayFull` when one more lane at
+    /// `ServerInfo::relay_bitrate` would take its relays past
+    /// `--relay-mbps`.
     Relay(LaneId),
     /// From the sharer of a relayed lane that moved to a straight path:
     /// the server relays it no more.
@@ -3341,6 +3346,10 @@ mod tests {
         assert_eq!(check_commands(&about, &commands), Ok(()));
         assert_eq!(commands[0], wide(0));
         assert!(commands.len() < MAX_COMMANDS);
+        let short = |i: usize| command(&i.to_string(), "", "");
+        let mut commands: Vec<_> = (0..=MAX_COMMANDS).map(short).collect();
+        bound_commands(&mut about, &mut commands);
+        assert_eq!(commands, (0..MAX_COMMANDS).map(short).collect::<Vec<_>>());
     }
 
     #[test]

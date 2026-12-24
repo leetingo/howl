@@ -274,10 +274,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Blobs<S> {
             got += part.len();
         }
         // A tokio file writes in the background and reports a failed write
-        // (a full disk) only to `flush`; `sync_all` drops it.
+        // (a full disk) only to `flush`.
         file.flush().await.ok()?;
-        // On the disk before the database names it.
-        file.sync_all().await.ok()?;
         Some(Received {
             file: file.into_std().await,
             hash: hashing.finish(),

@@ -17,7 +17,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::hub::{Act, Ending, ExtLogin, OUTBOX, Outbox, ToHub};
 use crate::pace::{Bucket, Window};
-use crate::{HandshakePermit, WRITE_TIMEOUT};
+use crate::{HandshakePermit, WRITE_TIMEOUT, log};
 
 /// The read and move budgets of each extension, by its key. They outlast
 /// its links, so a link that follows or replaces another starts with what
@@ -165,7 +165,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     Ok(act) => held = Some(act),
                     // A later revision's action: it costs a read and nothing
                     // more.
-                    Err(LinkError::Unknown(e)) => eprintln!("dropped an action from {id}: {e}"),
+                    Err(LinkError::Unknown(e)) => log(format_args!("dropped an action from {id}: {e}")),
                     Err(LinkError::Decode(_)) => {
                         break closed(&mut link, CloseReason::BadMessage).await;
                     }
