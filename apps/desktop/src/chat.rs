@@ -918,9 +918,9 @@ fn file(
             if untracked(failed) {
                 return menu();
             }
-            let server = untracked(|| saves().then(|| state.live.server()).flatten());
-            if let Some(server) = server {
-                state.live.save_file(server.key, &untracked(get));
+            let at = untracked(|| saves().then(|| state.conversation()).flatten());
+            if let Some(at) = at {
+                state.live.save_file(&at, &untracked(get));
             }
         })
         .child(
