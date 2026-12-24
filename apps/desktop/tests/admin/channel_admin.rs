@@ -33,6 +33,10 @@ fn shows(app: &Headless, line: &str) -> bool {
     app.screen().texts().contains(&line)
 }
 
+fn count(app: &Headless, selector: &str) -> usize {
+    app.screen().count(selector).unwrap()
+}
+
 /// Drives `flows::CHANNEL_ADMIN`.
 #[test]
 fn an_admin_creates_renames_reorders_and_deletes_channels() {
@@ -158,6 +162,48 @@ fn an_admin_creates_renames_reorders_and_deletes_channels() {
     until(&mut app, "临时 gone", |a| {
         column(a) == ["大厅", "开黑", "自习室", "电影", "闲聊"]
     });
+}
+
+/// Escape in the column's name field leaves the channels as they are, for
+/// everyone: it makes no new channel and renames none.
+#[test]
+fn escape_in_a_channel_s_name_changes_no_channel() {
+    let (addr, key, admin) = members_only_server();
+    let dirs = tempfile::tempdir().unwrap();
+    let config = crate::support::config(dirs.path().join("me"), addr, key, Some(admin));
+    let mut app = start(config);
+    until(&mut app, "the admin online", |a| {
+        named(a, "林舟（你），管理员").is_some()
+    });
+    app.right_click("id:tree >> role:button[闲聊]").unwrap();
+    app.choose_menu_item("新建频道").unwrap();
+    app.wait_id("id:new-channel");
+    app.type_text("id:new-channel", "电影").unwrap();
+    app.press_key("escape").unwrap();
+    until(&mut app, "no field", |a| count(a, "id:new-channel") == 0);
+
+    app.right_click("id:tree >> role:button[闲聊]").unwrap();
+    app.choose_menu_item("重命名").unwrap();
+    app.wait_id("id:rename-channel-4");
+    app.clear("id:rename-channel-4").unwrap();
+    app.type_text("id:rename-channel-4", "开黑").unwrap();
+    app.press_key("escape").unwrap();
+    until(&mut app, "no field", |a| {
+        count(a, "id:rename-channel-4") == 0
+    });
+
+    // The server does what it is asked in order: with this rename done, it
+    // was asked for nothing before it.
+    app.right_click("id:tree >> role:button[大厅]").unwrap();
+    app.choose_menu_item("重命名").unwrap();
+    app.wait_id("id:rename-channel-1");
+    app.clear("id:rename-channel-1").unwrap();
+    app.type_text("id:rename-channel-1", "临时").unwrap();
+    app.submit("id:rename-channel-1").unwrap();
+    until(&mut app, "大厅 renamed", |a| {
+        column(a).contains(&"临时".to_owned())
+    });
+    assert_eq!(column(&app), ["临时", "游戏开黑", "自习室", "闲聊"]);
 }
 
 fn server_with_channels(

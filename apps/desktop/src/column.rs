@@ -210,8 +210,9 @@ fn channel_menu(
 }
 
 /// The channel's icon and its name in a field, which Return or a click
-/// away saves; why the name was refused under it. Saved, or left with
-/// the name as it was, the column shows the channel again.
+/// away saves, and Escape leaves as it was; why the name was refused under
+/// it. Saved, or left with the name as it was, the column shows the
+/// channel again.
 fn name_editor(
     state: State,
     editing: Signal<Option<Editing>>,
@@ -225,6 +226,7 @@ fn name_editor(
             editing.set(None);
         }
     };
+    let was = name.clone();
     // A click away leaves an empty name as it was; Return says why.
     let commit = move |away: bool| {
         let next = draft.get_untracked();
@@ -261,6 +263,13 @@ fn name_editor(
                         .on_change(move |v: &str| {
                             draft.set(v.to_owned());
                             problem.set(None);
+                        })
+                        // The field loses the focus next, which would save
+                        // what stands in it.
+                        .on_key_press(move |key: &str| {
+                            if key == "Escape" {
+                                draft.set(was.clone());
+                            }
                         })
                         .on_blur({
                             let commit = commit.clone();
