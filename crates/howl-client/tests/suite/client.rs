@@ -623,3 +623,73 @@ fn an_admins_move_holds_through_a_reconnect() {
     bob.until("Bob back in Side", in_side);
     ann.until("Ann sees Bob back in Side", |u| u.online(key) && in_side(u));
 }
+
+/// What the microphone captured in one channel never plays in the next,
+/// whoever moves the user: they themselves, an admin, or an admin who
+/// deletes the channel.
+#[test]
+fn a_move_carries_no_voice_into_the_next_channel() {
+    let server = TestServer::start(&["Lobby", "Side"]);
+    let (key, lobby, side) = (server.key(), ChannelId(1), ChannelId(2));
+    let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let mut ann = User::start(dirs[0].path(), "Ann", &[]);
+    ann.act(server.add_with(server.admin));
+    ann.act(Action::SetActive(key));
+    let mut bob = User::start(dirs[1].path(), "Bob", &[&server]);
+    let mut cat = User::start(dirs[2].path(), "Cat", &[&server]);
+    for user in [&mut ann, &mut bob, &mut cat] {
+        user.connect(key);
+    }
+    let (b, c) = (bob.me(), cat.me());
+    let is_in =
+        |who, channel| move |u: &User| u.member(key, who).is_some_and(|m| m.channel == channel);
+    let to_side = || Action::Join {
+        server: key,
+        channel: side,
+    };
+    cat.act(to_side());
+    ann.until("Bob in Lobby", is_in(b, lobby));
+    ann.until("Cat in Side", is_in(c, side));
+
+    let heard = |u: &User, text: &str| u.media.heard().iter().any(|h| h.2 == text.as_bytes());
+    speaker_heard(&bob, &ann, "before");
+    bob.media.begin(1000, b"no move");
+    bob.media.finish();
+    speaker_heard(&bob, &ann, "after");
+    assert!(
+        heard(&ann, "no move"),
+        "a packet with no move in it is lost"
+    );
+
+    let admin = |change| Action::Admin {
+        server: key,
+        change,
+    };
+    let put = |channel| admin(AdminChange::MoveUser { user: b, channel });
+    let moves = [
+        ("Bob's own move", to_side(), side),
+        ("an admin's move", put(lobby), lobby),
+        ("an admin's move back", put(side), side),
+        (
+            "a deleted channel",
+            admin(AdminChange::DeleteChannel(side)),
+            lobby,
+        ),
+    ];
+    let mut leaked = Vec::new();
+    for (what, action, to) in moves {
+        bob.media.begin(1000, what.as_bytes());
+        match action {
+            Action::Join { .. } => bob.act(action),
+            _ => ann.act(action),
+        }
+        bob.until(what, is_in(b, to));
+        bob.media.finish();
+        let there = if to == side { &cat } else { &ann };
+        speaker_heard(&bob, there, &format!("after {what}"));
+        if heard(there, what) {
+            leaked.push(what);
+        }
+    }
+    assert!(leaked.is_empty(), "the next channel heard: {leaked:?}");
+}

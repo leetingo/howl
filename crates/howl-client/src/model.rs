@@ -2142,17 +2142,24 @@ impl Model {
         e.room.as_ref()?.shares.sound
     }
 
-    /// Where the microphone's packets go: the active server, while the
-    /// user is in its voice, once it has echoed every state and move sent.
-    /// Then it holds the user unmuted in the channel they chose, so it
-    /// relays the packets to the people they expect. A server that holds
-    /// the user silenced relays none.
-    pub fn uplink(&self) -> Option<ServerKey> {
+    /// Whom the microphone's packets are for: the people in one channel
+    /// of the active server, while the user is in its voice, once it has
+    /// echoed every state and move sent. Then it holds the user unmuted in
+    /// the channel they chose, so it relays the packets to the people they
+    /// expect. A server that holds the user silenced relays none. An
+    /// admin's move changes the channel with nothing to wait for.
+    pub fn audience(&self) -> Option<(ServerKey, ChannelId)> {
         let key = self.prefs.active?;
         let e = (self.servers.iter()).find(|e| e.saved.key == key && e.saved.voice)?;
-        let settled = e.conn.session().is_some_and(|c| c.presence.settled());
-        let silenced = (e.room.as_ref()).is_some_and(|r| r.me().user.silenced);
-        (settled && !self.prefs.mic.muted() && !silenced).then_some(key)
+        let settled = e.conn.session()?.presence.settled();
+        let room = e.room.as_ref()?;
+        let sends = settled && !self.prefs.mic.muted() && !room.me().user.silenced;
+        sends.then(|| (key, room.here()))
+    }
+
+    /// The server the microphone's packets go to.
+    pub fn uplink(&self) -> Option<ServerKey> {
+        self.audience().map(|(key, _)| key)
     }
 
     /// The servers whose session is online.

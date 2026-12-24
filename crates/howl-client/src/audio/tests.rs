@@ -689,10 +689,10 @@ fn switching_to_the_key_drops_the_gate_pre_roll_and_the_queue_at_once() {
     assert!(sent.iter().all(|&f| f >= 2), "{sent:?}");
 }
 
-/// `reset_capture` (used on uplink change) drops the frames the gate holds
-/// so nothing captured on the old uplink leaks onto the new one (item 2).
+/// `reset_capture` (used on a change of audience) drops the frames the gate
+/// holds, so nothing captured for the old audience leaks to the new one.
 #[test]
-fn reset_capture_drops_held_gate_frames_across_uplink_change() {
+fn reset_capture_drops_held_gate_frames_across_an_audience_change() {
     let (mut voice, rig) = FakeRig::build(
         Box::new(|| Ok((vec![], vec![]))),
         Overrides::default(),
@@ -714,12 +714,12 @@ fn reset_capture_drops_held_gate_frames_across_uplink_change() {
     voice.collect(&mut |_, _| {});
     rig.process(&talk[..FRAME / 2], &mut [0.0; FRAME / 2]);
 
-    // Uplink change crosses the capture boundary, which the platform's
+    // The change crosses the capture boundary, which the platform's
     // backlog reads too.
     voice.reset_capture();
 
-    // Now speak on the new uplink: every packet sent must have a frame
-    // number strictly after the reset (no old uplink frames).
+    // Now speak to the new audience: every packet sent must have a frame
+    // number strictly after the reset (no frames of the old one).
     let mut sent = Vec::new();
     for chunk in speech(10).as_chunks::<FRAME>().0 {
         rig.process(chunk, &mut out);
@@ -728,7 +728,7 @@ fn reset_capture_drops_held_gate_frames_across_uplink_change() {
     assert!(!sent.is_empty());
     assert!(
         sent.iter().all(|(f, _)| *f >= 2),
-        "old uplink frame leaked: {:?}",
+        "a frame for the old audience leaked: {:?}",
         sent.iter().map(|(f, _)| f).collect::<Vec<_>>()
     );
     rig.release_callbacks();

@@ -472,6 +472,23 @@ async fn the_link_sends_only_voice_the_server_relays() {
     .await;
 }
 
+/// Voice queued before `drop_voice` never goes out, and what follows does.
+#[tokio::test]
+async fn dropped_voice_never_goes_out() {
+    let (handle, _events, _link, mut voice) = connect_to_test_server().await;
+    // The link's task runs only once this one waits.
+    handle.voice(1, b"said in the old channel");
+    handle.drop_voice();
+    handle.voice(2, b"said in the new one");
+    let sent = loop {
+        let datagram = voice.recv().await;
+        if !datagram.is_empty() {
+            break datagram;
+        }
+    };
+    assert_eq!(sent, uplink(2, b"said in the new one"));
+}
+
 /// No answer tells the link that a keepalive came, and the server sends a
 /// user no voice before one does: they come often at first, so that one lost
 /// leaves the user deaf for a moment only. So they do after a change of the
