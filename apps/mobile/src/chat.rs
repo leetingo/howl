@@ -786,6 +786,10 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
             .map(|at| drafts.with(|d| d.get(&at).to_owned()))
             .unwrap_or_default()
     };
+    let corrects = move || {
+        let at = state.chat_place();
+        !at.is_some_and(|at| drafts.with(|d| d.as_typed(&at)))
+    };
     input.follow(draft);
     let send = move || {
         // A name two bots declare goes nowhere until the user picks one
@@ -891,6 +895,7 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
                 .text_size(px(l.body))
                 .placeholder(move || strings::write_to(&channel(state)))
                 .value(draft)
+                .auto_correct(corrects)
                 .element_ref(&input.at)
                 .on_selection_change(move |s: &Selection| input.selected(s))
                 .on_focus(move || {

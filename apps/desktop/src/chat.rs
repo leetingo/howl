@@ -987,7 +987,7 @@ fn composer(state: State) -> impl IntoElement {
     };
     let corrects = move || {
         let at = state.conversation();
-        !at.is_some_and(|at| drafts.with(|d| d.invokes(&at)))
+        !at.is_some_and(|at| drafts.with(|d| d.as_typed(&at)))
     };
     let write = move |text: &str| {
         if let Some(at) = untracked(|| state.conversation()) {
