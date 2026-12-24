@@ -385,6 +385,7 @@ fn back_to_schema_6(dir: &Path) {
          DROP TABLE blob_face;
          DROP TABLE blob_set;
          DROP TABLE blob_mine;
+         DROP TABLE draft;
          PRAGMA user_version = 6;",
     )
     .unwrap();

@@ -5509,6 +5509,53 @@ fn drafts_stay_per_channel_and_through_a_pending_move() {
     });
 }
 
+/// A draft and the message it answers are back after the app starts again
+/// on its data, and go as one reply. Sent, neither comes back.
+#[test]
+fn a_draft_comes_back_after_a_restart_until_it_is_sent() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let lan = Peer::join(&dir.join("lan"), &link, "阿岚", 0, false);
+        lan.say("人齐了吗？");
+        let me = dir.join("me");
+        let mut app = enter(os, &me, &link);
+        open_chat(&mut app);
+        let asked = said(&mut app, "人齐了吗？");
+        choose_held(&mut app, &asked, "reply");
+        app.wait_id("id:reply-bar");
+        app.type_text("id:message", "快了").unwrap();
+        app.set_environment("away", |e| e.lifecycle = Lifecycle::Background)
+            .unwrap();
+        drop(app);
+
+        let written = |a: &Headless| {
+            let text = a.screen().input_text("id:message").ok().flatten();
+            text.map(str::to_owned)
+        };
+        let mut app = start(os, &me);
+        open_chat(&mut app);
+        until(&mut app, "the draft back", |a| {
+            written(a).as_deref() == Some("快了")
+                && a.screen().enabled("id:message").unwrap_or(false)
+        });
+        let line = "正在回复 阿岚：人齐了吗？";
+        assert_eq!(answering(&app).as_deref(), Some(line), "{os:?}");
+        app.submit("id:message").unwrap();
+        let answer = said(&mut app, "快了");
+        assert!(
+            answer.ends_with("：回复 阿岚：人齐了吗？，快了"),
+            "{os:?}: {answer}"
+        );
+        drop(app);
+
+        let mut app = start(os, &me);
+        open_chat(&mut app);
+        said(&mut app, "快了");
+        assert_eq!(written(&app).as_deref(), Some(""), "{os:?}");
+        assert_eq!(answering(&app), None, "{os:?}");
+    });
+}
+
 /// 身份文件: 导出身份… sends this user's key, sealed with a passphrase
 /// typed twice, to the share sheet; 导入身份… opens 老许's file and, once
 /// confirmed, makes this phone 老许, who logs in again.

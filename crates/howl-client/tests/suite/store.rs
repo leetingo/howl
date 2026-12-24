@@ -5,8 +5,8 @@ use std::sync::Arc;
 use crate::common::{TestServer, User};
 use howl_client::trigger::Bindings;
 use howl_client::{
-    Action, AudioDevice, AudioDirection, AudioError, AudioEvent, Choice, Settings, ShareBitrate,
-    ShareFps, ShareQuality, Threshold, Transmit, Volume,
+    Action, AudioDevice, AudioDirection, AudioError, AudioEvent, ChannelId, Choice, Draft,
+    Settings, ShareBitrate, ShareFps, ShareQuality, Threshold, Transmit, Volume,
 };
 
 /// Servers, names, volumes, the mic and every setting, the share's
@@ -130,6 +130,46 @@ fn servers_names_volumes_and_the_mic_survive_a_restart() {
     );
     let to_media = ann.media.device(|d| d.gains.clone());
     assert_eq!(to_media.iter().map(|g| g.1).collect::<Vec<_>>(), [0.0]);
+}
+
+/// A draft is on the disk once the app is in the background, where the
+/// system may end it without a word, and one typed right before the client
+/// ends is there too. The next start tells both.
+#[test]
+fn a_draft_survives_a_kill_in_the_background_and_a_restart() {
+    let server = TestServer::start(&["Lobby"]);
+    let dir = tempfile::tempdir().unwrap();
+    let key = server.key();
+    let mut ann = User::start(dir.path(), "Ann", &[&server]);
+    ann.until("the server", |u| u.server(key).is_some());
+    let draft = |text: &str| Draft {
+        text: text.into(),
+        command: None,
+        reply: None,
+    };
+    let (one, two) = (ChannelId(1), ChannelId(2));
+    ann.client.set_draft(key, one, Some(draft("before")));
+    ann.act(Action::Background(true));
+    // What another process reads is what a kill leaves.
+    let db = rusqlite::Connection::open(dir.path().join(howl_client::STORE_FILE)).unwrap();
+    let deadline = std::time::Instant::now() + crate::common::WAIT;
+    let on_disk = || {
+        db.query_row("SELECT text FROM draft", [], |row| row.get::<_, String>(0))
+            .ok()
+    };
+    while on_disk().is_none() {
+        assert!(std::time::Instant::now() < deadline, "no draft on the disk");
+        std::thread::yield_now();
+    }
+    assert_eq!(on_disk().as_deref(), Some("before"));
+    drop(db);
+
+    ann.client.set_draft(key, two, Some(draft("last")));
+    drop(ann);
+    let mut ann = User::open(dir.path());
+    ann.until("the drafts", |u| !u.drafts.is_empty());
+    let kept = [(key, one, draft("before")), (key, two, draft("last"))];
+    assert_eq!(ann.drafts, kept);
 }
 
 /// Two clients on one directory would overwrite each other's state, so

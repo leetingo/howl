@@ -2,7 +2,8 @@
 //! message it answers.
 
 use howl_client::{
-    Delivery, Excerpt, ImgState, Mentioned, Message, RecalledBy, Server, ShownSticker, UserId,
+    Delivery, Excerpt, ImgState, Mentioned, Message, Quote, RecalledBy, Server, ShownSticker,
+    UserId,
 };
 
 use super::Phase;
@@ -196,6 +197,20 @@ impl Original {
         })
     }
 
+    /// What the core keeps of it with a draft.
+    pub(crate) fn quote(&self) -> Quote {
+        Quote {
+            seq: self.seq,
+            said: Some(self.said.clone()),
+        }
+    }
+
+    /// The original of a draft's quote, as `quote` made it.
+    pub(crate) fn quoted(quote: Quote) -> Option<Original> {
+        let Quote { seq, said } = quote;
+        said.map(|said| Original { seq, said })
+    }
+
     pub fn name(&self) -> &str {
         &self.said.name
     }
@@ -260,7 +275,7 @@ impl Quoted {
 
 #[cfg(test)]
 mod tests {
-    use howl_client::{Quote, Room, ServerKey, Status};
+    use howl_client::{Room, ServerKey, Status};
 
     use super::*;
     use crate::fixture::{self, ME, member};

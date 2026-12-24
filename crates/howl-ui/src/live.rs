@@ -28,7 +28,7 @@ use crate::core::{
     now_ms,
 };
 use crate::cues::{self, Heard};
-use crate::drafts::{self, Drafts, Fill, Place};
+use crate::drafts::{self, Drafts, Fill, Place, Told};
 use crate::extensions::{
     self, ExtensionButton, ExtensionInfo, ExtensionLinkAsk, ExtensionPage, ExtensionSheet,
     ExtensionSwitches, Scopes,
@@ -631,6 +631,12 @@ pub fn start(
             Feed::Meter => c.show_meter(on),
         });
     });
+    let told = RefCell::new(Told::default());
+    effect(move || {
+        for (at, draft) in live.drafts.with(|d| told.borrow_mut().changes(d)) {
+            core(|c| c.keep_draft(at, draft));
+        }
+    });
     let reach = RefCell::new(None::<Reach>);
     effect(move || {
         let now = Reach::now();
@@ -795,6 +801,7 @@ impl Live {
                 self.servers.set(servers);
                 self.loaded.set(true);
             }
+            Update::Drafts(kept) => self.drafts.update(|d| d.load(kept)),
             Update::Settings(settings) => self.settings.set(Some(settings)),
             Update::Audio(audio) => self.audio.set(audio),
             Update::Talk(talk) => self.talk.set(talk),
@@ -2237,6 +2244,35 @@ mod tests {
             assert_eq!(draft(&at_a), "");
             assert_eq!(draft(&at_b), "给B的草稿");
             assert_eq!(live.picked.get_untracked(), None);
+        });
+    }
+
+    /// The drafts the last run kept come with the first servers, before any
+    /// field shows. A reply recalled meanwhile goes, and the text stays.
+    #[test]
+    fn the_drafts_of_the_last_run_come_back() {
+        with_live(|live, app| {
+            let at = Place::of(&online(A)).unwrap();
+            let original = Original::of(&fixture::message(4, 2)).unwrap();
+            let draft = howl_client::Draft {
+                text: "上次的话".into(),
+                command: None,
+                reply: Some(original.quote()),
+            };
+            let kept = vec![(at.server, at.channel, draft)];
+            live.apply(app, Update::Servers(vec![online(A)]));
+            live.apply(app, Update::Drafts(kept));
+            let draft =
+                || (live.drafts).with_untracked(|d| (d.get(&at).to_owned(), d.reply(&at).cloned()));
+            assert_eq!(draft(), ("上次的话".into(), Some(original)));
+            let which = howl_client::Recalled::Any;
+            let recalled = Update::Recalled {
+                server: A,
+                which,
+                live: false,
+            };
+            live.apply(app, recalled);
+            assert_eq!(draft(), ("上次的话".into(), None));
         });
     }
 

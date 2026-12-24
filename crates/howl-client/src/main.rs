@@ -789,7 +789,7 @@ impl Shown {
             Update::Chat { .. } | Update::Invite { .. } | Update::Members { .. } => return,
             Update::Added { .. } | Update::Bans { .. } | Update::Invites { .. } => return,
             Update::Extensions { .. } | Update::ExtensionLink { .. } => return,
-            Update::Talk(_) | Update::Stickers { .. } => return,
+            Update::Talk(_) | Update::Stickers { .. } | Update::Drafts(_) => return,
             Update::Meter(level) => {
                 let open = if level.open { " open" } else { "" };
                 return println!("meter: {} dBFS{open}", level.db);

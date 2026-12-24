@@ -375,6 +375,7 @@ impl Entry {
         self.messages.welcome();
         fx.write(Write::Server(self.saved.clone()));
         self.messages.forget_gone(key, None, room, names, fx);
+        self.drafts.forget_gone(key, room, fx);
         fx.chat_changed(key);
         if let Some(token) = later {
             fx.send(key, ClientMsg::Redeem(token));
