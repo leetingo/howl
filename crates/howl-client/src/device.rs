@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use howl_audio::devices as audio_devices;
+use howl_audio::{Stereo, devices as audio_devices};
 use howl_client::{
     Action, AudioDevice, AudioDirection, DeviceName, SAMPLE_RATE, Voice, VoiceControl,
 };
@@ -113,13 +113,13 @@ pub fn open(args: &Args) -> Result<(Voice, Call), Box<dyn std::error::Error>> {
         }
         Some(Box::new(
             move |input: &[f32],
-                  output: &mut [f32],
-                  process: &mut dyn FnMut(&[f32], &mut [f32])| {
+                  output: &mut [Stereo],
+                  process: &mut dyn FnMut(&[f32], &mut [Stereo])| {
                 tap.run(input, output, process)
             },
         )
             as Box<
-                dyn FnMut(&[f32], &mut [f32], &mut dyn FnMut(&[f32], &mut [f32])) + Send,
+                dyn FnMut(&[f32], &mut [Stereo], &mut dyn FnMut(&[f32], &mut [Stereo])) + Send,
             >)
     } else {
         None
@@ -164,8 +164,8 @@ impl Tap {
     fn run(
         &mut self,
         input: &[f32],
-        output: &mut [f32],
-        process: &mut dyn FnMut(&[f32], &mut [f32]),
+        output: &mut [Stereo],
+        process: &mut dyn FnMut(&[f32], &mut [Stereo]),
     ) {
         let Some(t) = &mut self.tone else {
             process(input, output);
@@ -195,10 +195,10 @@ impl Tap {
     }
 }
 
-fn store_peaks(peaks: &Peaks, mic: &[f32], speaker: &[f32]) {
+fn store_peaks(peaks: &Peaks, mic: &[f32], speaker: &[Stereo]) {
     let peak = |s: &[f32]| s.iter().fold(0.0f32, |m, x| m.max(x.abs())).to_bits();
     peaks.mic.store(peak(mic), Relaxed);
-    peaks.speaker.store(peak(speaker), Relaxed);
+    peaks.speaker.store(peak(speaker.as_flattened()), Relaxed);
 }
 
 fn unix_ms() -> u128 {

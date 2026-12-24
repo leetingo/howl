@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::callback::Shared;
 use crate::control::{Backend, Control, Emit, Wait};
-use crate::{Boundary, Choice, DeviceError, DeviceEvent, Mic, backend};
+use crate::{Boundary, Choice, DeviceError, DeviceEvent, Mic, Stereo, backend};
 
 /// How long a drop waits for the audio to stop. Built-in Mac devices stop
 /// well within it; an iPhone's microphone took up to 10 s.
@@ -111,11 +111,12 @@ impl Duplex {
     /// up to a second after a change.
     ///
     /// `callback` then runs on a real-time audio thread until the Duplex
-    /// drops: it gets microphone samples and fills as many speaker samples,
-    /// 48 kHz mono. It also gets the samples' `Mic`, which `Media::process`
-    /// takes: the capture boundary's epoch for them, the unit that
-    /// captured them, and whether the platform levels them. Only VPIO and
-    /// Android's voice processing do, where their automatic gain control
+    /// drops: it gets mono microphone samples and fills as many stereo
+    /// speaker samples, at 48 kHz. A speaker that takes only one channel
+    /// plays the mix of both sides. It also gets the samples' `Mic`, which
+    /// `Media::process` takes: the capture boundary's epoch for them, the
+    /// unit that captured them, and whether the platform levels them. Only
+    /// VPIO and Android's voice processing do, where their automatic gain control
     /// reads on, or on VPIO where it would not say. Where a `Canceller`
     /// runs, it gets the buffer that `Media::process` takes as `own`, else
     /// None. The length can change between calls. Where a `Canceller`
@@ -161,7 +162,7 @@ impl Duplex {
         choice: Choice,
         boundary: Boundary,
         on_event: impl FnMut(DeviceEvent) + Send + 'static,
-        callback: impl FnMut(&[f32], Mic, &mut [f32], Option<&mut [f32]>) + Send + 'static,
+        callback: impl FnMut(&[f32], Mic, &mut [Stereo], Option<&mut [f32]>) + Send + 'static,
     ) -> Result<Self, DeviceError> {
         Self::start(choice, boundary, on_event, callback, backend::start)
     }
@@ -171,7 +172,7 @@ impl Duplex {
         choice: Choice,
         boundary: Boundary,
         on_event: impl FnMut(DeviceEvent) + Send + 'static,
-        callback: impl FnMut(&[f32], Mic, &mut [f32], Option<&mut [f32]>) + Send + 'static,
+        callback: impl FnMut(&[f32], Mic, &mut [Stereo], Option<&mut [f32]>) + Send + 'static,
         start: impl FnOnce(&Arc<Control>, &Arc<Shared>, Emit) -> Result<B, DeviceError> + Send + 'static,
     ) -> Result<Self, DeviceError> {
         let shared = Arc::new(Shared::new(boundary, callback));

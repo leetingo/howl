@@ -33,21 +33,27 @@ use windows::core::{BSTR, HSTRING, PCWSTR, w};
 use windows_core::implement;
 
 use crate::backlog::Backlog;
-use crate::callback::{Echo, Feed, Shared};
+use crate::callback::{Channels, Echo, Feed, Shared};
 use crate::control::{Backend, Control, Emit};
 use crate::follow::{Follower, Plan, Platform, RETRY};
 use crate::{Choice, Device, DeviceError, DeviceName, Direction, Playback, SAMPLE_RATE};
 
-/// 48 kHz mono f32. Shared mode converts from the device's mix format.
-const MONO: WAVEFORMATEX = WAVEFORMATEX {
-    wFormatTag: 3, // WAVE_FORMAT_IEEE_FLOAT
-    nChannels: 1,
-    nSamplesPerSec: SAMPLE_RATE,
-    nAvgBytesPerSec: SAMPLE_RATE * 4,
-    nBlockAlign: 4,
-    wBitsPerSample: 32,
-    cbSize: 0,
-};
+/// 48 kHz f32. Shared mode converts to and from the device's mix format.
+const fn format(channels: Channels) -> WAVEFORMATEX {
+    let block = 4 * channels as u16;
+    WAVEFORMATEX {
+        wFormatTag: 3, // WAVE_FORMAT_IEEE_FLOAT
+        nChannels: channels as u16,
+        nSamplesPerSec: SAMPLE_RATE,
+        nAvgBytesPerSec: SAMPLE_RATE * block as u32,
+        nBlockAlign: block,
+        wBitsPerSample: 32,
+        cbSize: 0,
+    }
+}
+
+/// The microphone's format.
+const MONO: WAVEFORMATEX = format(Channels::Mono);
 
 /// In 100 ns units. The microphone is read on speaker events only, so its
 /// buffer must outlast a late one.
@@ -517,6 +523,8 @@ mod fault {
 
     pub(super) static SPEAKER: AtomicBool = AtomicBool::new(false);
     pub(super) static MIC: AtomicBool = AtomicBool::new(false);
+    /// The speaker takes no stereo.
+    pub(super) static MONO_ONLY: AtomicBool = AtomicBool::new(false);
     /// Why no microphone opens.
     pub(super) static MIC_OPEN: Mutex<Option<DeviceError>> = Mutex::new(None);
     pub(super) static OPENS: AtomicU32 = AtomicU32::new(0);
@@ -620,6 +628,7 @@ struct Streams {
     event: Event,
     /// The speaker buffer's length in frames.
     frames: u32,
+    channels: Channels,
     /// Kept alive until `Unit::drop` tears it down on the device thread;
     /// never dropped inside `period()`.
     mic: Option<Mic>,
@@ -643,12 +652,36 @@ impl Streams {
     ) -> Result<Self, DeviceError> {
         #[cfg(test)]
         fault::OPENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Channels::Stereo
+            .or_mono(|channels| Self::open_as(channels, enumerator, input, output, echo, shared))
+    }
+
+    fn open_as(
+        channels: Channels,
+        enumerator: &IMMDeviceEnumerator,
+        input: Option<&str>,
+        output: &str,
+        echo: Echo,
+        shared: &Arc<Shared>,
+    ) -> Result<Self, DeviceError> {
+        #[cfg(test)]
+        if fault::MONO_ONLY.load(std::sync::atomic::Ordering::Relaxed)
+            && channels == Channels::Stereo
+        {
+            return Err(at("Initialize")(fault::error()));
+        }
         // SAFETY: COM is initialized on this thread, and the id outlives
         // the call.
         let speaker_device =
             unsafe { enumerator.GetDevice(&HSTRING::from(output)) }.map_err(at("speaker"))?;
         let event = Event::new()?;
-        let speaker = client(&speaker_device, 0, Some(&event), AUDCLNT_STREAMOPTIONS_NONE)?;
+        let speaker = client(
+            &speaker_device,
+            &format(channels),
+            0,
+            Some(&event),
+            AUDCLNT_STREAMOPTIONS_NONE,
+        )?;
         // SAFETY: the client is initialized, and its buffer is written whole
         // and released before start, as silence.
         unsafe {
@@ -678,8 +711,9 @@ impl Streams {
                     .map(|input| Mic::open(enumerator, input, frames, period))
                     .transpose()?,
                 mic_failed: false,
-                feed: Feed::new(shared, frames as usize, echo),
+                feed: Feed::new(shared, frames as usize, channels, echo),
                 frames,
+                channels,
                 speaker,
                 render,
                 event,
@@ -729,8 +763,8 @@ impl Streams {
             return Err(fault::error());
         }
         // SAFETY: GetBuffer's data is written only before its
-        // ReleaseBuffer, within the length WASAPI gave, in the MONO format
-        // the stream was initialized with.
+        // ReleaseBuffer, within the length WASAPI gave, in the format of
+        // `channels`, which the stream was initialized with.
         unsafe {
             let free = self.frames - self.speaker.GetCurrentPadding()?;
             if free == 0 {
@@ -742,8 +776,9 @@ impl Streams {
                     .render
                     .ReleaseBuffer(free, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32);
             }
-            samples.write_bytes(0, free as usize);
-            let output = slice::from_raw_parts_mut(samples, free as usize);
+            let len = free as usize * self.channels.count();
+            samples.write_bytes(0, len);
+            let output = slice::from_raw_parts_mut(samples, len);
             let mic = &mut self.mic;
             let mic_failed = &mut self.mic_failed;
             // A failed microphone gives silence until the device thread
@@ -794,7 +829,7 @@ impl Mic {
         // the call.
         let device =
             unsafe { enumerator.GetDevice(&HSTRING::from(uid)) }.map_err(at("microphone"))?;
-        let client = client(&device, MIC_BUFFER, None, AUDCLNT_STREAMOPTIONS_RAW)?;
+        let client = client(&device, &MONO, MIC_BUFFER, None, AUDCLNT_STREAMOPTIONS_RAW)?;
         // SAFETY: the client is initialized.
         unsafe {
             let capture: IAudioCaptureClient = client.GetService().map_err(at("capture client"))?;
@@ -856,6 +891,7 @@ impl Drop for Mic {
 /// Windows size it, as event-driven streams require.
 fn client(
     device: &IMMDevice,
+    format: &WAVEFORMATEX,
     buffer: i64,
     event: Option<&Event>,
     options: AUDCLNT_STREAMOPTIONS,
@@ -881,7 +917,7 @@ fn client(
                 .SetClientProperties(&properties(options))
                 .map_err(at("SetClientProperties"))?;
             client
-                .Initialize(AUDCLNT_SHAREMODE_SHARED, flags, buffer, 0, &MONO, None)
+                .Initialize(AUDCLNT_SHAREMODE_SHARED, flags, buffer, 0, format, None)
                 .map_err(at("Initialize"))?;
             if let Some(event) = event {
                 client
@@ -1237,7 +1273,7 @@ mod tests {
                 });
                 (set, opened)
             };
-            let fell_back = client(&device, MIC_BUFFER, None, mode);
+            let fell_back = client(&device, &MONO, MIC_BUFFER, None, mode);
             println!(
                 "{:?}: match format {set:?}, open {opened:?}; client {:?}",
                 mic.name,
@@ -1312,7 +1348,7 @@ mod tests {
                 clean.copy_from_slice(input);
                 canceller.capture(clean);
                 for sample in output.iter_mut() {
-                    *sample = voice.get(at).copied().unwrap_or(0.0);
+                    *sample = [voice.get(at).copied().unwrap_or(0.0); 2];
                     at += 1;
                 }
                 canceller.render(output);
@@ -1442,6 +1478,20 @@ mod tests {
         assert_eq!(reopened, 0, "the speaker was opened again");
         assert!(matches!(back[0], DeviceEvent::Switched { .. }), "{back:?}");
         assert_eq!(back[1], DeviceEvent::Microphone { allowed: true });
+    }
+
+    #[test]
+    #[ignore = "needs audio hardware"]
+    fn a_speaker_that_takes_no_stereo_plays_in_mono() {
+        let _turn = lock(&TESTS);
+        let _limit = watchdog(Duration::from_secs(15));
+        fault::MONO_ONLY.store(true, SeqCst);
+        let (duplex, _events, heard) = listen();
+        thread::sleep(Duration::from_millis(500));
+        drop(duplex);
+        fault::MONO_ONLY.store(false, SeqCst);
+        let calls = heard.calls.load(SeqCst);
+        assert!(calls > 20, "{calls} calls in 0.5 s");
     }
 
     #[test]

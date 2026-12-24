@@ -8,6 +8,7 @@ use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use howl_proto::probe;
@@ -111,12 +112,21 @@ pub enum FromLink {
     Sound(SoundPacket),
 }
 
+/// A packet of voice in the queue, of the epoch it was queued in.
+struct Queued {
+    epoch: u64,
+    frame: u32,
+    packet: Vec<u8>,
+}
+
 pub type Events = mpsc::UnboundedSender<(ServerKey, u64, FromLink)>;
 
 /// The core's end of a link. Dropping it ends the link at once.
 pub struct Handle {
     msgs: mpsc::UnboundedSender<ClientMsg>,
-    voice: mpsc::Sender<(u32, Vec<u8>)>,
+    voice: mpsc::Sender<Queued>,
+    /// Counts `drop_voice`.
+    epoch: Arc<AtomicU64>,
     plane: mpsc::UnboundedSender<ToPlane>,
     check: Arc<Notify>,
     /// `None` once `bye` lets the task end by itself.
@@ -135,12 +145,14 @@ impl Handle {
         let (voice, voice_rx) = mpsc::channel(VOICE_QUEUE);
         let (plane, plane_rx) = mpsc::unbounded_channel();
         let check = Arc::new(Notify::new());
+        let epoch = Arc::new(AtomicU64::new(0));
         let tell = move |from| {
             let _ = events.send((key, link, from));
         };
         let queues = Queues {
             msgs: msgs_rx,
             voice: voice_rx,
+            epoch: epoch.clone(),
             plane: plane_rx,
             check: check.clone(),
         };
@@ -148,6 +160,7 @@ impl Handle {
         Self {
             msgs,
             voice,
+            epoch,
             plane,
             check,
             task: Some(task),
@@ -179,7 +192,18 @@ impl Handle {
     }
 
     pub fn voice(&self, frame: u32, packet: &[u8]) {
-        let _ = self.voice.try_send((frame, packet.to_vec()));
+        let _ = self.voice.try_send(Queued {
+            epoch: self.epoch.load(Ordering::Relaxed),
+            frame,
+            packet: packet.to_vec(),
+        });
+    }
+
+    /// Drops the voice still queued: the people it was said to are no longer
+    /// those the server would relay it to. A write to a slow server holds up
+    /// the link's task, and the queue with it.
+    pub fn drop_voice(&self) {
+        self.epoch.fetch_add(1, Ordering::Release);
     }
 
     /// Sends a frame a second time. Not while others wait: after a stall
@@ -187,7 +211,11 @@ impl Handle {
     /// the server holds the session's voice to.
     pub fn repeat(&self, frame: u32, packet: Vec<u8>) {
         if self.voice.capacity() > VOICE_QUEUE / 2 {
-            let _ = self.voice.try_send((frame, packet));
+            let _ = self.voice.try_send(Queued {
+                epoch: self.epoch.load(Ordering::Relaxed),
+                frame,
+                packet,
+            });
         }
     }
 }
@@ -203,7 +231,9 @@ impl Drop for Handle {
 /// What the core sends a link.
 struct Queues {
     msgs: mpsc::UnboundedReceiver<ClientMsg>,
-    voice: mpsc::Receiver<(u32, Vec<u8>)>,
+    voice: mpsc::Receiver<Queued>,
+    /// The epoch whose voice goes out.
+    epoch: Arc<AtomicU64>,
     plane: mpsc::UnboundedReceiver<ToPlane>,
     check: Arc<Notify>,
 }
@@ -692,7 +722,10 @@ impl Online {
                     self.plane.tick(Instant::now());
                 }
                 () = self.plane.wake.notified() => self.plane.tick(Instant::now()),
-                Some((frame, packet)) = self.queues.voice.recv() => {
+                Some(Queued { epoch, frame, packet }) = self.queues.voice.recv() => {
+                    if epoch != self.queues.epoch.load(Ordering::Acquire) {
+                        continue;
+                    }
                     // Empty voice is no voice: the server relays none. A
                     // packet the socket cannot take now is late anyway.
                     if (1..=MAX_VOICE).contains(&packet.len())
