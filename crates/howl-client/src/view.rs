@@ -342,7 +342,8 @@ pub enum Action {
     ShareBitrate(ShareBitrate),
     /// The layer of the watched share on `server` this user sees, by its
     /// place in `WatchLayers::offered`; `None` is the largest the path
-    /// carries. A new watch starts at `None`.
+    /// carries. The choice is that layer's size, also as the sharer
+    /// offers others. A new watch starts at `None`.
     WatchLayer {
         server: ServerKey,
         layer: Option<u8>,
@@ -563,7 +564,9 @@ pub struct WatchLayers {
     pub offered: Vec<ShareLayer>,
     /// The one this user sees now, by its place in `offered`.
     pub getting: Option<u8>,
-    /// What this user chose; `None` is the largest the path carries.
+    /// The one this user chose, by its place in `offered`, or where the
+    /// sharer no longer offers that size, the one that comes in its place;
+    /// `None` is the largest the path carries.
     pub chosen: Option<u8>,
 }
 

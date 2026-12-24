@@ -4,7 +4,9 @@
 use std::collections::{HashSet, VecDeque};
 use std::time::Duration;
 
-use howl_proto::{Codecs, ServerMsg, ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal};
+use howl_proto::{
+    Codecs, MAX_LAYERS, ServerMsg, ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal,
+};
 use tokio::time::Instant;
 
 use super::fx::Fx;
@@ -75,7 +77,7 @@ pub(super) struct Watched {
     kind: ShareKind,
     /// The layer this user chose of the share; `None` is the largest the
     /// path carries.
-    layer: Option<u8>,
+    layer: Option<Chosen>,
     /// As the room showed them when the watch began, for the notice that
     /// the share stopped and the watch's title while the sharer is away.
     name: String,
@@ -92,6 +94,44 @@ pub(super) struct Watched {
     /// The watch this one replaced, whose lane the plane keeps until the
     /// server takes this one, and goes back to if it refuses.
     replaced: Option<Box<Watched>>,
+}
+
+/// A layer chosen of a watched share. The user chooses a size, while the
+/// sharer hears a place in its offer, which another quality of the share
+/// or another size of its source moves.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Chosen {
+    place: u8,
+    /// Its lines, as the menu names it: 720 of 720p. `None` until the
+    /// sharer offers a layer at that place.
+    lines: Option<u32>,
+}
+
+impl Chosen {
+    fn at(place: u8, offer: &[(u32, u32)]) -> Self {
+        let lines = offer.get(usize::from(place)).copied().map(lines);
+        Self { place, lines }
+    }
+
+    /// The same choice in the sharer's new `offer`: its size, or the
+    /// largest below it. With none so small, the last place there may be,
+    /// where a sharer sends its smallest: the first offers of an encoder
+    /// list only the largest layers.
+    fn follow(self, offer: &[(u32, u32)]) -> Self {
+        let Some(chosen) = self.lines else {
+            return Self::at(self.place, offer);
+        };
+        let place = (offer.iter()).position(|size| lines(*size) <= chosen);
+        Self {
+            place: place.unwrap_or(MAX_LAYERS - 1) as u8,
+            ..self
+        }
+    }
+}
+
+/// The lines of a picture, either way up.
+fn lines((width, height): (u32, u32)) -> u32 {
+    width.min(height)
 }
 
 impl Watched {
@@ -276,8 +316,16 @@ impl Shares {
         Some(())
     }
 
-    /// Whether the layer chosen of the watch on `key` changed.
-    pub(super) fn watch_layer(&mut self, key: ServerKey, layer: Option<u8>) -> bool {
+    /// The user chose the layer at this place of the offer in `room`, for
+    /// the watch on `key`; whether that changed the choice.
+    pub(super) fn watch_layer(
+        &mut self,
+        key: ServerKey,
+        layer: Option<u8>,
+        room: Option<&RoomState>,
+    ) -> bool {
+        let offer = room.map_or(&[][..], |r| &r.shares.offer.0);
+        let layer = layer.map(|place| Chosen::at(place, offer));
         match &mut self.watch {
             Some((k, w)) if *k == key && w.layer != layer => {
                 w.layer = layer;
@@ -534,6 +582,12 @@ impl Shares {
             PlaneEvent::Watchers(users) => room.shares.watchers = users,
             PlaneEvent::Previewing(on) => room.shares.previewing = on,
             PlaneEvent::Offer { layers, on } => {
+                let sharer = room.shares.watching.map(|(u, _)| u);
+                if let Some((_, w)) =
+                    (self.watch.as_mut()).filter(|(k, w)| *k == key && Some(w.sharer) == sharer)
+                {
+                    w.layer = w.layer.map(|chosen| chosen.follow(&layers));
+                }
                 room.shares.offer = (layers, on);
                 fx.server_changed();
             }
@@ -633,7 +687,7 @@ impl Shares {
             sent.preview = self.preview;
             fx.out(Out::Plane(key, share::ToPlane::Preview(self.preview)));
         }
-        let layer = self.watch_on(key).and_then(|w| w.layer);
+        let layer = self.watch_on(key).and_then(|w| w.layer).map(|c| c.place);
         if layer != sent.layer {
             sent.layer = layer;
             fx.out(Out::Plane(key, share::ToPlane::Layer(layer)));
@@ -661,12 +715,13 @@ impl Shares {
 
     pub(super) fn layers_view(&self, key: ServerKey, room: &RoomState) -> WatchLayers {
         let offer = &room.shares.offer;
+        let last = offer.0.len().checked_sub(1).map_or(u8::MAX, |n| n as u8);
         WatchLayers {
             offered: (offer.0.iter())
                 .map(|&(width, height)| ShareLayer { width, height })
                 .collect(),
             getting: offer.1,
-            chosen: self.watch_on(key).and_then(|w| w.layer),
+            chosen: (self.watch_on(key).and_then(|w| w.layer)).map(|c| c.place.min(last)),
         }
     }
 }
