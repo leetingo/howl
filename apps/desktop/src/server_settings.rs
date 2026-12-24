@@ -693,14 +693,14 @@ fn new_channel(state: State, key: ServerKey) -> impl IntoElement {
 fn members(state: State, key: ServerKey, open: Signal<Option<UserId>>) -> impl IntoElement {
     let rows = move || state.live.member_rows(key);
     view()
-        .child(group().child(each(rows, |r| r.id, move |r, _| member_row(state, r))))
+        .child(group().child(each(rows, |r| r.id, move |r, _| member_row(state, key, r))))
         .child(extensions::members_group(state, open))
 }
 
-/// A member: their avatar, dimmed while offline, their name over whether
-/// online or when last seen, and a key to the admin actions this user may
-/// take on them, absent where there are none.
-fn member_row(state: State, row: ReadSignal<MemberRow>) -> impl IntoElement {
+/// A member: their avatar, dimmed and with no picture while offline, their
+/// name over whether online or when last seen, and a key to the admin
+/// actions this user may take on them, absent where there are none.
+fn member_row(state: State, key: ServerKey, row: ReadSignal<MemberRow>) -> impl IntoElement {
     let actions = move || -> Vec<(ServerKey, PersonAction)> {
         let Some(server) = state.live.server() else {
             return Vec::new();
@@ -726,15 +726,7 @@ fn member_row(state: State, row: ReadSignal<MemberRow>) -> impl IntoElement {
         }
         items
     };
-    let face = move || {
-        let r = row.get();
-        Face {
-            image: None,
-            initial: scene::initial(&r.name),
-            color: colors().avatar(r.color),
-            dot: None,
-        }
-    };
+    let face = move || row.with(|r| face(state.live.member_face_on(key, r)));
     let online = move || row.with(|r| r.online);
     let spoken = move || row.with(|r| r.spoken(state.live.now.get()));
     view()
