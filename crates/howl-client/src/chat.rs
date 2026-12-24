@@ -30,7 +30,8 @@ pub struct Line {
     /// The author's name and color when they sent it.
     pub name: String,
     pub color: Color,
-    /// The server's stamp once sent, this device's clock before.
+    /// The server's stamp once sent; before, this device's clock as it was
+    /// written or sent again, but no less than `Chats::latest`.
     pub at: u64,
     pub text: String,
     pub mentions: Vec<Mention>,
@@ -418,6 +419,15 @@ impl Chats {
     pub fn tail(&self, channel: ChannelId) -> Option<u64> {
         let lines = self.lines(channel).filter_map(|l| l.seq);
         lines.chain(self.events(channel).map(|e| e.seq)).max()
+    }
+
+    /// The latest server's stamp on a line of either kind the channel holds,
+    /// 0 with none. The chat places a message not numbered yet by its time:
+    /// it takes this one as it goes when the device's clock is slow.
+    pub fn latest(&self, channel: ChannelId) -> u64 {
+        let lines = self.lines(channel).filter(|l| l.seq.is_some());
+        let events = self.events(channel).map(|e| e.at);
+        lines.map(|l| l.at).chain(events).max().unwrap_or(0)
     }
 
     /// The channel holds the line `seq`, of either kind.

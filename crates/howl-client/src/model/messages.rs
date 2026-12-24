@@ -409,6 +409,7 @@ impl Messages {
         outbox: Option<&mut Outbox>,
         fx: &mut Fx,
     ) {
+        line.at = line.at.max(self.chats.latest(channel));
         if let Some(outbox) = outbox {
             outbox.line(line.id, line.uploads());
             line.delivery = Delivery::Sending;
@@ -449,7 +450,7 @@ impl Messages {
         s.messages.retried.remove(&line.say_id);
         let (channel, mut line) = self.chats.take(id).unwrap();
         line.delivery = Delivery::Sending;
-        line.at = now_ms();
+        line.at = now_ms().max(self.chats.latest(channel));
         s.outbox.line(id, line.uploads());
         self.add_line(key, channel, line, fx);
         Ok(true)

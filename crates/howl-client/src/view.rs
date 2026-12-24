@@ -1571,8 +1571,8 @@ pub struct Message {
     pub color: Color,
     /// As for a member, while another person present has the name.
     pub suffix: Option<String>,
-    /// Milliseconds since the Unix epoch: the server's stamp once sent, this
-    /// device's clock before.
+    /// Milliseconds since the Unix epoch: the server's stamp once sent;
+    /// before, this device's clock, but no earlier than the lines above it.
     pub at_ms: u64,
     /// Empty for a picture, a file or a sticker alone.
     pub text: String,

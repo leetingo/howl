@@ -295,6 +295,44 @@ fn the_chat_shown_goes_with_its_channel_and_the_send_target_with_it() {
     assert_eq!(t.room(A).viewing, None);
 }
 
+/// On a device whose clock is slow, this user's message shows after the
+/// lines that are here as they send it, and again as they resend it; what
+/// comes later goes below it.
+#[test]
+fn an_own_message_goes_last_on_a_device_with_a_slow_clock() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    let ahead = now_ms() + 120_000;
+    let bob = |seq, text| howl_proto::Chat {
+        at: ahead + seq,
+        ..chat(UserId([2; 32]), seq, text)
+    };
+    let texts = |t: &mut T| {
+        t.said(A)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect::<Vec<_>>()
+    };
+    t.msg(A, link, heard(1, bob(1, "one")));
+    t.say("mine");
+    assert_eq!(texts(&mut t), ["one", "mine"]);
+    t.msg(A, link, heard(1, bob(2, "two")));
+    assert_eq!(texts(&mut t), ["one", "mine", "two"]);
+
+    let id = t.chat(A).unwrap().messages[1].id;
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    let link = T::dialed(&t.retry(A), A);
+    t.welcome(A, link, &["Lobby", "Side"]);
+    t.msg(A, link, came_at(1, 3, ahead + 3));
+    t.resend(id);
+    assert_eq!(texts(&mut t), ["one", "two", "mine"]);
+    let shown = t.chat(A).unwrap();
+    assert!(
+        shown.messages[2].at_ms >= shown.events[0].at,
+        "and after them"
+    );
+}
+
 /// Each message has its own `SayId`, and the server's copy names it, so
 /// an echo finds its line whatever the order the echoes come in.
 #[test]
@@ -923,13 +961,14 @@ fn a_message_still_sending_when_the_client_stopped_shows_as_failed() {
     assert_eq!(t.said(A), [s("late", Delivery::Failed)]);
 }
 
-/// A message still sending stays beside the last 500 sent, even when the
-/// server's clock runs ahead of this device's, so its echo finds it.
+/// A message still sending stays beside the 500 that came since, so its
+/// echo finds it.
 #[test]
 fn trimming_keeps_a_message_still_sending() {
     let mut t = T::new();
     let link = t.online(A, vec![]);
     let ahead = now_ms() + 3_600_000;
+    let mine = echo(&t.say("mine").1, ahead + 500);
     for n in 0..500 {
         t.msg(
             A,
@@ -937,7 +976,6 @@ fn trimming_keeps_a_message_still_sending() {
             heard(1, chat(UserId([2; 32]), ahead + n, "theirs")),
         );
     }
-    let mine = echo(&t.say("mine").1, ahead + 500);
     let said = t.said(A);
     assert_eq!((said.len(), &said[0]), (501, &s("mine", Delivery::Sending)));
     t.msg(A, link, heard(1, mine));
@@ -1601,6 +1639,17 @@ fn came(channel: u32, seq: u64) -> ServerMsg {
     ServerMsg::Presence {
         channel: ChannelId(channel),
         presence: presence(channel, seq),
+    }
+}
+
+/// As `came`, at a time.
+fn came_at(channel: u32, seq: u64, at: u64) -> ServerMsg {
+    ServerMsg::Presence {
+        channel: ChannelId(channel),
+        presence: Presence {
+            at,
+            ..presence(channel, seq)
+        },
     }
 }
 
