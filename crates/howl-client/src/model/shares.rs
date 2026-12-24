@@ -300,7 +300,7 @@ impl Shares {
             Some(share) => {
                 let r = room.as_deref()?;
                 let fresh = Watched::of(r, share)?;
-                let lane = r.shares.watching.map(|(u, _)| u);
+                let lane = r.shares.on_link.watching.map(|(u, _)| u);
                 let mut held = match self.watch.take_if(|(k, _)| *k == key) {
                     Some((_, mut w)) => {
                         let replaced = w.replaced.take().map(|w| *w);
@@ -331,7 +331,7 @@ impl Shares {
         layer: Option<u8>,
         room: Option<&RoomState>,
     ) -> bool {
-        let offer = room.map_or(&[][..], |r| &r.shares.offer.0);
+        let offer = room.map_or(&[][..], |r| &r.shares.on_link.offer.0);
         let layer = layer.map(|place| Chosen::at(place, offer));
         match &mut self.watch {
             Some((k, w)) if *k == key && w.layer != layer => {
@@ -448,7 +448,7 @@ impl Shares {
             ServerMsg::Shares(all) => {
                 started.known.extend(all.iter().map(|s| s.id));
                 let lanes = &mut room.shares;
-                lanes.stills.clear();
+                lanes.on_link.stills.clear();
                 lanes.list = all;
                 lanes.known = true;
             }
@@ -456,7 +456,7 @@ impl Shares {
                 let shows = |s: &ShareInfo| s.id == share && watchable(room, s);
                 if room.shares.list.iter().any(shows) {
                     let still = jpeg.map(|j| prepare::shown(&j));
-                    let stills = &mut room.shares.stills;
+                    let stills = &mut room.shares.on_link.stills;
                     // One that does not decode leaves the one before.
                     if !matches!(still, Some(None)) {
                         stills.retain(|(s, _)| *s != share);
@@ -533,7 +533,7 @@ impl Shares {
                 // The plane went back to the lane the server kept, and the
                 // watch it served goes on as it was.
                 let lanes = &room.shares;
-                let kept = lanes.watching.and_then(|(u, _)| lanes.sharing(u));
+                let kept = lanes.on_link.watching.and_then(|(u, _)| lanes.sharing(u));
                 let replaced = (self.watch.take_if(|(k, _)| *k == key))
                     .and_then(|(_, w)| w.replaced)
                     .map(|w| *w);
@@ -584,7 +584,7 @@ impl Shares {
                     }
                 }
                 let sharer = feed.map(|(u, _)| u);
-                let lanes = &mut room.shares;
+                let lanes = &mut room.shares.on_link;
                 let new = lanes.watching.map(|(u, _)| u) != sharer;
                 let speaker =
                     (new && sharer.is_some()).then(|| voices.new_speaker(share_volume, fx));
@@ -597,28 +597,28 @@ impl Shares {
                     fx.extend(old.map(Out::Forget));
                 }
             }
-            PlaneEvent::Watchers(users) => room.shares.watchers = users,
-            PlaneEvent::Previewing(on) => room.shares.previewing = on,
+            PlaneEvent::Watchers(users) => room.shares.on_link.watchers = users,
+            PlaneEvent::Previewing(on) => room.shares.on_link.previewing = on,
             PlaneEvent::Offer { layers, on } => {
-                let sharer = room.shares.watching.map(|(u, _)| u);
+                let sharer = room.shares.on_link.watching.map(|(u, _)| u);
                 if let Some((_, w)) =
                     (self.watch.as_mut()).filter(|(k, w)| *k == key && Some(w.sharer) == sharer)
                 {
                     w.layer = w.layer.map(|chosen| chosen.follow(&layers));
                 }
-                room.shares.offer = (layers, on);
+                room.shares.on_link.offer = (layers, on);
                 fx.server_changed();
             }
             PlaneEvent::Playback(playback) => {
-                room.shares.playback = playback;
+                room.shares.on_link.playback = playback;
                 fx.server_changed();
             }
             PlaneEvent::Reach(seconds) => {
-                room.shares.reach = seconds;
+                room.shares.on_link.reach = seconds;
                 fx.server_changed();
             }
             PlaneEvent::Size(width, height) => {
-                let shows = room.shares.watching.map(|(u, _)| u);
+                let shows = room.shares.on_link.watching.map(|(u, _)| u);
                 if let Some((_, w)) =
                     (self.watch.as_mut()).filter(|(k, w)| *k == key && Some(w.sharer) == shows)
                 {
@@ -736,7 +736,7 @@ impl Shares {
     }
 
     pub(super) fn layers_view(&self, key: ServerKey, room: &RoomState) -> WatchLayers {
-        let offer = &room.shares.offer;
+        let offer = &room.shares.on_link.offer;
         let last = offer.0.len().checked_sub(1).map_or(u8::MAX, |n| n as u8);
         WatchLayers {
             offered: (offer.0.iter())
@@ -759,10 +759,19 @@ fn clear_problem(room: Option<&mut RoomState>) {
 pub(super) struct Lanes {
     /// Every share that runs on the server, as it states them.
     list: Vec<ShareInfo>,
-    /// The newest still of each share in this user's channel that has one.
-    stills: Vec<(ShareId, Still)>,
     /// The server listed the shares to this session.
     pub(super) known: bool,
+    /// With when it expires.
+    pub(super) problem: Option<(ShareProblem, Instant)>,
+    pub(super) on_link: OnLink,
+}
+
+/// What the shares have of one link. It ends with the link, though the
+/// room stays on the screen while the link is dialed again.
+#[derive(Default)]
+pub(super) struct OnLink {
+    /// The newest still of each share in this user's channel that has one.
+    stills: Vec<(ShareId, Still)>,
     /// The sharer whose lane the link holds, and whether a path carries
     /// its pictures.
     pub(super) watching: Option<(UserId, bool)>,
@@ -780,8 +789,6 @@ pub(super) struct Lanes {
     /// The media's speaker for the sound of that share: a new one for each
     /// watch, so no sound of an earlier one plays in its track.
     pub(super) sound: Option<u32>,
-    /// With when it expires.
-    pub(super) problem: Option<(ShareProblem, Instant)>,
 }
 
 impl Lanes {
@@ -808,34 +815,29 @@ impl Lanes {
 
     pub(super) fn still(&self, id: UserId) -> Option<Still> {
         let s = self.list.iter().find(|s| s.user == id)?;
-        let (_, still) = self.stills.iter().find(|(share, _)| *share == s.id)?;
+        let mut stills = self.on_link.stills.iter();
+        let (_, still) = stills.find(|(share, _)| *share == s.id)?;
         Some(still.clone())
     }
 
     /// Drops the stills of the shares that ended.
     fn keep_stills(&mut self) {
         let list = &self.list;
-        self.stills
-            .retain(|(share, _)| list.iter().any(|s| s.id == *share));
+        let stills = &mut self.on_link.stills;
+        stills.retain(|(share, _)| list.iter().any(|s| s.id == *share));
     }
 
     /// This user left the channel of every still here.
     pub(super) fn left_channel(&mut self) {
-        self.stills.clear();
+        self.on_link.stills.clear();
     }
 
     /// The link ended: its lanes, the preview and the sound of the watch
     /// went with it, and no one tells of a share that ends or shows
     /// something else, so the stills go too. The server sends them again.
     pub(super) fn drop_lanes(&mut self, fx: &mut Fx) {
-        self.stills.clear();
-        self.watching = None;
-        self.previewing = false;
-        self.offer = Default::default();
-        self.playback = Playback::Live;
-        self.reach = 0;
-        self.watchers.clear();
-        fx.extend(self.sound.take().map(Out::Forget));
+        let ended = std::mem::take(&mut self.on_link);
+        fx.extend(ended.sound.map(Out::Forget));
     }
 }
 

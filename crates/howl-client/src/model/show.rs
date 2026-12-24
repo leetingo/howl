@@ -204,12 +204,12 @@ impl Model {
             share: self.shares.share_view(e.saved.key),
             shares_known: r.shares.known,
             watch: self.shares.watch_view(e.saved.key, r),
-            watching: (r.shares.watching).map(|(sharer, ready)| Feed { sharer, ready }),
-            watchers: r.shares.watchers.clone(),
-            previewing: r.shares.previewing,
+            watching: (r.shares.on_link.watching).map(|(sharer, ready)| Feed { sharer, ready }),
+            watchers: r.shares.on_link.watchers.clone(),
+            previewing: r.shares.on_link.previewing,
             watch_layers: self.shares.layers_view(e.saved.key, r),
-            playback: r.shares.playback,
-            reach: r.shares.reach,
+            playback: r.shares.on_link.playback,
+            reach: r.shares.on_link.reach,
             share_problem: r.shares.problem.map(|(p, _)| p),
         });
         Server {
