@@ -262,7 +262,7 @@ async fn run(dial: Dial, queues: Queues, video: Arc<dyn Video>, tell: impl Fn(Fr
 /// without logging in.
 pub async fn probe(addr: &str) -> Result<ServerKey, Failure> {
     let learn = async {
-        let stream = TcpStream::connect(addr).await?;
+        let stream = howl_proto::dial(addr).await?;
         Ok::<_, LinkFailure>(howl_proto::server_key(stream).await?)
     };
     match timeout(CONNECT_TIMEOUT, learn).await {
@@ -292,7 +292,7 @@ struct Welcome {
 pub async fn connect(
     dial: &Dial,
 ) -> Result<(Link<TcpStream>, SocketAddr, SocketAddr), LinkFailure> {
-    let stream = TcpStream::connect(&dial.addr).await?;
+    let stream = howl_proto::dial(&dial.addr).await?;
     stream.set_nodelay(true)?;
     let peer = stream.peer_addr()?;
     let from = stream.local_addr()?;

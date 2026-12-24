@@ -338,7 +338,7 @@ async fn open(
     opening: Open,
 ) -> Result<(Link<TcpStream>, View), Failure> {
     let opened = async {
-        let stream = TcpStream::connect(&addr)
+        let stream = howl_proto::dial(&addr)
             .await
             .map_err(|e| Failure::Link(e.into()))?;
         let mut link = howl_proto::connect(stream, &me, &server.0)

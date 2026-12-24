@@ -3,6 +3,7 @@
 mod blob;
 #[cfg(feature = "cli")]
 pub mod cli;
+mod dial;
 mod ext;
 mod identity_file;
 mod invite;
@@ -26,6 +27,7 @@ pub use blob::{
     PUT_REFILL, Picture, Purpose, SMALL_BLOBS_IN_FLIGHT, STICKER_FRAME, STICKER_SIDE, STICKER_TIME,
     STILL_SIDE, Sticker, THUMB_SIDE, jpeg_dimensions, valid_still, webp_dimensions, webp_still,
 };
+pub use dial::dial;
 pub use ext::{ExtAct, ExtEvent};
 pub use identity_file::{OpenError, replace_keypair};
 pub use invite::{DEFAULT_PORT, Invite, dial_addr, host_of};
