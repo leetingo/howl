@@ -6,7 +6,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
@@ -537,14 +537,26 @@ impl Reach {
     }
 }
 
-/// Why `start` started no core.
-#[derive(Debug)]
+/// Why `start` started no core. The app then shows one page, which says
+/// `lines`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotStarted {
     /// A later build of Howl wrote the client's data. The core reads none
-    /// of it and leaves it as it is; the app says so, and only an update
-    /// gets past it.
+    /// of it and leaves it as it is; only an update gets past it.
     NewerData,
-    Io(io::Error),
+    /// The client's data does not open: a full disk is enough, as is a
+    /// damaged file, which the core never replaces.
+    Unreadable,
+}
+
+impl NotStarted {
+    /// What is wrong with the data, then what to do about it.
+    pub fn lines(self) -> (Word, Word) {
+        match self {
+            NotStarted::NewerData => (strings::NEWER_DATA, strings::UPDATE_HOWL),
+            NotStarted::Unreadable => (strings::UNREADABLE_DATA, strings::CHECK_STORAGE),
+        }
+    }
 }
 
 /// Starts the core on `dir` with the voice `media` and the share and
@@ -562,7 +574,12 @@ pub fn start(
     let (started, mut updates) =
         Core::start(dir, media, video).map_err(|e| match NewerStore::of(&e) {
             Some(_) => NotStarted::NewerData,
-            None => NotStarted::Io(e),
+            None => {
+                // Not `eprintln!`, which panics where the log is a file on
+                // the same full disk.
+                let _ = writeln!(io::stderr(), "howl: the data does not open: {e}");
+                NotStarted::Unreadable
+            }
         })?;
     CORE.set(Some(started));
     #[cfg(feature = "testing")]

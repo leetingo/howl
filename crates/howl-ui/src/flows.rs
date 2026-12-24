@@ -92,6 +92,10 @@ define_flows! {
     /// Data a later build wrote: the app says 数据来自更新版本的 Howl and
     /// 请更新 Howl, starts no core, and leaves the data as it is.
     NEWER_DATA = "newer_data",
+    /// Data that does not open, as a damaged file: the app says 无法打开
+    /// Howl 的数据 and what to do, and leaves the data as it is. On the
+    /// desktop closing that window ends the app.
+    UNREADABLE_DATA = "unreadable_data",
     /// Scrolled up near its top, the chat asks for older messages, the top
     /// line says so, and the message in view stays in place as they come;
     /// at the first message the line says there are no more.

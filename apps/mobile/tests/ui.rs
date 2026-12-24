@@ -2764,6 +2764,8 @@ fn every_flow(os: Os) {
     let mut covered = flows(os);
     newer_data(os);
     covered.push(flows::NEWER_DATA);
+    unreadable_data(os);
+    covered.push(flows::UNREADABLE_DATA);
     language(os);
     covered.push(flows::LANGUAGE);
     check_update(os);
@@ -5531,6 +5533,27 @@ fn newer_data(os: Os) {
         before,
         "{os:?}: left as it was"
     );
+}
+
+/// A damaged data file: the app says that it cannot open the data and
+/// what to do, and leaves the file as it is.
+fn unreadable_data(os: Os) {
+    let dirs = tempfile::tempdir().unwrap();
+    let dir = dirs.path().join("me");
+    std::fs::create_dir(&dir).unwrap();
+    let store = dir.join(howl_client::STORE_FILE);
+    let damaged = [0x5a; 4096];
+    std::fs::write(&store, damaged).unwrap();
+
+    let mut app = start(os, &dir);
+    until(&mut app, "why Howl does not start", |a| {
+        named(a, "无法打开 Howl 的数据").is_some()
+            && named(a, "请检查存储空间，然后重新启动 Howl").is_some()
+    });
+    assert!(named(&app, "加入").is_none(), "{os:?}: no way in");
+    drop(app);
+    let after = std::fs::read(&store).unwrap();
+    assert_eq!(after, damaged, "{os:?}: left as it was");
 }
 
 /// The words of this test's people, server and channels, which stay as

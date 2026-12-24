@@ -7,7 +7,7 @@
 use nsh_core::element::desktop::window;
 use nsh_core::prelude::*;
 
-use howl_ui::strings;
+use howl_ui::live::NotStarted;
 use howl_ui::theme::{PHONE, colors, weight};
 
 use crate::state::{Page, Setting, start};
@@ -15,8 +15,9 @@ use crate::{channel, chat, home, inbox, preview, settings, sheets, viewer, watch
 
 #[component]
 pub fn App() -> impl IntoElement {
-    let Some(state) = start() else {
-        return window().id("main").content(newer_data);
+    let state = match start() {
+        Ok(state) => state,
+        Err(why) => return window().id("main").content(move || no_core(why)),
     };
     let has = move |page: Page| move || state.route.get().pages().contains(&page);
     let launch = howl_ui::onboarding::launch(howl_ui::onboarding::Layout::Phone);
@@ -68,10 +69,11 @@ pub fn App() -> impl IntoElement {
     })
 }
 
-/// The page when a later build wrote the app's data: it says so and asks
-/// for an update. Nothing on it can change that data.
-fn newer_data() -> impl IntoElement {
+/// The page when the app's data started no core: it says why and what to
+/// do. Nothing on it can change that data.
+fn no_core(why: NotStarted) -> impl IntoElement {
     let l = &PHONE;
+    let (wrong, remedy) = why.lines();
     view()
         .flex_1()
         .justify_center()
@@ -79,14 +81,14 @@ fn newer_data() -> impl IntoElement {
         .gap(px(l.icon_text))
         .bg(move || colors().surface_rail)
         .child(
-            text(strings::NEWER_DATA)
+            text(wrong)
                 .text_size(px(l.nav_title))
                 .font_weight(weight(l.bold))
                 .text_color(move || colors().text_primary)
                 .role(AccessibilityRole::Text),
         )
         .child(
-            text(strings::UPDATE_HOWL)
+            text(remedy)
                 .text_size(px(l.body))
                 .text_color(move || colors().text_secondary)
                 .role(AccessibilityRole::Text),

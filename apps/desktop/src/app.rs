@@ -19,7 +19,7 @@ use nsh_core::desktop::{
 };
 use nsh_core::element::Root;
 use nsh_core::element::desktop::{
-    OpenChange, on_app_quit, on_quit_request, on_reopen, quit, set_quit_mode,
+    OpenChange, current_window, on_app_quit, on_quit_request, on_reopen, quit, set_quit_mode,
     set_quit_request_options, window,
 };
 use nsh_core::platform::Os;
@@ -114,8 +114,8 @@ pub fn configure(config: Config) {
     *slot = Some(config);
 }
 
-/// The app's state, or `None` when a later build wrote the client's data.
-fn start() -> Option<State> {
+/// The app's state, or why the client's data started no core.
+fn start() -> Result<State, NotStarted> {
     let config = CONFIG
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -141,11 +141,8 @@ fn start() -> Option<State> {
     // The client makes the identity when the window first starts.
     let audio_media: Box<dyn Media> = config.media.unwrap_or_else(|| Box::new(()));
     let video = config.video.unwrap_or_else(|| Arc::new(()));
-    match live::start(state, &config.dir, audio_media, video) {
-        Ok(()) => state.guide.started(&config.dir),
-        Err(NotStarted::NewerData) => return None,
-        Err(NotStarted::Io(e)) => panic!("the client's directory is writable: {e}"),
-    }
+    live::start(state, &config.dir, audio_media, video)?;
+    state.guide.started(&config.dir);
     if let Some(name) = config.name {
         // A name the core would refuse is the user's to fix on the card.
         let _ = core(|c| c.set_name(&name));
@@ -155,7 +152,7 @@ fn start() -> Option<State> {
         state.joining.set(Some(invite.key));
         core(|c| c.add_server(invite));
     }
-    Some(state)
+    Ok(state)
 }
 
 #[component]
@@ -163,13 +160,13 @@ pub fn App() -> impl IntoElement {
     let started = start();
     // Closing the main window keeps the app and its call running while
     // 关闭窗口后继续在后台运行 holds: the menu bar or tray icon, the Dock
-    // and a later launch open it again. Off, or with data from a later
-    // build and so no state, closing it ends the app on every platform.
+    // and a later launch open it again. Off, or with data that started no
+    // core and so no state, closing it ends the app on every platform.
     // However the app ends (its last window, Quit, the icon's 退出 Howl,
     // the system), the core ends first, as nothing drops what a process
     // holds at its exit.
     effect(move || {
-        set_quit_mode(if started.is_some_and(|s| s.keep_running.get()) {
+        set_quit_mode(if started.is_ok_and(|s| s.keep_running.get()) {
             QuitMode::Explicit
         } else {
             QuitMode::LastWindowClosed
@@ -185,7 +182,7 @@ pub fn App() -> impl IntoElement {
         on_quit_request(quit);
         set_quit_request_options(QuitRequestOptions::default().system(true));
     }
-    if let Some(state) = started {
+    if let Ok(state) = started {
         on_reopen(move || state.show_window());
         tray::tray(state);
         crate::idle::watch();
@@ -222,7 +219,7 @@ pub fn App() -> impl IntoElement {
         });
     let launch = howl_ui::onboarding::launch(Layout::Desktop);
     match started {
-        Some(state) => window
+        Ok(state) => window
             .open(state.window_open)
             .on_open_change(move |e: &OpenChange| {
                 state.window_open.set(e.open);
@@ -231,13 +228,18 @@ pub fn App() -> impl IntoElement {
                 }
             })
             .content(move || main(state).child(launch())),
-        None => window.content(newer_data),
+        Err(why) => window.content(move || no_core(why)),
     }
 }
 
-/// The window when a later build wrote the client's data: it says so and
-/// asks for an update. Nothing in it can change that data.
-fn newer_data() -> impl IntoElement {
+/// The window when the client's data started no core: it says why and
+/// what to do. Nothing in it can change that data.
+fn no_core(why: NotStarted) -> impl IntoElement {
+    let (wrong, remedy) = why.lines();
+    // Windows sends each later launch here, where this window may lie
+    // under others.
+    let window = current_window();
+    on_reopen(move || window.focus());
     view()
         .flex_1()
         .justify_center()
@@ -245,14 +247,14 @@ fn newer_data() -> impl IntoElement {
         .gap(px(theme::SPACE_3))
         .bg(move || colors().surface_window)
         .child(
-            text(strings::NEWER_DATA)
+            text(wrong)
                 .font(theme::FONT_BODY_STRONG)
                 .font_weight(theme::weight(theme::WEIGHT_STRONG))
                 .text_color(move || colors().text_primary)
                 .role(AccessibilityRole::Text),
         )
         .child(
-            text(strings::UPDATE_HOWL)
+            text(remedy)
                 .font(theme::FONT_BODY)
                 .text_color(move || colors().text_secondary)
                 .role(AccessibilityRole::Text),
