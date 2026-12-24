@@ -2087,7 +2087,8 @@ impl Hub {
     }
 
     /// The server stops: each member online, and each one lost within the
-    /// grace, goes offline in the history.
+    /// grace, goes offline in the history. No `end` notes when it last saw
+    /// those online, so this does.
     fn stop(&mut self) {
         self.offline(Instant::now() + OFFLINE_GRACE);
         let members: Vec<_> = (self.online.iter())
@@ -2095,7 +2096,8 @@ impl Hub {
             .map(|(id, s)| (self.user(*id, s), spot(&s.place)))
             .collect();
         for (user, at) in members {
-            self.went(&user, Some(at), None, now_ms());
+            self.book.saw(user.id, now);
+            self.went(&user, Some(at), None, now);
         }
     }
 
@@ -2113,9 +2115,11 @@ impl Hub {
             // A new login of the same user replaced it: the login tells.
             // One lost waits for the grace, in which a login tells.
             if shown && why != Ending::Closed(CloseReason::Replaced) {
+        let now = now_ms();
                 let (user, was, at) = (self.user(id, &s), spot(&s.place), now_ms());
                 if why.may_return() {
                     let due = Instant::now() + OFFLINE_GRACE;
+        self.keep_book();
                     let dropped = Dropped {
                         user,
                         spot: was,
@@ -5287,8 +5291,8 @@ mod tests {
         assert_eq!(events.len(), 2 * HISTORY + 1, "with the login's");
     }
 
-    /// The server stops: each member online goes offline in the history,
-    /// and the disk keeps it.
+    /// The server stops: each member online goes offline in the history and
+    /// was last seen now, and the disk keeps both.
     #[test]
     fn a_stop_takes_each_member_offline_in_the_history() {
         let dir = tempfile::tempdir().unwrap();
@@ -5321,6 +5325,10 @@ mod tests {
             ]
         );
         assert_eq!(lines[2].at, DROPPED_AT, "as of when its link was lost");
+        for id in [ann, bob] {
+            hub.book.saw(id, DROPPED_AT);
+        }
+        hub.keep_book();
     }
 
     /// A member lost in a channel deleted within the grace goes offline in
@@ -5341,6 +5349,9 @@ mod tests {
         hub.leave(1, Ending::Lost);
         hub.act(UserId([3; 32]), 3, Act::Msg(ClientMsg::DeleteChannel(SIDE)));
         // The channel is gone on the disk long before the grace passes.
+        let members = crate::store::book(&db, now_ms()).unwrap().members;
+        assert_eq!(members[&ann].seen, lines[3].at);
+        assert_eq!(members[&bob].seen, DROPPED_AT);
         let kept = hub.keep_book();
         let mut saved = hub.writes.saved();
         saved.wait_for(|s| s.book >= kept).await.unwrap();
