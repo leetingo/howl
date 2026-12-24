@@ -970,8 +970,8 @@ async fn run(
 /// A receiver plays the first that comes and drops the other. It waits no
 /// longer than for the FEC the next packet carries, but gets the whole
 /// frame, and loses it only if both datagrams are lost. In runs of the
-/// jitter buffer at 20 % loss, PLCMOS rose from 3.49 to 3.75 and at 30 %
-/// from 3.00 to 3.58, at the same delay. The server's budget for a session
+/// jitter buffer at 20 % loss, PLCMOS rose from 3.43 to 3.74 and at 30 %
+/// from 3.05 to 3.57, there with 20 ms more delay. The server's budget for a session
 /// has held twice its voice since the first release.
 #[derive(Default)]
 struct Repeats {
