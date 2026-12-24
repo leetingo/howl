@@ -54,6 +54,9 @@ public final class Lens {
     /** It said the phone turned to the other shape. */
     private boolean told;
 
+    /** The next open. One at most is due, as a camera may tell of one failure twice. */
+    private final Runnable nextOpen = this::openCamera;
+
     // On the relay's thread.
     private CameraDevice device;
     private CameraCaptureSession session;
@@ -150,7 +153,8 @@ public final class Lens {
     }
 
     private void openCamera() {
-        if (closed) return;
+        // A second open of the camera would take it from the first.
+        if (closed || device != null) return;
         CameraManager manager = context.getSystemService(CameraManager.class);
         try {
             manager.openCamera(id, new CameraDevice.StateCallback() {
@@ -161,7 +165,7 @@ public final class Lens {
                         return;
                     }
                     device = camera;
-                    startSession();
+                    startSession(camera);
                 }
 
                 @Override
@@ -177,42 +181,47 @@ public final class Lens {
         } catch (SecurityException e) {
             failed(handle, DENIED);
         } catch (CameraAccessException | RuntimeException e) {
-            handler.postDelayed(this::openCamera, RETRY_MS);
+            openLater();
         }
+    }
+
+    private void openLater() {
+        handler.removeCallbacks(nextOpen);
+        handler.postDelayed(nextOpen, RETRY_MS);
     }
 
     /** Another app, or the system, took the camera: open it again later. */
     private void retry(CameraDevice camera) {
         if (camera == device) shut();
         else camera.close();
-        handler.postDelayed(this::openCamera, RETRY_MS);
+        openLater();
     }
 
-    private void startSession() {
+    private void startSession(CameraDevice camera) {
         Surface input = relay.input();
         try {
-            device.createCaptureSession(Arrays.asList(input), new CameraCaptureSession.StateCallback() {
+            camera.createCaptureSession(Arrays.asList(input), new CameraCaptureSession.StateCallback() {
                 @Override
                 public void onConfigured(CameraCaptureSession s) {
-                    if (device == null || closed) return;
+                    if (camera != device || closed) return;
                     session = s;
                     try {
-                        CaptureRequest.Builder request = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
+                        CaptureRequest.Builder request = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
                         request.addTarget(input);
                         if (fps != null) request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fps);
                         s.setRepeatingRequest(request.build(), null, handler);
                     } catch (CameraAccessException | RuntimeException e) {
-                        retry(device);
+                        retry(camera);
                     }
                 }
 
                 @Override
                 public void onConfigureFailed(CameraCaptureSession s) {
-                    retry(device);
+                    retry(camera);
                 }
             }, handler);
         } catch (CameraAccessException | RuntimeException e) {
-            retry(device);
+            retry(camera);
         }
     }
 
