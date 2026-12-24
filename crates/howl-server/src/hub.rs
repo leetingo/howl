@@ -1352,6 +1352,8 @@ impl Hub {
             // Before the news, so voice a client sends at a new quality
             // after hearing it finds its budget.
             self.tell_voice();
+            // An icon that went, or whose channel did, is pinned no longer.
+            self.pins_dropped = true;
             self.send(To::All, ServerMsg::Server(self.book.info.clone()));
         }
     }
@@ -4407,6 +4409,30 @@ mod tests {
         let (side, _lock) = crate::store::open(&dir.path().join("chat.db"), &[]).unwrap();
         let disk: Vec<_> = crate::store::blobs(&side).unwrap().into_keys().collect();
         assert_eq!(disk, index);
+    }
+
+    /// The icons, the avatars and the stickers may hold more than the quota,
+    /// so one that goes frees its room at once.
+    #[test]
+    fn an_icon_taken_away_frees_its_room_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut hub, thread) = hub_on_disk(dir.path(), 15);
+        let ann = join(&mut hub, [1; 32], 1, 64);
+        hub.book.members.get_mut(&ann.id).unwrap().admin = true;
+        let act = |hub: &mut Hub, msg| {
+            hub.act(ann.id, 1, Act::Msg(msg));
+            hub.settle();
+        };
+        let icon = store(&mut hub, ann.id, 1, 1, 10);
+        act(&mut hub, ClientMsg::SetServerIcon(Some(icon)));
+        let avatar = store(&mut hub, ann.id, 1, 2, 10);
+        act(&mut hub, ClientMsg::SetAvatar(Some(avatar)));
+        assert!(hub.index.get(icon).is_some() && hub.index.get(avatar).is_some());
+        act(&mut hub, ClientMsg::SetServerIcon(None));
+        assert!(hub.index.get(icon).is_none(), "20 of 15 bytes stay");
+        assert!(hub.index.get(avatar).is_some());
+        drop(hub);
+        thread.join().unwrap();
     }
 
     /// The blobs the hub's index has, and those of the database in `dir`,
