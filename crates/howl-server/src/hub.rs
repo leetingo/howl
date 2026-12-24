@@ -273,6 +273,37 @@ struct Session {
     held: VecDeque<(u64, Held)>,
 }
 
+impl Session {
+    /// One that starts: shown, `Online`, with no note and no game.
+    fn new(
+        (name, color, avatar): (String, Color, Option<Hash>),
+        voice: VoiceId,
+        (conn, rev, ip): (u64, u16, IpAddr),
+        place: Place,
+        out: Out,
+    ) -> Self {
+        Self {
+            name,
+            color,
+            avatar,
+            voice,
+            conn,
+            rev,
+            ip,
+            out,
+            shown: true,
+            place,
+            availability: Availability::Online,
+            note: None,
+            playing: None,
+            candidates: Vec::new(),
+            blobs: watch::Sender::new(()),
+            stored: VecDeque::new(),
+            held: VecDeque::new(),
+        }
+    }
+}
+
 /// What a session gets only once the disk keeps the book it depends on.
 enum Held {
     /// Lets the link send its `Welcome`.
@@ -629,7 +660,8 @@ impl Hub {
         // link's queue holds `OUTBOX`; a test may make one too small for a
         // split Welcome.
         let first = (WELCOME_PARTS + UNREAD_PARTS + 6).min(out.tx.max_capacity());
-        let Ok(first) = out.tx.try_reserve_many(first) else {
+        let tx = out.tx.clone();
+        let Ok(first) = tx.try_reserve_many(first) else {
             return;
         };
         let online_full = !self.online.contains_key(&id) && self.online.len() >= MAX_ONLINE;
@@ -678,21 +710,9 @@ impl Hub {
         let _ = self.voice.send(ToVoice::Add(voice.clone(), ip, place));
         let mut users = self.shown_users();
         let color = self.book.members[&id].color;
-        let me = User {
-            id,
-            name: name.clone(),
-            voice: voice.id,
-            channel: place.channel,
-            state: place.state,
-            avatar,
-            admin: self.book.is_admin(id),
-            color,
-            silenced: place.silenced,
-            bot: false,
-            availability: Availability::Online,
-            note: None,
-            playing: None,
-        };
+        let out = Out::Session(out, stills);
+        let session = Session::new((name, color, avatar), voice.id, (conn, rev, ip), place, out);
+        let me = self.user(id, &session);
         users.push(me.clone());
         let info = self.book.info.clone();
         let welcome = ServerMsg::welcome(users, info, voice.clone(), rev);
@@ -713,25 +733,6 @@ impl Hub {
         for (permit, msg) in first.zip(all) {
             permit.send(msg);
         }
-        let session = Session {
-            name,
-            color,
-            avatar,
-            voice: voice.id,
-            conn,
-            rev,
-            ip,
-            out: Out::Session(out, stills),
-            shown: true,
-            place,
-            availability: Availability::Online,
-            note: None,
-            playing: None,
-            candidates: Vec::new(),
-            blobs: watch::Sender::new(()),
-            stored: VecDeque::new(),
-            held: VecDeque::new(),
-        };
         self.online.insert(id, session);
         self.hold(id, kept, Held::Welcome(saved));
         let now = Instant::now();
@@ -2336,7 +2337,8 @@ impl Hub {
         // As a session's: a link that ended before the hub took it changes
         // nothing.
         let first = WELCOME_PARTS.min(out.tx.max_capacity());
-        let Ok(first) = out.tx.try_reserve_many(first) else {
+        let tx = out.tx.clone();
+        let Ok(first) = tx.try_reserve_many(first) else {
             return;
         };
         let at = Instant::now();
@@ -2376,22 +2378,11 @@ impl Hub {
         let scopes = self.scopes(id);
         let mut users = self.shown_users();
         let color = Color::of(&id.0);
-        let me = User {
-            id,
-            name: name.clone(),
-            voice,
-            channel: place.channel,
-            state: place.state,
-            avatar,
-            admin: false,
-            color,
-            silenced: false,
-            bot: true,
-            availability: Availability::Online,
-            note: None,
-            playing: None,
-        };
+        let out = Out::Extension(out);
+        let mut session = Session::new((name, color, avatar), voice, (conn, rev, ip), place, out);
+        let me = self.user(id, &session);
         let present = scopes.contains(Scopes::PRESENCE);
+        session.shown = present;
         if present {
             users.push(me.clone());
         }
@@ -2401,25 +2392,6 @@ impl Hub {
         for (permit, event) in first.zip(welcome) {
             permit.send(event);
         }
-        let session = Session {
-            name,
-            color,
-            avatar,
-            voice,
-            conn,
-            rev,
-            ip,
-            out: Out::Extension(out),
-            shown: present,
-            place,
-            availability: Availability::Online,
-            note: None,
-            playing: None,
-            candidates: Vec::new(),
-            blobs: watch::Sender::new(()),
-            stored: VecDeque::new(),
-            held: VecDeque::new(),
-        };
         // Before its link is online: its welcome holds it as it lands.
         self.went(&me, was, present.then_some(spot(&place)), now_ms());
         self.online.insert(id, session);
