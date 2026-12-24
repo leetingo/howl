@@ -6,7 +6,8 @@
 # Usage: scripts/build-jars.sh [--check]
 # --check writes no jar: it fails when a committed jar's classes differ
 # from the ones its Java compiles to. The jar tool stamps times and its
-# own version, so only the classes are compared.
+# own version, so only the classes are compared. Without a JDK or an Android
+# SDK it says NOT RUN.
 set -eu
 : "${ANDROID_HOME:=$HOME/android-tools/sdk}"
 : "${JAVA_HOME:=$HOME/android-tools/jdk/Contents/Home}"
@@ -19,6 +20,10 @@ case "${1:-}" in
         exit 2
         ;;
 esac
+if $check && ! { [ -x "$JAVA_HOME/bin/javac" ] && [ -d "$ANDROID_HOME/platforms" ]; }; then
+    echo "NOT RUN: build-jars.sh --check: no JDK in $JAVA_HOME or no Android SDK in $ANDROID_HOME"
+    exit 0
+fi
 cd "$(dirname "$0")/.."
 platform=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -1)
 out=$(mktemp -d)

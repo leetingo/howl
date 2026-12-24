@@ -2,12 +2,19 @@
 //! script's checks on stub tools and small files, without building a
 //! package, scripts/build-jars.sh --check finds each committed jar
 //! built from its Java, and the phone's manifest allows the foreground
-//! services that this Java starts.
+//! services that this Java starts. A check whose tool this machine lacks
+//! passes and says NOT RUN, which scripts/gate.sh repeats at its end.
 
 use std::fs;
+use std::io::{Write, stderr};
 use std::process::Command;
 
 use crate::source::workspace;
+
+/// Past the test harness, which shows what a test prints only if it fails.
+fn not_run(line: &str) {
+    let _ = writeln!(stderr(), "{line}");
+}
 
 fn holds(shell: &str, script: &str, args: &[&str]) {
     let out = Command::new(shell)
@@ -22,6 +29,9 @@ fn holds(shell: &str, script: &str, args: &[&str]) {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+    (String::from_utf8_lossy(&out.stdout).lines())
+        .filter(|line| line.starts_with("NOT RUN"))
+        .for_each(not_run);
 }
 
 #[test]

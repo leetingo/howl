@@ -242,7 +242,8 @@ check_phone_lock() {
             has_key[key] = 1
             if (!((key, $2) in locked)) {
                 locked[key, $2] = 1
-                list[key] = (key in list) ? list[key] ", " $2 : $2
+                list[key] = list[key] sep[key] $2
+                sep[key] = ", "
             }
             next
         }
