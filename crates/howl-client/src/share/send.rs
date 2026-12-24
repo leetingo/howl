@@ -26,8 +26,10 @@ const HISTORY: Duration = Duration::from_millis(500);
 /// A frame is dropped rather than queued behind this much at the estimate:
 /// it would come too late to show.
 const MOST_QUEUED: Duration = Duration::from_millis(200);
-/// With no report this long after a datagram went, the path may be gone
-/// or full: the estimate halves, once each such time.
+/// With no report this long after a fragment went, the path may be gone
+/// or full: the estimate halves, and the next fragment starts the wait
+/// again. A picture that stands still sends none, and the silence after
+/// says nothing of the path.
 const SILENCE: Duration = Duration::from_secs(1);
 
 pub struct Sending {
@@ -53,7 +55,8 @@ pub struct Sending {
     rtt: Option<Duration>,
     /// The watcher's clock at its first report.
     clock: Option<u32>,
-    /// When the first datagram went that no report has covered yet.
+    /// When the first fragment went since the last report, or since the
+    /// estimate halved for want of one.
     unreported: Option<Instant>,
     /// On a relayed lane, the relay's budget as this end spends it: when
     /// it is full again. The server drops what goes past its budget, and
@@ -227,7 +230,7 @@ impl Sending {
     ) {
         if self.unreported.is_some_and(|at| now >= at + SILENCE) {
             self.rate.halve(now);
-            self.unreported = Some(now);
+            self.unreported = None;
         }
         while let Some(first) = self.history.front()
             && first.at + HISTORY < now

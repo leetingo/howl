@@ -1276,6 +1276,42 @@ fn a_still_picture_after_congestion_keeps_the_watch() {
     assert!(s.target() >= FLOOR, "{}", s.target());
 }
 
+/// The path stalls for some seconds as a still picture's last update
+/// goes, too short a time to lose it. That one update says little of the
+/// path: the watch goes on, and at no less than half the estimate.
+#[test]
+fn a_still_picture_keeps_the_watch_and_its_estimate_over_a_stall() {
+    let mut sim = Sim::new(FAST, false);
+    sim.run(3.0);
+    sim.still = true;
+    sim.run(0.2);
+    let before = sim.sample().expect("a lane").estimate;
+    sim.cut = true;
+    let last = sim.frame_of(100);
+    sim.run(4.5);
+    sim.cut = false;
+    sim.run(40.0);
+    let ended = |e: &PlaneEvent| matches!(e, PlaneEvent::WatchEnded { .. });
+    let events = &sim.hosts[1].plane.events;
+    assert!(!events.iter().any(ended), "{events:?}");
+    let after = sim.sample().expect("a lane").estimate;
+    assert!(after >= before / 2, "{before} to {after}");
+    assert!(sim.last_shown() >= Some(last));
+}
+
+/// A moving picture sends all the time, so each second with no report
+/// halves the estimate while the path is dead.
+#[test]
+fn a_moving_picture_halves_its_estimate_each_second_of_a_stall() {
+    let mut sim = Sim::new(FAST, false);
+    sim.run(3.0);
+    let before = sim.sample().expect("a lane").estimate;
+    sim.cut = true;
+    sim.run(3.5);
+    let after = sim.sample().expect("a lane").estimate;
+    assert!(after <= before / 8, "{before} to {after}");
+}
+
 /// A still picture's last update goes in one datagram, which is lost.
 /// Only the next keepalive shows the watcher the gap, after the sharer's
 /// resend history would have let the datagram go; the watcher shows the
