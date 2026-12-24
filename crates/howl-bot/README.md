@@ -131,6 +131,7 @@ The online list and the server:
 4. A user whose link drops, goes silent, or is closed by the server as too slow or for a bad message stays online to the bot for 30 s, in `hello` too. If the user connects again within that time, the bot gets no `left` and no `joined`. If not, `left` comes after 30 s, and its `at` is the time the link dropped. A bot's own link counts as dropped when its runner stops.
 5. A user who disconnects on purpose makes `left` at once. So does a user the server refuses: kicked, removed, banned, or a bot an admin disabled.
 6. A server of Howl 0.1.6 or older has no 30 s wait: `left` comes as soon as the link ends.
+7. A server that restarts forgets who was online. Its `hello` holds only the users who are back already, and each other one makes `joined` as they connect again, often with no `left` before it.
 
 `voice`: a user joined (`on` true) or left the voice of `channel`, and stays in the channel. Only with `presence.read`.
 With `presence.read`, each user in `hello` and `joined` also has `voice`: true when the user is in the voice of their channel. A bot is never in voice.
@@ -266,6 +267,7 @@ Within one window each user shows once, by their net change: their state before 
 
 A user whose link drops shows offline only after 30 s, and not at all if they connect again within that time: the server holds `left` back.
 Events while the bot's link is down are lost: the next `hello` holds the new state, and the plugin sends no change for it.
+A server that restarts says `hello` before its members are back. The plugin keeps the state of each user the `hello` lacks for 60 s: one who connects again within that time shows only what changed, and nothing when nothing did.
 
 A try of a POST ends after 5 s, from looking up the host to the last byte of the answer. A failed POST is tried again after 1, 2 and 4 s, and then dropped with a line in the log. Of a window in several messages, only the failed one goes again.
 At most 64 windows wait for the webhook. Later ones are dropped and logged, so a slow webhook never stops the plugin from reading events.

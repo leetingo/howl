@@ -17,6 +17,7 @@ import threading
 import time
 import unittest
 import urllib.parse
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _spec = importlib.util.spec_from_file_location("forward", os.path.join(HERE, "forward.py"))
@@ -299,6 +300,24 @@ class Forward(unittest.TestCase):
         self.assertEqual(self.hook.next()["text"], "阿青 加入语音 · 大厅")
         self.hook.none(within=1)
 
+    def test_a_member_back_after_a_server_restart_shows_only_what_changed(self):
+        # The server's first hello comes before the members are back.
+        restart = dict(HELLO, users=[])
+        plugin = self.start()
+        plugin.send(restart, joined(ANN), joined(BOB))
+        self.assertEqual(self.hook.next()["text"], "小明 上线 · 大厅")
+        # Two restarts, and Ann comes back elsewhere.
+        plugin.send(restart, restart, joined(BOB), joined(ANN, channel=2))
+        self.assertEqual(self.hook.next()["text"], "阿青 从 大厅 移至 游戏")
+        # She quits and returns.
+        plugin.send(left(ANN, channel=2), joined(ANN))
+        self.assertEqual(self.hook.next()["text"], "阿青 下线 · 游戏")
+        self.assertEqual(self.hook.next()["text"], "阿青 上线 · 大厅")
+
+    def test_a_member_back_long_after_a_server_restart_is_online(self):
+        with mock.patch.object(forward, "RETURN_WAIT", 0):
+            howl = forward.Howl(dict(HELLO, users=[]), forward.Howl(HELLO))
+        self.assertEqual(howl.apply(joined(ANN)), (ANN, None, (1, False)))
 
     def test_voice_unknown_before_the_grant_is_learned_after_it(self):
         # Before presence.read the hello holds no voice: Ann's is unknown.
