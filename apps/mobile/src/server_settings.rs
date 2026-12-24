@@ -520,6 +520,7 @@ fn name(state: State, server: ServerKey) -> impl IntoElement {
                 test_id: "server-name",
                 error_id: Some("server-name-error"),
                 max: None,
+                corrects: false,
             },
             named,
             move |t| state.live.rename_server(server, t),
