@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::gate::PRE_ROLL;
 use crate::{FRAME, MAX_PACKET, SAMPLE_RATE};
 
 const F: i64 = FRAME as i64;
@@ -27,6 +28,10 @@ const SHARE_MOST: i64 = SHARE_HOLD.as_millis() as i64 * SAMPLE_RATE as i64 / 100
 /// Concealment frames worth playing. Measured on speech: libopus holds the
 /// level for two frames, then fades, and the fifth is already 40 dB down.
 const CONCEAL: u32 = 4;
+
+/// The records a talk's first frames make: its pre-roll, the frame that
+/// opened it, and the one before them, which the first carries as FEC.
+const LEAD: usize = PRE_ROLL + 2;
 
 /// What a track's delay over the floor of its route follows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -122,6 +127,9 @@ pub struct JitterBuffer {
     /// How many of the last arrivals came by the current route, up to
     /// `FLOOR`.
     route: usize,
+    /// How many of the last arrivals belong to the first `LEAD` of a talk;
+    /// `LEAD` once it has them.
+    led: usize,
     floor: i64,
     target: i64,
     /// The playback clock at the next pop, never ahead of the true one:
@@ -152,6 +160,7 @@ impl Default for JitterBuffer {
             over: Window::new(),
             delays: Box::new([0; FLOOR]),
             route: 0,
+            led: LEAD,
             floor: 0,
             target: 0,
             clock: 0,
@@ -188,6 +197,7 @@ impl JitterBuffer {
         }
         self.over.clear();
         self.route = 0;
+        self.led = LEAD;
         self.floor = 0;
         self.target = 0;
         self.clock = 0;
@@ -333,6 +343,11 @@ impl JitterBuffer {
         // than the floor allows: its route is gone, and neither delay the
         // packet shows says anything of the next.
         let gone = late && seq <= self.newest;
+        // After a pause the numbers skip what was not sent. After a stall of
+        // the network they do not. A loss among the first frames is no pause.
+        if self.concealed >= CONCEAL && seq > self.newest + 1 && self.led == LEAD {
+            self.led = 0;
+        }
         if slot.seq != seq && !gone {
             // A silent track's first new frame, later than the floor
             // allows: the talk resumed on a slower route, or the frame was
@@ -392,6 +407,19 @@ impl JitterBuffer {
         let at = self.over.at;
         let recent = move |i| (at + DELAYS - 1 - i) % DELAYS;
         self.delays[recent(0) % FLOOR] = delay;
+        // A talk's first frames waited in the sender's pre-roll for the one
+        // that opened it, and left with it. That wait is no jitter: no later
+        // frame has it, and a delay that covered it would hold for the whole
+        // talk. So each counts no more than the ones after it. One that a
+        // jump of the network held back counts too little, at a talk's start
+        // alone.
+        if self.led < LEAD {
+            self.led += 1;
+            for i in (1..self.led).map(recent) {
+                let waited = &mut self.delays[i % FLOOR];
+                *waited = delay.min(*waited);
+            }
+        }
         let young = self.route < FLOOR;
         self.route = (self.route + 1).min(FLOOR);
         let least = (0..self.route)
@@ -432,6 +460,7 @@ impl JitterBuffer {
         }
         self.over.clear();
         self.route = 0;
+        self.led = 0;
         self.picture = 0;
         self.floor = now - first * F;
         // Nothing has played, so there is nothing to conceal with: until
@@ -506,6 +535,45 @@ mod tests {
             picture: Duration::from_millis(500),
         });
         assert_eq!(late, 4, "no more than 80 ms");
+    }
+
+    /// The delay over the floor, in frames, that five minutes of talks
+    /// teach: a second each, a second apart, on a link with no jitter. Of
+    /// each talk, `waited` frames come with the one after them, as a
+    /// sender's pre-roll does.
+    fn taught(waited: usize, lost: impl Fn(usize) -> bool) -> i64 {
+        let mut jitter = JitterBuffer::default();
+        for k in 0..15_000 {
+            let (talk, at) = (k / 100 * 100, k % 100);
+            let came = match at {
+                ..50 if at < waited => talk..talk,
+                ..50 if at == waited => talk..k + 1,
+                ..50 => k..k + 1,
+                _ => k..k,
+            };
+            for seq in came.filter(|&seq| !lost(seq)) {
+                jitter.push((k * FRAME) as u64, seq as u32, &[1], true);
+            }
+            jitter.pop();
+            jitter.skip();
+        }
+        (jitter.target - jitter.floor + F - 1) / F
+    }
+
+    /// What a talk's first frames waited for the frame that opened it is
+    /// no jitter, also where some of them are lost.
+    #[test]
+    fn a_pre_roll_teaches_no_delay() {
+        for waited in 0..=PRE_ROLL {
+            assert_eq!(taught(waited, |_| false), 0, "{waited} frames waited");
+            // One in ten lost: the FEC of the frame after repairs it.
+            let lost = |seq: usize| seq % 10 == 3;
+            assert_eq!(taught(waited, lost), 1, "{waited} waited, some lost");
+        }
+        assert!(
+            taught(PRE_ROLL + 4, |_| false) > 0,
+            "the network's hold counts"
+        );
     }
 
     /// How many frames a minute of a share's sound conceals and deletes. It

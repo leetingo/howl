@@ -26,6 +26,7 @@ mod duplex;
 #[cfg(any(target_os = "macos", windows))]
 mod follow;
 mod gate;
+mod hasten;
 #[cfg(any(target_os = "ios", test))]
 mod ios_ports;
 mod jitter;
@@ -48,6 +49,7 @@ pub use device::{
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
 pub use duplex::Duplex;
 pub use gate::{Gate, Heard, LEVEL_FLOOR, MicLevel, PreRoll, Step, Threshold};
+use hasten::Hasten;
 use jitter::Window;
 pub use jitter::{JitterBuffer, Pace, Playout, SHARE_HOLD};
 pub use media::{
@@ -187,8 +189,12 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Track {
     jitter: JitterBuffer,
     decoder: Decoder,
+    /// Gives back delay by playing a little faster.
+    hasten: Hasten,
     /// The levels of the last 2 s of played frames.
     levels: Window<u32, 100>,
+    /// What plays is a talk, not a share's sound.
+    voice: bool,
     /// Whether the last tick played a frame.
     playing: bool,
 }
@@ -198,7 +204,9 @@ impl Track {
         Ok(Self {
             jitter: JitterBuffer::default(),
             decoder: Decoder::new()?,
+            hasten: Hasten::new(),
             levels: Window::new(),
+            voice: true,
             playing: false,
         })
     }
@@ -207,12 +215,14 @@ impl Track {
     pub fn reset(&mut self) {
         self.jitter.reset();
         self.decoder.reset();
+        self.hasten.clear();
         self.levels.clear();
         self.playing = false;
     }
 
     /// What the track's delay follows, from the next packet on.
     pub fn set_pace(&mut self, pace: Pace) {
+        self.voice = pace == Pace::Voice;
         self.jitter.set_pace(pace);
     }
 
@@ -231,6 +241,8 @@ impl Track {
             if std::mem::take(&mut self.playing) {
                 self.decoder.reset();
             }
+            // What it held was the end of the fade.
+            self.hasten.clear();
             out.fill(0.0);
             return false;
         };
@@ -239,14 +251,17 @@ impl Track {
         // A mean square is never negative, so its bits sort like its value.
         let level = (out.iter().map(|s| s * s).sum::<f32>() / FRAME as f32).to_bits();
         self.levels.push(level);
-        // Deleting time cuts the frame just decoded. On speech, the
-        // quietest tenth of the last 2 s held no words, and a deletion
-        // waited under a second on average.
-        if self.levels.quantile(10).is_some_and(|quiet| level <= quiet)
+        // On speech, the quietest tenth of the last 2 s held no words, so a
+        // cut there needs no pitch to go by.
+        let quiet = self.levels.quantile(10).is_some_and(|q| level <= q);
+        self.hasten.push(out);
+        if self.hasten.wants()
             && let Some(next) = self.jitter.skip()
         {
             decode(&mut self.decoder, Playout::Packet(next), out);
+            self.hasten.push(out);
         }
+        self.hasten.play(quiet, self.voice, out);
         true
     }
 }

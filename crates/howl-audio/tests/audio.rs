@@ -1257,7 +1257,9 @@ fn the_delay_stays_bounded_on_a_bad_link() {
         let max = pct(&r.delays, 1.0);
         let bound = r.floor + 200.0 + F / MS;
         assert!(max < bound, "{what}: delay reached {max:.1} ms");
-        assert!(max > r.floor + 150.0, "{what}: the stall cost {max:.1} ms");
+        // Its frames come out of order and with gaps, as a talk after a pause
+        // does, so the first of them teach less than they waited.
+        assert!(max > r.floor + 90.0, "{what}: the stall cost {max:.1} ms");
         // Once the link calms the delay comes back to its own jitter plus a
         // frame of FEC headroom and framing.
         let calm = pct(&r.calm, 0.99);
@@ -1362,8 +1364,8 @@ fn a_new_stream_gives_back_its_start_margin_once_the_link_is_measured() {
     assert!(lags[105..].iter().all(|&lag| lag == 0), "{lags:?}");
 }
 
-/// A burst of jitter lifts the delay, and the buffer gives it back by
-/// deleting a frame where the talker is quiet. The talker says a 300 ms
+/// A burst of jitter lifts the delay, and the track gives it back by playing
+/// a little faster. The talker says a 300 ms
 /// word every 500 ms, so the lag of each word tells the delay.
 #[test]
 fn the_delay_comes_back_down_after_a_burst() {
@@ -1426,10 +1428,76 @@ fn the_delay_comes_back_down_after_a_burst() {
         back.is_some_and(|word| word <= 28),
         "the delay came back at word {back:?}: {lags:?}"
     );
-    // The deletions take quiet frames, so every word is heard whole: only
-    // the word the burst itself cut comes out short.
+    // Every word is heard: only the one the burst itself cut and the one
+    // that gave the delay back come out short, the last by some 15 ms a
+    // frame at most.
     let short = words.iter().filter(|&&len| len < 15).count();
-    assert!(short <= 1, "{short} words came out short: {words:?}");
+    assert!(short <= 2, "{short} words came out short: {words:?}");
+    assert!(words.iter().all(|&len| len >= 10), "{words:?}");
+}
+
+/// A voice-activated talk starts with four frames that waited for the fifth.
+/// The track plays them all, and is back at the link's own lag within
+/// 400 ms, not a pre-roll behind for the rest of the talk.
+#[test]
+fn a_pre_roll_is_caught_up_with() {
+    const PRE_ROLL: usize = 4;
+    const TALK: usize = 50;
+    // A 150 Hz voice that swells and fades five times a second, so that a
+    // frame's level tells which one it is.
+    let voice = |frame: usize| -> [f32; FRAME] {
+        std::array::from_fn(|i| {
+            let t = (frame * FRAME + i) as f32 / SAMPLE_RATE as f32;
+            let swell = 0.55 - 0.45 * (2.0 * PI * 5.0 * t).cos();
+            let buzz: f32 = (1..6)
+                .map(|h| (2.0 * PI * 150.0 * h as f32 * t).sin())
+                .sum();
+            0.1 * swell * buzz
+        })
+    };
+    let input = pcm(4 * 2 * TALK, voice);
+    let packets = encode(&input);
+    let mut track = Track::new().unwrap();
+    let mut heard = Vec::new();
+    for k in 0..packets.len() {
+        let at = k % (2 * TALK);
+        let from = match at {
+            ..PRE_ROLL | TALK.. => k + 1,
+            PRE_ROLL => k - PRE_ROLL,
+            _ => k,
+        };
+        for (seq, packet) in packets.iter().enumerate().take(k + 1).skip(from) {
+            track.push(clock(k), seq as u32, packet);
+        }
+        let mut out = [0.0; FRAME];
+        track.render(&mut out);
+        heard.extend(out);
+    }
+    // The lag at which 200 ms of what played is most like the input.
+    let lag = |from: usize| {
+        let part = &heard[from * FRAME..(from + 10) * FRAME];
+        let like = |lag: usize| {
+            let start = from * FRAME - lag;
+            let said = &input[start..start + part.len()];
+            part.iter()
+                .zip(said)
+                .map(|(a, b)| (a.abs() - b.abs()).abs())
+                .sum::<f32>()
+        };
+        (0..PRE_ROLL * FRAME)
+            .step_by(48)
+            .min_by(|&a, &b| like(a).total_cmp(&like(b)))
+            .unwrap()
+    };
+    for talk in 1..4 {
+        let start = talk * 2 * TALK;
+        let first = &heard[(start + PRE_ROLL) * FRAME..(start + PRE_ROLL + 2) * FRAME];
+        assert!(level(first) > 0.001, "talk {talk}: its start is missing");
+        let lag = lag(start + PRE_ROLL + 20) * 1000 / SAMPLE_RATE as usize;
+        // Up to 20 ms of a young stream's margin, Opus's 6.5 ms and a pitch
+        // period under 7 ms, against 106 ms with the pre-roll on top.
+        assert!(lag <= 34, "talk {talk}: {lag} ms behind after 400 ms");
+    }
 }
 
 #[test]
