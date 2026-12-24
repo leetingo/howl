@@ -1169,10 +1169,7 @@ impl Hub {
             ClientMsg::SetRelayBitrate(bitrate) => self.set_relay_bitrate(by, bitrate),
             ClientMsg::SetOpen(open) => self.set_info(by, |info| info.open = open),
             ClientMsg::Ban { id, ip } => self.ban(by, id, ip, now),
-            ClientMsg::Unban(target) => self.book.unban(by, target).map(|_| {
-                self.ip_bans.send_replace(self.book.ip_bans());
-                self.bans_to(by);
-            }),
+            ClientMsg::Unban(target) => self.book.unban(by, target).map(|_| self.bans_to(by)),
             ClientMsg::Bans => self
                 .book
                 .is_admin(by)
@@ -1308,7 +1305,6 @@ impl Hub {
             _ => None,
         };
         self.book.ban(by, id, ip, from, now)?;
-        self.ip_bans.send_replace(self.book.ip_bans());
         self.last_ips.remove(&id);
         self.end(id, Ending::Closed(CloseReason::Banned));
         self.send(To::All, ServerMsg::Removed(id));
@@ -1669,8 +1665,9 @@ impl Hub {
         }
     }
 
-    /// Queues a copy of the book for the disk once it changed, and gives
-    /// the number the disk must reach to hold the book as it is now.
+    /// Queues a copy of the book for the disk once it changed, tells the
+    /// links to come whom it bans, and gives the number the disk must reach
+    /// to hold the book as it is now.
     fn keep_book(&mut self) -> u64 {
         if !self.book.take_changed() {
             return self.writes.last_book();
@@ -1679,6 +1676,7 @@ impl Hub {
         // channels gone, as the disk does when it keeps the book.
         let (members, info) = (&self.book.members, &self.book.info);
         (self.reads).retain(|u| members.contains_key(u), |c| info.channel(c).is_some());
+        self.ip_bans.send_replace(self.book.ip_bans());
         self.writes.send_book(self.book.clone())
     }
 
@@ -4494,6 +4492,26 @@ mod tests {
         let (side, _lock) = crate::store::open(&dir.path().join("chat.db"), &[]).unwrap();
         let disk: Vec<_> = crate::store::blobs(&side).unwrap().into_keys().collect();
         assert_eq!(disk, index);
+    }
+
+    /// The links to come hear of a banned address, and of its unban.
+    #[test]
+    fn the_addresses_banned_follow_the_book() {
+        let (mut hub, _voice) = hub();
+        let ann = join(&mut hub, [1; 32], 1, 64);
+        hub.book.members.get_mut(&ann.id).unwrap().admin = true;
+        let (mut bob, _link) = login([2; 32], 2, 64, Some(hub.book.member_invite()));
+        bob.ip = [10, 0, 0, 2].into();
+        let (id, target) = (bob.id, BanTarget::ip(bob.ip));
+        hub.join(bob, Vec::new());
+        let mut asks = |msg| {
+            hub.act(ann.id, 1, Act::Msg(msg));
+            hub.settle();
+            hub.ip_bans.borrow().clone()
+        };
+        let banned = asks(ClientMsg::Ban { id, ip: true });
+        assert_eq!(banned, HashSet::from([target]));
+        assert!(asks(ClientMsg::Unban(target)).is_empty());
     }
 
     /// The icons, the avatars and the stickers may hold more than the quota,
