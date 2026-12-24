@@ -1,91 +1,22 @@
 //! A first invite stays editable until the user joins.
 
+use crate::support::audio::{FakeAudio, dev};
 use crate::support::drive::{Driver, engine, named, place, start, until};
 use crate::support::server;
 use howl_desktop::Invite;
-use howl_ui::core::{AudioDevice, AudioEvent, DeviceName, Media};
+use howl_ui::core::AudioEvent;
 use howl_ui::strings;
 use nsh_core::platform::Os;
-use nsh_core::prelude::{Bounds, Points, px, size};
+use nsh_core::prelude::{px, size};
 use nsh_core::time::Clock;
 use nsh_core::{Checked, MountItem};
 use nsh_testing::Headless;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-/// The guide points to `selector`, and its buttons leave every control
-/// pressable.
-fn points_to(app: &Driver, selector: &str) {
-    let (x, y, _, _) = place(app, "id:guide-cursor");
-    let (left, top, w, h) = place(app, selector);
-    assert!(
-        (left..left + w).contains(&x) && (top..top + h).contains(&y),
-        "{selector}: ({x}, {y}) outside ({left}, {top}, {w}, {h})"
-    );
-    guide_clear(app);
-}
-
-/// Fails when a guide button covers a control: a view that takes presses
-/// itself, in the view that holds the guide, where it shows. The tour must
-/// leave every control pressable.
-fn guide_clear(app: &Headless) {
-    let screen = app.screen();
-    let nodes = screen.layout_nodes();
-    let Some(host) = (nodes.iter())
-        .find(|n| n.test_id.as_deref() == Some("guide"))
-        .map(|n| n.parent)
-    else {
-        return;
-    };
-    let under = |mut id, root| loop {
-        if id == root {
-            return true;
-        }
-        match nodes.iter().find(|n| n.id == id) {
-            Some(n) => id = n.parent,
-            None => return false,
-        }
-    };
-    let overlap = |a: Bounds<Points>, b: Bounds<Points>| {
-        !b.is_empty()
-            && a.origin.x.0 < b.origin.x.0 + b.size.width.0
-            && b.origin.x.0 < a.origin.x.0 + a.size.width.0
-            && a.origin.y.0 < b.origin.y.0 + b.size.height.0
-            && b.origin.y.0 < a.origin.y.0 + a.size.height.0
-    };
-    // What a scroll view or a clipping view around a view hides of it
-    // takes no press.
-    let shown = |n: &nsh_testing::LayoutNode| {
-        let mut bounds = n.bounds;
-        let mut at = n.parent;
-        while let Some(p) = nodes.iter().find(|p| p.id == at) {
-            if p.scroll.is_some() || p.clips {
-                bounds = bounds.intersect(&p.bounds);
-            }
-            at = p.parent;
-        }
-        bounds
-    };
-    let buttons = (nodes.iter())
-        .filter(|n| matches!(n.test_id.as_deref(), Some("guide-skip" | "guide-next")));
-    let covered: Vec<_> = buttons
-        .flat_map(|button| {
-            (nodes.iter())
-                .filter(|n| {
-                    !n.hidden
-                        && under(n.id, host)
-                        && !under(n.id, button.id)
-                        && overlap(button.bounds, shown(n))
-                        && screen.press_target(&format!("view:{}", n.id)) == Ok(Some(n.id))
-                })
-                .map(|n| (button.test_id.clone(), n.test_id.clone(), shown(n)))
-        })
-        .collect();
-    assert!(
-        covered.is_empty(),
-        "the guide covers controls: {covered:#?}"
-    );
-}
+#[path = "../../../../tests/guide.rs"]
+mod guide;
+use guide::{guide_clear, points_to};
 
 #[test]
 fn the_launch_mark_leaves_in_under_half_a_second_and_stays_gone_on_reopen() {
@@ -389,29 +320,11 @@ fn the_spotlight_glides_to_the_next_target_and_the_cursor_moves_on_its_own() {
 }
 
 /// A microphone and a speaker, so 语音 shows both device rows.
-struct Devices(Option<AudioEvent>);
-
-impl Devices {
-    fn new() -> Self {
-        let device = |uid: &str, name: &str| AudioDevice {
-            uid: uid.into(),
-            name: DeviceName::Given(name.into()),
-            default: true,
-            playback: howl_ui::core::AudioPlayback::Unknown,
-        };
-        Self(Some(AudioEvent::Devices {
-            inputs: vec![device("mic", "麦克风")],
-            outputs: vec![device("out", "扬声器")],
-        }))
-    }
-}
-
-impl Media for Devices {
-    fn events(&mut self, report: &mut dyn FnMut(AudioEvent)) {
-        if let Some(devices) = self.0.take() {
-            report(devices);
-        }
-    }
+fn devices() -> Box<FakeAudio> {
+    Box::new(FakeAudio::with_events(vec![AudioEvent::Devices {
+        inputs: vec![dev("mic", "麦克风", true)],
+        outputs: vec![dev("out", "扬声器", true)],
+    }]))
 }
 
 /// Through the whole tour, at the window's smallest and its first size,
@@ -431,7 +344,7 @@ fn the_guide_leaves_every_control_pressable() {
         let dirs = tempfile::tempdir().unwrap();
         let launch = |dir: &str, link: Option<&str>| {
             let mut first = crate::support::first_launch(dirs.path().join(dir));
-            first.media = Some(Box::new(Devices::new()));
+            first.media = Some(devices());
             let config = engine(os, first);
             let mut app = match link {
                 Some(link) => Driver::launch_with_link(config, link),
