@@ -1560,12 +1560,11 @@ pub fn call<'a>(servers: &'a [Server], settings: Option<&Settings>) -> Option<&'
         .filter(|s| holds_voice(s))
 }
 
-/// `server` keeps this user in its voice, as far as the app knows: from
-/// the first try until 离开, 离开语音 or a refusal, also while its room
-/// has not come yet or while it retries.
+/// `server` keeps this user in its voice: from the first try until 离开,
+/// 离开语音 or a refusal, also while its room has not come yet or while it
+/// retries.
 pub fn holds_voice(server: &Server) -> bool {
-    Phase::of(Some(server)).call_state().is_some()
-        && (server.room.as_ref()).is_none_or(|r| me(r).is_none_or(|m| m.in_voice))
+    server.voice && Phase::of(Some(server)).call_state().is_some()
 }
 
 /// The title over the channel column: the shown server's label, which
@@ -3221,6 +3220,12 @@ mod tests {
         for status in [Status::Connecting { attempt: 0 }, retrying(1, 9)] {
             a.status = status;
             assert_eq!(call(std::slice::from_ref(&a), Some(a.key)), Some(a.key));
+            // As a start dials it, before its room comes.
+            let mut new = server(a.status.clone(), None);
+            new.key = a.key;
+            assert_eq!(call(std::slice::from_ref(&new), Some(a.key)), Some(a.key));
+            new.voice = false;
+            assert_eq!(call(&[new], Some(a.key)), None, "left its voice before");
         }
         a.status = Status::Refused(Refusal::Full);
         assert_eq!(call(std::slice::from_ref(&a), Some(a.key)), None);

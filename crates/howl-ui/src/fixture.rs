@@ -11,6 +11,7 @@ use howl_client::{
 
 use crate::drafts::Place;
 use crate::live::{Live, Shell};
+use crate::scene;
 
 /// An app that adds nothing to what `Live` keeps.
 #[derive(Clone, Copy)]
@@ -167,9 +168,12 @@ pub fn room(members: Vec<Member>) -> Room {
     }
 }
 
-/// 杭州, at `key`.
+/// 杭州, at `key`, with this user in its voice as `room` has them, or
+/// with none, in it.
 pub fn server(key: ServerKey, status: Status, room: Option<Room>) -> Server {
+    let me = room.as_ref().and_then(scene::me);
     Server {
+        voice: me.is_none_or(|m| m.in_voice),
         key,
         addr: "h:1".into(),
         label: "杭州".into(),
@@ -178,6 +182,15 @@ pub fn server(key: ServerKey, status: Status, room: Option<Room>) -> Server {
         room,
         avatar: None,
         color: None,
+    }
+}
+
+/// This user leaves the voice of `server`.
+pub fn leave_voice(server: &mut Server) {
+    server.voice = false;
+    let room = server.room.as_mut();
+    if let Some(me) = room.and_then(|r| r.members.iter_mut().find(|m| m.id == r.me)) {
+        me.in_voice = false;
     }
 }
 

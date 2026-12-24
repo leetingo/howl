@@ -185,6 +185,8 @@ fn a_restart_keeps_a_server_the_user_left_out_of_voice() {
     let mut m = Model::new(ME, store.load(ME).unwrap(), Cache::empty("/images".into()));
     assert_eq!(dialed_off(&m.take_out(), A), Some(true));
     let mut t = T::with(store);
+    let before = t.server(A);
+    assert!(before.room.is_none() && !before.voice, "known with no room");
     let link = t.link(A);
     let out = t.event(A, link, welcome_off(&["Lobby", "Side"]));
     assert_eq!(sends(&out), [&ClientMsg::Extensions]);

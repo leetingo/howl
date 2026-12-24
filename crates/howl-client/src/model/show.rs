@@ -222,6 +222,7 @@ impl Model {
             avatar: e.saved.avatar.map(|h| self.own_img(h)),
             color: e.saved.color,
             status,
+            voice: e.saved.voice,
             room,
         }
     }

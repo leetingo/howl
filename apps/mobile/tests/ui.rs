@@ -6704,8 +6704,8 @@ fn the_first_call_on_android_asks_to_notify() {
 }
 
 /// A launch back on a server whose voice this user left asks nothing on
-/// Android, though the server holds the call until its room comes; the
-/// next call asks once. A launch back in a call asks once its room shows.
+/// Android; the next call asks once. A launch back in a call asks once
+/// its room shows.
 #[test]
 fn a_launch_asks_to_notify_only_back_in_a_call() {
     let Some(_one) = own_app() else { return };

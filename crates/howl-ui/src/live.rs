@@ -2055,6 +2055,12 @@ mod tests {
             live.servers.set(vec![online(A)]);
             assert_eq!(keys(), (None, None), "out of a call");
             in_call(false);
+            // A start after 离开语音: the server is on its way, or down.
+            let mut left = fixture::server(A, Status::Connecting { attempt: 3 }, None);
+            fixture::leave_voice(&mut left);
+            live.servers.set(vec![left]);
+            assert_eq!(keys(), (None, None), "out of voice, no room yet");
+            live.servers.set(vec![online(A)]);
             assert_eq!(keys(), (mic(false, "闭麦"), leave("离开语音")));
             in_call(true);
             assert_eq!(keys(), (mic(true, "取消闭麦"), leave("离开语音")));
@@ -2344,7 +2350,7 @@ mod tests {
             live.settings.set(Some(active(A)));
             assert_eq!(call(), Some(A), "B in view, the call A's");
             let mut out = online(A);
-            out.room.as_mut().unwrap().members[0].in_voice = false;
+            fixture::leave_voice(&mut out);
             live.servers.set(vec![out]);
             assert_eq!(call(), None, "out of voice, the microphone goes nowhere");
             live.servers
@@ -2807,7 +2813,7 @@ mod tests {
                 fixture::server(key, status, Some(fixture::room(vec![member(1, channel)])))
             };
             let mut out_of_voice = online(A);
-            out_of_voice.room.as_mut().unwrap().members[0].in_voice = false;
+            fixture::leave_voice(&mut out_of_voice);
             let set = |active, muted, servers: Vec<Server>| {
                 live.settings.set(Some(Settings {
                     active,
@@ -2936,7 +2942,7 @@ mod tests {
             let both = notice(Some(A), vec![a_in(Status::Online, 1), b_in.clone()]);
             assert_eq!(both.channel, "大厅", "the call's, not the other voice's");
             let mut a_left = a_in(Status::Online, 1);
-            a_left.room.as_mut().unwrap().members[0].in_voice = false;
+            fixture::leave_voice(&mut a_left);
             let left = CallShown {
                 key: None,
                 channel: String::new(),

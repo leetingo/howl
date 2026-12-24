@@ -310,16 +310,11 @@ impl Notes {
             untracked(|| this.look(front, looking));
         });
         if os() == Os::Android {
-            // The room, not the call alone: at launch the call holds the
-            // server the core reconnects until its room comes, also when
-            // this user left its voice.
+            // The room, not the call alone: a first try may reach no server.
             let calling = computed(move || {
                 settings.with(|st| {
-                    servers.with(|all| {
-                        scene::call(all, st.as_ref())
-                            .and_then(|s| s.room.as_ref())
-                            .is_some_and(scene::in_voice)
-                    })
+                    servers
+                        .with(|all| scene::call(all, st.as_ref()).is_some_and(|s| s.room.is_some()))
                 })
             });
             let this = notes.clone();

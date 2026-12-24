@@ -1456,7 +1456,7 @@ mod tests {
     /// `server(.., true)` with this user out of voice.
     fn out_of_voice(key: ServerKey) -> Server {
         let mut s = server(key, Status::Online, true);
-        s.room.as_mut().unwrap().members[0].in_voice = false;
+        fixture::leave_voice(&mut s);
         s
     }
 

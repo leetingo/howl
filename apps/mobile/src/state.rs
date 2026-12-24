@@ -1545,7 +1545,7 @@ pub(crate) mod tests {
             let state = State::new();
             let a = with_channel(mk_server(1, 2, Status::Online), 2, "游戏开黑");
             let mut out = a.clone();
-            out.room.as_mut().unwrap().members[0].in_voice = false;
+            fixture::leave_voice(&mut out);
             state.live.apply(state, Update::Servers(vec![out.clone()]));
             state.live.picked.set(Some(a.key));
             state.open_channel(ChannelId(2));
@@ -1587,7 +1587,7 @@ pub(crate) mod tests {
             let state = State::new();
             let a = mk_server(1, 2, Status::Online);
             let mut out = a.clone();
-            out.room.as_mut().unwrap().members[0].in_voice = false;
+            fixture::leave_voice(&mut out);
             let b = mk_server(3, 4, Status::Online);
             state.live.settings.set(Some(Settings {
                 active: Some(b.key),
