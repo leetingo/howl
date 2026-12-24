@@ -1,5 +1,5 @@
 //! The hotkeys: a key's name, what the 按键说话 and hotkey rows show, and
-//! the line under this user's name.
+//! what the call bar says of the talk key.
 
 use howl_client::trigger::{Access, Button, Hotkey, Key, Trigger};
 use howl_client::{Settings, Talk, Transmit};
@@ -233,24 +233,13 @@ fn key_problem(hotkey: Hotkey, key: Trigger, talk: &Talk) -> Option<Word> {
     }
 }
 
-/// The line under this user's name in a call, in the key mode.
+/// What the call bar says of the talk key, in the key mode.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TalkLine {
-    /// Which key talks.
+    /// Which key talks: the talk button's label.
     Hint(String),
-    Talking,
-    /// The talk key does not talk now; the settings say why.
+    /// The talk key does not talk now, a red line; the settings say why.
     Problem(Word),
-}
-
-impl TalkLine {
-    pub fn text(&self) -> &str {
-        match self {
-            TalkLine::Hint(hint) => hint,
-            TalkLine::Talking => strings::TALKING.get(),
-            TalkLine::Problem(line) => line.get(),
-        }
-    }
 }
 
 pub fn talk_line(settings: Option<&Settings>, talk: &Talk) -> Option<TalkLine> {
@@ -260,9 +249,6 @@ pub fn talk_line(settings: Option<&Settings>, talk: &Talk) -> Option<TalkLine> {
 fn talk_line_for(settings: Option<&Settings>, talk: &Talk, apple: bool) -> Option<TalkLine> {
     let shown = talk_settings_for(settings, talk, apple);
     let row = shown.row(Hotkey::Talk)?;
-    if talk.held {
-        return Some(TalkLine::Talking);
-    }
     let bound = settings.and_then(|s| s.keys.get(Hotkey::Talk));
     Some(match (shown.problem, row.problem, bound) {
         (None, None, Some(key)) => TalkLine::Hint(strings::hold_to_talk(&key_name_for(key, apple))),
@@ -513,32 +499,25 @@ mod tests {
     }
 
     #[test]
-    fn the_line_under_the_name_says_how_to_talk_or_that_it_cannot() {
+    fn the_call_bar_says_how_to_talk_or_that_the_key_cannot() {
         let key = settings(Transmit::Key, Some(RIGHT_ALT));
+        let line = |s: &Settings, t: &Talk| talk_line_for(Some(s), t, true);
+        let hint = Some(TalkLine::Hint("按住 右 Option 说话".into()));
+        let problem = |line| Some(TalkLine::Problem(line));
         let ready = talk(Some(Access::Ready));
-        let line =
-            |s: &Settings, t: &Talk| talk_line_for(Some(s), t, true).map(|l| l.text().to_owned());
-        assert_eq!(line(&key, &ready).as_deref(), Some("按住 右 Option 说话"));
-        let held = Talk {
-            held: true,
-            ..ready
-        };
-        assert_eq!(line(&key, &held).as_deref(), Some(strings::TALKING.get()));
-        let denied = talk(Some(Access::Denied));
-        assert_eq!(
-            line(&key, &denied).as_deref(),
-            Some(strings::KEY_UNAVAILABLE.get())
-        );
+        assert_eq!(line(&key, &ready), hint);
+        // The talk button works with no key, and changes no line.
+        for held in [false, true] {
+            let denied = Talk {
+                held,
+                ..talk(Some(Access::Denied))
+            };
+            assert_eq!(line(&key, &denied), problem(strings::KEY_UNAVAILABLE));
+        }
         let unsupported = talk(Some(Access::Unsupported));
         let none = settings(Transmit::Key, None);
-        assert_eq!(
-            line(&none, &unsupported).as_deref(),
-            Some(strings::KEY_UNAVAILABLE.get())
-        );
-        assert_eq!(
-            line(&none, &ready).as_deref(),
-            Some(strings::NEED_TALK_KEY.get())
-        );
+        assert_eq!(line(&none, &unsupported), problem(strings::KEY_UNAVAILABLE));
+        assert_eq!(line(&none, &ready), problem(strings::NEED_TALK_KEY));
     }
 
     /// The mute and deafen rows bind as the talk key's does, each shows

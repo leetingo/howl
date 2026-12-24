@@ -255,7 +255,7 @@ impl State {
         })
     }
 
-    /// The line under this user's name in a call, in the key mode.
+    /// What the call bar says of the talk key, in the key mode.
     pub fn talk_line(&self) -> Option<TalkLine> {
         self.live.talk.with(|talk| {
             self.live

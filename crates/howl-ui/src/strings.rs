@@ -735,7 +735,6 @@ words! {
     ALLOW: "允许", "Allow";
     /// The phone's button in a call.
     HOLD_TO_TALK: "按住说话", "Hold to talk";
-    TALKING: "说话中", "Talking";
     NEED_TALK_KEY: "请设置说话按键", "Set a talk key";
     KEYS_UNSUPPORTED: "此系统不支持全局按键", "This system does not support global keys";
     KEYS_BUSY: "按键监听已被占用", "Another app holds the key listener";
