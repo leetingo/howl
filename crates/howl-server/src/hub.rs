@@ -642,8 +642,10 @@ impl Hub {
         let new = !self.book.members.contains_key(&id);
         let was_admin = self.book.is_admin(id);
         let at = now_ms();
-        // Only a member hears it: anyone else came in by an open server.
-        let gone = invite.filter(|token| !new && !self.book.open(*token, at));
+        // Only a member hears it: anyone else came in by an open server. An
+        // admin gains nothing by an invite, and may have spent this one
+        // with a `Redeem` whose answer the link lost.
+        let gone = invite.filter(|token| !new && !was_admin && !self.book.open(*token, at));
         if let Err(reason) = (self.book).admit(id, ip, &name, invite, at, online_full) {
             let _ = out.close.send(reason);
             return;

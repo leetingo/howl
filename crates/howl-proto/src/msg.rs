@@ -1762,8 +1762,8 @@ pub enum ServerMsg {
     #[wire(since = 8)]
     Stickers(Vec<Sticker>),
     /// The answer to each `Redeem`, after the `Admin` news it made if any,
-    /// and to the login of one who was a member already and brought an
-    /// invite that is not open. `open` is false for a token the server does
+    /// and to the login of one who was a member already, no admin, and
+    /// brought an invite that is not open. `open` is false for a token the server does
     /// not hold, or holds as expired: it cannot tell what such an invite
     /// was for.
     #[wire(since = 9)]

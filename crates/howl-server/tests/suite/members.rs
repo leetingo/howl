@@ -613,8 +613,8 @@ async fn an_invite_used_in_the_session_is_answered() {
 }
 
 /// A member who logs in with an invite that is no longer open hears so.
-/// One with an open invite does not, nor does a client before
-/// `REDEEMED_REV`, nor a stranger whom an open server lets in.
+/// One with an open invite does not, nor does an admin, a client before
+/// `REDEEMED_REV`, or a stranger whom an open server lets in.
 #[tokio::test]
 async fn a_members_login_hears_that_its_invite_is_gone() {
     held(async {
@@ -643,6 +643,14 @@ async fn a_members_login_hears_that_its_invite_is_gone() {
         assert_eq!(first(&bob, link, ours).await, ServerMsg::Pong, "open");
         let old = released(REDEEMED_REV - 1);
         assert_eq!(first(&bob, gone, old).await, ServerMsg::Pong, "old client");
+        let make = ClientMsg::SetAdmin {
+            id: id(&bob),
+            admin: true,
+        };
+        ann.send(make).await;
+        ann.send(ClientMsg::Ping).await;
+        ann.until(&ServerMsg::Pong).await;
+        assert_eq!(first(&bob, gone, ours).await, ServerMsg::Pong, "an admin");
     })
     .await;
 }
