@@ -28,8 +28,7 @@ const NACK_TRIES: u8 = 3;
 const MOST_MISSING: u64 = 512;
 /// The most datagrams the reports of one turn cover, the newest ones. The
 /// sharer picks the numbers, so a jump must not make a report of each in
-/// between. It looks up only what it sent in the last half second, which
-/// is fewer at the highest bitrate.
+/// between. At the highest bitrate fewer go between two reports.
 const MOST_REPORTED: u64 = 16 * MAX_REPORT as u64;
 /// The most frames held at once, as fragments of each come: more than come
 /// in `FRAME_DEADLINE` at 120 fps, so a frame has that long for a resend.

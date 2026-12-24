@@ -42,6 +42,11 @@ const FAST: Uplink = Uplink {
     jitter: Duration::ZERO,
 };
 
+/// How long a full uplink holds a datagram: what most of these tests use,
+/// and the seconds that many home routers and phone networks have. What a
+/// share does on a full path holds for each.
+const QUEUES: [Duration; 3] = [FAST.buffer, Duration::from_secs(1), Duration::from_secs(2)];
+
 /// Which port a NAT maps a host's socket to for each destination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mapping {
@@ -736,6 +741,14 @@ impl Sim {
         }
     }
 
+    /// Why the watch ended, if it did.
+    fn ended(&self) -> Option<ShareProblem> {
+        (self.hosts[1].plane.events.iter()).find_map(|e| match e {
+            PlaneEvent::WatchEnded { problem, .. } => Some(*problem),
+            _ => None,
+        })
+    }
+
     /// The newest frame the watcher showed.
     fn last_shown(&self) -> Option<u32> {
         self.shown.last().map(|(_, n)| *n)
@@ -1151,23 +1164,46 @@ fn a_watcher_hears_when_the_relay_is_full() {
 /// too slow.
 #[test]
 fn a_watcher_too_slow_for_the_floor_is_dropped() {
-    let up = Uplink {
-        bps: 800_000.0,
-        ..FAST
-    };
-    let mut sim = Sim::new(up, false);
-    sim.run(15.0);
-    assert_eq!(sim.path(0), Some(sim.server), "the relay first");
-    sim.run(20.0);
-    let ended = PlaneEvent::WatchEnded {
-        sharer: SHARER,
-        problem: ShareProblem::TooSlow,
-    };
-    assert!(sim.hosts[1].plane.events.contains(&ended));
-    let End::Sharer(s) = &sim.hosts[0].plane.lanes[&LANE].end else {
-        panic!("the sharer's lane")
-    };
-    assert!(s.dropped);
+    for buffer in QUEUES {
+        let up = Uplink {
+            bps: 800_000.0,
+            buffer,
+            ..FAST
+        };
+        let mut sim = Sim::new(up, false);
+        sim.run(15.0);
+        assert_eq!(sim.path(0), Some(sim.server), "the relay first");
+        sim.run(20.0);
+        assert_eq!(sim.ended(), Some(ShareProblem::TooSlow), "{buffer:?}");
+        let End::Sharer(s) = &sim.hosts[0].plane.lanes[&LANE].end else {
+            panic!("the sharer's lane")
+        };
+        assert!(s.dropped);
+    }
+}
+
+/// An uplink that carries less than a share starts at: the reports take the
+/// estimate down to what it carries within seconds, however late its queue
+/// makes them, and the picture goes on.
+#[test]
+fn a_share_fits_a_slow_uplink_however_long_it_queues() {
+    for (layers, mbps) in [(3, 1.2), (3, 2.5), (1, 2.5)] {
+        for buffer in QUEUES {
+            let up = Uplink {
+                buffer,
+                ..link(mbps, 20, 0.0, 5)
+            };
+            let mut sim = Sim::layered(up, [AT_HOME; 2], layers);
+            sim.relay_room = 0;
+            sim.run(10.0);
+            let since = sim.now;
+            sim.run(20.0);
+            let (shown, _) = sim.shown_since(since);
+            let estimate = f64::from(sim.sample().expect("a lane").estimate);
+            let what = format!("{layers} layers, {mbps} Mbit/s, {buffer:?}: {shown}, {estimate}");
+            assert!(shown >= 0.9 && estimate <= mbps * 1.2e6, "{what}");
+        }
+    }
 }
 
 /// A keyframe as large as Howl's H.264 encoder makes, with the share's
@@ -1451,30 +1487,28 @@ fn a_watch_goes_on_through_the_relay_when_the_straight_path_dies() {
 /// watcher, and the watch goes on there.
 #[test]
 fn a_watch_too_slow_on_the_straight_path_goes_on_through_the_relay() {
-    let mut sim = Sim::new(FAST, false);
-    let slow = Uplink {
-        bps: 1e6,
-        loss: 0.02,
-        ..FAST
-    };
-    for h in &mut sim.hosts {
-        h.straight = Some(slow);
+    for buffer in QUEUES {
+        let slow = Uplink {
+            bps: 1e6,
+            loss: 0.02,
+            buffer,
+            ..FAST
+        };
+        let mut sim = two_paths(slow, FAST, 1);
+        sim.run(30.0);
+        assert_eq!(sim.path(0), Some(sim.server));
+        assert_eq!(sim.path(1), Some(sim.server));
+        let since = sim.now;
+        sim.run(10.0);
+        assert_eq!(sim.ended(), None);
+        let (shown, _) = sim.shown_since(since);
+        assert!(shown >= 0.95, "{shown}");
+        let rates = sim.bitrates_since(since);
+        assert!(
+            rates.iter().all(|&r| (FLOOR..=RELAY_TARGET).contains(&r)),
+            "{rates:?}"
+        );
     }
-    sim.run(30.0);
-    assert_eq!(sim.path(0), Some(sim.server));
-    assert_eq!(sim.path(1), Some(sim.server));
-    let since = sim.now;
-    sim.run(10.0);
-    let ended = |e: &PlaneEvent| matches!(e, PlaneEvent::WatchEnded { .. });
-    let events = &sim.hosts[1].plane.events;
-    assert!(!events.iter().any(ended), "{events:?}");
-    let (shown, _) = sim.shown_since(since);
-    assert!(shown >= 0.95, "{shown}");
-    let rates = sim.bitrates_since(since);
-    assert!(
-        rates.iter().all(|&r| (FLOOR..=RELAY_TARGET).contains(&r)),
-        "{rates:?}"
-    );
 }
 
 /// As above, but the server relays as many lanes as it may: the sharer
@@ -1482,24 +1516,18 @@ fn a_watch_too_slow_on_the_straight_path_goes_on_through_the_relay() {
 /// watcher hears its path is too slow.
 #[test]
 fn a_watch_too_slow_on_the_straight_path_with_the_relay_full_ends() {
-    let mut sim = Sim::new(FAST, false);
-    sim.relay_room = 0;
-    let slow = Uplink {
-        bps: 1e6,
-        loss: 0.02,
-        ..FAST
-    };
-    for h in &mut sim.hosts {
-        h.straight = Some(slow);
+    for buffer in QUEUES {
+        let slow = Uplink {
+            bps: 1e6,
+            loss: 0.02,
+            buffer,
+            ..FAST
+        };
+        let mut sim = two_paths(slow, FAST, 1);
+        sim.relay_room = 0;
+        sim.run(30.0);
+        assert_eq!(sim.ended(), Some(ShareProblem::TooSlow), "{buffer:?}");
     }
-    sim.run(30.0);
-    let ends: Vec<_> = (sim.hosts[1].plane.events.iter())
-        .filter_map(|e| match e {
-            PlaneEvent::WatchEnded { problem, .. } => Some(*problem),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(ends, [ShareProblem::TooSlow]);
 }
 
 /// A sim of two hosts on one network whose straight path is `straight`,
@@ -2028,6 +2056,10 @@ fn rate_table() {
         p.push((20.0, up, up.loss));
         p
     };
+    let queues = |mbps, secs| Uplink {
+        buffer: Duration::from_secs_f64(secs),
+        ..link(mbps, 20, 0.0, 5)
+    };
     let w = link(20.0, 30, 0.01, 10);
     let rows: Vec<(&str, Vec<Phase>)> = vec![
         ("20M 30ms 1% j10", steady(w, 50.0)),
@@ -2036,6 +2068,8 @@ fn rate_table() {
         ("10M 30ms 0% j0", steady(link(10.0, 30, 0.0, 0), 50.0)),
         ("5M 20ms 0% j0", steady(link(5.0, 20, 0.0, 0), 50.0)),
         ("5M 20ms 1% j5", steady(link(5.0, 20, 0.01, 5), 50.0)),
+        ("2.5M 1s queue", steady(queues(2.5, 1.0), 50.0)),
+        ("1.2M 2s queue", steady(queues(1.2, 2.0), 50.0)),
         ("20M 60ms 1% j10", steady(link(20.0, 60, 0.01, 10), 50.0)),
         ("20M 90ms 1% j10", steady(link(20.0, 90, 0.01, 10), 50.0)),
         ("dip 2M 1.5s", dip(w, 2.0, 1.5)),
