@@ -225,6 +225,19 @@ impl Mount {
     }
 }
 
+impl Drop for Mount {
+    /// The picture stays, for a view that comes after.
+    fn drop(&mut self) {
+        let mut state = lock(&self.state);
+        // Not those of a view that took this one's place already.
+        let ours = |v: &View| Arc::ptr_eq(&v.place_again, &self.place_again);
+        if state.view.as_ref().is_some_and(ours) {
+            state.view = None;
+            state.chain = None;
+        }
+    }
+}
+
 impl Shown {
     /// Shows `picture` at once, in place of the one before.
     pub fn show(&self, picture: Picture) {
