@@ -94,6 +94,7 @@ Rules for both directions:
 
 `hello` comes first, and again after each reconnect, each restart of the plugin, and each `granted`.
 It holds the whole state: drop what you kept before it.
+`me.name` is the bot's name in `users`. A bot without `presence` is not in `users`: it gets the `name` of its `plugin.json`, even while a changed one waits for an admin.
 `scopes` are the scopes granted now.
 
 ```json

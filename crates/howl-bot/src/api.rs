@@ -205,7 +205,10 @@ fn server(s: &ServerInfo) -> Server {
     }
 }
 
-pub fn hello(me: &UserId, name: &str, grant: Scopes, s: &ServerInfo, users: &[User]) -> Event {
+/// `asked` is the name the manifest asks for, which the bot has unless
+/// `users` shows it by another: a new name waits for an admin.
+pub fn hello(me: &UserId, asked: &str, grant: Scopes, s: &ServerInfo, users: &[User]) -> Event {
+    let name = (users.iter().find(|u| u.id == *me)).map_or(asked, |u| &u.name);
     Event::Hello {
         api: API,
         me: Me {
@@ -522,11 +525,13 @@ mod tests {
         }
     }
 
+    /// The bot's own name is the one an admin approved, which `users`
+    /// shows, and not the new one its manifest asks for.
     #[test]
     fn hello_holds_the_whole_state() {
         let users = [a_user(1, "骰子", true), a_user(2, "阿青", false)];
         let grant = Scopes::PRESENCE | Scopes::CHAT_WRITE;
-        let line = hello(&uid(1), "骰子", grant, &info(), &users);
+        let line = hello(&uid(1), "骰子 2", grant, &info(), &users);
         assert!(line.line().starts_with(r#"{"t":"hello","#));
         assert_eq!(
             value(line),
@@ -541,6 +546,8 @@ mod tests {
                 ],
             })
         );
+        let hidden = hello(&uid(1), "骰子 2", Scopes::NONE, &info(), &users[1..]);
+        assert_eq!(value(hidden)["me"]["name"], "骰子 2");
     }
 
     #[test]
