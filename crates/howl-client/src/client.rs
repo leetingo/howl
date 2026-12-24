@@ -687,10 +687,13 @@ async fn run(
         // What the media captured so far was said to people the user is
         // leaving, so reset the capture boundary before sending to the new
         // audience (dropping queued packets, half frames, gate pre-roll, and
-        // encoder/denoiser history).
+        // encoder/denoiser history), and drop what its link still queues.
         let audience = model.audience();
         if audience != sending_to {
             media.reset_capture();
+            if let Some(link) = sending_to.and_then(|(server, _)| links.get(&server)) {
+                link.drop_voice();
+            }
             sending_to = audience;
         }
         if model.share_goal() != held.as_ref() {
