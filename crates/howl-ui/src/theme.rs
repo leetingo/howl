@@ -228,9 +228,12 @@ pub fn colors() -> Palette {
 
 /// A text field. Its placeholder takes text-secondary, which keeps 4.5:1
 /// on every surface: the platforms' own placeholder grays fall below it in
-/// dark mode.
+/// dark mode. The system corrects nothing in it: most fields take a name,
+/// an address or a key. One for sentences asks for `auto_correct`.
 pub fn field() -> nsh_core::element::Input {
-    nsh_core::element::input().placeholder_color(|| Hsla::from(colors().text_secondary))
+    nsh_core::element::input()
+        .auto_correct(false)
+        .placeholder_color(|| Hsla::from(colors().text_secondary))
 }
 
 pub fn shadows() -> Shadows {
