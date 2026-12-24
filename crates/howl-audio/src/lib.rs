@@ -224,8 +224,6 @@ pub struct Track {
     hasten: Hasten,
     /// The levels of the last 2 s of played frames.
     levels: Window<u32, 100>,
-    /// What plays is a talk, not a share's sound.
-    voice: bool,
     /// Whether the last tick played a frame.
     playing: bool,
 }
@@ -247,7 +245,6 @@ impl Track {
             decoder,
             hasten: Hasten::new(),
             levels: Window::new(),
-            voice: true,
             playing: false,
         }
     }
@@ -263,7 +260,6 @@ impl Track {
 
     /// What the track's delay follows, from the next packet on.
     pub fn set_pace(&mut self, pace: Pace) {
-        self.voice = pace == Pace::Voice;
         self.jitter.set_pace(pace);
     }
 
@@ -309,7 +305,7 @@ impl Track {
         // A share's sound gives a frame of delay back at a time, in place of
         // a quiet one. Its quiet may last no longer than that, too short for
         // a cut that fades.
-        if !self.voice {
+        if !self.decoder.is_voice() {
             if level <= quiet
                 && let Some(next) = self.jitter.skip()
             {
