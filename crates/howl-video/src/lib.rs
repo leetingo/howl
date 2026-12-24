@@ -17,6 +17,9 @@
 //! measure a share with: stamped test pictures as a source, and what
 //! reads the stamps back. No product build turns it on.
 
+// It panics when the line cannot be written.
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
+
 // Each platform uses its own part: only the Apple codecs convert, and only
 // the Mac's encoder both ways; Android takes Annex B as it comes and only
 // finds the parameter sets; Windows only adds them to a keyframe that

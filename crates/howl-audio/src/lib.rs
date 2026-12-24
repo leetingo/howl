@@ -6,6 +6,9 @@
 //! It also holds the push-to-talk trigger, the global key or button that
 //! opens the microphone, as the one other device input Howl reads.
 
+// It panics when the line cannot be written.
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
+
 mod agc;
 #[cfg(any(target_os = "android", test))]
 mod android_focus;

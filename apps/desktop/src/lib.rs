@@ -1,5 +1,8 @@
 //! The Howl desktop app: NSH views over the shared client core.
 
+// It panics when the line cannot be written; `howl_ui::core::log` does not.
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
+
 mod app;
 mod awake;
 mod bot_card;

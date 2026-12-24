@@ -1,6 +1,9 @@
 //! The Howl phone app for iPhone and Android: NSH views over the shared
 //! client core and the shared design in howl-ui.
 
+// It panics when the line cannot be written; `howl_ui::core::log` does not.
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
+
 mod admin;
 #[cfg(target_os = "android")]
 mod android;
