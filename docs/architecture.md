@@ -73,7 +73,8 @@ First pick N: `WIRE_REV` if it is not released yet, else `WIRE_REV + 1`, which t
    Its `Default` must mean "the peer did not send it", e.g. `None`.
 2. **Add a message**: add the variant at the end of its enum, with `#[wire(since = N)]`.
    Send it only on a link whose `rev()` is at least N, and hide the feature in the UI when the peer is too old.
-   A message the session's revision cannot hold fails to encode with `NotInRev`.
+   `Wire::holds` says whether a revision can carry a value. `Link::send` logs and leaves out one that it cannot, and the link stays; a debug build panics, so that a test finds it.
+   The sender does not learn of it, so code that waits for an answer checks the revision before it asks.
 3. **Add an enum value** (e.g. `Denied`, `CloseReason`): as a message. The sender picks an older value for an older session.
 4. **Remove a field**: write `#[wire(until = N)]`. Delete the Rust field once `MIN_PEER_REV` passes N.
 5. **Change a type or a meaning**: add a new field with `since = N`, and give the old one `until = N`.
