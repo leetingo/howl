@@ -195,13 +195,17 @@ fn an_attachment_answers_with_what_went_or_why_not() {
         t.m.attach(A, ChannelId(9), "a".into(), Source::Bytes(vec![1]), None);
     assert_eq!(gone, Answer::Now(Err(NotSent::NotHere)), "no such channel");
     let out = t.ask();
-    let large = t.made(&out, Err(ImageError::TooLarge)).0;
+    let large = t.made(&out, Err(ImageError::FileTooLarge)).0;
     assert_eq!(
         large,
         Some(Err(NotSent::TooLarge {
             max: MAX_FILE as u64
         }))
     );
+    attach(&mut t, "photo", vec![1]);
+    let out = t.step();
+    let photo = t.made(&out, Err(ImageError::TooLarge)).0;
+    assert_eq!(photo, Some(Err(NotSent::ImageTooLarge)));
     attach(&mut t, "gone", vec![1]);
     let out = t.step();
     let gone = t.made(&out, Err(ImageError::Unreadable)).0;

@@ -12,7 +12,7 @@ use nsh_core::picker::{PickRequest, PickedFile};
 
 use crate::extensions::ExtensionRow;
 use crate::language::Word;
-use crate::{scene, strings, theme};
+use crate::{files, scene, strings, theme};
 
 /// What the user chose an image for. A chat picture is a file the user
 /// chose, which the core makes a picture of if it can: `files`.
@@ -28,7 +28,7 @@ pub enum Target {
 impl Target {
     /// What the system's picker asks for: one image.
     pub fn request(&self) -> PickRequest {
-        PickRequest::new(false, 1)
+        files::pictures(1)
     }
 }
 
@@ -192,7 +192,7 @@ pub fn picture_box(image: &MessageImage) -> (f32, f32) {
 pub fn bad_image_line(why: ImageError) -> Word {
     match why {
         ImageError::Unreadable => strings::IMAGE_UNREADABLE,
-        ImageError::TooLarge => strings::IMAGE_TOO_LARGE,
+        ImageError::TooLarge | ImageError::FileTooLarge => strings::IMAGE_TOO_LARGE,
         ImageError::NotSaved => strings::IMAGE_NOT_SAVED,
     }
 }

@@ -369,7 +369,9 @@ impl Client {
     /// Sends a file the user chose, as its name and its bytes or path, as
     /// a chat message of its own to `channel` on `server`: a picture if the
     /// core can make one of it, a JPEG, PNG, WebP or GIF of at most
-    /// `MAX_PIXELS`, else a file. The answer comes once the core has made
+    /// `MAX_PIXELS`, else a file. Such an image that makes no picture and
+    /// holds metadata, as a larger photo, does not go: its file would tell
+    /// where it was taken. The answer comes once the core has made
     /// the picture or named the file by its hash, about 0.1 s for a phone
     /// photo and up to a second for a whole chat file. With `reply` it
     /// replies as `say` does. Never blocks.

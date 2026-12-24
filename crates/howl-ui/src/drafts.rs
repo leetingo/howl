@@ -110,6 +110,7 @@ pub fn draft_line(text: &str) -> Option<String> {
 pub fn unsent_line(why: NotSent) -> String {
     let word = match why {
         NotSent::TooLarge { max } => return strings::file_too_large(&strings::file_size(max)),
+        NotSent::ImageTooLarge => strings::IMAGE_TOO_LARGE,
         NotSent::NotHere => strings::NOT_HERE,
         NotSent::Empty => strings::MESSAGE_EMPTY,
         NotSent::TooLong => strings::MESSAGE_TOO_LONG,

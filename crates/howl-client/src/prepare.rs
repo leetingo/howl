@@ -5,8 +5,9 @@
 //! hash of a whole chat file up to a second, a long moving sticker several,
 //! and the core's thread carries the voice. Decoding and encoding again
 //! drops the EXIF, and with it a photo's GPS position, after the pixels
-//! took the orientation it gives. A file goes into a part file of the cache
-//! as it is read, so only an image is ever read whole.
+//! took the orientation it gives; a photo that does not decode does not go,
+//! as `picture_of` says. A file goes into a part file of the cache as it is
+//! read, so only an image is ever read whole.
 
 mod sticker;
 
@@ -43,7 +44,7 @@ const AVATAR: &[u8] = &[85, 65, 45];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
     Avatar,
-    /// A chat picture if the bytes make one, else a file as it is.
+    /// A chat picture, or a file as it is, as `picture_of` says.
     Attachment,
     /// A small WebP, moving if the image moves.
     Sticker,
@@ -123,11 +124,11 @@ pub fn make(shape: Shape, source: Source, dir: &Path) -> Result<Made, ImageError
             let face = avatar(&read_image(&path)?)?;
             Ok(Made::Avatar(Hash::of(&face), face))
         }
-        (Shape::Attachment, Source::Bytes(bytes)) => match picture(&bytes) {
-            Ok((picture, jpegs)) => Ok(Made::Picture(picture, jpegs)),
+        (Shape::Attachment, Source::Bytes(bytes)) => match picture_of(&bytes)? {
+            Some(picture) => Ok(picture),
             // No file is named for what no server keeps.
-            Err(_) if bytes.len() > MAX_FILE => Err(ImageError::TooLarge),
-            Err(_) => file(&bytes[..], dir),
+            None if bytes.len() > MAX_FILE => Err(ImageError::FileTooLarge),
+            None => file(&bytes[..], dir),
         },
         (Shape::Attachment, Source::Path(path)) => attachment(&path, dir),
         (Shape::Sticker, Source::Bytes(mut bytes)) => sticker::make(&mut bytes, dir),
@@ -135,8 +136,34 @@ pub fn make(shape: Shape, source: Source, dir: &Path) -> Result<Made, ImageError
     }
 }
 
-/// The file at `path` as a picture, if it is an image the core reads,
-/// else as a file. Only an image is read whole.
+/// The picture made of an attachment, or `None` if it goes as a file, as it
+/// is. An image that makes no picture, as one over `MAX_PIXELS`, goes as a
+/// file only without metadata, which in a photo may tell where it was taken.
+fn picture_of(bytes: &[u8]) -> Result<Option<Made>, ImageError> {
+    match picture(bytes) {
+        Ok((picture, jpegs)) => Ok(Some(Made::Picture(picture, jpegs))),
+        Err(why) if has_metadata(bytes) => Err(why),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Whether the bytes are an image that holds EXIF, XMP or IPTC, or some that
+/// does not read.
+fn has_metadata(bytes: &[u8]) -> bool {
+    let Ok(mut decoder) = decoder(bytes) else {
+        return false;
+    };
+    [
+        decoder.exif_metadata(),
+        decoder.xmp_metadata(),
+        decoder.iptc_metadata(),
+    ]
+    .iter()
+    .any(|held| !matches!(held, Ok(None)))
+}
+
+/// The file at `path` as `picture_of` says, else as a file. Only an image is
+/// read whole.
 fn attachment(path: &Path, dir: &Path) -> Result<Made, ImageError> {
     let mut from = std::fs::File::open(path).map_err(|_| ImageError::Unreadable)?;
     let meta = from.metadata().map_err(|_| ImageError::Unreadable)?;
@@ -149,12 +176,12 @@ fn attachment(path: &Path, dir: &Path) -> Result<Made, ImageError> {
         from.rewind().map_err(|_| ImageError::Unreadable)?;
         let bytes = read_reader_within(&mut from, meta.len(), MAX_IMAGE_BYTES)
             .map_err(|_| ImageError::Unreadable)?;
-        if let Ok((picture, jpegs)) = picture(&bytes) {
-            return Ok(Made::Picture(picture, jpegs));
+        if let Some(picture) = picture_of(&bytes)? {
+            return Ok(picture);
         }
     }
     if meta.len() > MAX_FILE as u64 {
-        return Err(ImageError::TooLarge);
+        return Err(ImageError::FileTooLarge);
     }
     from.rewind().map_err(|_| ImageError::Unreadable)?;
     // A file that grew since it was looked at is cut off past the bound,
@@ -190,7 +217,7 @@ fn file(mut from: impl Read, dir: &Path) -> Result<Made, ImageError> {
     }
     let (hash, part) = part.finish().map_err(|_| ImageError::NotSaved)?;
     if part.size() > MAX_FILE as u64 {
-        return Err(ImageError::TooLarge);
+        return Err(ImageError::FileTooLarge);
     }
     Ok(Made::File(hash, Content::Part(part)))
 }
@@ -269,10 +296,7 @@ fn pixels(bytes: &[u8]) -> Result<(DynamicImage, Option<Vec<u8>>), ImageError> {
     if bytes.len() as u64 > MAX_IMAGE_BYTES {
         return Err(ImageError::TooLarge);
     }
-    let reader = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|_| ImageError::Unreadable)?;
-    let mut decoder = reader.into_decoder().map_err(|_| ImageError::Unreadable)?;
+    let mut decoder = decoder(bytes)?;
     let (width, height) = decoder.dimensions();
     if width == 0 || height == 0 {
         return Err(ImageError::Unreadable);
@@ -287,6 +311,13 @@ fn pixels(bytes: &[u8]) -> Result<(DynamicImage, Option<Vec<u8>>), ImageError> {
     let mut image = DynamicImage::from_decoder(decoder).map_err(|_| ImageError::Unreadable)?;
     image.apply_orientation(orientation);
     Ok((image, icc))
+}
+
+fn decoder(bytes: &[u8]) -> Result<impl ImageDecoder + '_, ImageError> {
+    (ImageReader::new(Cursor::new(bytes)).with_guessed_format())
+        .map_err(|_| ImageError::Unreadable)?
+        .into_decoder()
+        .map_err(|_| ImageError::Unreadable)
 }
 
 /// JPEG has no transparency.
@@ -542,11 +573,57 @@ mod tests {
             picture(&cut[..cut.len() / 2]).err(),
             Some(ImageError::Unreadable)
         );
-        // The frame header says 10 000 x 5 001: the core reads no further.
+        // The core reads no further than its sides.
+        let huge = huge(10_000, 5_001);
+        assert_eq!(avatar(&huge).err(), Some(ImageError::TooLarge));
+    }
+
+    /// A JPEG whose frame header says these sides.
+    fn huge(width: u16, height: u16) -> Vec<u8> {
         let mut huge = jpeg(&halves(8, 8));
         let frame = huge.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
-        huge[frame + 5..frame + 9].copy_from_slice(&[0x13, 0x89, 0x27, 0x10]);
-        assert_eq!(avatar(&huge).err(), Some(ImageError::TooLarge));
+        huge[frame + 5..frame + 7].copy_from_slice(&height.to_be_bytes());
+        huge[frame + 7..frame + 9].copy_from_slice(&width.to_be_bytes());
+        huge
+    }
+
+    /// A PNG with an EXIF of no entries.
+    fn png_with_exif(image: &RgbImage) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut encoder = image::codecs::png::PngEncoder::new(&mut out);
+        let exif = b"II*\0\x08\0\0\0\0\0\0\0\0\0".to_vec();
+        encoder.set_exif_metadata(exif).unwrap();
+        image.write_with_encoder(encoder).unwrap();
+        out
+    }
+
+    /// A photo that makes no picture, as it is too large or cut off, goes
+    /// nowhere: its EXIF would tell everyone where it was taken. A large
+    /// image that holds none, such as a map, goes as a file.
+    #[test]
+    fn a_photo_too_large_for_a_picture_never_goes_with_its_position() {
+        let dir = tempfile::tempdir().unwrap();
+        let attach = |bytes: &[u8]| {
+            let path = dir.path().join("photo.jpg");
+            std::fs::write(&path, bytes).unwrap();
+            [Source::Bytes(bytes.to_vec()), Source::Path(path)]
+                .map(|source| make(Shape::Attachment, source, dir.path()))
+        };
+        for (width, height) in [(12_000, 9_000), (16_320, 12_240)] {
+            let map = huge(width, height);
+            for made in attach(&map) {
+                assert!(matches!(made, Ok(Made::File(hash, _)) if hash == Hash::of(&map)));
+            }
+            for made in attach(&with_exif(&map, 1)) {
+                assert_eq!(made, Err(ImageError::TooLarge));
+            }
+        }
+        // One cut off within its pixels.
+        let photo = png_with_exif(&halves(64, 64));
+        let cut = &photo[..photo.len() - 40];
+        for made in attach(cut) {
+            assert_eq!(made, Err(ImageError::Unreadable));
+        }
     }
 
     /// A file too large is refused from its size alone, which a file that
@@ -652,7 +729,7 @@ mod tests {
         let heic = b"\0\0\0\x18ftypheic\0\0\0\0".to_vec();
         assert!(matches!(attach(heic), Ok(Made::File(..))));
         let large = vec![0; MAX_FILE + 1];
-        assert_eq!(attach(large), Err(ImageError::TooLarge));
+        assert_eq!(attach(large), Err(ImageError::FileTooLarge));
     }
 
     /// A file the system gives by its path is read only as far as needed:
@@ -677,7 +754,7 @@ mod tests {
         let file = std::fs::File::create(&large).unwrap();
         file.set_len(MAX_FILE as u64 + 1).unwrap();
         let made = make(Shape::Attachment, Source::Path(large), dir.path());
-        assert_eq!(made, Err(ImageError::TooLarge));
+        assert_eq!(made, Err(ImageError::FileTooLarge));
         let missing = Source::Path(dir.path().join("gone"));
         let made = make(Shape::Attachment, missing, dir.path());
         assert_eq!(made, Err(ImageError::Unreadable));

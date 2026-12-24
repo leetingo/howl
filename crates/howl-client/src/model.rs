@@ -1617,11 +1617,11 @@ impl Model {
         let answer = match (job, made) {
             // A later change made it moot.
             (None, _) => None,
-            // Neither a picture nor within `MAX_FILE`, or not read or kept.
             (Some(Job::Attach { server, .. }), Err(e)) => Some(Err(match e {
-                ImageError::TooLarge => NotSent::TooLarge {
+                ImageError::FileTooLarge => NotSent::TooLarge {
                     max: self.max_file(server) as u64,
                 },
+                ImageError::TooLarge => NotSent::ImageTooLarge,
                 ImageError::Unreadable => NotSent::Unreadable,
                 ImageError::NotSaved => NotSent::NotSaved,
             })),
