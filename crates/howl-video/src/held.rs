@@ -26,7 +26,7 @@ use objc2_screen_capture_kit::{
 };
 
 use crate::encode::Layers;
-use crate::screen::{Found, answer, filter_of, refused, size_of};
+use crate::screen::{Found, Stream, filter_of, refused, size_of};
 use crate::size::fit;
 use crate::sound::{Ear, listen};
 use crate::upright::{self, Turn, Upright};
@@ -44,7 +44,7 @@ type Stopped = Box<dyn FnOnce(Error) + Send>;
 enum Phase {
     Starting,
     /// The stream, held for its drop, which stops it.
-    Running(#[allow(dead_code)] Stream),
+    Running(#[allow(dead_code)] Stream<Tap>),
     Ended(Error),
 }
 
@@ -149,7 +149,7 @@ pub fn hold(goal: Option<&Source>, stopped: impl FnOnce(Error) + Send + 'static)
         if !is_held(number) {
             return;
         }
-        let started = filter_of(&source).and_then(|filter| Stream::start(&filter, number));
+        let started = filter_of(&source).and_then(|filter| start(&filter, number));
         let mut shot = lock(&SHOT);
         let Some(s) = shot.as_mut().filter(|s| s.number == number) else {
             // The share ended meanwhile; the stream goes outside the lock,
@@ -341,73 +341,49 @@ fn orientation(_: &CMSampleBuffer) -> i32 {
     1
 }
 
-struct Stream {
-    stream: Retained<SCStream>,
-    /// The stream does not retain its output.
-    _tap: Retained<Tap>,
-}
-
-// SAFETY: a stream may be stopped from any thread.
-unsafe impl Send for Stream {}
-
-impl Stream {
-    /// Captures what `filter` shows, and its sound, at the largest size
-    /// any encoder takes, which each scales down from. A share whose
-    /// sound the system refuses goes on without it.
-    fn start(filter: &Found, number: u64) -> Result<(Self, (u32, u32)), Error> {
-        match Self::run(filter, number, true) {
-            Err(Error::System(NO_SOUND)) => Self::run(filter, number, false),
-            started => started,
-        }
-    }
-
-    fn run(filter: &Found, number: u64, sound: bool) -> Result<(Self, (u32, u32)), Error> {
-        let (width, height) = size_of(&filter.0);
-        // H.264 takes the least of every codec.
-        let size = fit(f64::from(width), f64::from(height), None, Codec::H264);
-        // SAFETY: each object is alive and used as ScreenCaptureKit says.
-        unsafe {
-            let config = SCStreamConfiguration::new();
-            config.setWidth(size.0 as usize);
-            config.setHeight(size.1 as usize);
-            if sound {
-                crate::sound::ask(&config);
-            }
-            let tap = Tap::alloc().set_ivars(TapIvars {
-                number,
-                upright: Mutex::default(),
-            });
-            let tap: Retained<Tap> = msg_send![super(tap), init];
-            let stream = SCStream::initWithFilter_configuration_delegate(
-                SCStream::alloc(),
-                &filter.0,
-                &config,
-                Some(ProtocolObject::from_ref(&*tap)),
-            );
-            for kind in [SCStreamOutputType::Screen, SCStreamOutputType::Audio] {
-                stream
-                    .addStreamOutput_type_sampleHandlerQueue_error(
-                        ProtocolObject::from_ref(&*tap),
-                        kind,
-                        None,
-                    )
-                    .map_err(|e| Error::System(e.code() as i32))?;
-            }
-            // Made first, so that its drop stops a start with no answer in
-            // time, which the system may still carry out.
-            let this = Self { stream, _tap: tap };
-            answer(|done| {
-                this.stream.startCaptureWithCompletionHandler(Some(done));
-            })??;
-            Ok((this, size))
-        }
+/// Captures what `filter` shows, and its sound, at the largest size any
+/// encoder takes, which each scales down from. A share whose sound the
+/// system refuses goes on without it.
+fn start(filter: &Found, number: u64) -> Result<(Stream<Tap>, (u32, u32)), Error> {
+    match run(filter, number, true) {
+        Err(Error::System(NO_SOUND)) => run(filter, number, false),
+        started => started,
     }
 }
 
-impl Drop for Stream {
-    fn drop(&mut self) {
-        // SAFETY: the stream is alive.
-        let _ = answer(|done| unsafe { self.stream.stopCaptureWithCompletionHandler(Some(done)) });
+fn run(filter: &Found, number: u64, sound: bool) -> Result<(Stream<Tap>, (u32, u32)), Error> {
+    let (width, height) = size_of(&filter.0);
+    // H.264 takes the least of every codec.
+    let size = fit(f64::from(width), f64::from(height), None, Codec::H264);
+    // SAFETY: each object is alive and used as ScreenCaptureKit says.
+    unsafe {
+        let config = SCStreamConfiguration::new();
+        config.setWidth(size.0 as usize);
+        config.setHeight(size.1 as usize);
+        if sound {
+            crate::sound::ask(&config);
+        }
+        let tap = Tap::alloc().set_ivars(TapIvars {
+            number,
+            upright: Mutex::default(),
+        });
+        let tap: Retained<Tap> = msg_send![super(tap), init];
+        let stream = SCStream::initWithFilter_configuration_delegate(
+            SCStream::alloc(),
+            &filter.0,
+            &config,
+            Some(ProtocolObject::from_ref(&*tap)),
+        );
+        for kind in [SCStreamOutputType::Screen, SCStreamOutputType::Audio] {
+            stream
+                .addStreamOutput_type_sampleHandlerQueue_error(
+                    ProtocolObject::from_ref(&*tap),
+                    kind,
+                    None,
+                )
+                .map_err(|e| Error::System(e.code() as i32))?;
+        }
+        Ok((Stream::start(stream, tap)?, size))
     }
 }
 

@@ -177,6 +177,38 @@ pub(crate) fn size_of(filter: &SCContentFilter) -> (u32, u32) {
     (pixels(rect.size.width), pixels(rect.size.height))
 }
 
+/// A stream of the system's, which stops as this drops. That waits for the
+/// system's answer.
+pub(crate) struct Stream<T> {
+    stream: Retained<SCStream>,
+    /// The stream does not retain its output, so this does, until after the
+    /// stream stops.
+    _tap: Retained<T>,
+}
+
+// SAFETY: a stream may be stopped from any thread, and a tap's ivars may be
+// used from any, as the system calls it from its own.
+unsafe impl<T> Send for Stream<T> {}
+
+impl<T> Stream<T> {
+    /// Starts `stream`, whose output is `tap`.
+    pub(crate) fn start(stream: Retained<SCStream>, tap: Retained<T>) -> Result<Self, Error> {
+        // Made first, so that its drop stops a start with no answer in
+        // time, which the system may still carry out.
+        let this = Self { stream, _tap: tap };
+        // SAFETY: the stream is alive.
+        answer(|done| unsafe { this.stream.startCaptureWithCompletionHandler(Some(done)) })??;
+        Ok(this)
+    }
+}
+
+impl<T> Drop for Stream<T> {
+    fn drop(&mut self) {
+        // SAFETY: the stream is alive.
+        let _ = answer(|done| unsafe { self.stream.stopCaptureWithCompletionHandler(Some(done)) });
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) use mac::Capture;
 
@@ -271,15 +303,12 @@ mod mac {
         }
     }
 
+    /// Ends as it drops. A late or failed stop proves nothing about the
+    /// frames: one may still come, to a layers the tap keeps alive and whose
+    /// output the encoder closed first.
     pub(crate) struct Capture {
-        stream: Retained<SCStream>,
-        /// The stream does not retain its output, so the capture does, until
-        /// after the stream stops.
-        _tap: Retained<TapObject>,
+        _stream: Stream<TapObject>,
     }
-
-    // SAFETY: a stream may be stopped from any thread.
-    unsafe impl Send for Capture {}
 
     impl Capture {
         /// Starts capturing what `filter` shows at `width` x `height`, at
@@ -318,26 +347,14 @@ mod mac {
                         None,
                     )
                     .map_err(|e| Error::System(e.code() as i32))?;
-                let started = answer(|done| stream.startCaptureWithCompletionHandler(Some(done)))?;
-                started.map(|()| Self { stream, _tap: tap })
+                Stream::start(stream, tap).map(|stream| Self { _stream: stream })
             }
-        }
-    }
-
-    impl Drop for Capture {
-        fn drop(&mut self) {
-            // A late or failed stop proves nothing about the frames: one may
-            // still come, to a layers the tap keeps alive and whose output
-            // the encoder closed first.
-            // SAFETY: the stream is alive.
-            let _ =
-                answer(|done| unsafe { self.stream.stopCaptureWithCompletionHandler(Some(done)) });
         }
     }
 }
 
 /// Calls `call` with a completion handler and waits for its answer.
-pub(crate) fn answer(
+fn answer(
     call: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>),
 ) -> Result<Result<(), Error>, Error> {
     let (tx, rx) = channel();
