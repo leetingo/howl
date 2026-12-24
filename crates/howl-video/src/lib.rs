@@ -340,7 +340,7 @@ pub struct Layout {
     pub boxes: Vec<Option<(u32, u32)>>,
 }
 
-pub use rate::ceiling;
+pub use rate::{LEAST_BITRATE, ceiling};
 
 /// The rate of a share's sound, in frames per second.
 pub const SOUND_RATE: u32 = 48_000;

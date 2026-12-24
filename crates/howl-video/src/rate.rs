@@ -4,11 +4,12 @@
 /// per second: 8 Mbit/s at 1080p60, which keeps text sharp in tests.
 fn bitrate(width: u32, height: u32, fps: u32) -> u32 {
     let pixels = u64::from(width) * u64::from(height) * u64::from(fps);
-    (pixels * 8_000_000 / (1920 * 1080 * 60)).clamp(u64::from(LEAST), u64::from(MOST)) as u32
+    (pixels * 8_000_000 / (1920 * 1080 * 60)).clamp(u64::from(LEAST_BITRATE), u64::from(MOST))
+        as u32
 }
 
 /// The lowest bitrate a share is encoded at.
-const LEAST: u32 = 500_000;
+pub const LEAST_BITRATE: u32 = 500_000;
 /// The highest.
 const MOST: u32 = 40_000_000;
 
@@ -22,14 +23,14 @@ pub fn ceiling(size: (u32, u32), top: (u32, u32), fps: u32, chosen: Option<u32>)
     };
     let pixels = |(w, h): (u32, u32)| u64::from(w) * u64::from(h);
     let share = u64::from(chosen) * pixels(size) / pixels(top).max(1);
-    share.clamp(u64::from(LEAST), u64::from(MOST)) as u32
+    share.clamp(u64::from(LEAST_BITRATE), u64::from(MOST)) as u32
 }
 
 /// The rate an encoder whose picture is given `most` takes when the lane
 /// asks for `bps`.
 #[allow(dead_code, reason = "a device with no encoder has no use for it")]
 pub(crate) fn within(bps: u32, most: u32) -> u32 {
-    bps.clamp(LEAST, most)
+    bps.clamp(LEAST_BITRATE, most)
 }
 
 #[cfg(test)]

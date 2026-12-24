@@ -62,6 +62,7 @@ use howl_proto::{
     MAX_WATCHERS, Offer, Opener, Packet, RELAY_BURST, Reach, Role, Sealer, ShareId, ShareRefusal,
     Sound, Via, choose, fragments, lane_id, lane_seq, renumber,
 };
+use howl_video::LEAST_BITRATE;
 use tokio::net::UdpSocket;
 use tokio::sync::Notify;
 use tokio::time::Instant;
@@ -191,9 +192,10 @@ const MAX_LANES: usize = MAX_WATCHERS + 1;
 /// a quarter of its ceiling is less: `floor`.
 pub const FLOOR: u32 = 1_500_000;
 
-/// The lowest budget of a layer whose encoder is given at most `ceiling`.
+/// The lowest budget of a layer whose encoder is given at most `ceiling`:
+/// no encoder makes less than `LEAST_BITRATE`.
 fn floor(ceiling: u32) -> u32 {
-    FLOOR.min(ceiling / 4)
+    (ceiling / 4).clamp(LEAST_BITRATE, FLOOR)
 }
 /// How long a watcher's estimate may stay under the floor of the
 /// smallest layer it may get before the share stops going to it, unless
@@ -211,8 +213,6 @@ const RETARGET: u32 = 20;
 /// The encoder pays back what it made over the budget, a keyframe above
 /// all, within this long.
 const REPAY: Duration = Duration::from_secs(1);
-/// The lowest bitrate the encoder is given while it pays back.
-const LEAST: u32 = 300_000;
 
 /// How this user's share looks: what the user chose.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1285,7 +1285,7 @@ impl Plane {
                 continue;
             };
             let repay = layer.owed / REPAY.as_secs_f64();
-            let bps = (f64::from(budget) - repay).max(f64::from(LEAST)) as u32;
+            let bps = (f64::from(budget) - repay).max(f64::from(LEAST_BITRATE)) as u32;
             if layer.bitrate.is_none_or(|b| b.abs_diff(bps) > b / RETARGET) {
                 layer.bitrate = Some(bps);
                 self.worker.bitrate(n as u8, bps);
@@ -1388,7 +1388,8 @@ impl Plane {
                     .map_or(1.0 / f64::from(fps), |at| (now - at).as_secs_f64());
                 let owed = (layer.owed + frame.data.len() as f64 * 8.0 - budget * since).max(0.0);
                 // A debt it cannot pay back within `REPAY` would hold the
-                // picture at `LEAST` long after the keyframe came through.
+                // picture at `LEAST_BITRATE` long after the keyframe came
+                // through.
                 layer.owed = owed.min(budget * REPAY.as_secs_f64());
             }
             None => (layer.owed, layer.made_at) = (0.0, None),

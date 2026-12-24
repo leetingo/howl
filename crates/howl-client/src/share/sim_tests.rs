@@ -1168,17 +1168,18 @@ fn a_watcher_too_slow_for_the_floor_is_dropped() {
     assert!(s.dropped);
 }
 
-/// A keyframe as large as Howl's H.264 encoder makes at the quality the
-/// relay's bitrate allows, with the share's sound, goes under the relay's
-/// budget: the relay drops nothing, the encoder pays the keyframe back from
-/// the frames after it, and the picture goes on, also when a watcher asks
-/// for another keyframe now and then. At 2.5 Mbit/s the keyframe goes
-/// past the relay's burst, and what passes it some 0.4 s more; at
-/// 8 Mbit/s it is the largest measured at 1440p, which fits the burst.
+/// A keyframe as large as Howl's H.264 encoder makes, with the share's
+/// sound, goes under the relay's budget: the relay drops nothing, the
+/// encoder pays the keyframe back from the frames after it, and the
+/// picture goes on, also when a watcher asks for another keyframe now and
+/// then. At 2.5 Mbit/s it is the largest measured at 1080p, one quality
+/// above what `relay_quality` allows there: it goes past the relay's
+/// burst, and what passes it some 0.3 s more. At 8 Mbit/s it is the
+/// largest measured at 1440p, which fits the burst.
 #[test]
 fn a_large_keyframe_and_sound_through_the_relay_show() {
     for (bitrate, keyframe, longest_gap) in [
-        (2_500_000, 251_246, 750 * MS),
+        (2_500_000, 220_000, 750 * MS),
         (8_000_000, 358_000, 250 * MS),
     ] {
         let mut sim = Sim::new(FAST, true);

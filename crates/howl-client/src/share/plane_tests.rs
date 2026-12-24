@@ -1693,6 +1693,33 @@ async fn a_pause_drops_no_watcher_as_too_slow() {
     assert!(!slow.drain_all(0).await.contains(&too_slow));
 }
 
+/// A watcher whose path carries less than an encoder's lowest bitrate is
+/// too slow, however small the share: the encoder would send more than
+/// the path takes, and the lane would drop frame after frame.
+#[tokio::test]
+async fn a_watcher_under_the_encoders_lowest_bitrate_is_too_slow() {
+    let t = Instant::now();
+    let shape = Shape {
+        quality: ShareQuality::P720,
+        fps: ShareFps::F15,
+        ..Shape::default()
+    };
+    for (bps, slow) in [(400_000, true), (600_000, false)] {
+        let (mut p, [mut one, _]) = layered(t, shape).await;
+        p.plane.set_relay(DEFAULT_RELAY_BITRATE, 0);
+        layers_of(&mut p, &SIZES[2..], 0, true, t);
+        cap_lane(&mut p, 1, bps, t);
+        for s in 0..=11 {
+            // Its answers keep the path.
+            one.send(0, &p, Packet::Answer(LAN)).await;
+            take(&mut p, t + s * S).await;
+            p.tick(t + s * S);
+        }
+        let too_slow = written(Packet::TooSlow);
+        assert_eq!(one.drain_all(0).await.contains(&too_slow), slow, "{bps}");
+    }
+}
+
 /// Under 自动 each lane gets the largest layer its estimate carries, at
 /// that layer's keyframe; a layer no lane gets pauses, and each watcher
 /// hears which layer it gets.
