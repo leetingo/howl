@@ -246,20 +246,7 @@ pub fn is_valid_update_url(url: &str, allow_local_http: bool) -> bool {
     if url.starts_with("https://") {
         return url.len() > "https://".len();
     }
-    allow_local_http && is_loopback_http(url)
-}
-
-fn is_loopback_http(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("http://") else {
-        return false;
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = if let Some(bracketed) = authority.strip_prefix('[') {
-        bracketed.split(']').next().unwrap_or("")
-    } else {
-        authority.split(':').next().unwrap_or("")
-    };
-    host == "127.0.0.1" || host == "::1" || host.eq_ignore_ascii_case("localhost")
+    allow_local_http && url.starts_with("http://") && is_loopback_url(url)
 }
 
 /// Whether `url` points to localhost / loopback (`http` or `https`).
