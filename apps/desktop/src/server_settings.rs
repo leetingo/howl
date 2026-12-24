@@ -113,8 +113,12 @@ pub fn dialog(state: State) -> impl IntoElement {
         })
         .default_size(size(px(theme::DIALOG_WIDTH), px(theme::DIALOG_HEIGHT)))
         .attributes(least_size())
-        .open(state.server_settings_open)
-        .on_open_change(move |e: &OpenChange| state.server_settings_open.set(e.open))
+        .open(move || state.server_settings_open.get().is_some())
+        .on_open_change(move |e: &OpenChange| {
+            if !e.open {
+                state.server_settings_open.set(None);
+            }
+        })
         .content(move || content(state))
 }
 

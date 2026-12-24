@@ -115,11 +115,11 @@ pub fn popover(state: State) -> impl IntoElement {
     let visible = Presence::new(move || state.volume.get());
     each(
         move || visible.get().into_iter().collect::<Vec<_>>(),
-        |(user, _)| *user,
+        |(_, user, _)| *user,
         move |target, _| {
             let close = move || state.volume.set(None);
             let person = move || -> Option<Member> {
-                let (user, _) = target.get();
+                let (_, user, _) = target.get();
                 state
                     .live
                     .room()?
@@ -141,7 +141,7 @@ pub fn popover(state: State) -> impl IntoElement {
             popup::popover(
                 Popover::Person,
                 visible,
-                Trigger::At(|(_, anchor)| anchor),
+                Trigger::At(|(_, _, anchor)| anchor),
                 close,
                 None,
                 view()

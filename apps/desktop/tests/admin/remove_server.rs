@@ -65,12 +65,19 @@ fn removing_a_server_shows_the_next_or_the_card_that_adds_one() {
     assert!(titled(&app, "上海"), "cancelling keeps it");
     assert!(named(&app, "上海").is_some());
 
+    // Its open windows go with it: each would else stay, on 杭州.
+    for item in ["邀请链接…", "成员"] {
+        app.press("id:server").unwrap();
+        app.choose_menu_item(item).unwrap();
+    }
+    assert_eq!(app.window_ids().unwrap().len(), 3);
     ask_to_remove(&mut app, second);
     app.answer_dialog(DialogAnswer::Press("移除服务器".into()))
         .unwrap();
     until(&mut app, "杭州 shown", |a| {
         titled(a, "杭州") && named(a, "上海").is_none()
     });
+    assert_eq!(app.window_ids().unwrap(), ["main"]);
 
     ask_to_remove(&mut app, first);
     app.answer_dialog(DialogAnswer::Press("移除服务器".into()))

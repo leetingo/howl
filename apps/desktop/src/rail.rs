@@ -292,7 +292,7 @@ pub fn server_menu(state: State, server: &Server) -> Vec<MenuItem> {
         items.push(item(strings::OPEN_INVITES, "user-plus").on_select(move || {
             state.view(key);
             state.live.invites_open(key);
-            state.invites_open.set(true);
+            state.invites_open.set(Some(key));
         }));
     }
     if menu.server_settings {
@@ -300,7 +300,7 @@ pub fn server_menu(state: State, server: &Server) -> Vec<MenuItem> {
             item(strings::SERVER_SETTINGS, "settings").on_select(move || {
                 state.view(key);
                 core(|c| c.list_members(key));
-                state.server_settings_open.set(true);
+                state.server_settings_open.set(Some(key));
             }),
         );
     }
@@ -308,7 +308,7 @@ pub fn server_menu(state: State, server: &Server) -> Vec<MenuItem> {
         items.push(item(strings::MEMBERS, "users").on_select(move || {
             state.view(key);
             core(|c| c.list_members(key));
-            state.server_settings_open.set(true);
+            state.server_settings_open.set(Some(key));
         }));
     }
     if (menu.disconnect || menu.remove) && !items.is_empty() {

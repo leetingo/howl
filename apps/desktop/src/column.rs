@@ -658,7 +658,7 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
     let mine = move || mine.get();
     let open = move || {
         let id = m.with(|m| m.id);
-        state.volume.get().is_some_and(|(u, _)| u == id)
+        state.volume.get().is_some_and(|(_, u, _)| u == id)
             || state.bot.get().is_some_and(|(_, u, _)| u == id)
     };
     let label = move || scene::spoken_person(&m.get(), mine(), mark());

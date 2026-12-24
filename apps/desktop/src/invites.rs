@@ -21,8 +21,12 @@ pub fn dialog(state: State) -> impl IntoElement {
         .parent("main")
         .title(strings::INVITE_LINKS)
         .default_size(size(px(theme::INVITES_WIDTH), px(theme::INVITES_HEIGHT)))
-        .open(state.invites_open)
-        .on_open_change(move |e: &OpenChange| state.invites_open.set(e.open))
+        .open(move || state.invites_open.get().is_some())
+        .on_open_change(move |e: &OpenChange| {
+            if !e.open {
+                state.invites_open.set(None);
+            }
+        })
         .content(move || content(state))
 }
 

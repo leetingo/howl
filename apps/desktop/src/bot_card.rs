@@ -310,5 +310,5 @@ fn fill(state: State, server: ServerKey, bot: UserId, name: &str) {
 fn manage_extension(state: State, server: ServerKey, id: UserId) {
     state.view(server);
     state.extension_asked.set(Some(id));
-    state.server_settings_open.set(true);
+    state.server_settings_open.set(Some(server));
 }
