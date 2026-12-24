@@ -817,8 +817,8 @@ words! {
     // Where an extension stands.
     /// No admin approved it yet.
     PENDING_APPROVAL: "待批准", "Pending approval";
-    /// Its program asks for more than an admin granted; it runs on the
-    /// grant.
+    /// Its program asks for more than it did when an admin last decided;
+    /// it runs on the grant.
     WANTS_NEW_SCOPES: "请求新权限", "Requests new permissions";
     /// Its program brings a name an admin has not approved.
     WANTS_NEW_NAME: "请求改名", "Requests a new name";
