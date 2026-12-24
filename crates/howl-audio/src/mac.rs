@@ -627,7 +627,6 @@ struct Unit {
 impl Unit {
     fn speaker(output: AudioObjectID, shared: &Arc<Shared>) -> Result<Self, DeviceError> {
         let audio = vpio::Unit::speaker(output, MIN_INPUT, shared)?;
-        audio.start()?;
         Ok(Self {
             audio,
             input: None,
@@ -645,11 +644,8 @@ impl Unit {
         shared: &Arc<Shared>,
     ) -> Result<Self, DeviceError> {
         lock(&ECHOES).before = Some(speakers());
-        let vpio = vpio::Unit::new(Some((input, output)), MIN_INPUT, cancel_echo, shared);
-        let vpio = vpio.and_then(|vpio| {
-            vpio.hold(true);
-            vpio.start().map(|()| vpio)
-        });
+        let devices = Some((input, output));
+        let vpio = vpio::Unit::open(devices, MIN_INPUT, cancel_echo, true, shared);
         let echoes = lock(&ECHOES).learn(speakers());
         match vpio {
             Ok(mut vpio) => {
@@ -670,11 +666,11 @@ impl Unit {
 
 #[cfg(test)]
 mod tests {
-    use crate::Stereo;
     use std::sync::atomic::Ordering::SeqCst;
     use std::sync::mpsc;
 
     use super::*;
+    use crate::Stereo;
     use crate::turn::{TESTS, Turn};
     use crate::vpio::tests::{LIVE, PEAK};
     use crate::{Boundary, DeviceEvent, Duplex};

@@ -353,6 +353,9 @@ impl Follower {
             steer(choice)
         };
         let result = result.and_then(|()| route(allowed));
+        if let Ok((_, output)) = &result {
+            self.shared.plays_on(output.playback, one_channel());
+        }
         if result.is_err() {
             self.unit = None;
         }
@@ -590,9 +593,15 @@ fn routed(
     Ok((input, output))
 }
 
+/// The route plays one channel, as a Bluetooth headset does in a call.
+fn one_channel() -> bool {
+    // SAFETY: the shared session is thread-safe.
+    autoreleasepool(|_| unsafe { AVAudioSession::sharedInstance().outputNumberOfChannels() == 1 })
+}
+
 /// A unit on the session's route.
 fn open(shared: &Arc<Shared>, cancel_echo: bool) -> Result<Unit, DeviceError> {
-    Unit::open(None, MIN_INPUT, cancel_echo, shared)
+    Unit::open(None, MIN_INPUT, cancel_echo, false, shared)
 }
 
 #[cfg(test)]
