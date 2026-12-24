@@ -29,7 +29,8 @@ use crate::core::{
 use crate::cues::{self, Heard};
 use crate::drafts::{self, Drafts, Fill, Place};
 use crate::extensions::{
-    self, ExtensionButton, ExtensionInfo, ExtensionLinkAsk, ExtensionPage, ExtensionSheet, Scopes,
+    self, ExtensionButton, ExtensionInfo, ExtensionLinkAsk, ExtensionPage, ExtensionSheet,
+    ExtensionSwitches, Scopes,
 };
 use crate::feeds::{Feed, Feeds};
 use crate::files::{self, FileProblem};
@@ -1581,6 +1582,21 @@ impl Live {
     /// 添加扩展 on `server`: its sheet shows `extension_link` from now.
     pub fn add_extension(self, server: ServerKey) {
         self.extension_link.set(core(|c| c.add_extension(server)));
+    }
+
+    /// The user turned the switch of `scope` on the page of an extension on
+    /// `server`, whose switches are `switches`.
+    pub fn extension_switch(
+        self,
+        server: ServerKey,
+        switches: ExtensionSwitches,
+        scope: Scopes,
+        on: bool,
+    ) {
+        let (chosen, sheet) = switches.turn(scope, on);
+        if let Some(sheet) = sheet {
+            core(|c| c.extension_switched(server, &sheet, chosen));
+        }
     }
 
     /// `button` of `sheet` on `server`, with `chosen` the scopes switched

@@ -6,7 +6,7 @@
 
 use howl_ui::core::{ServerKey, UserId};
 use howl_ui::extensions::{
-    ExtensionButton, ExtensionRow, ExtensionSheet, ExtensionState, Made, ScopeRow, Scopes,
+    ExtensionButton, ExtensionRow, ExtensionState, ExtensionSwitches, Made, ScopeRow, Scopes,
 };
 use howl_ui::live::core;
 use howl_ui::motion::Feedback;
@@ -279,31 +279,18 @@ fn add_link(state: State) -> impl IntoElement {
 pub fn sheet(state: State, id: UserId) -> impl IntoElement {
     let key = move || shown_key(state);
     let sheet = move || key().and_then(|k| state.live.extension_sheet(k, id));
-    // What the user switched, and the sheet they switched it on.
-    let draft = signal(None::<(ExtensionSheet, Scopes)>);
-    let chosen = move || {
-        let Some(now) = sheet() else {
-            return Scopes::NONE;
-        };
-        match draft.get() {
-            Some((was, mine)) => now.kept(&was, mine),
-            None => now.chosen,
-        }
-    };
+    let switches = ExtensionSwitches::new(sheet);
     let manage = move || sheet().is_some_and(|s| s.manage);
     let turn = move |scope: Scopes, on: bool| {
-        let (Some(key), Some(sheet)) = (untracked(key), untracked(sheet)) else {
-            return;
-        };
-        let next = ExtensionSheet::toggled(untracked(chosen), scope, on);
-        core(|c| c.extension_switched(key, &sheet, next));
-        draft.set(Some((sheet, next)));
+        if let Some(key) = untracked(key) {
+            state.live.extension_switch(key, switches, scope, on);
+        }
     };
     let press = move |button: ExtensionButton| {
         let (Some(key), Some(sheet)) = (untracked(key), untracked(sheet)) else {
             return;
         };
-        let chosen = untracked(chosen);
+        let chosen = untracked(|| switches.chosen());
         state.live.extension_button(key, sheet, button, chosen, ask);
     };
     let row = move || sheet().map(|s| s.row);
@@ -411,7 +398,7 @@ pub fn sheet(state: State, id: UserId) -> impl IntoElement {
                             let first = move || at.get() == 0;
                             view()
                                 .child(when(move || !first(), separator))
-                                .child(scope_row(s, chosen, manage, turn))
+                                .child(scope_row(s, switches, manage, turn))
                         },
                     )))
             },
@@ -441,7 +428,7 @@ pub fn sheet(state: State, id: UserId) -> impl IntoElement {
 /// A permission and its switch; 新请求 after a new one.
 fn scope_row(
     s: ReadSignal<ScopeRow>,
-    chosen: impl Fn() -> Scopes + Copy + 'static,
+    switches: ExtensionSwitches,
     manage: impl Fn() -> bool + Copy + 'static,
     turn: impl Fn(Scopes, bool) + Copy + 'static,
 ) -> impl IntoElement {
@@ -456,7 +443,7 @@ fn scope_row(
             .child(when(move || s.with(|s| s.new), new_request_badge)),
         switch(
             label,
-            move || chosen().contains(scope),
+            move || switches.chosen().contains(scope),
             move |on| turn(scope, on),
         )
         .disabled(move || !manage())
