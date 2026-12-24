@@ -21,7 +21,7 @@ use howl_ui::language::Word;
 use howl_ui::live::{self, Kept, Live, NotStarted, Shell, core};
 use howl_ui::media::Voice;
 use howl_ui::onboarding::Guide;
-use howl_ui::scene::{self, Original, Phase};
+use howl_ui::scene::{self, Mark, Original, Phase};
 use howl_ui::share::{self, Watch};
 use howl_ui::stickers::Tab;
 use howl_ui::task::outlive;
@@ -48,6 +48,16 @@ static CONFIG: Mutex<Option<Config>> = Mutex::new(None);
 
 pub fn configure(config: Config) {
     *CONFIG.lock().unwrap() = Some(config);
+}
+
+/// A person as their row and their card show them.
+#[derive(Clone, PartialEq)]
+pub struct Person {
+    pub member: Member,
+    pub mark: Mark,
+    pub face: Face,
+    /// This user.
+    pub me: bool,
 }
 
 /// What a sheet shows; one at a time, as the platforms present them.
@@ -799,6 +809,22 @@ impl State {
             (Some(s), Some(m)) => self.face_on(&s, &m),
             _ => Face::default(),
         }
+    }
+
+    /// `user` on the server shown. Each read of the server copies it, and a
+    /// row has many properties, so they ask it once for each change.
+    pub fn person(self, user: UserId) -> Memo<Option<Person>> {
+        computed(move || {
+            let server = self.live.server()?;
+            let room = (server.room.as_ref()).filter(|_| Phase::of(Some(&server)).shows_room())?;
+            let member = room.members.iter().find(|m| m.id == user)?;
+            Some(Person {
+                mark: self.live.mark(&server, member),
+                face: self.face_on(&server, member),
+                me: room.me == user,
+                member: member.clone(),
+            })
+        })
     }
 
     /// Member `user` on `server`, while `server` still shows its room.
