@@ -1,6 +1,7 @@
 mod common;
 use common::{Counting, Rng, counting, level, voice};
 
+use std::array;
 use std::time::{Duration, Instant};
 
 use howl_audio::{
@@ -577,6 +578,50 @@ fn denoiser_reset_allocates_nothing_and_clears_history() {
     assert!(
         silence.iter().all(|&s| s == 0.0),
         "pre-reset audio leaked out of Denoiser"
+    );
+}
+
+/// While the user speaks, `restore` gives back a quarter of what the denoiser
+/// took, from the same 20 ms as its output. Between words it gives back
+/// nothing, and after a reset nothing from before it.
+#[test]
+fn restore_gives_back_a_quarter_while_the_user_speaks() {
+    let voice = voice(3.0, &[(1.0, 2.0)]);
+    let input = add(&voice, &noise(Noise::White, -30.0, 3.0, 5));
+    let mut d = Denoiser::new();
+    let (mut given, mut taken) = (Vec::new(), Vec::new());
+    let mut before = [0.0; FRAME];
+    for (i, frame) in frames(&input).enumerate() {
+        let mut clean = frame;
+        d.process(&mut clean);
+        let mut out = clean;
+        d.restore(&mut out);
+        let lost: [f32; FRAME] = array::from_fn(|i| before[i] - clean[i]);
+        let back: [f32; FRAME] = array::from_fn(|i| out[i] - clean[i]);
+        let share = back.iter().zip(&lost).map(|(a, b)| a * b).sum::<f32>()
+            / lost.iter().map(|s| s * s).sum::<f32>().max(1e-9);
+        match i {
+            60..=95 => given.push(share),
+            10..=45 | 130..=149 => taken.push(share),
+            _ => {}
+        }
+        before = frame;
+    }
+    assert!(
+        given.iter().all(|s| (0.24..0.26).contains(s)),
+        "while speaking: {given:?}"
+    );
+    assert!(
+        taken.iter().all(|s| s.abs() < 0.01),
+        "between words: {taken:?}"
+    );
+    d.reset();
+    let mut silence = [0.0; FRAME];
+    d.process(&mut silence);
+    d.restore(&mut silence);
+    assert!(
+        silence.iter().all(|&s| s == 0.0),
+        "sound from before a reset"
     );
 }
 

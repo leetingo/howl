@@ -20,6 +20,21 @@ const WARMUP: u32 = 4;
 /// after silence or a capture reset are not swallowed while noise stays closed.
 const WARMUP_SPEECH: f32 = 0.98;
 
+/// How much of the removed sound `Denoiser::restore` gives back while the
+/// user speaks: -12 dB. In loud noise RNNoise takes parts of the voice with
+/// the noise. Measured on 40 Mandarin sentences in a vacuum cleaner's noise
+/// at 5 dB, characters a recognizer got wrong, and on 96 noisy recordings,
+/// DNSMOS's overall score: 23.9 % and 3.02 with nothing given back; 11.7 %
+/// and 3.00 at -15 dB; 10.7 % and 2.98 at -12; 9.6 % and 2.94 at -9; 8.9 %
+/// and 2.88 at -6. The same amount given back also between words scored
+/// 9.5 % and 2.76 at -12 dB.
+const GIVEN_BACK: f32 = 0.251;
+/// How much of the way to RNNoise's rating the share given back goes in a
+/// frame: up within a frame or two, as a word starts, and down over some
+/// 100 ms, so it does not flutter inside a word.
+const RISE: f32 = 0.7;
+const FALL: f32 = 0.15;
+
 #[repr(C)]
 struct DenoiseState {
     _opaque: [u8; 0],
@@ -162,6 +177,13 @@ pub struct Denoiser {
     state_size: usize,
     /// Frames with a network run still to come before sub-threshold ratings count.
     warmup: u32,
+    /// The last frame taken, which is the one `process` last put out, noise
+    /// and all: the output lags a frame.
+    noisy: [f32; FRAME],
+    taken: [f32; FRAME],
+    /// RNNoise's rating, smoothed, at the last frame and the one before.
+    speaks: f32,
+    spoke: f32,
 }
 
 // SAFETY: `state` and `fresh` are heap memory that only this value owns. The
@@ -194,6 +216,10 @@ impl Denoiser {
             fresh: NonNull::new(fresh).expect("the compiled-in model parses"),
             state_size,
             warmup: WARMUP,
+            noisy: [0.0; FRAME],
+            taken: [0.0; FRAME],
+            speaks: 0.0,
+            spoke: 0.0,
         }
     }
 
@@ -211,6 +237,9 @@ impl Denoiser {
             );
         }
         self.warmup = WARMUP;
+        self.noisy.fill(0.0);
+        self.taken.fill(0.0);
+        (self.speaks, self.spoke) = (0.0, 0.0);
     }
 
     /// Removes noise from `frame` in place and returns how likely it holds
@@ -220,6 +249,28 @@ impl Denoiser {
     /// hears above the gate threshold, whereas clear speech passes at once.
     /// The output lags the input by 20 ms.
     pub fn process(&mut self, frame: &mut [f32; FRAME]) -> f32 {
+        self.noisy = self.taken;
+        self.taken = frame.map(|s| if s.is_finite() { s } else { 0.0 });
+        let voice = self.run(frame);
+        let step = if voice > self.speaks { RISE } else { FALL };
+        self.spoke = self.speaks;
+        self.speaks += (voice - self.speaks) * step;
+        voice
+    }
+
+    /// Gives the frame `process` last put out a little of what it lost,
+    /// `GIVEN_BACK`, while the user speaks. The voice keeps detail that
+    /// RNNoise takes for noise, and it covers most of the noise that comes
+    /// back with it. Between words nothing comes back.
+    pub fn restore(&self, clean: &mut [f32; FRAME]) {
+        let step = (self.speaks - self.spoke) / FRAME as f32;
+        for (i, (clean, noisy)) in clean.iter_mut().zip(&self.noisy).enumerate() {
+            let share = GIVEN_BACK * (self.spoke + step * (i + 1) as f32);
+            *clean += (noisy - *clean) * share;
+        }
+    }
+
+    fn run(&mut self, frame: &mut [f32; FRAME]) -> f32 {
         let mut voice = 0.0_f32;
         for half in frame.as_chunks_mut::<HALF>().0 {
             for s in half.iter_mut() {

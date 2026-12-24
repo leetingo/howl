@@ -584,7 +584,10 @@ impl Media {
             return;
         }
         let mut pcm = match self.shared.denoise.load(Relaxed) {
-            true => clean,
+            true => {
+                self.denoiser.restore(&mut clean);
+                clean
+            }
             false => self.captured,
         };
         // After the gate, which rates the frame as its constants were

@@ -1180,6 +1180,7 @@ fn denoised(input: &[f32]) -> (Vec<f32>, Vec<f32>) {
     for frame in input.as_chunks::<FRAME>().0 {
         let mut frame = *frame;
         voice.push(denoiser.process(&mut frame));
+        denoiser.restore(&mut frame);
         clean.extend_from_slice(&frame);
     }
     (clean, voice)
