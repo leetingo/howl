@@ -315,7 +315,10 @@ class Forward(unittest.TestCase):
     def test_a_member_back_long_after_a_server_restart_is_online(self):
         with mock.patch.object(forward, "RETURN_WAIT", 0):
             howl = forward.Howl(dict(HELLO, users=[]), forward.Howl(HELLO))
-        self.assertEqual(howl.apply(joined(ANN)), (ANN, None, (1, False)))
+            self.assertEqual(howl.apply(joined(ANN)), (ANN, None, (1, False)))
+            # Nor does the plugin keep those who never come back.
+            empty = dict(HELLO, users=[])
+            self.assertEqual(forward.Howl(empty, forward.Howl(empty, forward.Howl(HELLO))).away, {})
 
     def test_voice_unknown_before_the_grant_is_learned_after_it(self):
         # Before presence.read the hello holds no voice: Ann's is unknown.

@@ -166,9 +166,9 @@ class Howl:
         # then, and until when it counts.
         self.away = {}
         if last is not None:
-            until = time.monotonic() + RETURN_WAIT
-            before = {id: (state, until) for id, state in last.states.items() if state}
-            before.update(last.away)
+            now = time.monotonic()
+            before = {id: (state, now + RETURN_WAIT) for id, state in last.states.items() if state}
+            before.update((id, kept) for id, kept in last.away.items() if now < kept[1])
             self.away = {id: kept for id, kept in before.items() if id not in self.states}
 
     def server(self, server):
