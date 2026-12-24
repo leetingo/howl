@@ -46,8 +46,9 @@ use windows::core::{BOOL, IInspectable, Interface, PWSTR, Ref};
 use crate::mf::{Gpu, gpu, windows_build};
 use crate::mf_encode::{Compressor, Layers};
 use crate::resize::Made;
+use crate::sink::Sink;
 use crate::wgc_rules::{
-    self, Attached, Facts, Kind, Monitor, Outlet, Panel, app_of, closed, hwnd_of, refused, regrow,
+    self, Attached, Facts, Kind, Monitor, Panel, app_of, closed, hwnd_of, refused, regrow,
     shareable, window_id,
 };
 use crate::{Codec, Encoded, Error, Layout, Shareable, Source, Still};
@@ -193,7 +194,7 @@ pub(crate) struct Shot {
 
 /// Captures a window or a monitor until dropped.
 pub(crate) struct Capture {
-    outlet: Arc<Outlet<Shot>>,
+    sink: Arc<Sink<Shot>>,
     item: GraphicsCaptureItem,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
@@ -206,15 +207,15 @@ pub(crate) struct Capture {
 }
 
 impl Capture {
-    /// Starts capturing `source`, with the cursor. Each frame goes to the
+    /// Starts capturing `source`, with the cursor, for a share at `fps`
+    /// pictures a second. The system may give more, and each goes to the
     /// first of the two that `sink_for` makes for the source's size, the
-    /// sink, on a thread of the system's, at most `fps` a second. An error
-    /// goes there when the capture stops by itself, as when the window
-    /// closes or the GPU is lost, and nothing follows it. The second gets
-    /// the size of the source from every frame, also one the sink does not
-    /// get. Once the capture is dropped,
-    /// the sink gets nothing. The sink must not drop the capture: the drop
-    /// waits for the sink's call to return.
+    /// sink, on a thread of the system's. An error goes there when the
+    /// capture stops by itself, as when the window closes or the GPU is
+    /// lost, and nothing follows it. The second gets the size of the source
+    /// from every picture. Once the capture is dropped, the sink gets
+    /// nothing. The sink must not drop the capture: the drop waits for the
+    /// sink's call to return.
     pub(crate) fn start<S, R>(
         source: &Source,
         fps: u32,
@@ -250,7 +251,7 @@ impl Capture {
         let half = TimeSpan::from_micros(500_000 / i64::from(fps.max(1)));
         let _ = session.SetMinUpdateInterval(half);
         let mut capture = Self {
-            outlet: Arc::new(Outlet::new(fps, sink)),
+            sink: Arc::new(Sink::new(sink)),
             item,
             pool,
             session,
@@ -258,14 +259,14 @@ impl Capture {
             closed: None,
             _events: events,
         };
-        let arrival = arrival(capture.outlet.clone(), shown, device, size);
+        let arrival = arrival(capture.sink.clone(), shown, device, size);
         capture.arrived = Some(capture.pool.FrameArrived(&arrival).map_err(failed)?);
-        let gone = capture.outlet.clone();
+        let gone = capture.sink.clone();
         let closed = capture
             .item
             .Closed(&TypedEventHandler::new(
                 move |_: Ref<GraphicsCaptureItem>, _: Ref<IInspectable>| {
-                    gone.sink.fail(closed(target.kind(), target.present()));
+                    gone.fail(closed(target.kind(), target.present()));
                     Ok(())
                 },
             ))
@@ -285,7 +286,7 @@ impl Drop for Capture {
     fn drop(&mut self) {
         // First, so that nothing reaches the sink once drop returns, even
         // from a handler that runs meanwhile.
-        self.outlet.sink.close();
+        self.sink.close();
         if let Some(token) = self.arrived {
             let _ = self.pool.RemoveFrameArrived(token);
         }
@@ -334,7 +335,7 @@ impl Drop for Events {
 
 /// What reads each frame as it arrives, on a thread of the system's.
 fn arrival(
-    outlet: Arc<Outlet<Shot>>,
+    sink: Arc<Sink<Shot>>,
     shown: impl Fn((u32, u32)) + Send + Sync + 'static,
     device: ID3D11Device,
     size: SizeInt32,
@@ -348,15 +349,15 @@ fn arrival(
                 // An empty answer: another call took the frame.
                 Err(e) if e.code().is_ok() => return Ok(()),
                 Err(e) => {
-                    outlet.sink.fail(failed(e));
+                    sink.fail(failed(e));
                     return Ok(());
                 }
             };
-            let result = read(&frame, pool, &pool_size, &device, &outlet, &shown);
-            let _ = frame.Close();
-            if let Err(e) = result {
-                outlet.sink.fail(e);
+            match read(&frame, pool, &pool_size, &device, &shown) {
+                Ok(shot) => sink.send(shot),
+                Err(e) => sink.fail(e),
             }
+            let _ = frame.Close();
             Ok(())
         },
     )
@@ -371,9 +372,8 @@ fn read(
     pool: &Direct3D11CaptureFramePool,
     pool_size: &Mutex<(i32, i32)>,
     device: &ID3D11Device,
-    outlet: &Outlet<Shot>,
     shown: &impl Fn((u32, u32)),
-) -> Result<(), Error> {
+) -> Result<Shot, Error> {
     // SAFETY: a plain query of a live device.
     unsafe { device.GetDeviceRemovedReason() }.map_err(failed)?;
     let content = frame.ContentSize().map_err(failed)?;
@@ -391,23 +391,19 @@ fn read(
         }
     }
     let ticks = frame.SystemRelativeTime().map_err(failed)?.duration;
-    let time = Duration::from_nanos(ticks.max(0) as u64 * 100);
-    outlet.offer(time, || {
-        let access: IDirect3DDxgiInterfaceAccess =
-            frame.Surface().and_then(|s| s.cast()).map_err(failed)?;
-        // SAFETY: the surface is alive and is a Direct3D 11 texture.
-        let texture: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(failed)?;
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        // SAFETY: `desc` lives for the call.
-        unsafe { texture.GetDesc(&mut desc) };
-        Ok(Shot {
-            texture,
-            width: pixels(content).0.min(desc.Width),
-            height: pixels(content).1.min(desc.Height),
-            time,
-        })
-    });
-    Ok(())
+    let access: IDirect3DDxgiInterfaceAccess =
+        frame.Surface().and_then(|s| s.cast()).map_err(failed)?;
+    // SAFETY: the surface is alive and is a Direct3D 11 texture.
+    let texture: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(failed)?;
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    // SAFETY: `desc` lives for the call.
+    unsafe { texture.GetDesc(&mut desc) };
+    Ok(Shot {
+        texture,
+        width: pixels(content).0.min(desc.Width),
+        height: pixels(content).1.min(desc.Height),
+        time: Duration::from_nanos(ticks.max(0) as u64 * 100),
+    })
 }
 
 /// What a capture shows, in values that may cross threads.

@@ -28,12 +28,6 @@ impl<T> Sink<T> {
         crate::lock(&self.out)
     }
 
-    /// Whether the sink still takes frames, so a source can skip making one.
-    #[allow(dead_code, reason = "only the Windows capture asks")]
-    pub(crate) fn is_open(&self) -> bool {
-        self.out().is_some()
-    }
-
     pub(crate) fn send(&self, frame: T) {
         if let Some(out) = self.out().as_mut() {
             out(Ok(frame));

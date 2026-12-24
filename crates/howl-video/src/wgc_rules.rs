@@ -1,14 +1,9 @@
 //! The rules of the Windows video that need no Windows, so that tests run
 //! them on any host: which windows a share may show, how a u32 names a
-//! window or a monitor, where the frames go, what a failure means, and
-//! which GPU the device goes on.
-
-use std::sync::Mutex;
-use std::time::Duration;
+//! window or a monitor, what a failure means, and which GPU the device
+//! goes on.
 
 use crate::Error;
-use crate::pace::Pacer;
-use crate::sink::Sink;
 
 const WS_EX_TOOLWINDOW: u32 = 0x80;
 
@@ -162,35 +157,6 @@ pub(crate) fn closed(kind: Kind, still_there: bool) -> Error {
     }
 }
 
-/// Where a capture's frames go: the caller's sink, at most a frame rate.
-pub(crate) struct Outlet<T> {
-    pub sink: Sink<T>,
-    /// Held through each frame, so the frames reach the sink in order.
-    pacer: Mutex<Pacer>,
-}
-
-impl<T> Outlet<T> {
-    pub(crate) fn new(fps: u32, sink: impl FnMut(Result<T, Error>) + Send + 'static) -> Self {
-        Self {
-            sink: Sink::new(sink),
-            pacer: Mutex::new(Pacer::new(fps)),
-        }
-    }
-
-    /// Hands the frame from `time` to the sink, unless it came early or
-    /// the capture ended; `make` runs only for a frame that goes. A frame that fails to
-    /// make ends the capture with its error.
-    pub(crate) fn offer(&self, time: Duration, make: impl FnOnce() -> Result<T, Error>) {
-        let mut pacer = crate::lock(&self.pacer);
-        if self.sink.is_open() && pacer.admit(time) {
-            match make() {
-                Ok(frame) => self.sink.send(frame),
-                Err(e) => self.sink.fail(e),
-            }
-        }
-    }
-}
-
 /// What the choice of the GPU knows of one.
 #[derive(Clone, Copy)]
 pub(crate) struct Adapter {
@@ -227,8 +193,6 @@ pub(crate) fn device<D>(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
 
     fn window(title: &str) -> Facts<'_> {
@@ -384,57 +348,6 @@ mod tests {
             matches!(closed(Kind::Monitor, true), Error::Turned),
             "a monitor still there captures again"
         );
-    }
-
-    #[test]
-    fn an_early_frame_is_dropped_before_it_is_made() {
-        let got = Arc::new(Mutex::new(Vec::new()));
-        let sink = got.clone();
-        let outlet = Outlet::new(30, move |f: Result<u64, Error>| {
-            sink.lock().unwrap().push(f.unwrap())
-        });
-        let mut made = Vec::new();
-        for t in (0..6).map(|i| i * 16_667) {
-            outlet.offer(Duration::from_micros(t), || {
-                made.push(t);
-                Ok(t)
-            });
-        }
-        assert_eq!(made, [0, 33_334, 66_668]);
-        assert_eq!(*got.lock().unwrap(), made);
-    }
-
-    #[test]
-    fn a_frame_that_fails_to_make_ends_the_capture() {
-        let errors = Arc::new(Mutex::new(0));
-        let count = errors.clone();
-        let outlet = Outlet::new(60, move |f: Result<u32, Error>| {
-            assert!(f.is_err(), "no frame was made");
-            *count.lock().unwrap() += 1;
-        });
-        outlet.offer(Duration::ZERO, || Err(Error::System(-1)));
-        outlet.offer(Duration::from_secs(1), || Ok(2));
-        outlet.sink.fail(Error::NoWindow);
-        assert_eq!(*errors.lock().unwrap(), 1);
-    }
-
-    #[test]
-    fn a_capture_that_ended_makes_no_more_frames() {
-        let ends: [fn(&Outlet<u32>); 3] = [
-            |o| o.sink.close(),
-            |o| o.sink.fail(Error::NoWindow),
-            |o| o.offer(Duration::ZERO, || Err(Error::System(-1))),
-        ];
-        for end in ends {
-            let outlet = Outlet::new(60, |_: Result<u32, Error>| {});
-            end(&outlet);
-            let mut made = false;
-            outlet.offer(Duration::from_secs(1), || {
-                made = true;
-                Ok(2)
-            });
-            assert!(!made);
-        }
     }
 
     /// A desktop PC whose screen hangs on its graphics card, and a CPU

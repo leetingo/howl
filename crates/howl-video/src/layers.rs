@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
+use crate::pace::Gate;
 use crate::rate::ceiling;
 use crate::sink::Sink;
 use crate::size::fit;
@@ -21,7 +23,10 @@ pub(crate) struct Make {
 pub(crate) type Out = Box<dyn FnMut(Result<Frame, Error>) + Send>;
 
 pub(crate) struct Layers<C> {
-    all: Vec<Layer<C>>,
+    // Lets go of the compressors before `all` does, so that they end with
+    // the layers.
+    gate: Gate,
+    all: Arc<Vec<Layer<C>>>,
     sink: Arc<Sink<Encoded>>,
 }
 
@@ -29,6 +34,12 @@ struct Layer<C> {
     compressor: C,
     /// It takes no pictures: no one watches it.
     paused: AtomicBool,
+}
+
+impl<C> Layer<C> {
+    fn runs(&self) -> bool {
+        !self.paused.load(Ordering::Relaxed)
+    }
 }
 
 /// The size of each layer `layout` asks of a `source` picture, the top
@@ -45,18 +56,20 @@ pub(crate) fn sizes(source: (u32, u32), codec: Codec, layout: &Layout) -> Vec<(u
     sizes
 }
 
-impl<C> Layers<C> {
+impl<C: Send + Sync + 'static> Layers<C> {
     /// A compressor for each layer `layout` asks of a `source` picture,
     /// made by `make`, which takes where its frames go. A lower layer
     /// whose compressor does not start is left out, with those below it,
     /// as a device may encode only so many at once; the top layer's
-    /// failure is the share's.
+    /// failure is the share's. `again` has a compressor encode the last
+    /// picture it kept.
     pub(crate) fn new(
         source: (u32, u32),
         codec: Codec,
         layout: &Layout,
         out: impl FnMut(Result<Encoded, Error>) + Send + 'static,
         mut make: impl FnMut(Make, Out) -> Result<C, Error>,
+        again: impl Fn(&C) + Send + 'static,
     ) -> Result<Self, Error> {
         let sink = Arc::new(Sink::new(out));
         let sizes = sizes(source, codec, layout);
@@ -79,15 +92,26 @@ impl<C> Layers<C> {
                 Err(_) => break,
             }
         }
-        Ok(Self { all, sink })
+        let all = Arc::new(all);
+        let held = all.clone();
+        let gate = Gate::new(layout.fps, move || {
+            for layer in held.iter().filter(|l| l.runs()) {
+                again(&layer.compressor);
+            }
+        });
+        Ok(Self { gate, all, sink })
     }
 
-    /// Runs `f` on each layer's compressor, with whether it takes
-    /// pictures now.
-    pub(crate) fn each(&self, mut f: impl FnMut(&C, bool)) {
-        for layer in &self.all {
-            f(&layer.compressor, !layer.paused.load(Ordering::Relaxed));
-        }
+    /// Runs `take` on each layer's compressor for a picture from `time`,
+    /// with whether it encodes the picture now or only keeps it: a layer
+    /// that takes no pictures keeps it for its next keyframe, and one that
+    /// comes before the frame rate allows waits for its turn.
+    pub(crate) fn picture(&self, time: Option<Duration>, mut take: impl FnMut(&C, bool)) {
+        self.gate.picture(time, |goes| {
+            for layer in self.all.iter() {
+                take(&layer.compressor, goes && layer.runs());
+            }
+        });
     }
 
     /// How many layers started, the top one first.
@@ -121,6 +145,7 @@ impl<C> Layers<C> {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
+    use std::sync::mpsc::channel;
 
     use super::*;
 
@@ -174,10 +199,11 @@ mod tests {
                 }));
                 Ok(make)
             },
+            |_| {},
         )
         .unwrap();
         let mut made = Vec::new();
-        layers.each(|m, on| made.push((m.size, m.most, on)));
+        layers.picture(None, |m, on| made.push((m.size, m.most, on)));
         let p720 = ((1280, 720), 7_111_111, true);
         assert_eq!(made, [((1920, 1080), 16_000_000, true), p720]);
         assert_eq!(
@@ -187,8 +213,55 @@ mod tests {
         );
         layers.pause(1, true);
         let mut on = Vec::new();
-        layers.each(|_, running| on.push(running));
+        layers.picture(None, |_, running| on.push(running));
         assert_eq!(on, [true, false]);
+    }
+
+    /// The picture a layer kept last, which it shows once asked again.
+    type Kept = Mutex<u64>;
+
+    /// A share at 10 pictures a second of a screen that gave pictures at
+    /// `times`, in ms, and then stands still: what its top layer encodes,
+    /// and what its lower one does, which no one watches.
+    fn encoded(times: &[u64]) -> [Vec<u64>; 2] {
+        let layout = Layout {
+            fps: 10,
+            ..layout(&[Some((1920, 1080)), P360])
+        };
+        let (tx, rx) = channel();
+        let again = tx.clone();
+        let layers = Layers::new(
+            (1920, 1080),
+            Codec::H264,
+            &layout,
+            |_| {},
+            |make, _| Ok((make.size.0, Kept::default())),
+            move |(width, kept)| again.send((*width, *kept.lock().unwrap())).unwrap(),
+        )
+        .unwrap();
+        layers.pause(1, true);
+        for &time in times {
+            layers.picture(Some(Duration::from_millis(time)), |(width, kept), goes| {
+                *kept.lock().unwrap() = time;
+                if goes {
+                    tx.send((*width, time)).unwrap();
+                }
+            });
+        }
+        let got: Vec<_> =
+            std::iter::from_fn(|| rx.recv_timeout(Duration::from_millis(500)).ok()).collect();
+        let of = |layer| (got.iter().filter(|g| g.0 == layer)).map(|g| g.1).collect();
+        [of(1920), of(640)]
+    }
+
+    #[test]
+    fn the_newest_picture_goes_out_once_the_screen_stands_still() {
+        assert_eq!(encoded(&[0, 30, 60]), [vec![0, 60], vec![]], "held back");
+        assert_eq!(
+            encoded(&[0, 50, 100]),
+            [vec![0, 100], vec![]],
+            "out already"
+        );
     }
 
     #[test]
@@ -199,6 +272,7 @@ mod tests {
             &layout(&[None]),
             |_| {},
             |_, _| Err(Error::System(-1)),
+            |_| {},
         );
         assert!(matches!(made, Err(Error::System(-1))));
     }

@@ -34,8 +34,8 @@ use objc2_video_toolbox::{
 };
 
 use crate::buffer::{NV12, dict, key, num, yes};
+use crate::layers::Make;
 use crate::output::Output;
-use crate::pace::Pacer;
 use crate::rate::within;
 use crate::{Codec, Error, Frame, annexb};
 
@@ -201,13 +201,10 @@ impl Compressor {
         layout: &crate::Layout,
         out: impl FnMut(Result<crate::Encoded, Error>) + Send + 'static,
     ) -> Result<Arc<Layers>, Error> {
-        let layers = crate::layers::Layers::new(source, codec, layout, out, |make, out| {
-            Self::new(codec, make.size, make.fps, make.most, out)
-        })?;
-        Ok(Arc::new(Layers {
-            layers,
-            pacer: Mutex::new(Pacer::new(layout.fps)),
-        }))
+        let make = |make: Make, out| Self::new(codec, make.size, make.fps, make.most, out);
+        let again = |c: &Arc<Self>| c.again();
+        let layers = crate::layers::Layers::new(source, codec, layout, out, make, again)?;
+        Ok(Arc::new(Layers(layers)))
     }
 
     /// Encodes the next frames at `bps`, at most what the picture's size
@@ -237,6 +234,11 @@ impl Compressor {
     /// not change gives no new picture to make it from.
     pub(crate) fn keyframe(&self) {
         self.output.force_key.store(true, Ordering::Relaxed);
+        self.again();
+    }
+
+    /// Encodes the last picture, one only kept or once more.
+    fn again(&self) {
         let mut last = self.last();
         if let Some((image, pts)) = last.as_mut() {
             // Each frame's time must pass the one before. A source gives
@@ -254,8 +256,7 @@ impl Compressor {
         self.compress(image, pts);
     }
 
-    /// Keeps a new picture without encoding it, for the keyframe of a
-    /// layer that takes pictures again.
+    /// Keeps a new picture without encoding it, for `again`.
     fn keep(&self, image: &CVPixelBuffer, pts: CMTime) {
         *self.last() = Some((image.retain(), pts));
     }
@@ -560,31 +561,17 @@ pub(crate) fn pixel_attributes(
 }
 
 /// The compressors of a share's layers, which its source feeds.
-pub(crate) struct Layers {
-    layers: crate::layers::Layers<Arc<Compressor>>,
-    /// Holds the source to the share's frame rate: an iPhone's screen and
-    /// camera give pictures at their own. A Mac's capture keeps to the
-    /// rate itself, and all its pictures go through.
-    pacer: Mutex<Pacer>,
-}
+pub(crate) struct Layers(crate::layers::Layers<Arc<Compressor>>);
 
 impl Layers {
-    /// Encodes a new picture in each layer that takes pictures, unless it
-    /// comes before the frame rate allows.
+    /// Encodes a new picture in each layer that takes pictures, at most at
+    /// the share's frame rate: an iPhone's screen and camera give pictures
+    /// at their own. A Mac's capture keeps to the rate itself.
     pub(crate) fn encode(&self, image: &CVPixelBuffer, pts: CMTime) {
         // SAFETY: a plain value.
         let seconds = unsafe { pts.seconds() };
-        // A picture with no time is not held back.
-        if let Ok(time) = Duration::try_from_secs_f64(seconds) {
-            let mut pacer = crate::lock(&self.pacer);
-            if !pacer.admit(time) {
-                // Still the newest: a keyframe asked for shows it, as a
-                // still screen gives no next picture.
-                self.layers.each(|c, _| c.keep(image, pts));
-                return;
-            }
-        }
-        self.layers.each(|c, on| {
+        let time = Duration::try_from_secs_f64(seconds).ok();
+        self.0.picture(time, |c, on| {
             if on {
                 c.encode(image, pts);
             } else {
@@ -594,17 +581,17 @@ impl Layers {
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.layers.len()
+        self.0.len()
     }
 
     pub(crate) fn keyframe(&self, layer: u8) {
-        if let Some(c) = self.layers.get(layer) {
+        if let Some(c) = self.0.get(layer) {
             c.keyframe();
         }
     }
 
     pub(crate) fn bitrate(&self, layer: u8, bps: u32) {
-        if let Some(c) = self.layers.get(layer) {
+        if let Some(c) = self.0.get(layer) {
             // A rate it does not take leaves the one before: the share
             // goes on, and the pacer still holds each lane to its
             // estimate.
@@ -613,21 +600,21 @@ impl Layers {
     }
 
     pub(crate) fn pause(&self, layer: u8, paused: bool) {
-        self.layers.pause(layer, paused);
+        self.0.pause(layer, paused);
     }
 
     pub(crate) fn fail(&self, error: Error) {
-        self.layers.fail(error);
+        self.0.fail(error);
     }
 
     pub(crate) fn close(&self) {
-        self.layers.close();
+        self.0.close();
     }
 
     /// Where test pictures come from: the top layer's pool.
     #[cfg(feature = "measure")]
     pub(crate) fn pool(&self) -> Option<CFRetained<objc2_core_video::CVPixelBufferPool>> {
-        self.layers.get(0)?.pool()
+        self.0.get(0)?.pool()
     }
 }
 
@@ -695,10 +682,8 @@ mod tests {
         assert!(next(&rx).keyframe, "with no new picture");
     }
 
-    /// An iPhone's camera gives 30 pictures a second whatever the share's
-    /// rate.
-    #[test]
-    fn a_source_faster_than_the_share_is_encoded_at_the_shares_rate() {
+    /// A share at 15 pictures a second.
+    fn at_15_fps() -> (Arc<Layers>, Receiver<Result<crate::Encoded, Error>>) {
         let (tx, rx) = channel();
         let layout = crate::Layout {
             fps: 15,
@@ -707,8 +692,15 @@ mod tests {
         };
         let layers = Compressor::layers((640, 360), Codec::H264, &layout, move |f| {
             let _ = tx.send(f);
-        })
-        .unwrap();
+        });
+        (layers.unwrap(), rx)
+    }
+
+    /// An iPhone's camera gives 30 pictures a second whatever the share's
+    /// rate.
+    #[test]
+    fn a_source_faster_than_the_share_is_encoded_at_the_shares_rate() {
+        let (layers, rx) = at_15_fps();
         let image = picture_of(&layers.pool().unwrap());
         for frame in 0..30 {
             layers.encode(&image, at(frame));
@@ -718,6 +710,20 @@ mod tests {
         let frames: Vec<_> = rx.iter().map(|f| f.unwrap()).collect();
         assert_eq!(frames.len(), 15, "a second at 15 fps");
         assert!(frames[0].frame.keyframe);
+    }
+
+    /// A page that stops scrolling, on an iPhone, whose screen gives its
+    /// pictures at its own rate.
+    #[test]
+    fn the_last_picture_before_a_still_screen_goes_out_though_it_came_early() {
+        let (layers, rx) = at_15_fps();
+        let image = picture_of(&layers.pool().unwrap());
+        layers.encode(&image, at(0));
+        layers.encode(&image, at(1));
+        for n in 0..2 {
+            let frame = rx.recv_timeout(Duration::from_secs(5));
+            assert!(frame.is_ok_and(|f| f.is_ok()), "picture {n}");
+        }
     }
 
     #[test]
