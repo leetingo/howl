@@ -19,6 +19,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep_until};
 
 use crate::index::{Entry, Index};
+use crate::log;
 use crate::members::{Book, Decision, Extension};
 use crate::pace::{Bucket, Window};
 use crate::reads::Reads;
@@ -1792,7 +1793,7 @@ impl Hub {
     /// `WRITES` wait already. It reaches everyone once the disk keeps it.
     fn say(&mut self, channel: ChannelId, chat: Chat, re: Option<(u64, u32)>) -> bool {
         if self.waiting() >= WRITES {
-            eprintln!("a chat message was not saved: the database is behind");
+            log("a chat message was not saved: the database is behind");
             return false;
         }
         debug_assert_eq!(chat.seq, self.next_seq);
@@ -2013,7 +2014,7 @@ impl Hub {
             channels.retain(|c| self.book.info.channel(*c).is_some());
             for channel in channels {
                 if self.waiting() >= WRITES {
-                    eprintln!("a presence line was not saved: the database is behind");
+                    log("a presence line was not saved: the database is behind");
                     break;
                 }
                 let presence = Presence {

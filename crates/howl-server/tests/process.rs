@@ -7,7 +7,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use howl_proto::{
-    ChannelId, ClientMsg, Invite, Keypair, Open, PublicKey, SayId, ServerMsg, Token, parse_key,
+    ChannelId, ClientMsg, Invite, Keypair, Open, PublicKey, SayId, ServerMsg, Token,
+    load_or_create_keypair, parse_key,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -70,6 +71,81 @@ fn open(token: Token) -> Open {
     }
 }
 
+fn say(text: &str) -> ClientMsg {
+    ClientMsg::Say {
+        channel: None,
+        say_id: SayId::generate(),
+        text: text.into(),
+        mentions: Vec::new(),
+        image: None,
+        file: None,
+        command: None,
+        reply: None,
+        sticker: None,
+    }
+}
+
+/// With its output lost, as on a full disk or with a pipe whose reader
+/// ended, the server starts, and runs on when the disk refuses a write,
+/// which it logs.
+#[tokio::test]
+async fn a_server_that_cannot_print_starts_and_runs_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("server.db");
+    let key_file = dir.path().join("server.key");
+    let key = *load_or_create_keypair(&key_file).unwrap().public();
+    // Free a moment ago: the server cannot say which port it picked.
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = free.local_addr().unwrap();
+    drop(free);
+    let (reader, output) = std::io::pipe().unwrap();
+    drop(reader);
+    let child = Command::new(env!("CARGO_BIN_EXE_howl-server"))
+        .args(["--listen", &addr.to_string()])
+        .arg("--key")
+        .arg(&key_file)
+        .arg("--db")
+        .arg(&db)
+        .stdout(output.try_clone().unwrap())
+        .stderr(output)
+        .spawn()
+        .unwrap();
+    let mut server = Running(child);
+    let stream = loop {
+        match tokio::net::TcpStream::connect(addr).await {
+            Ok(stream) => break stream,
+            Err(_) => assert_eq!(server.0.try_wait().unwrap(), None, "the server ended"),
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    let mut link = howl_proto::connect(stream, &Keypair::generate(), &key)
+        .await
+        .expect("the server ended as it started");
+    let side = rusqlite::Connection::open(&db).unwrap();
+    let invite = side
+        .query_row("SELECT token FROM invite", [], |row| row.get(0))
+        .map(Token)
+        .unwrap();
+    link.send(&open(invite)).await.unwrap();
+    side.execute_batch(
+        "CREATE TRIGGER refuse BEFORE INSERT ON chat
+         BEGIN SELECT RAISE(ABORT, 'disk error'); END;",
+    )
+    .unwrap();
+    let mut answer = async |text: &str| {
+        link.send(&say(text)).await.unwrap();
+        loop {
+            let heard = link.recv().await.expect("the server ended");
+            if matches!(heard, ServerMsg::SayBusy(_) | ServerMsg::Chat { .. }) {
+                break heard;
+            }
+        }
+    };
+    assert!(matches!(answer("refused").await, ServerMsg::SayBusy(_)));
+    side.execute_batch("DROP TRIGGER refuse").unwrap();
+    assert!(matches!(answer("kept").await, ServerMsg::Chat { .. }));
+}
+
 #[tokio::test]
 async fn the_server_survives_running_out_of_file_descriptors() {
     let dir = tempfile::tempdir().unwrap();
@@ -123,19 +199,7 @@ async fn sigterm_stops_the_server_with_the_chat_saved_and_reports_a_reader() {
         .await
         .unwrap();
     link.send(&open(invite.token.unwrap())).await.unwrap();
-    link.send(&ClientMsg::Say {
-        channel: None,
-        say_id: SayId::generate(),
-        text: "kept".into(),
-        mentions: Vec::new(),
-        image: None,
-        file: None,
-        command: None,
-        reply: None,
-        sticker: None,
-    })
-    .await
-    .unwrap();
+    link.send(&say("kept")).await.unwrap();
     while !matches!(link.recv().await.unwrap(), ServerMsg::Chat { .. }) {}
     let reader = rusqlite::Connection::open(dir.path().join("server.db")).unwrap();
     reader
@@ -238,19 +302,7 @@ async fn a_recall_lost_in_a_crash_was_told_to_no_one() {
         link
     };
     let mut link = log_in(addr, &key, invite.token).await;
-    link.send(&ClientMsg::Say {
-        channel: None,
-        say_id: SayId::generate(),
-        text: "regretted".into(),
-        mentions: Vec::new(),
-        image: None,
-        file: None,
-        command: None,
-        reply: None,
-        sticker: None,
-    })
-    .await
-    .unwrap();
+    link.send(&say("regretted")).await.unwrap();
     let said = loop {
         if let ServerMsg::Chat { chat, .. } = link.recv().await.unwrap() {
             break chat;

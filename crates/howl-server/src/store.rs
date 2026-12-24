@@ -26,6 +26,7 @@ use rusqlite::{
 use tokio::sync::{OwnedSemaphorePermit, oneshot, watch};
 
 use crate::index::Meta;
+use crate::log;
 use crate::members::{Book, Extension, ExtensionLink, Invite, Member};
 use crate::reads::Reads;
 use crate::recalls::Recalls;
@@ -652,11 +653,11 @@ fn copy_before_migration(path: &Path, version: i32) -> io::Result<()> {
     let prefix = format!("{name}.schema-");
     let to = dir.join(format!("{prefix}{version}.{}.bak", now_ms()));
     backup(path, &to)?;
-    eprintln!(
+    log(format_args!(
         "howl-server: copied {} (schema {version}) to {} before the migration to schema {VERSION}",
         path.display(),
         to.display()
-    );
+    ));
     let copy_time = |file: &str| {
         let rest = file.strip_prefix(&prefix)?.strip_suffix(".bak")?;
         let (schema, at) = rest.split_once('.')?;
@@ -674,7 +675,10 @@ fn copy_before_migration(path: &Path, version: i32) -> io::Result<()> {
     for (_, copy) in &copies[..old] {
         // The new copy is made; an old one left behind only takes space.
         if let Err(e) = fs::remove_file(copy) {
-            eprintln!("howl-server: cannot delete {}: {e}", copy.display());
+            log(format_args!(
+                "howl-server: cannot delete {}: {e}",
+                copy.display()
+            ));
         }
     }
     Ok(())
@@ -1597,7 +1601,9 @@ pub fn writer(mut db: Connection, lock: DbLock) -> (Writes, thread::JoinHandle<i
                 if q.closed && !settled {
                     break Err(io::Error::other(format!("{waiting} were not saved: {e}")));
                 }
-                eprintln!("{waiting} wait for the disk: {e}");
+                // Not with the queue held, or a log that blocks holds the hub.
+                drop(q);
+                log(format_args!("{waiting} wait for the disk: {e}"));
             }
         };
         let mut q = queue.lock().unwrap();
@@ -1614,11 +1620,13 @@ pub fn writer(mut db: Connection, lock: DbLock) -> (Writes, thread::JoinHandle<i
         });
         match busy {
             Ok(0) => {}
-            Ok(_) => eprintln!(
+            Ok(_) => log(format_args!(
                 "the server database was not checkpointed: another connection reads it, \
                  so the newest changes may be only in its -wal file"
-            ),
-            Err(e) => eprintln!("the server database was not checkpointed: {e}"),
+            )),
+            Err(e) => log(format_args!(
+                "the server database was not checkpointed: {e}"
+            )),
         }
         drop(db);
         drop(lock);
@@ -1654,7 +1662,7 @@ pub fn write_batch(db: &mut Connection, batch: &mut Batch) -> rusqlite::Result<L
                 sp.commit()
             });
             if let Err(e) = saved {
-                eprintln!("a chat message was not saved: {e}");
+                log(format_args!("a chat message was not saved: {e}"));
                 ends.dropped.push(chat.seq);
             }
         }
@@ -1664,7 +1672,7 @@ pub fn write_batch(db: &mut Connection, batch: &mut Batch) -> rusqlite::Result<L
                 sp.commit()
             });
             if let Err(e) = saved {
-                eprintln!("a presence line was not saved: {e}");
+                log(format_args!("a presence line was not saved: {e}"));
                 ends.dropped.push(event.seq);
             }
         }
@@ -1679,7 +1687,7 @@ pub fn write_batch(db: &mut Connection, batch: &mut Batch) -> rusqlite::Result<L
             match saved {
                 Ok(end) => ends.recalls.push((recall.number, end)),
                 Err(e) => {
-                    eprintln!("a recall was not saved: {e}");
+                    log(format_args!("a recall was not saved: {e}"));
                     ends.dropped.push(recall.number);
                 }
             }
@@ -1688,7 +1696,7 @@ pub fn write_batch(db: &mut Connection, batch: &mut Batch) -> rusqlite::Result<L
         for (_, chat) in &batch.chats {
             if chat.reply.is_some() {
                 let quote = quote_of(&tx, chat.seq).unwrap_or_else(|e| {
-                    eprintln!("the original of a reply was not read: {e}");
+                    log(format_args!("the original of a reply was not read: {e}"));
                     None
                 });
                 ends.quotes.push((chat.seq, quote));
@@ -1756,7 +1764,7 @@ fn write_next_blob(db: &mut Connection, queue: &Mutex<Queue>) -> rusqlite::Resul
                 return Err(e);
             }
             (BlobWrite::Put(put, _), Err(e)) => {
-                eprintln!("a blob was not saved: {e}");
+                log(format_args!("a blob was not saved: {e}"));
                 if has_blob(db, put.hash).unwrap_or(false) {
                     queue.lock().unwrap().end_put(PutEnd::Kept);
                     let _ = put.done.send(());
@@ -1815,7 +1823,7 @@ fn has_blob(db: &Connection, hash: Hash) -> rusqlite::Result<bool> {
 pub fn read_batch(db: &Connection, batch: &mut Batch, waits: impl Fn(Hash) -> bool) {
     for read in batch.mentions.drain(..) {
         let found = unread_mentions(db, &read).unwrap_or_else(|e| {
-            eprintln!("the mentions of a login were not read: {e}");
+            log(format_args!("the mentions of a login were not read: {e}"));
             Vec::new()
         });
         let _ = read.found.send(found);
@@ -1827,7 +1835,7 @@ pub fn read_batch(db: &Connection, batch: &mut Batch, waits: impl Fn(Hash) -> bo
                 batch.gets.push(get);
                 continue;
             }
-            Err(e) => eprintln!("a blob was not read: {e}"),
+            Err(e) => log(format_args!("a blob was not read: {e}")),
             Ok(_) => {}
         }
         let _ = get.found.send(bytes);
@@ -1841,7 +1849,7 @@ pub fn read_batch(db: &Connection, batch: &mut Batch, waits: impl Fn(Hash) -> bo
     {
         let page = page(db, channel, before, (PAGE, PRESENCE_LINES), rev);
         if let Err(e) = &page {
-            eprintln!("a page of chat was not read: {e}");
+            log(format_args!("a page of chat was not read: {e}"));
         }
         let _ = found.send(page);
     }

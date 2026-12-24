@@ -1,4 +1,7 @@
+#![deny(clippy::print_stderr)]
+
 use std::ffi::OsString;
+use std::io::{self, Write as _};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -8,7 +11,7 @@ use howl_proto::{
     DEFAULT_PORT, Invite, ServerKey, VERSION, cli, hex, host_of, load_or_create_keypair,
 };
 use howl_server::update::{UpdateArgs, UpdateOutcome, run_update};
-use howl_server::{BLOB_QUOTA, RELAY_MBPS, Server};
+use howl_server::{BLOB_QUOTA, RELAY_MBPS, Server, log};
 
 const DB: &str = "howl-server.db";
 const KEY: &str = "howl-server.key";
@@ -214,14 +217,16 @@ async fn main() -> ExitCode {
     let command = match parse(std::env::args_os()) {
         Ok(command) => command,
         Err(e) => {
-            eprintln!("error: {e}\n\nFor more information, try '--help'.");
+            log(format_args!(
+                "error: {e}\n\nFor more information, try '--help'."
+            ));
             return ExitCode::from(2);
         }
     };
     match run(command).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{e}");
+            log(e);
             ExitCode::FAILURE
         }
     }
@@ -263,11 +268,16 @@ async fn run(command: Command) -> std::io::Result<()> {
     // the server in order.
     let stop = stop_signal()?;
     let local = server.local_addr()?;
-    println!("listening on {local}");
-    println!("server key {}", hex(&server.public_key()));
+    // As with `log`, a line that cannot be written stops nothing. The next
+    // start prints the first admin's invite again until it is used.
+    let mut out = io::stdout();
+    let _ = writeln!(out, "listening on {local}");
+    let _ = writeln!(out, "server key {}", hex(&server.public_key()));
     if let Some(token) = admin {
         if args.address.is_none() && local.ip().is_unspecified() {
-            eprintln!("the admin invite names {local}, which no one can dial: give --address");
+            log(format_args!(
+                "the admin invite names {local}, which no one can dial: give --address"
+            ));
         }
         let invite = Invite {
             addr: args.address.unwrap_or_else(|| local.to_string()),
@@ -275,7 +285,7 @@ async fn run(command: Command) -> std::io::Result<()> {
             token: Some(token),
             channel: None,
         };
-        println!("admin invite {}", invite.link());
+        let _ = writeln!(out, "admin invite {}", invite.link());
     }
     server.run(stop).await
 }

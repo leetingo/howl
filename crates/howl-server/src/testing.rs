@@ -1,23 +1,23 @@
 //! What tests of crates that need a real server use to run one; never for
 //! a product build.
 
-use std::io::{self, Write};
+use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::thread;
 
 use tokio::sync::oneshot;
 
-use crate::{Keypair, PublicKey, Server};
+use crate::{Keypair, PublicKey, Server, log};
 
 /// Runs `server` until `stop` and ends the process when the server fails:
 /// a failure on a task or thread of its own fails no test, and a test may
 /// pass on what a server that ended never sent. The test harness keeps
-/// `eprintln!` output until a test fails, which an exit skips, so this
-/// writes to stderr itself; 101 is the code of a failed test run.
+/// `eprintln!` output until a test fails, which an exit skips, but not
+/// `log`'s; 101 is the code of a failed test run.
 pub async fn run_or_exit(server: Server, stop: impl Future<Output = ()>) {
     if let Err(e) = server.run(stop).await {
-        let _ = writeln!(io::stderr(), "the test server failed: {e}");
+        log(format_args!("the test server failed: {e}"));
         std::process::exit(101);
     }
 }
