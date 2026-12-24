@@ -3792,4 +3792,47 @@ mod tests {
         assert_eq!(chats, [3]);
         assert_eq!(mentions, [3]);
     }
+
+    /// `create` and each step make what `schema.lock` holds, so a database an
+    /// older release left on a disk is as the ones the tests here make.
+    /// `SCHEMA_LOCK=update` adds a new schema, under the newest release of
+    /// that day, and rewrites one only until `RELEASES` has a newer.
+    #[test]
+    fn a_released_schema_never_changes() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/schema.lock");
+        let lock = fs::read_to_string(path).unwrap_or_default();
+        let update = std::env::var("SCHEMA_LOCK").as_deref() == Ok("update");
+        let newest = howl_proto::RELEASES.last().unwrap().version;
+        let mut held = lock.split("== ").skip(1);
+        let mut db = Connection::open_in_memory().unwrap();
+        let tx = db.transaction().unwrap();
+        create(&tx, &[]).unwrap();
+        let mut now = String::new();
+        for version in OLDEST..=VERSION {
+            if version > OLDEST {
+                STEPS[(version - OLDEST - 1) as usize](&tx).unwrap();
+            }
+            let made: Vec<String> = query_all(
+                &tx,
+                "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type, name",
+                |row| row.get(0),
+            )
+            .unwrap();
+            let words = |sql: &String| sql.split_whitespace().collect::<Vec<_>>().join(" ");
+            let made: Vec<_> = made.iter().map(words).collect();
+            let new = format!("schema {version}, after release {newest}");
+            let (head, sql) = (held.next()).map_or((&*new, ""), |h| h.split_once('\n').unwrap());
+            let may_change = head == new;
+            assert!(
+                sql.lines().eq(&made) || (update && may_change),
+                "schema.lock has another schema {version} (may change: {may_change})"
+            );
+            now += &format!("== {head}\n{}\n", made.join("\n"));
+        }
+        if update {
+            fs::write(path, now).unwrap();
+        } else {
+            assert_eq!(held.next(), None, "a schema this build lacks");
+        }
+    }
 }
