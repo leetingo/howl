@@ -26,8 +26,9 @@ use crate::relay::Lanes;
 const ADDRESS_LIFE: Duration = KEEPALIVE_INTERVAL.saturating_mul(4);
 
 /// The most voice the relay passes on for one session, which every
-/// listener multiplies: twice the most a client in its channel sends. That
-/// is one datagram per `MIN_VOICE_FRAME`, and in any second at most
+/// listener multiplies: twice the most a client in its channel sends, as on
+/// a link that loses voice it sends each frame twice. That most is one
+/// datagram per `MIN_VOICE_FRAME`, and in any second at most
 /// `peak_bytes_per_sec` of its channel's quality, with the 32 bytes of
 /// header, frame number and tag on each datagram.
 const DATAGRAMS_PER_SEC: u64 = 2 * (1_000_000_000 / MIN_VOICE_FRAME.as_nanos() as u64);

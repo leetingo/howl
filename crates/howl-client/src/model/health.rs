@@ -11,6 +11,15 @@ use crate::view::{LINK_HISTORY, LinkMark};
 /// sends each listener, so a number it skipped never went out.
 const REORDER: u64 = 128;
 
+/// A link loses voice when at least `LOSSY` in a hundred of the datagrams
+/// due in the last `RECENT` marks, some 30 s, and since never came. A link
+/// at rest loses under one in a thousand.
+const LOSSY: u32 = 2;
+const RECENT: usize = 3;
+/// Fewer than these, some 2 s of a voice, prove nothing: a few that came
+/// out of order would count as lost until they come.
+const ENOUGH: u32 = 100;
+
 #[derive(Default)]
 pub(super) struct Health {
     marks: Arc<[LinkMark]>,
@@ -100,6 +109,23 @@ impl Health {
         *lost -= 1;
         self.marks = marks.into();
         true
+    }
+
+    /// Whether the link loses enough voice that sending each frame twice
+    /// is worth its bandwidth. It measures the server's way to this device
+    /// and speaks for the way back, as what loses datagrams, a weak Wi-Fi
+    /// or mobile link, mostly carries both.
+    pub(super) fn lossy(&self) -> bool {
+        let marks = self.marks.iter().rev().take(RECENT);
+        let recent = marks.map(|mark| match *mark {
+            LinkMark::Pong { due, lost, .. } => (due, lost),
+            LinkMark::Dropped { .. } => (0, 0),
+        });
+        let now = (self.heard.due, self.heard.lost);
+        let (due, lost) = recent.fold(now, |(due, lost), (d, l)| {
+            (due.saturating_add(d), lost.saturating_add(l))
+        });
+        due >= ENOUGH && lost.saturating_mul(100) >= due.saturating_mul(LOSSY)
     }
 
     fn push(&mut self, mark: LinkMark) {

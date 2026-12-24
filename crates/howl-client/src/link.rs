@@ -181,6 +181,15 @@ impl Handle {
     pub fn voice(&self, frame: u32, packet: &[u8]) {
         let _ = self.voice.try_send((frame, packet.to_vec()));
     }
+
+    /// Sends a frame a second time. Not while others wait: after a stall
+    /// it would take the place of one never sent, here and in the budget
+    /// the server holds the session's voice to.
+    pub fn repeat(&self, frame: u32, packet: Vec<u8>) {
+        if self.voice.capacity() > VOICE_QUEUE / 2 {
+            let _ = self.voice.try_send((frame, packet));
+        }
+    }
 }
 
 impl Drop for Handle {

@@ -23,7 +23,8 @@ pub const MAX_VOICE: usize = MAX_PLAIN - 8;
 pub const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5);
 /// The most voice a client sends: one datagram per frame of at least
 /// `MIN_VOICE_FRAME`, its FEC inside, with Opus at the bitrate of its
-/// channel's `VoiceQuality` or less. A server holds each session's voice to
+/// channel's `VoiceQuality` or less. On a link that loses voice it sends
+/// each frame twice. A server holds each session's voice to
 /// a budget made from them.
 pub const MIN_VOICE_FRAME: Duration = Duration::from_millis(20);
 /// Accepted distance below the newest sequence number.

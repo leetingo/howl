@@ -207,3 +207,24 @@ fn a_late_correction_reaches_the_front_end() {
     hear(&mut t, link, [93]);
     assert_eq!(shown(&mut t), [[(100, 5)]], "6 of 100 lost, then 5");
 }
+
+/// Voice goes twice while the link loses 2 % or more, and until some 30 s
+/// after. A few datagrams prove nothing, and a new session starts at none.
+#[test]
+fn a_link_is_lossy_from_2_percent_lost_until_30_s_after() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    hear(&mut t, link, (0..60).filter(|s| s % 10 != 5));
+    assert!(!t.m.lossy(A), "60 datagrams prove nothing");
+    hear(&mut t, link, (60..200).filter(|s| s % 10 != 5));
+    assert!(t.m.lossy(A), "10 % lost");
+    pong(&mut t, link, 30);
+    for quiet in 0..2 {
+        pong(&mut t, link, 30);
+        assert!(t.m.lossy(A), "{quiet} pings later, with no voice");
+    }
+    pong(&mut t, link, 30);
+    assert!(!t.m.lossy(A), "three pings later");
+    hear(&mut t, link, (200..1200).filter(|s| s % 100 != 50));
+    assert!(!t.m.lossy(A), "1 % lost");
+}
