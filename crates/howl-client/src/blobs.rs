@@ -20,6 +20,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::cache::{self, Content, PartWriter};
 use crate::link::{CONNECT_TIMEOUT, Dial, WRITE_TIMEOUT, connect};
 use crate::model::BlobEvent;
+use crate::survive::survive;
 
 /// Under the server's `IDLE_TIMEOUT`, so the client ends an idle link
 /// before the server does and never sends on one that is closing.
@@ -133,21 +134,24 @@ async fn run(
         // The first of its rank, so equal ones keep their order.
         let next = (0..waiting.len()).min_by_key(|&i| Way::rank(&waiting[i]));
         let way = waiting.remove(next.unwrap());
-        if link.is_none() {
-            link = open(&dial).await;
-        }
-        let done = match (&mut link, way) {
-            (Some(blob), Way::Put(hash)) => put(blob, &dir, hash).await,
-            (Some(blob), Way::Get(hash, purpose)) => get(blob, &dir, hash, purpose).await,
-            (None, Way::Put(hash)) => Done {
-                event: BlobEvent::Unstored(hash),
-                keep: false,
+        let failed = Done {
+            event: match way {
+                Way::Put(hash) => BlobEvent::Unstored(hash),
+                Way::Get(hash, _) => BlobEvent::Unfetched(hash),
             },
-            (None, Way::Get(hash, _)) => Done {
-                event: BlobEvent::Unfetched(hash),
-                keep: false,
-            },
+            keep: false,
         };
+        let work = async {
+            if link.is_none() {
+                link = open(&dial).await;
+            }
+            let blob = link.as_mut()?;
+            Some(match way {
+                Way::Put(hash) => put(blob, &dir, hash).await,
+                Way::Get(hash, purpose) => get(blob, &dir, hash, purpose).await,
+            })
+        };
+        let done = survive(work).await.flatten().unwrap_or(failed);
         if !done.keep {
             link = None;
         }

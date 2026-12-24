@@ -28,6 +28,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::model::LinkEvent;
 use crate::share::{Plane, SoundPacket, ToPlane, any_socket, captured};
+use crate::survive::survive;
 use crate::video::Video;
 use crate::view::{Failure, ServerKey};
 use gather::{Gather, QUICK, QUICK_FOR};
@@ -156,7 +157,12 @@ impl Handle {
             plane: plane_rx,
             check: check.clone(),
         };
-        let task = tokio::spawn(run(dial, queues, video, tell));
+        let task = tokio::spawn(async move {
+            if survive(run(dial, queues, video, &tell)).await.is_none() {
+                let lost = LinkEvent::Lost(Failure::Dropped);
+                tell(FromLink::Event(Box::new(lost)));
+            }
+        });
         Self {
             msgs,
             voice,

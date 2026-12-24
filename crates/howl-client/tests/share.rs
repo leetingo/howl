@@ -12,7 +12,7 @@ use common::{TestServer, User, WAIT};
 use howl_client::{
     Action, Captured, Codec, Codecs, Decoding, Delivery, Encoding, Failed, Feed, LayerFrame,
     Layout, Lens, Made, NoticeKind, Reach, ServerKey, ShareBitrate, ShareFps, ShareProblem,
-    ShareQuality, ShareSource, Stopped, UserId, Via, Video, VideoFrame,
+    ShareQuality, ShareSource, Status, Stopped, UserId, Via, Video, VideoFrame,
 };
 use howl_proto::SHARE_GRACE;
 
@@ -40,6 +40,8 @@ struct Log {
     end_hold: Option<Stopped>,
     /// How many times it was asked what it encodes.
     asked_encodes: usize,
+    /// How many watches it was asked to decode.
+    asked_watches: usize,
 }
 
 /// How a fake device behaves beyond its codecs.
@@ -66,6 +68,10 @@ struct Quirks {
     /// The first `encodes` finds none, as a device whose hardware is
     /// busy for a moment.
     none_at_first: bool,
+    /// The first `encodes` panics, as the code of a vendor's driver may.
+    encodes_panics: bool,
+    /// The first this many `watch`es panic.
+    watches_panic: usize,
 }
 
 /// Encodes made-up frames at the layout's frame rate, in each of its
@@ -188,6 +194,7 @@ impl Video for FakeVideo {
         drop(log);
         if first {
             std::thread::sleep(self.quirks.probe);
+            assert!(!self.quirks.encodes_panics, "the fake encoder's own panic");
         }
         match first && self.quirks.none_at_first {
             true => Codecs::default(),
@@ -293,6 +300,11 @@ impl Video for FakeVideo {
     }
 
     fn watch(&self, _: UserId, failed: Failed) -> Box<dyn Decoding> {
+        let mut log = self.log.lock().unwrap();
+        log.asked_watches += 1;
+        let panics = log.asked_watches <= self.quirks.watches_panic;
+        drop(log);
+        assert!(!panics, "the fake decoder's own panic");
         Box::new(FakeDecoder {
             log: self.log.clone(),
             fails: self.quirks.bad_decoder.then(|| Arc::new(failed)),
@@ -606,6 +618,49 @@ fn a_share_the_device_cannot_encode_is_never_published() {
     t.bob.until("Bob watches Ann", |u| {
         u.room(key).unwrap().watching.is_some()
     });
+}
+
+/// A device that panics as it is asked what it encodes ends that share as
+/// one that finds no encoder does, and the next one runs.
+#[test]
+fn a_panic_as_a_share_begins_ends_that_share_alone() {
+    let ann_video = FakeVideo::new(&[Codec::H264], &[Codec::H264]).with(Quirks {
+        encodes_panics: true,
+        ..Quirks::default()
+    });
+    let bob_video = FakeVideo::new(&[], &[Codec::H264]);
+    let mut t = two(&ann_video, &bob_video);
+    let key = t.key;
+    t.ann.share(key, WINDOW);
+    t.ann.until("Ann is told", |u| {
+        u.room(key).unwrap().share_problem == Some(ShareProblem::Unsupported)
+    });
+    t.share_and_watch();
+}
+
+/// A panic on a link's task drops the link, which comes back as any other.
+/// One that comes again after each login, here of the decoder of a watch
+/// that resumes, waits longer each time.
+#[test]
+fn a_link_that_panics_drops_and_comes_back() {
+    let ann_video = FakeVideo::new(&[Codec::H264], &[Codec::H264]);
+    let bob_video = FakeVideo::new(&[], &[Codec::H264]).with(Quirks {
+        watches_panic: 2,
+        ..Quirks::default()
+    });
+    let mut t = two(&ann_video, &bob_video);
+    let (key, ann_id) = (t.key, t.ann_id);
+    t.share();
+    t.bob.watch(key, ann_id);
+    for tries in 1..=2 {
+        t.bob.until("the drop shows", |u| {
+            matches!(u.status(key), Some(Status::Retrying { attempt, .. }) if *attempt == tries)
+        });
+    }
+    t.bob.until("Bob is back and watches", |u| {
+        u.online(key) && u.room(key).unwrap().watching.is_some()
+    });
+    until("a frame", || bob_video.log(|l| !l.decoded.is_empty()));
 }
 
 /// A capture may go on for a while after its encoder is dropped; none of

@@ -25,6 +25,7 @@ use crate::model::{Answer, LinkEvent, Model, Out};
 use crate::platform::keep_private;
 use crate::prepare::{Made, make};
 use crate::store::{STORE_FILE, Store, Write};
+use crate::survive::survive;
 use crate::video::Video;
 use crate::view::{
     Action, Added, AudioEvent, ChannelId, Cue, Draft, Failure, ImageError, MicLevel, NewSticker,
@@ -713,7 +714,10 @@ async fn run(
             let (video, learned) = (video.clone(), learned_tx.clone());
             // The first may start an encoder of each codec, some 200 ms,
             // which this task would spend from the voice it collects.
-            spawn_blocking(move || learned.send(video.encodes()));
+            tokio::spawn(async move {
+                let encodes = spawn_blocking(move || video.encodes()).await;
+                let _ = learned.send(encodes.unwrap_or_default());
+            });
         }
         for out in model.take_out() {
             match out {
@@ -748,7 +752,9 @@ async fn run(
                 Out::Probe { request, addr } => {
                     let probed = probed_tx.clone();
                     tokio::spawn(async move {
-                        let _ = probed.send((request, probe(&addr).await));
+                        let found = survive(probe(&addr)).await;
+                        let found = found.unwrap_or(Err(Failure::Unreachable));
+                        let _ = probed.send((request, found));
                     });
                 }
                 Out::Hang(server) => {
