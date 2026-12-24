@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex};
 
 use howl_ui::core::{Media, Video};
 use howl_ui::invite::Invite;
@@ -27,6 +27,7 @@ use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 
 use crate::controls::{Button, button};
+use crate::host::{self, Host, host};
 use crate::layer::{Layer, on};
 use crate::parts::{Typeset, base, card_fill, fluent, mica};
 use crate::player::{Place, player};
@@ -37,14 +38,16 @@ use crate::{chat, column, dock, drag, kept, rail, stage, tray, volume, welcome};
 /// only as it finishes the launch, when the app already runs.
 pub type AtLogin = Pin<Box<dyn Future<Output = bool> + Send>>;
 
-/// Where the client keeps its files, the name to set, a server to add at
-/// start, and optional media: `None` runs silent `()` so tests never open real
-/// audio devices; `Config::from_env()` wires the platform's voice media.
+/// What the system gives the app, where the client keeps its files, the
+/// name to set, a server to add at start, and optional media: `None` runs
+/// silent `()` so tests never open real audio devices;
+/// `Config::from_env()` wires the platform's voice media.
 /// `video` shares and watches; `None` runs `()`, which does neither, and
 /// the platform entry sets the device's. `at_login`: the system opened the
 /// app as the user logged in, so it starts with no window, in the menu bar
 /// or the tray; the platform entry sets it. The main window waits for it.
 pub struct Config {
+    pub host: Host,
     pub dir: PathBuf,
     pub name: Option<String>,
     pub server: Option<Invite>,
@@ -57,9 +60,10 @@ pub struct Config {
 impl Config {
     /// `HOWL_DIR`, else the platform's place for app data; `HOWL_NAME`;
     /// and `HOWL_INVITE`, an invite link. Wires real platform voice media.
-    pub fn from_env() -> Config {
+    pub fn from_env(host: Host) -> Config {
         let var = |name| std::env::var(name).ok();
         Config {
+            host,
             dir: var("HOWL_DIR").map_or_else(howl_ui::core::config_dir, PathBuf::from),
             name: var("HOWL_NAME"),
             server: var("HOWL_INVITE").and_then(|link| Invite::parse(&link)),
@@ -78,15 +82,6 @@ impl Config {
 static CONFIG: Mutex<Option<Config>> = Mutex::new(None);
 /// An app took its config.
 static TAKEN: Condvar = Condvar::new();
-/// The platform draws the window's title bar, as Windows does; else the
-/// rail's top holds the window's buttons, as on macOS.
-static SYSTEM_TITLE_BAR: OnceLock<()> = OnceLock::new();
-
-/// The platform entry calls it before the app runs where the window keeps
-/// the system's title bar.
-pub fn use_system_title_bar() {
-    let _ = SYSTEM_TITLE_BAR.set(());
-}
 
 /// The most bytes a watch keeps to go back in: about a minute of the
 /// 8 Mbit/s a 1080p60 share is given.
@@ -126,6 +121,7 @@ fn start() -> Result<State, NotStarted> {
     // NSH keeps up to 256 MiB of decoded pictures by default. The pictures of
     // a moving sticker take tens of MiB, and a chat closed keeps them.
     nsh_core::image::budget().set_limit(64 << 20);
+    host::start(config.host);
     theme::start_pick(&config.dir);
     language::start_pick(&config.dir);
     let state = State::new(
@@ -196,7 +192,7 @@ pub fn App() -> impl IntoElement {
         crate::playing::watch(state);
     }
     let mut attributes = WindowAttributes::default();
-    if SYSTEM_TITLE_BAR.get().is_none() {
+    if !host().title_bar {
         let mut bar = TitleBarOptions::default();
         bar.style = TitleBarStyle::Hidden;
         // The window's buttons keep the system's place, inside the rail's
@@ -331,7 +327,7 @@ fn servers(state: State) -> View {
         .flex_row()
         .relative()
         .child(on(
-            under(state, rail::rail(state, SYSTEM_TITLE_BAR.get().is_some())),
+            under(state, rail::rail(state, host().title_bar)),
             Layer::Base,
         ))
         .child(on(under(state, card(state)), Layer::Base))

@@ -96,7 +96,7 @@ mod macos {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use howl_desktop::{Config, Invite, app, configure};
+    use howl_desktop::{Config, Host, Invite, app, configure};
     use howl_ui::core::{AudioDevice, AudioEvent, DeviceName, Media};
     use howl_ui::link_chart::LinkChart;
     use howl_ui::live::core;
@@ -123,6 +123,12 @@ mod macos {
     use crate::support::video::FakeVideo;
     use crate::support::{
         Peer, members_only_server_with, named_server, server_with_history, stoppable_server,
+    };
+
+    /// The real app's icons, and nothing else of the system.
+    const HOST: Host = Host {
+        symbols: Some(crate::mac::SYMBOLS),
+        ..Host::NONE
     };
 
     /// 上海's key.
@@ -2388,7 +2394,7 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
             size: (1280, 800),
             ..AppOptions::default()
         };
-        crate::mac::use_sf_symbols();
+        nsh_platform_macos::set_components(crate::mac::register);
         crate::mac::reopen::keep_host_hidden();
         if flow == "network" {
             // An identity already here, as after the first launch: no
@@ -2400,6 +2406,7 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
             let talker = Peer::join(&dirs.path().join("阿岚"), addr, key, "阿岚", 0, true);
             std::mem::forget(talker);
             configure(Config {
+                host: HOST,
                 dir,
                 name: Some("林舟".into()),
                 server: Some(Invite {
@@ -2418,6 +2425,7 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
         }
         if flow == "first" {
             configure(Config {
+                host: HOST,
                 dir,
                 name: None,
                 server: None,
@@ -2588,6 +2596,7 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
             Box::new(crate::support::drive::Silent::default())
         };
         configure(Config {
+            host: HOST,
             dir,
             name: Some("林舟".into()),
             server: Some(Invite {

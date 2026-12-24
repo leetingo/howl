@@ -23,7 +23,7 @@ use howl_client::harness::{Peer as InnerPeer, bootstrap_invites};
 #[allow(unused_imports)]
 pub use howl_client::harness::{Pipe, Talking};
 use howl_client::{Action, ChannelId, Media, ServerKey, ShareSource, Token, Video};
-use howl_desktop::{Config, Invite};
+use howl_desktop::{Config, Host, Invite};
 use howl_server::Keypair;
 
 pub fn drives(flows: &[&str]) {
@@ -67,6 +67,7 @@ pub fn config(
     token: Option<Token>,
 ) -> Config {
     Config {
+        host: Host::NONE,
         dir: dir.into(),
         name: Some("林舟".into()),
         server: Some(Invite {
@@ -85,6 +86,7 @@ pub fn config(
 /// The app on its first launch: no name and no server yet.
 pub fn first_launch(dir: impl Into<PathBuf>) -> Config {
     Config {
+        host: Host::NONE,
         dir: dir.into(),
         name: None,
         server: None,

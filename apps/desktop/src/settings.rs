@@ -32,6 +32,7 @@ use crate::controls::{
     form_row, group, image_menu, kept_in_view, note, noted, pane_body, pane_header, pane_title,
     segmented, separator, switch,
 };
+use crate::host::host;
 use crate::look;
 use crate::parts::{self, Typeset, bad_image, icon, seen, sized_avatar, tip, width_of};
 use crate::playing::reads_games;
@@ -241,8 +242,11 @@ fn general(state: State) -> impl IntoElement {
             let done = set_launch_at_login(on).await;
             // The system wrote the item, also one that waits for the
             // user's approval: once approved, it starts with the mark.
-            if done.is_ok() && on {
-                crate::parts::mark_login_item();
+            if done.is_ok()
+                && on
+                && let Some(mark) = host().login_mark
+            {
+                mark();
             }
             let now = launch_at_login().await;
             login.set(now);

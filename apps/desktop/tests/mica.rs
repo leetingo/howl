@@ -6,8 +6,7 @@
 //! hairline so its fill does not vanish into it. Faint text on the
 //! lifted card, such as a message's time, is lifted with it.
 //! Under 暖纸, and where the system draws none, the window asks for no
-//! backdrop and the base keeps its color. The declaration holds for the
-//! whole process, so this binary holds this one test.
+//! backdrop and the base keeps its color.
 
 mod support;
 
@@ -60,9 +59,11 @@ fn clear(app: &Headless, id: &str) -> bool {
 }
 
 /// The app on Windows in the servers' view.
-fn windows_app(dir: &std::path::Path) -> Driver {
+fn windows_app(dir: &std::path::Path, backdrop: bool) -> Driver {
     let (addr, key) = server();
-    let mut app = start_on(Os::Windows, config(dir, addr, key, Some(invite(addr))));
+    let mut config = config(dir, addr, key, Some(invite(addr)));
+    config.host.backdrop = backdrop;
+    let mut app = start_on(Os::Windows, config);
     app.wait_id("id:rail");
     app
 }
@@ -101,11 +102,8 @@ fn the_base_shows_mica_where_the_system_draws_it_but_under_warm_paper() {
 
     let dark = Theme::Dark.palette();
 
-    let mut app = windows_app(&dirs.path().join("before"));
-    assert!(
-        solid_base(&app, &light),
-        "no backdrop before the declaration"
-    );
+    let mut app = windows_app(&dirs.path().join("without"), false);
+    assert!(solid_base(&app, &light), "the system draws none");
     app.press("id:settings").unwrap();
     app.press("role:tab[外观]").unwrap();
     pick(&mut app, "夜间");
@@ -118,8 +116,7 @@ fn the_base_shows_mica_where_the_system_draws_it_but_under_warm_paper() {
     });
     drop(app);
 
-    howl_desktop::use_system_backdrop();
-    let mut app = windows_app(&dirs.path().join("after"));
+    let mut app = windows_app(&dirs.path().join("with"), true);
     until(&mut app, "Mica", |a| backdrop(a) == Some(Backdrop::Window));
     assert!(clear(&app, "rail"));
     // The avatar's ring stays close to the material it is cut out of.
