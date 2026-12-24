@@ -291,7 +291,7 @@ pub fn server_menu(state: State, server: &Server) -> Vec<MenuItem> {
     if menu.invites {
         items.push(item(strings::OPEN_INVITES, "user-plus").on_select(move || {
             state.view(key);
-            core(|c| c.list_invites(key));
+            state.live.invites_open(key);
             state.invites_open.set(true);
         }));
     }

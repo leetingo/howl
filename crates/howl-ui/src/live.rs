@@ -1629,6 +1629,15 @@ impl Live {
         }
     }
 
+    /// 邀请链接 of `server` opens: it asks for the links, and for the
+    /// members, which name to an admin a maker who is offline.
+    pub fn invites_open(self, server: ServerKey) {
+        core(|c| {
+            c.list_invites(server);
+            c.list_members(server);
+        });
+    }
+
     pub fn invite_rows(&self, server: ServerKey) -> Option<Vec<crate::invite::InviteRow>> {
         let shown = self.server().filter(|s| s.key == server)?;
         let now = self.now.get();
