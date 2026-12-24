@@ -164,6 +164,9 @@ pub enum LinkEvent {
     },
     Msg(ServerMsg),
     Rtt(Duration),
+    /// The server's UDP port stopped answering this link, or answers
+    /// again. A link starts as not blocked.
+    VoiceBlocked(bool),
     Closed(CloseReason),
     /// The server's key was not the one saved.
     KeyChanged,
@@ -242,6 +245,8 @@ struct Session {
     since: Instant,
     /// `since` by this device's clock, for the front end.
     since_ms: u64,
+    /// The server's UDP port does not answer this link.
+    voice_blocked: bool,
     presence: presence::Sent,
     messages: messages::Sent,
     pending: admin::Pending,
@@ -945,7 +950,11 @@ impl Model {
         let live = e.conn.session().is_some() && e.room.is_some();
         self.fx.server_changed();
         match event {
-            LinkEvent::Msg(_) | LinkEvent::Rtt(_) | LinkEvent::Plane(_) | LinkEvent::Blob(_)
+            LinkEvent::Msg(_)
+            | LinkEvent::Rtt(_)
+            | LinkEvent::VoiceBlocked(_)
+            | LinkEvent::Plane(_)
+            | LinkEvent::Blob(_)
                 if !live => {}
             LinkEvent::Welcome {
                 users,
@@ -968,6 +977,11 @@ impl Model {
             }
             LinkEvent::Msg(msg) => self.on_msg(key, msg, now),
             LinkEvent::Rtt(rtt) => e.health.pong(rtt.as_millis(), now_ms()),
+            LinkEvent::VoiceBlocked(blocked) => {
+                if let Some(session) = e.conn.session_mut() {
+                    session.voice_blocked = blocked;
+                }
+            }
             LinkEvent::Closed(reason) => e.closed(reason, now, &mut self.shares, &mut self.fx),
             LinkEvent::KeyChanged => {
                 let refused = Conn::Refused(Refusal::KeyChanged);

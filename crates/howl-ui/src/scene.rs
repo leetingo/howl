@@ -1222,6 +1222,8 @@ pub enum Signal {
     /// and why the last one was.
     Good(u32),
     Poor(u32, PoorBy),
+    /// Online, but no voice gets through, whatever the round trip says.
+    NoVoice,
     /// The first connection is on its way.
     Connecting,
     /// The link failed, or the first connection did, and the core tries
@@ -1236,6 +1238,9 @@ pub enum Signal {
 impl Signal {
     pub fn of(server: &Server) -> Signal {
         match &server.status {
+            Status::Online if server.room.as_ref().is_some_and(|r| r.voice_blocked) => {
+                Signal::NoVoice
+            }
             Status::Online => {
                 // Each ping's round trip and why it was poor. One poor
                 // ping is no poor link: the grade turns poor at the second
@@ -1265,12 +1270,13 @@ impl Signal {
         }
     }
 
-    /// How many of the three bars are lit: all while online, before the
-    /// first sample too.
+    /// How many of the three bars are lit: all while the link is good,
+    /// before the first sample too, and fewer the worse it is.
     pub fn bars(self) -> usize {
         match self {
             Signal::Good(_) | Signal::Measuring => 3,
             Signal::Poor(..) => 2,
+            Signal::NoVoice => 1,
             _ => 0,
         }
     }
@@ -1282,6 +1288,7 @@ impl Signal {
             Signal::Poor(_, PoorBy::Loss(permille)) => {
                 return strings::loss_of(&strings::percent(permille));
             }
+            Signal::NoVoice => strings::NO_VOICE,
             Signal::Connecting => strings::CONNECTING,
             Signal::Reconnecting => strings::RECONNECTING,
             Signal::Refused(r) => return refusal_line(r),
@@ -1291,14 +1298,20 @@ impl Signal {
         .to_owned()
     }
 
-    /// The network panel's word for the link: 良好 or 较差 while it has a
-    /// round trip, else what `label` says.
+    /// The network panel's word for the link: 良好 or 较差 while the label
+    /// is a figure, else what `label` says.
     pub fn grade(self) -> String {
         match self {
             Signal::Good(_) => strings::LINK_GOOD.get().to_owned(),
             Signal::Poor(..) => strings::LINK_POOR.get().to_owned(),
             other => other.label(),
         }
+    }
+
+    /// The network panel's line under the round trip, where the grade
+    /// alone does not say what is wrong.
+    pub fn problem(self) -> Option<Word> {
+        (self == Signal::NoVoice).then_some(strings::VOICE_BLOCKED)
     }
 }
 
@@ -2847,6 +2860,36 @@ mod tests {
         let bars = [Signal::Measuring, Signal::Good(5), poor].map(Signal::bars);
         assert_eq!(bars, [3, 3, 2]);
         assert_eq!(Signal::Reconnecting.bars(), 0);
+    }
+
+    /// With voice blocked, no round trip makes the link good, and the
+    /// panel says why. The room stays online, and off the link the signal
+    /// says that instead.
+    #[test]
+    fn a_link_that_takes_no_voice_is_not_good() {
+        let mut s = server(Status::Online, Some(room(1, vec![member(1, 1)])));
+        let room = s.room.as_mut().unwrap();
+        room.voice_blocked = true;
+        room.link = [howl_client::LinkMark::Pong {
+            at_ms: 1,
+            rtt_ms: 20,
+            due: 0,
+            lost: 0,
+        }]
+        .into();
+        let signal = Signal::of(&s);
+        assert_eq!(
+            (signal.label(), signal.grade()),
+            ("语音不通".into(), "语音不通".into())
+        );
+        assert_eq!(signal.problem(), Some(strings::VOICE_BLOCKED));
+        assert_eq!(Phase::of(Some(&s)), Phase::Online);
+        s.status = retrying(1, 500);
+        assert_eq!(Signal::of(&s), Signal::Reconnecting);
+        s.status = Status::Online;
+        s.room.as_mut().unwrap().voice_blocked = false;
+        assert_eq!(Signal::of(&s), Signal::Good(20));
+        assert_eq!(Signal::of(&s).problem(), None);
     }
 
     /// One poor ping is no poor link: the grade turns poor at the second

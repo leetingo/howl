@@ -1,6 +1,7 @@
 //! Address probes on the server's UDP port. A client asks where its
 //! datagrams to the server come from: behind a NAT, the address and port
 //! the NAT maps them to, which the client states as one of its candidates.
+//! From its voice socket it asks to learn that UDP reaches the server at all.
 //! A datagram whose id is 0, which no voice session or lane has, is a probe
 //! or its answer. The server keeps nothing per probe.
 

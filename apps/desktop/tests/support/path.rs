@@ -1,7 +1,8 @@
 //! A path between the app and a server that the test bends: it holds
 //! each of the server's answers for a delay, so the round trip grows,
-//! loses a share of the voice it passes, and can cut the link and refuse
-//! new ones until it is mended.
+//! loses a share of the voice it passes, can take no datagram, as a
+//! network that blocks UDP, and can cut the link and refuse new ones until
+//! it is mended.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -24,6 +25,7 @@ struct Bends {
     /// client counts only voice.
     passed: AtomicU64,
     lost: AtomicU64,
+    block_udp: AtomicBool,
     cut: AtomicBool,
     links: Mutex<Vec<AbortHandle>>,
 }
@@ -87,6 +89,11 @@ impl Path {
         self.bends.lose_one_in.store(n, Ordering::SeqCst);
     }
 
+    /// Whether every datagram to the server is lost from now on.
+    pub fn block_udp(&self, block: bool) {
+        self.bends.block_udp.store(block, Ordering::SeqCst);
+    }
+
     /// Drops every link and refuses new ones.
     pub fn cut(&self) {
         self.bends.cut.store(true, Ordering::SeqCst);
@@ -142,7 +149,7 @@ async fn held(
     let _ = writer.await;
 }
 
-/// Datagrams both ways, as they come, while the path is not cut. Each
+/// Datagrams both ways, as they come, while nothing stops them. Each
 /// of the app's sockets gets its own socket to the server, as a NAT keeps
 /// a mapping per source: the server's answers to one socket never reach
 /// another, as when the share plane's probe would take the voice.
@@ -163,7 +170,7 @@ async fn datagrams(app_side: UdpSocket, server: SocketAddr, bends: Arc<Bends>) {
                 up
             }
         };
-        if !bends.cut.load(Ordering::SeqCst) {
+        if !bends.cut.load(Ordering::SeqCst) && !bends.block_udp.load(Ordering::SeqCst) {
             let _ = up.send_to(&buf[..n], server).await;
         }
     }
