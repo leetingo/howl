@@ -127,7 +127,7 @@ fn place_key(state: State, place: Place) -> impl IntoElement {
                     Trigger::Key(at),
                     close,
                     strings::STICKERS,
-                    picker(state, place.clone(), open),
+                    picker(state, place, open),
                 )
             },
         ))

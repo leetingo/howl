@@ -76,7 +76,7 @@ fn open(state: State, e: &Entry, watch: Option<ShareId>) {
     state.ask_watch(watch.map(|share| (e.server, share)));
     state.show_server(e.server);
     let target = e.target();
-    if state.live.open_note(place.clone(), target) {
+    if state.live.open_note(place, target) {
         state.open_note_page(&place, target);
     }
 }

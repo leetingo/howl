@@ -125,7 +125,7 @@ impl Notifier {
                     let Some((place, me)) = mine(s, chat.channel) else {
                         continue;
                     };
-                    let newest = self.newest.entry(place.clone()).or_default();
+                    let newest = self.newest.entry(place).or_default();
                     let Some((last, seq)) = (chat.messages.iter())
                         .filter(|m| m.live && m.author != me && m.recalled.is_none())
                         .filter_map(|m| Some((m, m.seq?)))
@@ -172,7 +172,7 @@ impl Notifier {
                     server: s.key,
                     channel: m.channel,
                 };
-                let newest = self.newest.entry(place.clone()).or_default();
+                let newest = self.newest.entry(place).or_default();
                 if m.seq <= *newest {
                     continue;
                 }

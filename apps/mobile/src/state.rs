@@ -83,14 +83,6 @@ pub enum Panel {
     Open,
 }
 
-/// A room page: the channel it shows, on its server, whose chat it opens.
-/// What is typed there goes to that server only.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RoomPage {
-    pub server: ServerKey,
-    pub channel: ChannelId,
-}
-
 /// The pages the dock opens; 我 with the page of one of its settings
 /// over it, if one is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,7 +183,7 @@ impl From<Side> for Page {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
     Root(Option<Side>),
-    Room(RoomPage, Option<Over>),
+    Room(Place, Option<Over>),
 }
 
 impl Route {
@@ -234,7 +226,7 @@ impl Route {
         )
     }
 
-    pub fn room(self) -> Option<RoomPage> {
+    pub fn room(self) -> Option<Place> {
         match self {
             Route::Room(room, _) => Some(room),
             Route::Root(_) => None,
@@ -319,7 +311,7 @@ pub struct State {
     /// leaves its room.
     pub route: Signal<Route>,
     /// A room page whose chat page opens once this user is in its channel.
-    chat_asked: Signal<Option<RoomPage>>,
+    chat_asked: Signal<Option<Place>>,
     pub panel: Signal<Panel>,
     /// The conversation whose sticker picker stands in place of the
     /// keyboard, under the composer of its chat.
@@ -435,7 +427,7 @@ impl State {
     }
 
     /// The room page in the stack.
-    pub fn room_page(&self) -> Option<RoomPage> {
+    pub fn room_page(&self) -> Option<Place> {
         self.route.get().room()
     }
 
@@ -500,16 +492,12 @@ impl State {
         let Some(place) = shown.as_ref().and_then(Place::of) else {
             return;
         };
-        let page = RoomPage {
-            server,
-            channel: place.channel,
-        };
         self.live.fill_command(place, bot, name);
         batch(|| {
             self.sheet.set(None);
             self.reroute(|r| match r {
-                Route::Room(shown, _) if shown == page && r.shows_chat() => r,
-                _ => Route::Room(page, Some(Over::Chat)),
+                Route::Room(shown, _) if shown == place && r.shows_chat() => r,
+                _ => Route::Room(place, Some(Over::Chat)),
             });
         });
     }
@@ -640,7 +628,7 @@ impl State {
             scene::destination(room)
         });
         let channel = self.channel_of(place).or(mine);
-        let page = channel.map(|channel| RoomPage {
+        let page = channel.map(|channel| Place {
             server: place.server,
             channel,
         });
@@ -738,7 +726,7 @@ impl State {
             return;
         };
         core(|c| c.view_chat(server.key, Some(channel)));
-        let page = RoomPage {
+        let page = Place {
             server: server.key,
             channel,
         };
@@ -748,7 +736,7 @@ impl State {
     /// Opens the page of `channel` on `server`, where a move asked for
     /// goes: the core then names it as `Room::going` until it lands.
     pub fn show_room(&self, server: ServerKey, channel: ChannelId) {
-        self.reroute(|_| Route::Room(RoomPage { server, channel }, None));
+        self.reroute(|_| Route::Room(Place { server, channel }, None));
     }
 
     /// 断开连接, or 离开 on a server that knows no voice apart from being
@@ -994,7 +982,7 @@ fn follow_my_channel(state: State) {
         }
         if let Some((_, Some(channel))) = mine {
             state.reroute(|r| match r {
-                Route::Room(room, over) => Route::Room(RoomPage { channel, ..room }, over),
+                Route::Room(room, over) => Route::Room(Place { channel, ..room }, over),
                 root => root,
             });
         }
@@ -1018,7 +1006,7 @@ fn end_peek(state: State) {
         let Some(channel) = read else {
             return;
         };
-        let page = RoomPage {
+        let page = Place {
             server: server.key,
             channel,
         };
@@ -1107,7 +1095,7 @@ fn settle(state: State) {
         {
             state.reroute(|_| {
                 Route::Room(
-                    RoomPage {
+                    Place {
                         channel: mine,
                         ..page
                     },
@@ -1251,7 +1239,7 @@ pub(crate) mod tests {
             state.live.picked.set(Some(a.key));
             state.sheet.set(Some(Sheet::Volume(a.key, peer)));
             state.route.set(Route::Room(
-                RoomPage {
+                Place {
                     server: a.key,
                     channel: ChannelId(1),
                 },
@@ -1317,8 +1305,8 @@ pub(crate) mod tests {
         assert_eq!(app.screen().count("id:note").unwrap(), 1, "{texts:?}");
     }
 
-    fn on(server: &Server, channel: u32) -> RoomPage {
-        RoomPage {
+    fn on(server: &Server, channel: u32) -> Place {
+        Place {
             server: server.key,
             channel: ChannelId(channel),
         }

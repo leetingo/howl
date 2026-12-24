@@ -758,7 +758,6 @@ fn message_menu(chat: Around, m: &Message, at: At) {
     };
     let id = m.id;
     let items = items.into_iter().map(|MessageItem { action, enabled }| {
-        let place = place.clone();
         MenuItem::new(action.label().get())
             .disabled(!enabled)
             .destructive(action.is_danger())

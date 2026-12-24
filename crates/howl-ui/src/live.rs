@@ -953,7 +953,7 @@ impl Live {
     /// Shows for a while, under the chat at `at` alone, why what the user
     /// asked for there went nowhere.
     fn refuse(self, at: &Place, why: ChatProblem) {
-        (self.chat_problem).set(Some(((at.clone(), why), notice_until())));
+        (self.chat_problem).set(Some(((*at, why), notice_until())));
     }
 
     /// Shows why a file the user chose or asked for went nowhere.
@@ -1035,10 +1035,10 @@ impl Live {
     /// at the draft's end; `None` drops what it answers.
     pub fn reply_to(self, at: &Place, original: Option<Original>) {
         let fill = original.is_some().then(|| Fill {
-            at: at.clone(),
+            at: *at,
             caret: (self.drafts).with_untracked(|d| d.get(at).encode_utf16().count()),
         });
-        self.drafts.update(|d| d.answers(at.clone(), original));
+        self.drafts.update(|d| d.answers(*at, original));
         if fill.is_some() {
             self.fill.set(fill);
         }
@@ -1050,7 +1050,7 @@ impl Live {
         let Some(sent) = core(|c| c.resend(server, m)).flatten() else {
             return;
         };
-        let at = at.clone();
+        let at = *at;
         outlive(async move {
             if let Err(why) = sent.await {
                 self.refuse(&at, ChatProblem::Unsent(why));
@@ -1094,7 +1094,7 @@ impl Live {
         let Some(sent) = core(|c| send(c, seq)) else {
             return;
         };
-        let at = at.clone();
+        let at = *at;
         outlive(async move {
             if let Err(why) = sent.await {
                 self.refuse(&at, ChatProblem::Unsent(why));
@@ -1118,7 +1118,7 @@ impl Live {
         let Some(added) = core(|c| c.keep_sticker(sticker)) else {
             return;
         };
-        let at = at.clone();
+        let at = *at;
         outlive(async move {
             if let Err(why) = added.await {
                 self.refuse(&at, ChatProblem::NotKept(why));
@@ -1275,7 +1275,7 @@ impl Live {
         }
         core(|c| c.fetch_file(at.server, &file));
         let asking = file_dialog().file_name(&file.name).save_file();
-        let at = at.clone();
+        let at = *at;
         outlive(async move {
             match asking.await {
                 Ok(Some(to)) => self.fetch_file(&at, &file, Some(to)),
@@ -1292,7 +1292,7 @@ impl Live {
         }
         core(|c| c.fetch_file(at.server, file));
         let handing = Handing {
-            at: at.clone(),
+            at: *at,
             file: file.hash,
             name: file.name.clone(),
             to,
@@ -2235,8 +2235,8 @@ mod tests {
             live.apply(app, Update::Servers(vec![a.clone(), b.clone()]));
             live.picked.set(Some(A));
             live.drafts.update(|d| {
-                d.write(at_a.clone(), "给A的草稿");
-                d.write(at_b.clone(), "给B的草稿");
+                d.write(at_a, "给A的草稿");
+                d.write(at_b, "给B的草稿");
             });
             let draft = |at: &Place| live.drafts.with_untracked(|d| d.get(at).to_owned());
 
@@ -2738,7 +2738,7 @@ mod tests {
             fn copied(self, _: ServerKey) {}
             fn pressed(self, _: &Place) {}
             fn opens(self, place: &Place, target: NoteTarget) {
-                self.1.update(|v| v.push((place.clone(), target)));
+                self.1.update(|v| v.push((*place, target)));
             }
             fn opened(self, _: String) {}
             fn chat_shown(self) -> Option<ServerKey> {
@@ -2766,7 +2766,7 @@ mod tests {
             server: A,
             channel: ChannelId(1),
         };
-        assert!(!live.open_note(place.clone(), NoteTarget::Channel));
+        assert!(!live.open_note(place, NoteTarget::Channel));
         assert!(opened.get_untracked().is_empty());
 
         live.apply(shell, Update::Servers(vec![online(A)]));
@@ -2871,14 +2871,11 @@ mod tests {
             };
             live.apply(app, Update::Servers(vec![server]));
             live.apply(app, chat(None));
-            live.drafts.update(|d| d.write(at.clone(), "快了🙂"));
+            live.drafts.update(|d| d.write(at, "快了🙂"));
             live.message_action(&at, 4, MessageAction::Reply);
             let answers = || (live.drafts).with_untracked(|d| d.reply(&at).map(|o| o.seq));
             assert_eq!(answers(), Some(4));
-            let fill = Fill {
-                at: at.clone(),
-                caret: 4,
-            };
+            let fill = Fill { at, caret: 4 };
             assert_eq!(live.fill.get_untracked(), Some(fill), "in UTF-16 units");
 
             // The chat may hold its line no longer.
@@ -2998,7 +2995,7 @@ mod tests {
                 server: A,
                 channel: ChannelId(1),
             };
-            live.drafts.update(|d| d.write(at.clone(), "长"));
+            live.drafts.update(|d| d.write(at, "长"));
             let mut sent = None;
             live.drafts.update(|d| sent = d.submit(&at));
             let sent = sent.unwrap();
@@ -3010,12 +3007,9 @@ mod tests {
             assert_eq!(line(&at).as_deref(), why);
             let beside = Place {
                 channel: ChannelId(2),
-                ..at.clone()
+                ..at
             };
-            let other = Place {
-                server: B,
-                ..at.clone()
-            };
+            let other = Place { server: B, ..at };
             assert_eq!([line(&beside), line(&other)], [None, None]);
             live.now.set(live.chat_problem.get_untracked().unwrap().1);
             assert_eq!(line(&at), None);

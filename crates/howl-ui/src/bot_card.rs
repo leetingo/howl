@@ -181,8 +181,7 @@ impl Live {
             name: name.to_owned(),
         };
         let mut caret = 0;
-        self.drafts
-            .update(|d| caret = d.command(at.clone(), invoke));
+        self.drafts.update(|d| caret = d.command(at, invoke));
         self.fill.set(Some(Fill { at, caret }));
     }
 }
@@ -414,8 +413,8 @@ mod tests {
             server: KEY,
             channel: ChannelId(1),
         };
-        live.drafts.update(|d| d.write(at.clone(), "hi"));
-        live.fill_command(at.clone(), DICE, "roll");
+        live.drafts.update(|d| d.write(at, "hi"));
+        live.fill_command(at, DICE, "roll");
         let draft = live.drafts.with_untracked(|d| d.get(&at).to_owned());
         assert_eq!(draft, "/roll hi");
         assert_eq!(live.fill.get_untracked(), Some(Fill { at, caret: 6 }));

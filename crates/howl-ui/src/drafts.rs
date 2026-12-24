@@ -16,7 +16,7 @@ use crate::scene::{self, Original, Phase};
 use crate::strings;
 
 /// A conversation: a server and a channel there.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Place {
     pub server: ServerKey,
     pub channel: ChannelId,
@@ -100,19 +100,19 @@ impl Told {
         self.0.retain(|at, _| {
             let there = drafts.all.contains_key(at);
             if !there {
-                changes.push((at.clone(), None));
+                changes.push((*at, None));
             }
             there
         });
         for (at, draft) in &drafts.all {
             if draft.sending == Some(draft.version) {
-                self.0.insert(at.clone(), None);
+                self.0.insert(*at, None);
                 continue;
             }
             let now = Some(draft.kept());
             if self.0.get(at) != Some(&now) {
-                self.0.insert(at.clone(), now.clone());
-                changes.push((at.clone(), now));
+                self.0.insert(*at, now.clone());
+                changes.push((*at, now));
             }
         }
         changes
@@ -214,7 +214,7 @@ impl Drafts {
             return;
         }
         self.edits += 1;
-        let draft = self.all.entry(at.clone()).or_default();
+        let draft = self.all.entry(at).or_default();
         draft.reply = original;
         draft.version = self.edits;
         self.tidy(&at);
@@ -233,7 +233,7 @@ impl Drafts {
     /// answers it again, unless it answers another by now.
     pub(crate) fn give_back(&mut self, at: &Place, reply: Option<Original>) {
         if let Some(original) = reply {
-            let draft = self.all.entry(at.clone()).or_default();
+            let draft = self.all.entry(*at).or_default();
             draft.reply.get_or_insert(original);
         }
     }
@@ -257,7 +257,7 @@ impl Drafts {
                 at.server == server
                     && (d.reply.as_ref()).is_some_and(|o| which.takes(at.channel, o.seq))
             })
-            .map(|(at, _)| at.clone())
+            .map(|(at, _)| *at)
             .collect()
     }
 
@@ -278,7 +278,7 @@ impl Drafts {
             return;
         }
         self.edits += 1;
-        let draft = self.all.entry(at.clone()).or_default();
+        let draft = self.all.entry(at).or_default();
         draft.text = text.to_owned();
         draft.version = self.edits;
         let named = |c: &Invoke| invoked(text).is_some_and(|(name, _)| name == c.name);
@@ -292,7 +292,7 @@ impl Drafts {
     /// bot. Returns the caret, after the space.
     pub fn command(&mut self, at: Place, invoke: Invoke) -> usize {
         let (text, caret) = with_command(self.get(&at), &invoke.name);
-        self.write(at.clone(), &text);
+        self.write(at, &text);
         let draft = self.all.get_mut(&at).expect("the text is not empty");
         if draft.command.as_ref() != Some(&invoke) {
             self.edits += 1;
@@ -311,7 +311,7 @@ impl Drafts {
         }
         draft.sending = Some(draft.version);
         Some(Sending {
-            at: at.clone(),
+            at: *at,
             text: draft.text.clone(),
             command: draft.command.clone(),
             reply: draft.reply.take(),
@@ -448,16 +448,16 @@ mod tests {
         let mut drafts = Drafts::default();
         let at = Place::of(&server(&["大厅"], 1)).unwrap();
         assert_eq!(drafts.submit(&at), None, "nothing written");
-        drafts.write(at.clone(), "好的");
+        drafts.write(at, "好的");
         let first = drafts.submit(&at).unwrap();
         assert_eq!(first.text, "好的");
         // A redundant write of the same text keeps the in-flight version.
-        drafts.write(at.clone(), "好的");
+        drafts.write(at, "好的");
         assert_eq!(drafts.submit(&at), None, "the same version waits");
         drafts.answer(answer(first, true));
         assert_eq!(drafts.get(&at), "");
         // The same words typed again are a new message.
-        drafts.write(at.clone(), "好的");
+        drafts.write(at, "好的");
         assert!(drafts.submit(&at).is_some());
     }
 
@@ -465,9 +465,9 @@ mod tests {
     fn a_draft_goes_only_when_the_version_kept_is_still_the_draft() {
         let mut drafts = Drafts::default();
         let at = Place::of(&server(&["大厅"], 1)).unwrap();
-        drafts.write(at.clone(), "好的");
+        drafts.write(at, "好的");
         let sent = drafts.submit(&at).unwrap();
-        drafts.write(at.clone(), "好的，马上");
+        drafts.write(at, "好的，马上");
         drafts.answer(answer(sent, true));
         assert_eq!(drafts.get(&at), "好的，马上", "typed on while sending");
         let refused = drafts.submit(&at).unwrap();
@@ -493,12 +493,12 @@ mod tests {
     fn the_core_is_told_each_change_but_never_of_a_text_sent() {
         let (mut drafts, mut told) = (Drafts::default(), Told::default());
         let at = Place::of(&server(&["大厅"], 1)).unwrap();
-        let now = |draft: Option<Kept>| vec![(at.clone(), draft)];
+        let now = |draft: Option<Kept>| vec![(at, draft)];
         assert_eq!(told.changes(&drafts), []);
-        drafts.write(at.clone(), "好的");
+        drafts.write(at, "好的");
         assert_eq!(told.changes(&drafts), now(Some(kept("好的"))));
         assert_eq!(told.changes(&drafts), []);
-        drafts.answers(at.clone(), Some(original(4)));
+        drafts.answers(at, Some(original(4)));
         let reply = Kept {
             reply: Some(original(4).quote()),
             ..kept("好的")
@@ -512,7 +512,7 @@ mod tests {
 
         let sent = drafts.submit(&at).unwrap();
         assert_eq!(told.changes(&drafts), []);
-        drafts.write(at.clone(), "好的，马上");
+        drafts.write(at, "好的，马上");
         assert_eq!(told.changes(&drafts), now(Some(kept("好的，马上"))));
         drafts.answer(answer(sent, true));
         assert_eq!(told.changes(&drafts), []);
@@ -520,7 +520,7 @@ mod tests {
         // The user empties the field before the core refuses the text.
         let sent = drafts.submit(&at).unwrap();
         assert_eq!(told.changes(&drafts), []);
-        drafts.write(at.clone(), "");
+        drafts.write(at, "");
         assert_eq!(told.changes(&drafts), now(None));
         drafts.answer(answer(sent, false));
         assert_eq!(drafts.get(&at), "");
@@ -565,12 +565,12 @@ mod tests {
     fn a_reply_goes_and_leaves_with_its_draft() {
         let mut drafts = Drafts::default();
         let at = Place::of(&server(&["大厅"], 1)).unwrap();
-        drafts.answers(at.clone(), Some(original(4)));
+        drafts.answers(at, Some(original(4)));
         assert_eq!(drafts.submit(&at), None, "nothing written");
-        drafts.write(at.clone(), "快了");
-        drafts.write(at.clone(), "");
+        drafts.write(at, "快了");
+        drafts.write(at, "");
         assert_eq!(drafts.reply(&at), Some(&original(4)), "text cleared");
-        drafts.write(at.clone(), "来了");
+        drafts.write(at, "来了");
         let sent = drafts.submit(&at).unwrap();
         assert_eq!(sent.text, "来了");
         assert_eq!(sent.reply, Some(original(4)));
@@ -581,9 +581,9 @@ mod tests {
         drafts.answer(answer(again, true));
         assert_eq!((drafts.get(&at), drafts.reply(&at)), ("", None));
 
-        drafts.write(at.clone(), "好的");
-        drafts.answers(at.clone(), Some(original(4)));
-        drafts.answers(at.clone(), None);
+        drafts.write(at, "好的");
+        drafts.answers(at, Some(original(4)));
+        drafts.answers(at, None);
         assert_eq!(drafts.get(&at), "好的", "only the reply dropped");
         assert_eq!(drafts.submit(&at).unwrap().reply, None);
     }
@@ -595,8 +595,8 @@ mod tests {
     fn a_reply_goes_with_one_message_and_comes_back_if_that_fails() {
         let mut drafts = Drafts::default();
         let at = Place::of(&server(&["大厅"], 1)).unwrap();
-        drafts.write(at.clone(), "好的");
-        drafts.answers(at.clone(), Some(original(4)));
+        drafts.write(at, "好的");
+        drafts.answers(at, Some(original(4)));
         let sticker = drafts.take_reply(&at);
         assert_eq!(sticker, Some(original(4)));
         assert_eq!((drafts.get(&at), drafts.reply(&at)), ("好的", None));
@@ -605,7 +605,7 @@ mod tests {
         drafts.answer(answer(text, true));
         drafts.give_back(&at, sticker.clone());
         assert_eq!(drafts.reply(&at), Some(&original(4)));
-        drafts.answers(at.clone(), Some(original(5)));
+        drafts.answers(at, Some(original(5)));
         drafts.give_back(&at, sticker);
         assert_eq!(drafts.reply(&at), Some(&original(5)), "another picked");
         assert_eq!(drafts.take_reply(&at), Some(original(5)));
@@ -624,9 +624,9 @@ mod tests {
     fn a_reply_picked_while_the_draft_goes_stays() {
         let mut drafts = Drafts::default();
         let at = Place::of(&server(&["大厅"], 1)).unwrap();
-        drafts.write(at.clone(), "好的");
+        drafts.write(at, "好的");
         let sent = drafts.submit(&at).unwrap();
-        drafts.answers(at.clone(), Some(original(5)));
+        drafts.answers(at, Some(original(5)));
         drafts.answer(answer(sent, true));
         assert_eq!(drafts.reply(&at), Some(&original(5)));
     }
@@ -636,8 +636,8 @@ mod tests {
         let mut drafts = Drafts::default();
         let at = Place::of(&server(&["大厅"], 1)).unwrap();
         let these = |channel, seq| Recalled::These(vec![(channel, seq)]);
-        drafts.write(at.clone(), "来了");
-        drafts.answers(at.clone(), Some(original(4)));
+        drafts.write(at, "来了");
+        drafts.answers(at, Some(original(4)));
         let elsewhere = ServerKey([2; 32]);
         for (server, which) in [
             (at.server, these(at.channel, 3)),
@@ -654,7 +654,7 @@ mod tests {
         drafts.answer(answer(sent, true));
         assert_eq!(drafts.get(&at), "", "what was on its way still leaves");
         // One that may be recalled goes too.
-        drafts.answers(at.clone(), Some(original(5)));
+        drafts.answers(at, Some(original(5)));
         drafts.recalled(at.server, &Recalled::Any);
         assert_eq!(
             drafts,
@@ -685,8 +685,8 @@ mod tests {
         let mut kept = server(&["大厅"], 1);
         kept.key = ServerKey([2; 32]);
         let (here, there) = (Place::of(&gone).unwrap(), Place::of(&kept).unwrap());
-        drafts.write(here.clone(), "杭州原稿");
-        drafts.write(there.clone(), "上海草稿");
+        drafts.write(here, "杭州原稿");
+        drafts.write(there, "上海草稿");
         drafts.retain(&[gone, kept.clone()]);
         assert_eq!(
             (drafts.get(&here), drafts.get(&there)),
@@ -709,39 +709,39 @@ mod tests {
             bot: howl_client::UserId([n; 32]),
             name: name.into(),
         };
-        drafts.write(at.clone(), "/ro");
-        assert_eq!(drafts.command(at.clone(), invoke(5, "roll")), 6);
+        drafts.write(at, "/ro");
+        assert_eq!(drafts.command(at, invoke(5, "roll")), 6);
         assert_eq!(drafts.get(&at), "/roll ");
-        drafts.write(at.clone(), "/roll 2d20 @阿青");
+        drafts.write(at, "/roll 2d20 @阿青");
         assert_eq!(drafts.picked(&at), Some(&invoke(5, "roll")), "args");
         let sent = drafts.submit(&at).unwrap();
         assert_eq!(sent.command, Some(invoke(5, "roll")));
         drafts.answer(answer(sent, true));
         assert_eq!(drafts.picked(&at), None, "gone with the draft");
 
-        drafts.command(at.clone(), invoke(5, "roll"));
+        drafts.command(at, invoke(5, "roll"));
         // The other bot's, over the same text: what goes changed.
         let first = drafts.submit(&at).unwrap();
-        drafts.command(at.clone(), invoke(6, "roll"));
+        drafts.command(at, invoke(6, "roll"));
         let second = drafts.submit(&at).expect("a new version");
         assert_eq!(
             (first.command, second.command),
             (Some(invoke(5, "roll")), Some(invoke(6, "roll")))
         );
-        drafts.write(at.clone(), "/rol 2");
+        drafts.write(at, "/rol 2");
         assert_eq!(drafts.picked(&at), None, "the name edited away");
-        drafts.write(at.clone(), "/roll 2");
+        drafts.write(at, "/roll 2");
         assert_eq!(drafts.picked(&at), None, "for good");
         assert_eq!(drafts.submit(&at).unwrap().command, None);
-        drafts.command(at.clone(), invoke(5, "roll"));
-        drafts.write(at.clone(), "/rolls");
+        drafts.command(at, invoke(5, "roll"));
+        drafts.write(at, "/rolls");
         assert_eq!(drafts.picked(&at), None, "a longer name");
-        drafts.command(at.clone(), invoke(5, "roll"));
-        drafts.write(at.clone(), " /roll");
+        drafts.command(at, invoke(5, "roll"));
+        drafts.write(at, " /roll");
         assert_eq!(drafts.picked(&at), None, "not at the start");
-        drafts.command(at.clone(), invoke(5, "roll"));
-        drafts.write(at.clone(), "");
-        drafts.write(at.clone(), "/roll");
+        drafts.command(at, invoke(5, "roll"));
+        drafts.write(at, "");
+        drafts.write(at, "/roll");
         assert_eq!(drafts.picked(&at), None, "cleared");
     }
 
@@ -757,7 +757,7 @@ mod tests {
             ("say /roll", false),
             ("hello", false),
         ] {
-            drafts.write(at.clone(), text);
+            drafts.write(at, text);
             assert_eq!(drafts.invokes(&at), invokes, "{text}");
         }
     }
