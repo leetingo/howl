@@ -354,7 +354,8 @@ pub struct Live {
     /// since the Unix epoch.
     pub pick_problem: Signal<Option<(ShareProblem, u64)>>,
     /// The size in pixels of what this user picked to share last, which
-    /// the quality menu's choices follow; `None` before the first pick.
+    /// the quality menu's choices follow; `None` before the first pick,
+    /// and for a window, which the user can resize while it is shared.
     pub picked_size: Signal<Option<(u32, u32)>>,
     /// Why an image the user chose was of no use, until the time in ms
     /// since the Unix epoch.
@@ -1874,7 +1875,8 @@ impl Live {
     pub fn share_pick(self, asked: Asked, pick: Pick) {
         let all = self.servers.get_untracked();
         if asked.holds(&all) {
-            self.picked_size.set(Some((pick.width, pick.height)));
+            let keeps = !matches!(pick.source, ShareSource::Window(_));
+            (self.picked_size).set(keeps.then_some((pick.width, pick.height)));
         }
         core(|c| c.share(asked, pick.source));
     }
@@ -2394,6 +2396,27 @@ mod tests {
                 ..server
             }]);
             assert_eq!(watchers(), "—");
+        });
+    }
+
+    /// A window shared can grow, so its 画质 offers each size, and shows
+    /// the one chosen; a display offers those that shrink it.
+    #[test]
+    fn a_shared_window_offers_every_quality() {
+        with_live(|live, _app| {
+            let server = online(A);
+            let asked = Asked::of(&server).expect("in a channel");
+            live.servers.set(vec![server]);
+            let pick = |source| Pick {
+                source,
+                width: 1200,
+                height: 700,
+            };
+            let offered = || share::qualities(live.picked_size.get_untracked()).len();
+            live.share_pick(asked, pick(ShareSource::Screen(1)));
+            assert_eq!(offered(), 1);
+            live.share_pick(asked, pick(ShareSource::Window(1)));
+            assert_eq!(offered(), 3);
         });
     }
 
