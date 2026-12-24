@@ -5,7 +5,7 @@
 //! own channel. Settings say when the system refuses, and 消息通知 turned
 //! on asks.
 
-use crate::support::drive::{Driver, engine, named, nodes, open_chat, start, until};
+use crate::support::drive::{Driver, engine, named, nodes, open_chat, start, to_front, until};
 use crate::support::notes::{answer, asked, closed};
 use crate::support::{Peer, Pipe, server};
 use nsh_core::AccessibilityRole;
@@ -154,6 +154,27 @@ fn a_message_in_the_back_shows_a_note_that_shows_its_conversation() {
             Some(NotificationCommand::Permission { ask: true, .. })
         )
     });
+
+    // The user allows it in the system's settings: back in front, the
+    // page asks for nothing any more.
+    until(&mut app, "the refusal again", refusal);
+    to_front(&mut app, false);
+    to_front(&mut app, true);
+    until(&mut app, "the check again", |a| asked(a).len() == 7);
+    let NotificationCommand::Permission { id, ask: false } = asked(&app)[6] else {
+        panic!("{:?}", asked(&app));
+    };
+    answer(
+        &mut app,
+        vec![
+            (NotificationEvent::ID, PayloadValue::Number(f64::from(id))),
+            (
+                NotificationEvent::PERMISSION,
+                PayloadValue::Str("granted".into()),
+            ),
+        ],
+    );
+    until(&mut app, "no refusal", |a| !refusal(a));
 }
 
 /// With the main window closed and the app in the menu bar or the tray,

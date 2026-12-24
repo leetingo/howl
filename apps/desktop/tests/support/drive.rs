@@ -14,7 +14,7 @@ use howl_ui::core::Media;
 pub use howl_ui::media::Silent;
 use howl_ui::theme::{Palette, Theme};
 use nsh_core::canvas::{CanvasOp, Paint};
-use nsh_core::platform::{Languages, Locale, Os};
+use nsh_core::platform::{Languages, Lifecycle, Locale, Os};
 use nsh_core::prelude::*;
 use nsh_core::{Checked, LiveRegion, MountItem};
 use nsh_engine::EngineConfig;
@@ -285,6 +285,17 @@ pub fn open_chat(app: &mut Headless) {
         app.press("id:chat-toggle").unwrap();
     }
     app.wait_for_within("id:message", WAIT).unwrap();
+}
+
+/// The app comes to the front, or another app does.
+pub fn to_front(app: &mut Headless, front: bool) {
+    app.set_environment("the app in front", |e| {
+        e.lifecycle = match front {
+            true => Lifecycle::Active,
+            false => Lifecycle::Inactive,
+        };
+    })
+    .unwrap();
 }
 
 /// The row of this user's message `text`, with its state after it while

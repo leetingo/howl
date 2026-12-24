@@ -32,7 +32,7 @@ use nsh_core::prelude::*;
 
 use crate::drafts::Place;
 use crate::language::Word;
-use crate::task::owned;
+use crate::task::{each_front, owned};
 use crate::{scene, strings};
 
 /// Where this user can read a conversation as the blocks come.
@@ -501,10 +501,10 @@ pub fn set(core: &crate::core::Core, on: bool, permission: Signal<Permission>) {
     }
 }
 
-/// Sets `permission` to what the system lets the app do, without asking:
-/// settings check as they show.
+/// While the calling view is mounted, keeps `permission` at what the
+/// system lets the app do, without asking the user.
 pub fn check(permission: Signal<Permission>) {
-    owned(async move {
+    each_front(move || async move {
         permission.set(notification_permission().await);
     });
 }
