@@ -437,7 +437,6 @@ fn current_source() -> TestSource {
     }
 }
 
-/// Asks for the newest release on a thread of its own.
 async fn check(platform: PlatformUpdater) -> Result<Option<AvailableUpdate>, UpdateFailure> {
     let source = current_source();
     let (tx, rx) = oneshot::channel();

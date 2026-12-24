@@ -273,7 +273,6 @@ pub fn widescreen(height: f32) -> f32 {
     height * 16.0 / 9.0
 }
 
-/// The height of a 16:9 picture of this width.
 pub fn widescreen_height(width: f32) -> f32 {
     width * 9.0 / 16.0
 }

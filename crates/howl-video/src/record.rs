@@ -545,8 +545,8 @@ enum Feed {
         relay: GlobalRef,
         input: GlobalRef,
     },
-    /// The camera, and the lens's hold on the sink, which it gives back
-    /// with `failed` and `reshape`.
+    /// The camera, and the lens's hold on the sink, which it passes to
+    /// `failed` and `reshape`.
     Lens {
         lens: GlobalRef,
         handle: *mut Weak<Sink<Frame>>,

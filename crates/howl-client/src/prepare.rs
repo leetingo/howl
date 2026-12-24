@@ -5,9 +5,9 @@
 //! hash of a whole chat file up to a second, a long moving sticker several,
 //! and the core's thread carries the voice. Decoding and encoding again
 //! drops the EXIF, and with it a photo's GPS position, after the pixels
-//! took the orientation it gives; a photo that does not decode does not go,
-//! as `picture_of` says. A file goes into a part file of the cache as it is
-//! read, so only an image is ever read whole.
+//! took the orientation it gives; an image that makes no picture goes as a
+//! file or not at all, as `picture_of` says. A file goes into a part file
+//! of the cache as it is read, so only an image is ever read whole.
 
 mod sticker;
 

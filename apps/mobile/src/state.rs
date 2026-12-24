@@ -825,7 +825,6 @@ impl State {
         Place::of(&self.chat_server()?)
     }
 
-    /// The message that the draft of the chat answers.
     pub fn replies_to(&self) -> Option<Original> {
         let at = self.chat_place()?;
         (self.live.drafts).with(|d| d.reply(&at).cloned())
@@ -912,7 +911,6 @@ impl State {
     }
 }
 
-/// The app's state, or why the app's data started no core.
 pub fn start() -> Result<State, NotStarted> {
     platform::register_updater();
     let config = CONFIG.lock().unwrap().take().unwrap_or_else(|| Config {

@@ -176,7 +176,6 @@ impl Shell for State {
         (self.chat_open.get() && self.live.room().is_some()).then_some(server.key)
     }
 
-    /// 已复制邀请链接 shows until its time.
     fn shows_time(self) -> bool {
         let copied = self.invite_copied.get();
         copied.is_some_and(|(_, until)| self.live.now.get() < until)
@@ -253,7 +252,6 @@ impl State {
         })
     }
 
-    /// What the call bar says of the talk key, in the key mode.
     pub fn talk_line(&self) -> Option<TalkLine> {
         self.live.talk.with(|talk| {
             self.live

@@ -4948,7 +4948,6 @@ fn a_member_has_no_settings_and_an_away_server_offers_only_removal() {
 #[test]
 fn a_link_back_within_the_grace_keeps_server_settings_and_the_name_typed() {
     let Some(_one) = own_app() else { return };
-    // How long the app holds a dropped link.
     const GRACE: Duration = Duration::from_secs(1);
     let down = |a: &Headless| {
         nodes(a)

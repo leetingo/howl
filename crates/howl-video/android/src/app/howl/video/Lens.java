@@ -37,7 +37,7 @@ public final class Lens {
     private final Context context;
     private final String id;
     private final Range<Integer> fps;
-    /** The native side's hold on the sink, given back with `failed` and `reshape`, on the relay's thread. */
+    /** The native side's hold on the sink, passed to `failed` and `reshape`, on the relay's thread. */
     private final long handle;
     private final Relay relay;
     private final Handler handler;

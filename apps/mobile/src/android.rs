@@ -132,7 +132,6 @@ fn components(components: &Components) {
     );
 }
 
-/// A view that draws nothing.
 fn empty_view<'a>(
     env: &mut JNIEnv<'a>,
     context: &JObject<'_>,
@@ -166,7 +165,6 @@ impl NativeComponent for ActivitySet {
     }
 }
 
-/// The activity a view's `context` is in, if it is in one.
 fn activity<'a>(
     env: &mut JNIEnv<'a>,
     context: &JObject<'_>,

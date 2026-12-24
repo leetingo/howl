@@ -571,7 +571,6 @@ fn the_bar_gives_way_to_the_pictures_width() {
     }
 }
 
-/// The least size the app gives the share's own window.
 fn least_window(app: &Headless) -> Size<Points> {
     let asked = app
         .screen()

@@ -298,9 +298,9 @@ impl Answer {
 /// menu's order, what `is_danger` last: never mute, kick or remove
 /// themselves, kick only someone online, and stop being an admin only
 /// while another one is. Only while the server is online, so a dimmed
-/// retrying room never offers dead commands. The room's flags win over `target_admin` and
-/// `target_silenced`, a member list's, which may be stale. A bot is no
-/// member, so none applies: the 扩展 page manages it.
+/// retrying room never offers dead commands. The room's flags win over
+/// `target_admin` and `target_silenced`, a member list's, which may be
+/// stale. A bot is no member, so none applies: the 扩展 page manages it.
 pub fn person_menu(
     server: &Server,
     target: UserId,

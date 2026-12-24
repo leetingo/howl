@@ -287,7 +287,6 @@ pub fn open_chat(app: &mut Headless) {
     app.wait_for_within("id:message", WAIT).unwrap();
 }
 
-/// The app comes to the front, or another app does.
 pub fn to_front(app: &mut Headless, front: bool) {
     app.set_environment("the app in front", |e| {
         e.lifecycle = match front {

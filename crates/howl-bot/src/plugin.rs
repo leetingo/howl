@@ -186,7 +186,6 @@ where
     }
 }
 
-/// A line longer than `MAX_LINE`.
 #[derive(Debug, PartialEq)]
 struct TooLong;
 

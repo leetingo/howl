@@ -432,7 +432,6 @@ impl Rules {
         self.allow_channel(channel) && Self::allow_said(chat)
     }
 
-    /// At most `PRESENCE_LINES` lines, in seq order, each before `before`.
     fn allow_events(events: &[Presence], before: u64) -> bool {
         events.len() <= PRESENCE_LINES
             && events.is_sorted_by_key(|e| e.seq)

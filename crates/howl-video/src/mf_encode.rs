@@ -658,9 +658,8 @@ impl Layers {
         Ok(Arc::new(Self(layers)))
     }
 
-    /// Encodes the top left `width` x `height` pixels of `texture` in
-    /// each layer that takes pictures, at most at the share's frame rate,
-    /// and keeps them in the others.
+    /// Encodes the top left `width` x `height` pixels of `texture` in each
+    /// layer, or only keeps them there, as `layers::Layers::picture` says.
     pub(crate) fn encode(
         &self,
         texture: &ID3D11Texture2D,

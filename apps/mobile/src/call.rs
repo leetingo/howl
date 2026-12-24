@@ -657,7 +657,6 @@ pub fn mic_key(state: State, key: View) -> View {
         .on_press(pressed)
 }
 
-/// What says that a finger is on the mic key.
 #[derive(Clone, Copy, Default)]
 struct Down {
     press: bool,
@@ -676,7 +675,6 @@ type Change = fn(&mut Down);
 struct Finger(Rc<dyn Fn(Change)>);
 
 impl Finger {
-    /// The listener that makes `change`.
     fn on<E>(&self, change: Change) -> impl Fn(&E) + 'static {
         let finger = self.0.clone();
         move |_| finger(change)

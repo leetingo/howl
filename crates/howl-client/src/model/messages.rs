@@ -291,12 +291,12 @@ impl Messages {
     /// its lines stopped short of its newest, asks for its newest lines;
     /// one with presence lines alone, which a `History`, a page or a live
     /// line brings, pages back from them. A `History` brings only the
-    /// user's own channel, which asks for nothing before it. So the lines of any other may be a few that came
-    /// live after a cut: until this link brought a page of it, one with
-    /// less than a page of messages asks for what is before them, too. Each
-    /// page goes back from the one before it, so one the server answers
-    /// with nothing is not asked for again, and at most `FILL_PAGES` go on
-    /// one link.
+    /// user's own channel, which asks for nothing before it. So the lines
+    /// of any other may be a few that came live after a cut: until this
+    /// link brought a page of it, one with less than a page of messages
+    /// asks for what is before them, too. Each page goes back from the one
+    /// before it, so one the server answers with nothing is not asked for
+    /// again, and at most `FILL_PAGES` go on one link.
     pub(super) fn fill(&self, key: ServerKey, channel: ChannelId, sent: &mut Sent, fx: &mut Fx) {
         let held = self.chats.oldest(channel);
         let told = match held {
@@ -512,7 +512,6 @@ impl Messages {
         self.viewing = None;
     }
 
-    /// A login.
     pub(super) fn welcome(&mut self) {
         // The `Unread` to come may drop the lines held, and one of a login
         // that dropped before its `History` came did: the tail it took
@@ -584,8 +583,8 @@ impl Messages {
     /// counts here too; one this device moved past the server's goes to
     /// it. A channel whose lines held stop before its newest line of
     /// either kind, or that was empty, has a gap after them, so they go,
-    /// and pages bring them back. A server before wire revision 5 tells no presence line: its
-    /// newest message is its newest line.
+    /// and pages bring them back. A server before wire revision 5 tells no
+    /// presence line: its newest message is its newest line.
     fn unread(
         &mut self,
         (key, me): (ServerKey, UserId),

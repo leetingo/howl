@@ -239,7 +239,6 @@ impl Controls {
     }
 }
 
-/// The width of `n` keys on the bar.
 fn keys_wide(n: u8) -> f32 {
     f32::from(n) * (theme::WATCH_KEY + theme::SPACE_2) - theme::SPACE_2
 }
