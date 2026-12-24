@@ -417,7 +417,6 @@ mod tests {
     use objc2_core_video::CVPixelBufferPool;
 
     use super::*;
-    use crate::encode::Compressor;
     use crate::{Layout, sources};
 
     fn until(what: &str, mut done: impl FnMut() -> bool) {
@@ -437,7 +436,7 @@ mod tests {
             bitrate: None,
             boxes: vec![None],
         };
-        let layers = |size| Compressor::layers(size, Codec::H264, &layout, |_| {}).unwrap();
+        let layers = |size| Layers::new(size, Codec::H264, &layout, |_| {}).unwrap();
         let (portrait, side) = ((360, 640), (640, 360));
         // As the capture gives each, the phone turned or not.
         let picture = |turn| {
@@ -512,7 +511,7 @@ mod tests {
             let keys = Arc::new(AtomicUsize::new(0));
             let into = keys.clone();
             let layers = show(&screen, |size| {
-                Compressor::layers(size, Codec::H264, &layout, move |f| {
+                Layers::new(size, Codec::H264, &layout, move |f| {
                     if f.is_ok_and(|f| f.frame.keyframe) {
                         into.fetch_add(1, Ordering::Relaxed);
                     }

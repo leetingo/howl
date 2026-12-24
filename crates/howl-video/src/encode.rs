@@ -35,7 +35,7 @@ use objc2_video_toolbox::{
 
 use crate::buffer::{NV12, dict, key, num, yes};
 use crate::found::Found;
-use crate::layers::Make;
+use crate::layers::{Compress, Make, Out};
 use crate::output::Output;
 use crate::rate::within;
 use crate::{Codec, Error, Frame, annexb};
@@ -104,7 +104,7 @@ pub fn encodes(codec: Codec) -> bool {
     static FOUND: Found = Found::new();
     FOUND.get(codec, |codec| {
         let probe = Arc::new(Output::new(codec, |_| {}));
-        new_session(codec, 640, 360, 30, 1_000_000, probe).is_ok()
+        new_session(codec, &Make::PROBE, probe).is_ok()
     })
 }
 
@@ -116,8 +116,7 @@ pub(crate) struct Compressor {
     /// Changed under the `last` lock alone.
     session: Mutex<Session>,
     codec: Codec,
-    size: (u32, u32),
-    fps: u32,
+    make: Make,
     /// The bitrate last set, for a session that takes an ended one's
     /// place.
     bps: AtomicU32,
@@ -126,9 +125,6 @@ pub(crate) struct Compressor {
     /// Held while a frame goes in, as the session takes one at a time.
     last: Mutex<Option<(CFRetained<CVPixelBuffer>, CMTime)>>,
     output: Arc<Output>,
-    /// The bitrate the picture's size and rate are given: a share is
-    /// never sent faster.
-    most: u32,
 }
 
 // SAFETY: VideoToolbox takes frames from any thread, one at a time, which
@@ -136,76 +132,25 @@ pub(crate) struct Compressor {
 unsafe impl Send for Compressor {}
 unsafe impl Sync for Compressor {}
 
-impl Compressor {
-    /// Pictures of any size, scaled to `width` x `height`, at `fps` and
-    /// at most `most` bits per second. Each frame goes to `out` on a
-    /// thread of the system's, in order.
-    pub(crate) fn new(
-        codec: Codec,
-        (width, height): (u32, u32),
-        fps: u32,
-        most: u32,
-        out: impl FnMut(Result<Frame, Error>) + Send + 'static,
-    ) -> Result<Arc<Self>, Error> {
+impl Compress for Compressor {
+    fn new(codec: Codec, make: Make, out: Out) -> Result<Self, Error> {
         let output = Arc::new(Output::new(codec, out));
-        let session = new_session(codec, width, height, fps, most, output.clone())?;
-        Ok(Arc::new(Self {
+        let session = new_session(codec, &make, output.clone())?;
+        Ok(Self {
             session: Mutex::new(session),
             codec,
-            size: (width, height),
-            fps,
-            bps: AtomicU32::new(most),
+            bps: AtomicU32::new(make.most),
+            make,
             last: Mutex::new(None),
             output,
-            most,
-        }))
+        })
     }
 
-    /// A compressor for each layer of a `source` picture in `layout`.
-    pub(crate) fn layers(
-        source: (u32, u32),
-        codec: Codec,
-        layout: &crate::Layout,
-        out: impl FnMut(Result<crate::Encoded, Error>) + Send + 'static,
-    ) -> Result<Arc<Layers>, Error> {
-        let make = |make: Make, out| Self::new(codec, make.size, make.fps, make.most, out);
-        let again = |c: &Arc<Self>| c.again();
-        let layers = crate::layers::Layers::new(source, codec, layout, out, make, again)?;
-        Ok(Arc::new(Layers(layers)))
-    }
-
-    /// Encodes the next frames at `bps`, at most what the picture's size
-    /// and rate are given.
-    pub(crate) fn bitrate(&self, bps: u32) -> Result<(), Error> {
-        let bps = within(bps, self.most);
-        let session = crate::lock(&self.session);
-        self.bps.store(bps, Ordering::Relaxed);
-        set_rate(&session.raw, bps)
-    }
-
-    /// Puts a new session in the place of one that the system ended.
-    fn renew(&self) -> Result<(), Error> {
-        let (width, height) = self.size;
-        let output = self.output.clone();
-        let new = new_session(self.codec, width, height, self.fps, self.most, output)?;
-        let mut session = crate::lock(&self.session);
-        // As in `bitrate`, a rate it does not take leaves its own.
-        let _ = set_rate(&new.raw, self.bps.load(Ordering::Relaxed));
-        let old = std::mem::replace(&mut *session, new);
-        // The old one ends without the lock.
-        drop(session);
-        drop(old);
-        Ok(())
-    }
-
-    /// Makes a keyframe of the last picture at once: a window that does
-    /// not change gives no new picture to make it from.
-    pub(crate) fn keyframe(&self) {
+    fn keyframe(&self) {
         self.output.force_key.store(true, Ordering::Relaxed);
         self.again();
     }
 
-    /// Encodes the last picture, one only kept or once more.
     fn again(&self) {
         let mut last = self.last();
         if let Some((image, pts)) = last.as_mut() {
@@ -215,6 +160,34 @@ impl Compressor {
             *pts = unsafe { pts.add(CMTime::new(1, 1000)) };
             self.compress(image, *pts);
         }
+    }
+
+    fn bitrate(&self, bps: u32) {
+        let _ = self.set_bitrate(bps);
+    }
+}
+
+impl Compressor {
+    /// Encodes the next frames at `bps`, at most what the picture's size
+    /// and rate are given.
+    fn set_bitrate(&self, bps: u32) -> Result<(), Error> {
+        let bps = within(bps, self.make.most);
+        let session = crate::lock(&self.session);
+        self.bps.store(bps, Ordering::Relaxed);
+        set_rate(&session.raw, bps)
+    }
+
+    /// Puts a new session in the place of one that the system ended.
+    fn renew(&self) -> Result<(), Error> {
+        let new = new_session(self.codec, &self.make, self.output.clone())?;
+        let mut session = crate::lock(&self.session);
+        // A rate it does not take leaves its own.
+        let _ = set_rate(&new.raw, self.bps.load(Ordering::Relaxed));
+        let old = std::mem::replace(&mut *session, new);
+        // The old one ends without the lock.
+        drop(session);
+        drop(old);
+        Ok(())
     }
 
     /// Encodes a new picture, and keeps it.
@@ -306,14 +279,8 @@ impl Drop for Session {
     }
 }
 
-fn new_session(
-    codec: Codec,
-    width: u32,
-    height: u32,
-    fps: u32,
-    most: u32,
-    output: Arc<Output>,
-) -> Result<Session, Error> {
+fn new_session(codec: Codec, make: &Make, output: Arc<Output>) -> Result<Session, Error> {
+    let (width, height) = make.size;
     let kind = codec_type(codec).ok_or(Error::Unsupported)?;
     let spec = dict(&[
         (
@@ -357,7 +324,7 @@ fn new_session(
         raw,
         _output: output,
     };
-    configure(&session.raw, codec, fps, most)?;
+    configure(&session.raw, codec, make)?;
     Ok(session)
 }
 
@@ -365,8 +332,7 @@ fn new_session(
 fn configure(
     session: &VTCompressionSession,
     codec: Codec,
-    fps: u32,
-    most: u32,
+    &Make { fps, most, .. }: &Make,
 ) -> Result<(), Error> {
     let profile = match codec {
         Codec::H265 => key!(kVTProfileLevel_HEVC_Main_AutoLevel),
@@ -540,7 +506,7 @@ pub(crate) fn pixel_attributes(
 }
 
 /// The compressors of a share's layers, which its source feeds.
-pub(crate) struct Layers(crate::layers::Layers<Arc<Compressor>>);
+pub(crate) type Layers = crate::layers::Layers<Compressor>;
 
 impl Layers {
     /// Encodes a new picture in each layer that takes pictures, at most at
@@ -550,7 +516,7 @@ impl Layers {
         // SAFETY: a plain value.
         let seconds = unsafe { pts.seconds() };
         let time = Duration::try_from_secs_f64(seconds).ok();
-        self.0.picture(time, |c, on| {
+        self.picture(time, |c, on| {
             if on {
                 c.encode(image, pts);
             } else {
@@ -559,41 +525,10 @@ impl Layers {
         });
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    pub(crate) fn keyframe(&self, layer: u8) {
-        if let Some(c) = self.0.get(layer) {
-            c.keyframe();
-        }
-    }
-
-    pub(crate) fn bitrate(&self, layer: u8, bps: u32) {
-        if let Some(c) = self.0.get(layer) {
-            // A rate it does not take leaves the one before: the share
-            // goes on, and the pacer still holds each lane to its
-            // estimate.
-            let _ = c.bitrate(bps);
-        }
-    }
-
-    pub(crate) fn pause(&self, layer: u8, paused: bool) {
-        self.0.pause(layer, paused);
-    }
-
-    pub(crate) fn fail(&self, error: Error) {
-        self.0.fail(error);
-    }
-
-    pub(crate) fn close(&self) {
-        self.0.close();
-    }
-
     /// Where test pictures come from: the top layer's pool.
     #[cfg(feature = "measure")]
     pub(crate) fn pool(&self) -> Option<CFRetained<objc2_core_video::CVPixelBufferPool>> {
-        self.0.get(0)?.pool()
+        self.get(0)?.pool()
     }
 }
 
@@ -617,9 +552,9 @@ mod tests {
         (out, rx)
     }
 
-    fn compressor() -> (Arc<Compressor>, Got) {
+    fn compressor() -> (Compressor, Got) {
         let (out, rx) = sink();
-        let made = Compressor::new(Codec::H264, (640, 360), 30, 1_000_000, out);
+        let made = Compressor::new(Codec::H264, Make::PROBE, Box::new(out));
         (made.unwrap(), rx)
     }
 
@@ -669,7 +604,7 @@ mod tests {
             bitrate: None,
             boxes: vec![None],
         };
-        let layers = Compressor::layers((640, 360), Codec::H264, &layout, move |f| {
+        let layers = Layers::new((640, 360), Codec::H264, &layout, move |f| {
             let _ = tx.send(f);
         });
         (layers.unwrap(), rx)
@@ -712,7 +647,7 @@ mod tests {
         c.encode(&image, at(0));
         next(&rx);
         for bps in [0, 300_000, 1_500_000, u32::MAX] {
-            assert!(c.bitrate(bps).is_ok(), "{bps}");
+            assert!(c.set_bitrate(bps).is_ok(), "{bps}");
         }
         c.encode(&image, at(1));
         next(&rx);
@@ -726,14 +661,19 @@ mod tests {
             if !encodes(codec) {
                 continue;
             }
-            for (width, height) in [(1920, 1080), (1280, 720), (882, 1920)] {
+            for size in [(1920, 1080), (1280, 720), (882, 1920)] {
                 let (out, rx) = sink();
-                let c = Compressor::new(codec, (width, height), 30, 8_000_000, out).unwrap();
+                let make = Make {
+                    size,
+                    fps: 30,
+                    most: 8_000_000,
+                };
+                let c = Compressor::new(codec, make, Box::new(out)).unwrap();
                 c.encode(&picture(&c), at(0));
                 let frame = next(&rx);
                 let units = annexb::units(&frame.data);
-                let size = crate::sps::size(codec, &units);
-                assert_eq!(size, Some((width, height)), "{codec:?}");
+                let named = crate::sps::size(codec, &units);
+                assert_eq!(named, Some(size), "{codec:?}");
             }
         }
     }
@@ -760,7 +700,7 @@ mod tests {
     fn an_encoder_that_fails_keeps_the_keyframe_asked_for_and_ends_the_share_if_it_goes_on() {
         let (mut c, rx) = compressor();
         let image = picture(&c);
-        Arc::get_mut(&mut c).unwrap().size = (0, 0);
+        c.make.size = (0, 0);
         // SAFETY: nothing encoded yet, so no callback runs after it ends.
         unsafe { crate::lock(&c.session).raw.invalidate() };
         c.encode(&image, at(0));
@@ -852,7 +792,7 @@ mod tests {
     #[test]
     fn a_property_the_encoder_refuses_fails_the_session() {
         let probe = Arc::new(Output::new(Codec::H264, |_| {}));
-        let session = new_session(Codec::H264, 640, 360, 30, 1_000_000, probe).unwrap();
+        let session = new_session(Codec::H264, &Make::PROBE, probe).unwrap();
         let unknown = CFString::from_static_str("HowlNoSuchProperty");
         let refused = set_each(&session.raw, &[(&unknown, yes())]);
         assert!(matches!(refused, Err(Error::System(_))), "{refused:?}");

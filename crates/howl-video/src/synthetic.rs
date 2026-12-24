@@ -15,7 +15,7 @@ use objc2_core_video::{
     CVPixelBufferPool, CVPixelBufferUnlockBaseAddress,
 };
 
-use crate::encode::{Compressor, Layers};
+use crate::encode::Layers;
 use crate::{Codec, Encoded, Error, Layout};
 
 /// Makes stamped test pictures at a steady rate on its own thread.
@@ -38,7 +38,7 @@ impl Ticker {
         layout: &Layout,
         out: impl FnMut(Result<Encoded, Error>) + Send + 'static,
     ) -> Result<(Arc<Layers>, Self), Error> {
-        let layers = Compressor::layers(size, codec, layout, out)?;
+        let layers = Layers::new(size, codec, layout, out)?;
         let pool = Pool(layers.pool().ok_or(Error::Unsupported)?);
         let to = layers.clone();
         let stop = Arc::new(AtomicBool::new(false));

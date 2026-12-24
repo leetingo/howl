@@ -587,7 +587,7 @@ mod tests {
     use objc2_foundation::ns_string;
 
     use super::*;
-    use crate::encode::Compressor;
+    use crate::encode::Layers;
     use crate::resize::Resize;
     use crate::size::fit;
     use crate::{Codec, sources};
@@ -643,7 +643,7 @@ mod tests {
                 (width / 2, height),
                 (width + 200, height + 400),
             ] {
-                let layers = Compressor::layers((640, 360), Codec::H264, &layout, |_| {}).unwrap();
+                let layers = Layers::new((640, 360), Codec::H264, &layout, |_| {}).unwrap();
                 let (tx, sizes) = channel();
                 let resize = Resize::told(move |size| {
                     let _ = tx.send(size);
@@ -672,7 +672,7 @@ mod tests {
             bitrate: None,
             boxes: vec![None],
         };
-        let layers = Compressor::layers((width, height), Codec::H264, &layout, |_| {}).unwrap();
+        let layers = Layers::new((width, height), Codec::H264, &layout, |_| {}).unwrap();
         let resize = Resize::nothing();
         let capture =
             Capture::start(&filter.0, (width, height), 60, layers.clone(), resize).unwrap();
