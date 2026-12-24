@@ -65,7 +65,7 @@ impl Shared {
 
     /// Takes in whether the speaker that runs has one channel, for a unit
     /// that takes stereo there.
-    #[cfg(any(target_vendor = "apple", test))]
+    #[allow(dead_code, reason = "Windows and Android tell no count")]
     pub(crate) fn has_one_channel(&self, one: bool) {
         self.one_channel.store(one, Relaxed);
     }
