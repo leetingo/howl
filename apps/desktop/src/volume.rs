@@ -93,12 +93,6 @@ pub fn context_menu(state: State, m: &Member, at: Point<Points>) {
     popup::context_menu(items, At::Pointer(at));
 }
 
-/// The actions in the order a menu lists them: destructive ones last.
-pub fn in_order(mut actions: Vec<PersonAction>) -> Vec<PersonAction> {
-    actions.sort_by_key(|a| a.is_danger());
-    actions
-}
-
 /// A question before an action, as the system's alert; it resolves to
 /// the button the user pressed.
 pub fn ask(confirm: Confirm) -> impl Future<Output = Answer> + 'static {
@@ -267,7 +261,7 @@ fn admin_actions(
         let Some(m) = person() else {
             return Vec::new();
         };
-        in_order(scene::person_menu(&server, m.id, m.admin, m.silenced))
+        scene::person_menu(&server, m.id, m.admin, m.silenced)
             .into_iter()
             .map(|a| (server.key, m.id, (m.name.clone(), m.suffix.clone()), a))
             .collect()
