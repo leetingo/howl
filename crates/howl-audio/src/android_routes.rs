@@ -144,6 +144,9 @@ pub(crate) fn outputs(listing: &Listing) -> Vec<Device> {
 pub(crate) enum Steer {
     Keep,
     Set(i32),
+    /// Set the device set last once more: calls did not take it, so the
+    /// streams that run stay.
+    Retry(i32),
     Clear,
 }
 
@@ -161,6 +164,10 @@ pub(crate) struct Plan {
 /// and whether its time to become current ran out. A device that calls do
 /// not use yet is set again only then: setting Bluetooth starts its call
 /// link, which takes seconds, and Android drops a link that fails.
+///
+/// A device that is current but not yet set is set all the same: while
+/// the call plays on headphones that are no communication device, Android
+/// 14 names the earpiece current in their place.
 pub(crate) fn plan(output: Option<&str>, listing: &Listing, steered: Option<(i32, bool)>) -> Plan {
     let mut offered = listing.records.iter().filter(|r| r.offered(listing));
     let found = output.and_then(|uid| offered.find(|r| r.uid() == uid));
@@ -181,11 +188,17 @@ pub(crate) fn plan(output: Option<&str>, listing: &Listing, steered: Option<(i32
             .iter()
             .any(|r| r.output && r.current && r.uid() == uid)
     });
-    let steer = match wanted {
-        Some(_) if current => Steer::Keep,
-        Some(id) if steered != Some((id, false)) => Steer::Set(id),
-        None if steered.is_some() => Steer::Clear,
-        _ => Steer::Keep,
+    let steer = match (wanted, steered) {
+        (Some(id), Some((set, late))) if id == set => {
+            if late && !current {
+                Steer::Retry(id)
+            } else {
+                Steer::Keep
+            }
+        }
+        (Some(id), _) => Steer::Set(id),
+        (None, Some(_)) => Steer::Clear,
+        (None, None) => Steer::Keep,
     };
     Plan {
         wanted,
@@ -345,14 +358,25 @@ mod tests {
         let waiting = Some((9, false));
         assert_eq!(steer(Some("7:AA:BB"), waiting), Steer::Keep, "set once");
         let failed = Some((9, true));
-        assert_eq!(steer(Some("7:AA:BB"), failed), Steer::Set(9), "set again");
-        assert_eq!(steer(Some("2:"), None), Steer::Keep, "calls use it");
+        assert_eq!(steer(Some("7:AA:BB"), failed), Steer::Retry(9));
+        assert_eq!(steer(Some("2:"), Some((3, true))), Steer::Keep, "taken");
         assert_eq!(steer(Some("1:"), waiting), Steer::Set(2));
         assert_eq!(steer(None, waiting), Steer::Clear);
         assert_eq!(steer(Some("gone"), waiting), Steer::Clear, "a device gone");
         assert_eq!(steer(None, None), Steer::Keep, "the system's pick");
         let chosen = plan(Some("7:AA:BB"), &listing, None);
         assert_eq!((chosen.wanted, chosen.speaker), (Some(9), 0));
+    }
+
+    /// On Android 14 a call that plays on Bluetooth headphones, which are
+    /// no communication device, lists the earpiece as current.
+    #[test]
+    fn a_choice_moves_a_call_off_headphones_though_android_names_it_current() {
+        let listing = parse("c\no\t2\t1\t1\t\t\no\t3\t2\t0\t\t");
+        let steer = |steered| plan(Some("1:"), &listing, steered).steer;
+        assert_eq!(steer(None), Steer::Set(2));
+        assert_eq!(steer(Some((2, false))), Steer::Keep, "set once");
+        assert_eq!(steer(Some((2, true))), Steer::Keep, "and for good");
     }
 
     #[test]

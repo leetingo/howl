@@ -297,15 +297,16 @@ impl<S: Pair> Follower<S> {
         let plan = android_routes::plan(choice.output.as_deref(), &listing, steered);
         let steer = match plan.steer {
             Steer::Keep => None,
-            Steer::Set(id) => Some(Some(id)),
+            Steer::Set(id) | Steer::Retry(id) => Some(Some(id)),
             Steer::Clear => Some(None),
         };
         if let Some(id) = steer {
             router.steer(id);
             self.steered = id.map(|id| (id, now));
         }
-        // After a steer, new streams report where the call moved.
-        let kept = plan.steer == Steer::Keep
+        // New streams report where the call moved.
+        let moved = matches!(plan.steer, Steer::Set(_) | Steer::Clear);
+        let kept = !moved
             && plan.speaker == self.speaker
             && self.cancel_echo == choice.cancel_echo
             && !self.health.broken.load(SeqCst)
@@ -2150,6 +2151,7 @@ mod tests {
         rig.follower.steered = Some((id, at - SETTLE));
         rig.follow(false, false);
         assert_eq!(rig.router.steers, [Some(9), Some(9)], "the speaker stayed");
+        assert_eq!(rig.opens.load(SeqCst), 1, "the call went on");
         rig.router.listing = android_routes::parse("c\no\t4\t2\t0\t\t\no\t9\t7\t1\tAA:BB\t");
         let (id, at) = rig.follower.steered.unwrap();
         rig.follower.steered = Some((id, at - SETTLE));
