@@ -23,7 +23,7 @@ use nsh_core::prelude::*;
 use crate::look;
 use crate::parts::{Typeset, fluent, icon, live_tag, screen, seen, spinner, tip};
 use crate::picture::{chip, picture_key, picture_menu, plate, stats_key};
-use crate::player::{Place, player};
+use crate::player::{Place, least_window, player};
 use crate::popup::{ActionMenu, action_menu};
 use crate::state::State;
 
@@ -425,6 +425,7 @@ pub fn own_window(state: State) -> impl IntoElement {
         })
         .attributes(move || {
             let mut attributes = WindowAttributes::default();
+            attributes.min_size = Some(Some(least_window()));
             // The system's full screen is over the rest by itself.
             attributes.level = Some(if state.on_top.get() && !state.full() {
                 WindowLevel::Floating
