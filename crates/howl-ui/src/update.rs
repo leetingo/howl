@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub use howl_client::{AvailableUpdate, UpdateTarget};
+pub use howl_client::{AvailableUpdate, RELEASES_URL, UpdateTarget};
 use howl_client::{
     MANIFEST_URL, UpdateError, VERSION, Version, download_verified, fetch_manifest,
     update_public_key,

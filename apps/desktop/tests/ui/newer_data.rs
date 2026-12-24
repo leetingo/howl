@@ -30,6 +30,10 @@ fn data_from_a_later_build_asks_for_an_update_and_stays_as_it_is() {
         named(a, "数据来自更新版本的 Howl").is_some() && named(a, "请更新 Howl").is_some()
     });
     assert!(named(&app, "加入").is_none(), "no way in");
+    app.press("role:button[打开发布页]").unwrap();
+    until(&mut app, "the newest release in the browser", |a| {
+        a.screen().opened_urls() == ["https://github.com/leetingo/howl/releases/latest"]
+    });
     drop(app);
     assert_eq!(std::fs::read(&store).unwrap(), before, "left as it was");
 }
@@ -51,6 +55,8 @@ fn data_that_does_not_open_shows_a_window_whose_close_ends_the_app() {
             named(a, "无法打开 Howl 的数据").is_some()
                 && named(a, "请检查存储空间，然后重新启动 Howl").is_some()
         });
+        let page = named(&app, "打开发布页");
+        assert!(page.is_none(), "{os:?}: an update does not help");
         app.reopen().unwrap();
         let focused = (app.screen().commands().iter()).any(|(_, c)| match c {
             Command::Desktop(d) => matches!(**d, DesktopCommand::Request(WindowRequest::Focus)),

@@ -90,7 +90,8 @@ define_flows! {
     /// during a share; it shows only where the device carries that sound.
     SHARE_SOUND = "share_sound",
     /// Data a later build wrote: the app says 数据来自更新版本的 Howl and
-    /// 请更新 Howl, starts no core, and leaves the data as it is.
+    /// 请更新 Howl, starts no core, and leaves the data as it is. 打开发布页
+    /// opens the newest release in the browser.
     NEWER_DATA = "newer_data",
     /// Data that does not open, as a damaged file: the app says 无法打开
     /// Howl 的数据 and what to do, and leaves the data as it is. On the

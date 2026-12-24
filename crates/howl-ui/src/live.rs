@@ -557,6 +557,12 @@ impl NotStarted {
             NotStarted::Unreadable => (strings::UNREADABLE_DATA, strings::CHECK_STORAGE),
         }
     }
+
+    /// An update gets past it, so the page has 打开发布页: the updater in
+    /// the settings is out of reach.
+    pub fn needs_update(self) -> bool {
+        self == NotStarted::NewerData
+    }
 }
 
 /// Starts the core on `dir` with the voice `media` and the share and

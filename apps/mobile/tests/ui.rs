@@ -5527,6 +5527,10 @@ fn newer_data(os: Os) {
         named(a, "数据来自更新版本的 Howl").is_some() && named(a, "请更新 Howl").is_some()
     });
     assert!(named(&app, "加入").is_none(), "{os:?}: no way in");
+    app.press("role:button[打开发布页]").unwrap();
+    until(&mut app, "the newest release in the browser", |a| {
+        a.screen().opened_urls() == ["https://github.com/leetingo/howl/releases/latest"]
+    });
     drop(app);
     assert_eq!(
         std::fs::read(&store).unwrap(),

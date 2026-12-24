@@ -8,8 +8,11 @@ use nsh_core::element::desktop::window;
 use nsh_core::prelude::*;
 
 use howl_ui::live::NotStarted;
+use howl_ui::strings;
 use howl_ui::theme::{PHONE, colors, weight};
+use howl_ui::update::RELEASES_URL;
 
+use crate::parts::primary;
 use crate::state::{Page, Setting, start};
 use crate::{channel, chat, home, inbox, preview, settings, sheets, viewer, watch, welcome};
 
@@ -93,4 +96,9 @@ fn no_core(why: NotStarted) -> impl IntoElement {
                 .text_color(move || colors().text_secondary)
                 .role(AccessibilityRole::Text),
         )
+        .child(why.needs_update().then(|| {
+            primary(|| strings::OPEN_RELEASE_PAGE)
+                .mt(px(l.stage_actions_top))
+                .on_press(|| drop(open_url(RELEASES_URL)))
+        }))
 }

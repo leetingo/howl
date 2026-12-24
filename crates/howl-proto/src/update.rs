@@ -20,7 +20,7 @@ pub const REPO: &str = "leetingo/howl";
 /// Canonical signed manifest URL for the latest release.
 pub const MANIFEST_URL: &str =
     "https://github.com/leetingo/howl/releases/latest/download/latest.json";
-/// Release page URL opened when a platform cannot self-install.
+/// The page of the newest release, where a user downloads it themselves.
 pub const RELEASES_URL: &str = "https://github.com/leetingo/howl/releases/latest";
 /// Hex-encoded 32-byte Ed25519 public key verifying `latest.json` signatures.
 pub const UPDATE_PUBLIC_KEY_HEX: &str =

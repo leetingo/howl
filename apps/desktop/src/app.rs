@@ -14,6 +14,7 @@ use howl_ui::onboarding::{Layout, Target};
 use howl_ui::strings;
 use howl_ui::task;
 use howl_ui::theme::{self, colors};
+use howl_ui::update::RELEASES_URL;
 use nsh_core::desktop::{
     Backdrop, QuitMode, QuitRequestOptions, TitleBarOptions, TitleBarStyle, WindowAttributes,
 };
@@ -25,6 +26,7 @@ use nsh_core::element::desktop::{
 use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 
+use crate::controls::{Button, button};
 use crate::layer::{Layer, on};
 use crate::parts::{Typeset, base, card_fill, fluent, mica};
 use crate::player::{Place, player};
@@ -259,6 +261,11 @@ fn no_core(why: NotStarted) -> impl IntoElement {
                 .text_color(move || colors().text_secondary)
                 .role(AccessibilityRole::Text),
         )
+        .child(why.needs_update().then(|| {
+            button(Button::Primary, strings::OPEN_RELEASE_PAGE)
+                .mt(px(theme::SPACE_6))
+                .on_press(|| drop(open_url(RELEASES_URL)))
+        }))
 }
 
 /// Settings and notifications stay available before the first server joins.
