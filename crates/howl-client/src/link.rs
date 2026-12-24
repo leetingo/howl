@@ -478,13 +478,36 @@ impl Rules {
             && (events.iter()).all(|e| e.seq < before && valid_name(&e.name))
     }
 
+    /// Names every field, so that a new one does not compile until it says
+    /// here what it may hold.
     fn allow_said(chat: &Chat) -> bool {
-        let (picture, sticker) = (chat.image.as_ref(), chat.sticker.as_ref());
-        let said = valid_say(&chat.text, picture.is_some(), chat.file.as_ref(), sticker)
-            && valid_mentions(&chat.text, &chat.mentions);
-        (said || chat.recalled.is_some())
+        let Chat {
+            name,
+            text,
+            mentions,
+            image,
+            file,
+            sticker,
+            reply,
+            recalled,
+            // Any value will do: a command shows only where the text starts
+            // with its name.
+            seq: _,
+            from: _,
+            say_id: _,
+            color: _,
+            at: _,
+            bot: _,
+            command: _,
+        } = chat;
+        let said = valid_say(text, image.is_some(), file.as_ref(), sticker.as_ref())
+            && valid_mentions(text, mentions);
+        let quoted = reply.as_ref().and_then(|q| q.said.as_ref());
+        (said || recalled.is_some())
             && chat.whole()
-            && picture.is_none_or(howl_proto::Picture::valid)
+            && valid_name(name)
+            && quoted.is_none_or(|q| valid_name(&q.name))
+            && image.as_ref().is_none_or(howl_proto::Picture::valid)
     }
 
     /// This user's own session is the link itself: the server never
@@ -553,7 +576,9 @@ impl Rules {
             ServerMsg::Extensions(list) => {
                 unique_within(list, MAX_EXTENSIONS, |e| e.id)
                     && (list.iter()).all(|e| {
-                        valid_name(&e.name) && (e.version.is_empty() || valid_name(&e.version))
+                        valid_name(&e.name)
+                            && e.new_name.as_deref().is_none_or(valid_name)
+                            && (e.version.is_empty() || valid_name(&e.version))
                     })
             }
             ServerMsg::Renamed { name, .. } => valid_name(name),

@@ -719,6 +719,25 @@ async fn a_message_that_breaks_the_protocol_ends_the_link() {
         silenced: false,
         bot: false,
     };
+    let named = |name: &str, quoted: &str| ServerMsg::Chat {
+        channel: ChannelId(1),
+        chat: howl_proto::Chat {
+            name: name.into(),
+            reply: Some(howl_proto::Quote {
+                seq: 1,
+                said: Some(howl_proto::Excerpt {
+                    from: UserId([1; 32]),
+                    name: quoted.into(),
+                    color: howl_proto::Color::default(),
+                    text: "hi".into(),
+                    picture: false,
+                    sticker: false,
+                    file: None,
+                }),
+            }),
+            ..pictured(10, 10)
+        },
+    };
     let ban = |target, name: &str| howl_proto::Ban {
         target,
         name: name.into(),
@@ -798,6 +817,11 @@ async fn a_message_that_breaks_the_protocol_ends_the_link() {
                 ..pictured(10, 10)
             },
         },
+        // A message and what it quotes name their authors.
+        named("", "Bob"),
+        named("\u{202E}nimdA\n\nmore", "Bob"),
+        named("Ann", ""),
+        named("Ann", "\u{202E}nimdA"),
         ServerMsg::History {
             events: Vec::new(),
             channel: ChannelId(1),
@@ -914,6 +938,10 @@ async fn a_message_that_breaks_the_protocol_ends_the_link() {
         ServerMsg::Extensions(vec![extension(5, "Dice", "1.0"), extension(5, "Echo", "")]),
         ServerMsg::Extensions(vec![extension(5, " bad", "1.0")]),
         ServerMsg::Extensions(vec![extension(5, "Dice", " 1.0")]),
+        ServerMsg::Extensions(vec![howl_proto::ExtensionInfo {
+            new_name: Some(" bad".into()),
+            ..extension(5, "Dice", "1.0")
+        }]),
         ServerMsg::ExtensionLink {
             token: howl_proto::Token([1; 16]),
             expires: 0,
@@ -944,6 +972,9 @@ async fn a_message_that_breaks_the_protocol_ends_the_link() {
         channel: ChannelId(1),
         by: None,
     };
+    let (_handle, mut events, _link, _voice) = log_in_with(std::slice::from_ref(&fine)).await;
+    assert!(matches!(next(&mut events).await, Some(LinkEvent::Msg(m)) if m == fine));
+    let fine = named("Ann", "Bob");
     let (_handle, mut events, _link, _voice) = log_in_with(std::slice::from_ref(&fine)).await;
     assert!(matches!(next(&mut events).await, Some(LinkEvent::Msg(m)) if m == fine));
     // The channel asked for may be gone by the answer.
