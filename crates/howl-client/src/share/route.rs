@@ -96,9 +96,9 @@ impl Route {
     }
 
     /// Takes in the lane's `estimate` at `now`, on a straight path or the
-    /// relay. `carry` is what the relay may carry and the floor of the
-    /// smallest layer, or `None` while no layer encodes or the server
-    /// relays none.
+    /// relay. `carry` is what the relay would carry of the share and the
+    /// floor of the smallest layer, or `None` while no layer encodes or
+    /// the server relays none.
     pub fn tick(
         &mut self,
         now: Instant,

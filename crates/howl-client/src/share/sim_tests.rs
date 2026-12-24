@@ -1609,6 +1609,33 @@ fn a_straight_path_as_fast_as_the_relay_never_asks_for_it() {
     }
 }
 
+/// A straight path with room shows no more than the share fills, and a
+/// picture that stands still fills none: whatever the relay may carry, no
+/// lane asks for it over a good path.
+#[test]
+fn a_still_share_on_a_good_path_never_asks_for_a_fast_relay() {
+    use crate::view::ShareQuality::{Original, P1080};
+    for (bitrate, quality) in [(10_000_000, P1080), (15_000_000, Original)] {
+        for layers in [3, 1] {
+            let mut sim = two_paths(FAST, FAST, layers);
+            sim.set_relay_bitrate(bitrate);
+            sim.hosts[0].plane.command(ToPlane::Share {
+                share: Some((ShareId(1), ShareSource::Window(7))),
+                shape: Shape {
+                    quality,
+                    ..Shape::default()
+                },
+                paused: false,
+                request: 2,
+            });
+            sim.still = true;
+            sim.run(60.0);
+            assert_eq!(sim.asked, [], "{bitrate} {layers}");
+            assert_eq!(sim.via(0), LAN, "{bitrate} {layers}");
+        }
+    }
+}
+
 /// Windows wakes a timer on its 64 Hz tick: a sleep of 1-3 ms took
 /// 12-16 ms on a Windows 11 PC.
 const WINDOWS_TIMER: Duration = Duration::from_micros(15_625);

@@ -70,7 +70,7 @@ use tokio::time::Instant;
 use crate::video::{Decoding, LayerFrame, Layout, Video, VideoFrame, size_of};
 use crate::view::{
     LayerStats, MAX_REACH, Playback, SendStats, ShareBitrate, ShareFps, ShareLayer, ShareProblem,
-    ShareQuality, ShareSource, ShareStats, Transport, UserId, WatchStats, WatcherStats,
+    ShareQuality, ShareSource, ShareStats, Transport, UserId, WatchStats, WatcherStats, fits,
 };
 
 mod layer;
@@ -1869,6 +1869,17 @@ impl Plane {
         // is nothing to be too slow for.
         let weighed = self.weighed();
         let least = (weighed.iter().rev().flatten().next()).map(|w| floor(w.ceiling));
+        // What the relay would carry of the share: its bound, but no more
+        // than the largest layer that fits it takes, nor than where each
+        // estimate starts. One rises only as the share fills it, so a
+        // still share on a good path stays there.
+        let relay = relay_quality(self.relay_bitrate).largest();
+        let ceiling = (weighed.iter().flatten())
+            .find(|w| relay.is_none_or(|most| fits(w.size, most)))
+            .map_or(u32::MAX, |w| w.ceiling);
+        let relay_carries = relay_target(self.relay_bitrate)
+            .min(ceiling)
+            .min(rate::START as u32);
         for (&id, lane) in &mut self.lanes {
             if lane.path.is_some() && now >= lane.heard + PATH_TIMEOUT {
                 lane.path = None;
@@ -1957,8 +1968,7 @@ impl Plane {
                         sending.slow_since.get_or_insert(now);
                     }
                     let straight = lane.path.is_some_and(|p| p.via != Via::Relay);
-                    let carry = (least.filter(|_| self.relays))
-                        .map(|least| (relay_target(self.relay_bitrate), least));
+                    let carry = (least.filter(|_| self.relays)).map(|least| (relay_carries, least));
                     match sending.route.tick(now, sending.target(), straight, carry) {
                         Some(Act::Ask) => {
                             self.msgs.push(ClientMsg::Relay(id));

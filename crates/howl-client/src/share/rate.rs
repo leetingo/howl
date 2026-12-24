@@ -11,7 +11,7 @@ use tokio::time::Instant;
 
 /// Where every estimate starts: a 1080p60 share. A path that cannot carry
 /// it shows so within a few reports, and the estimate falls to what came.
-const START: f64 = 8_000_000.0;
+pub const START: f64 = 8_000_000.0;
 const LOWEST: f64 = 100_000.0;
 /// A decrease takes the estimate to this share of what came.
 const BETA: f64 = 0.85;
