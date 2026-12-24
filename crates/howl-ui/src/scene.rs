@@ -43,11 +43,13 @@ pub enum Mark {
 impl Mark {
     /// `me` is this user's own state and the server `m` is on, when `m` is
     /// this user: the server's copy lags until it echoes. The microphone
-    /// reaches at most the one server the core names, so on any other this
-    /// user is muted. Out of voice no one talks or hears there: no mark.
+    /// goes only to the server the user chose, so on any other they are
+    /// muted. There the mark is their own mute, as the mic key shows it,
+    /// also while the link drops or a move is on its way. Out of voice no
+    /// one talks or hears there: no mark.
     pub fn of(m: &Member, me: Option<(&Settings, ServerKey)>) -> Mark {
         let (muted, sound_off) = me.map_or((m.muted, m.deafened), |(s, server)| {
-            (s.talking_to != Some(server), s.sound_off)
+            (s.muted || s.active != Some(server), s.sound_off)
         });
         if !m.in_voice {
             Mark::None
@@ -66,7 +68,7 @@ impl Mark {
 
     /// The mark of `m` on `server`: uses the core's `settings` when `m` is
     /// this user, so a mute shows before the server echoes it, and mutes
-    /// them on any server the microphone does not reach.
+    /// them on any server but the one they chose for the microphone.
     pub fn in_server(server: &Server, m: &Member, settings: Option<&Settings>) -> Mark {
         let own = server.room.as_ref().is_some_and(|r| r.me == m.id);
         Mark::of(m, own.then(|| settings.map(|s| (s, server.key))).flatten())
@@ -2354,8 +2356,11 @@ mod tests {
         );
     }
 
+    /// This user's mark follows their own mute, as the mic key does, on
+    /// the server chosen for the microphone: a drop or a move, while the
+    /// voice reaches no server, marks no one muted.
     #[test]
-    fn this_users_mark_shows_where_the_core_says_the_microphone_reaches() {
+    fn this_users_mark_is_their_own_mute_where_the_microphone_goes() {
         let m = member(1, 1);
         let here = ServerKey([1; 32]);
         let mut settings = Settings {
@@ -2364,13 +2369,15 @@ mod tests {
             talking_to: None,
             ..fixture::settings()
         };
-        // Chosen and unmuted, but the server does not hold the user yet.
-        assert_eq!(Mark::of(&m, Some((&settings, here))), Mark::MicOff);
+        let mark = |s: &Settings| Mark::of(&m, Some((s, here)));
+        assert_eq!(mark(&settings), Mark::None, "a drop or a move");
         settings.talking_to = Some(here);
-        assert_eq!(Mark::of(&m, Some((&settings, here))), Mark::None);
-        // The microphone reaches another server: muted here.
-        settings.talking_to = Some(ServerKey([2; 32]));
-        assert_eq!(Mark::of(&m, Some((&settings, here))), Mark::MicOff);
+        assert_eq!(mark(&settings), Mark::None);
+        settings.muted = true;
+        assert_eq!(mark(&settings), Mark::MicOff);
+        settings.muted = false;
+        settings.active = Some(ServerKey([2; 32]));
+        assert_eq!(mark(&settings), Mark::MicOff, "it goes to another server");
         assert_eq!(spoken_member("m1", false, Mark::MicOff), "m1，已闭麦");
     }
 
