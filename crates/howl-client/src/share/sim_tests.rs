@@ -693,11 +693,10 @@ impl Sim {
         }
     }
 
-    /// The top layer's encoder gives a frame of `bytes` now, out of turn;
-    /// its number.
+    /// The encoder of each layer that runs gives a frame of `bytes` now,
+    /// out of turn; its number.
     fn frame_of(&mut self, bytes: usize) -> u32 {
         let number = self.number;
-        let size = top_layer(&self.hosts[0].plane).and_then(|l| l.size);
         let mut data = vec![0x55; bytes.max(8)];
         data[..4].copy_from_slice(&number.to_be_bytes());
         let frame = VideoFrame {
@@ -705,12 +704,15 @@ impl Sim {
             keyframe: false,
             data,
         };
-        let frame = LayerFrame {
-            layer: 0,
-            size: size.expect("a frame showed the size"),
-            frame,
-        };
-        (self.hosts[0].plane).captured(Ok(Item::Frame(number, frame)), self.now);
+        let encoder = self.hosts[0].plane.encoder.as_ref();
+        let layers = encoder.map_or(&[][..], |e| &e.layers).iter().zip(0..);
+        let running = layers.filter(|(l, _)| l.running);
+        let sizes: Vec<_> = running.filter_map(|(l, n)| Some((n, l.size?))).collect();
+        for (layer, size) in sizes {
+            let frame = frame.clone();
+            let frame = LayerFrame { layer, size, frame };
+            (self.hosts[0].plane).captured(Ok(Item::Frame(number, frame)), self.now);
+        }
         self.number += 1;
         self.made += 1;
         number
@@ -738,6 +740,17 @@ impl Sim {
         {
             watch.rewinds = rewinds;
             watch.rewind = Rewind::new(64 << 20);
+        }
+    }
+
+    /// Someone types in a still window for `secs`: the encoder makes a
+    /// frame of `bytes` each 200 ms.
+    fn types(&mut self, secs: f64, bytes: usize) {
+        self.still = true;
+        for _ in 0..(secs * 5.0) as u32 {
+            self.frame_of(bytes);
+            self.flush();
+            self.run(0.2);
         }
     }
 
@@ -1203,6 +1216,63 @@ fn a_share_fits_a_slow_uplink_however_long_it_queues() {
             let what = format!("{layers} layers, {mbps} Mbit/s, {buffer:?}: {shown}, {estimate}");
             assert!(shown >= 0.9 && estimate <= mbps * 1.2e6, "{what}");
         }
+    }
+}
+
+/// A path that loses most of what goes ends the watch, also while the share
+/// is quiet: a loss says as much of a little as of a lot.
+#[test]
+fn a_path_that_loses_most_ends_the_watch() {
+    for types in [false, true] {
+        let mut sim = Sim::layered(FAST, [AT_HOME; 2], 3);
+        sim.relay_room = 0;
+        sim.rewinds(true);
+        sim.keyframe = Some(150_000);
+        sim.run(10.0);
+        sim.hosts[0].up.loss = 0.6;
+        if types {
+            sim.types(60.0, 600);
+        } else {
+            sim.run(30.0);
+        }
+        assert_eq!(sim.ended(), Some(ShareProblem::TooSlow), "types: {types}");
+    }
+}
+
+/// Someone types on a fast path that stalls for 2 s once a minute. That
+/// says nothing of what the path carries: the estimate holds.
+#[test]
+fn typing_keeps_the_estimate_over_short_stalls() {
+    let mut sim = Sim::new(FAST, false);
+    sim.run(10.0);
+    let before = sim.sample().expect("a lane").estimate;
+    for _ in 0..5 {
+        sim.hosts[0].up = Uplink { loss: 1.0, ..FAST };
+        sim.types(2.2, 600);
+        sim.hosts[0].up = FAST;
+        sim.types(58.0, 600);
+    }
+    assert_eq!(sim.ended(), None);
+    let after = sim.sample().expect("a lane").estimate;
+    assert!(after >= before / 2, "{before} to {after}");
+}
+
+/// A path that carries just the smallest layer drops out for 3 s, or for
+/// 1.5 s again and again. Each time the estimate starts again near where it
+/// was, in time to keep the watch.
+#[test]
+fn a_slow_path_outlives_outages_of_seconds() {
+    for (mbps, out, every) in [(1.5, 3.0, 30.0), (1.0, 1.5, 8.0)] {
+        let mut sim = Sim::layered(link(mbps, 30, 0.0, 0), [AT_HOME; 2], 3);
+        sim.relay_room = 0;
+        sim.run(every);
+        for _ in 0..(60.0 / every) as u32 {
+            sim.cut = true;
+            sim.run(out);
+            sim.cut = false;
+            sim.run(every - out);
+        }
+        assert_eq!(sim.ended(), None, "{mbps} Mbit/s, out for {out} s");
     }
 }
 

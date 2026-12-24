@@ -236,7 +236,7 @@ impl Sending {
         out: &mut Vec<(SocketAddr, Vec<u8>)>,
     ) {
         if self.unreported.is_some_and(|at| now >= at + SILENCE) {
-            self.rate.halve(now);
+            self.rate.halve(self.sent(now), now);
             self.unreported = None;
         }
         self.forget(now);
