@@ -410,7 +410,8 @@ fn popped(state: State) -> impl IntoElement {
 
 /// The watched share's own window, open from 在新窗口中打开 until the
 /// user closes it, which puts the share back on the stage, or the
-/// watch ends. The picture fills it, with its controls over it.
+/// watch ends or the main window closes. The picture fills it, with its
+/// controls over it.
 pub fn own_window(state: State) -> impl IntoElement {
     let watch = move || state.watch_anywhere();
     window()

@@ -778,7 +778,6 @@ fn sound(c: Controls) -> View {
                                 || strings::SHARE_VOLUME.get().to_owned(),
                                 theme::WATCH_LEVEL,
                                 ON_PICTURE,
-                                // Silent while muted, so the level says so.
                                 now,
                                 // Moving it asks to hear the share.
                                 move |v| set(Volume { muted: false, ..v }),
