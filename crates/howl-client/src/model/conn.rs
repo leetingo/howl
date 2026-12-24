@@ -92,6 +92,20 @@ pub(super) enum Conn {
 }
 
 impl Conn {
+    /// Whether the server connects at the next start with no word of the
+    /// user. One refused for its version, or for this build's, does: an
+    /// update of either side mends that, and this one's ends with a start.
+    fn comes_back(&self) -> bool {
+        match self {
+            Self::Off => false,
+            Self::Refused(why) => matches!(
+                why,
+                Refusal::ClientTooOld { .. } | Refusal::ServerTooOld { .. }
+            ),
+            Self::Dialing { .. } | Self::Online(_) | Self::Waiting { .. } => true,
+        }
+    }
+
     pub(super) fn session(&self) -> Option<&Session> {
         match self {
             Self::Online(c) => Some(c),
@@ -398,8 +412,9 @@ impl Entry {
         self.leave(conn, fx);
         self.room = None;
         fx.stickers_changed();
-        // The next session the user starts starts in voice.
-        if !self.saved.voice {
+        // The next session the user starts starts in voice. One that starts
+        // by itself opens no microphone the user closed by leaving it.
+        if !self.saved.voice && !self.conn.comes_back() {
             self.saved.voice = true;
             fx.write(Write::Server(self.saved.clone()));
         }
@@ -465,18 +480,9 @@ impl Entry {
         self.leave(waiting, fx);
     }
 
-    /// Keeps whether the server connects at the next start. One refused for
-    /// its version, or for this build's, does: an update of either side
-    /// mends that, and this one's ends with a start.
+    /// Keeps whether the server connects at the next start.
     pub(super) fn keep_connect(&mut self, fx: &mut Fx) {
-        let connect = match self.conn {
-            Conn::Off => false,
-            Conn::Refused(why) => matches!(
-                why,
-                Refusal::ClientTooOld { .. } | Refusal::ServerTooOld { .. }
-            ),
-            Conn::Dialing { .. } | Conn::Online(_) | Conn::Waiting { .. } => true,
-        };
+        let connect = self.conn.comes_back();
         if self.saved.connect != connect {
             self.saved.connect = connect;
             fx.write(Write::Server(self.saved.clone()));

@@ -596,6 +596,26 @@ fn a_server_out_of_the_window_ends_the_retries_and_names_the_version() {
     }
 }
 
+/// A server refused for its version connects by itself once an update
+/// mends that, and a user who had left its voice stays out of it.
+#[test]
+fn a_server_out_of_the_window_comes_back_without_the_voice_the_user_left() {
+    for left in [false, true] {
+        for out in out_of_window() {
+            let mut t = T::new();
+            let link = t.online(A, vec![]);
+            if left {
+                t.act(Action::LeaveVoice(A));
+            }
+            t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+            let link = T::dialed(&t.pass(Duration::from_secs(60)), A);
+            t.event(A, link, LinkEvent::Window(out));
+            let saved = t.m.servers[0].saved.clone();
+            assert_eq!((saved.connect, saved.voice), (true, !left));
+        }
+    }
+}
+
 /// A dropped link forgets each voice of the room, then the watched
 /// share's sound, then hangs up.
 #[test]
