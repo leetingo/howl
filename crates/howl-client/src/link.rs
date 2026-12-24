@@ -307,7 +307,7 @@ struct Welcome {
     from: IpAddr,
     /// The media sockets' own addresses.
     own: Vec<SocketAddr>,
-    /// The server's UDP port, which relays a lane on which no path opens.
+    /// The server's UDP port, which relays a lane the sharer asks it to.
     relay: SocketAddr,
     users: Vec<User>,
     server: ServerInfo,
@@ -635,7 +635,9 @@ impl Online {
                         Ok(msg) => tell(FromLink::Event(Box::new(LinkEvent::Msg(msg)))),
                         // A server sends no message this client's revision
                         // lacks; one that does loses that message, not the link.
-                        Err(LinkError::Unknown(e)) => eprintln!("howl: dropped a message: {e}"),
+                        Err(LinkError::Unknown(e)) => {
+                            howl_proto::log(format_args!("howl: dropped a message: {e}"));
+                        }
                         Err(e) => return Some(e.into()),
                     }
                 }

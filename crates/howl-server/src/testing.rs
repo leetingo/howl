@@ -6,9 +6,10 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::thread;
 
+use howl_proto::log;
 use tokio::sync::oneshot;
 
-use crate::{Keypair, PublicKey, Server, log};
+use crate::{Keypair, PublicKey, Server};
 
 /// Runs `server` until `stop` and ends the process when the server fails:
 /// a failure on a task or thread of its own fails no test, and a test may

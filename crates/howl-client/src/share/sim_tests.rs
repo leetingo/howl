@@ -2,7 +2,7 @@
 //! time: each host's uplink delays, loses and caps what it sends, a NAT
 //! maps and filters as one of the common kinds does, an IPv6 firewall lets
 //! in only what answers what went out, and the server's own relay carries
-//! a lane on which no path opened.
+//! a lane that the sharer asks it to.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;

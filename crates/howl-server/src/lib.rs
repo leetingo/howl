@@ -2,7 +2,7 @@
 //! list of users online and their channels, relays voice, passes on and
 //! keeps chat, and keeps the images and files its users share.
 
-// They panic when the line cannot be written; `log` does not.
+// They panic when the line cannot be written; `howl_proto::log` does not.
 #![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
 
 mod blobs;
@@ -25,8 +25,7 @@ mod voice;
 
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::fmt::Display;
-use std::io::{self, Write as _};
+use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -86,13 +85,6 @@ const _: () = assert!(
 /// What the relayed lanes may carry together by default, in Mbit/s: twelve
 /// lanes at the default relay bitrate.
 pub const RELAY_MBPS: u32 = 50;
-
-/// Writes a line to the server's log, its stderr. The log may be on the full
-/// disk that the line tells of, or a pipe whose reader has ended, and the
-/// server runs on without the line.
-pub fn log(line: impl Display) {
-    let _ = writeln!(io::stderr(), "{line}");
-}
 
 /// TCP carries the links and UDP the voice and relayed lanes, both on one
 /// port number.

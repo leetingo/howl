@@ -327,7 +327,7 @@ pub struct Plane {
     /// picture of the share is made.
     pub wake: Arc<Notify>,
     wire: Wire,
-    /// The server's UDP port, which relays a lane on which no path opened.
+    /// The server's UDP port, which relays a lane the sharer asks it to.
     server: SocketAddr,
     video: Arc<dyn Video>,
     worker: Worker,

@@ -10,7 +10,7 @@ use howl_proto::{
     PRESENCE_LINES, PRESENCE_REV, PUT_BURST, PUT_REFILL, Picture, Posted, Presence, Purpose, Quote,
     RECALL_REV, RELAY_BITRATES, STILL_REV, SayId, Scopes, ServerInfo, ServerMsg, ShareEnd, ShareId,
     ShareRefusal, Spot, Sticker, Token, UNREAD_PARTS, User, UserId, VoiceId, VoiceSetup,
-    VoiceState, WELCOME_PARTS, WIRE_REV, Wants, invoked, now_ms,
+    VoiceState, WELCOME_PARTS, WIRE_REV, Wants, invoked, log, now_ms,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
@@ -19,7 +19,6 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep_until};
 
 use crate::index::{Entry, Index};
-use crate::log;
 use crate::members::{Book, Decision, Extension};
 use crate::pace::{Bucket, Window};
 use crate::reads::Reads;

@@ -8,10 +8,10 @@ use std::process::ExitCode;
 
 use howl_proto::update::UpdateTarget;
 use howl_proto::{
-    DEFAULT_PORT, Invite, ServerKey, VERSION, cli, hex, host_of, load_or_create_keypair,
+    DEFAULT_PORT, Invite, ServerKey, VERSION, cli, hex, host_of, load_or_create_keypair, log,
 };
 use howl_server::update::{UpdateArgs, UpdateOutcome, run_update};
-use howl_server::{BLOB_QUOTA, RELAY_MBPS, Server, log};
+use howl_server::{BLOB_QUOTA, RELAY_MBPS, Server};
 
 const DB: &str = "howl-server.db";
 const KEY: &str = "howl-server.key";

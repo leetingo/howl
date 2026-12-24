@@ -10,6 +10,7 @@ mod invite;
 mod key;
 mod lane;
 mod link;
+mod log;
 mod msg;
 pub mod probe;
 mod rev;
@@ -39,6 +40,7 @@ pub use lane::{
     feedback_entry, fragments, global_v6, lane_id, lane_seq, nack_entry, private_ip, renumber,
 };
 pub use link::{Link, LinkError, accept, accept_as, connect, connect_as, server_key};
+pub use log::log;
 pub use msg::{
     Availability, Ban, BanTarget, COMMANDS_REV, ChannelId, ChannelInfo, ChannelRead, Chat,
     ClientMsg, CloseReason, Color, Command, CommandFault, CommandsFault, Denied, EXCERPT_CHARS,

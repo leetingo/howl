@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use howl_ui::core::Game;
+use howl_ui::core::{Game, log};
 use howl_ui::live::core;
 use howl_ui::task;
 use nsh_core::prelude::*;
@@ -98,9 +98,13 @@ impl Finder {
         if new || matches!(self.looked_up, Some((_, None))) {
             let found = appinfo::look_up(&steam.dir, app);
             match &found {
-                Ok(None) if new => eprintln!("howl: Steam's files hold no data of app {app}"),
+                Ok(None) if new => log(format_args!(
+                    "howl: Steam's files hold no data of app {app}"
+                )),
                 Err(e) if new => {
-                    eprintln!("howl: Steam's data of app {app} does not read: {e}");
+                    log(format_args!(
+                        "howl: Steam's data of app {app} does not read: {e}"
+                    ));
                 }
                 _ => {}
             }

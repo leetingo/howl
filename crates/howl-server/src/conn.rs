@@ -12,20 +12,20 @@ use howl_proto::{
     MAX_CANDIDATES, MIN_PEER_REV, MOVE_BURST, MOVE_REFILL, Open, OutOfWindow, PAGE_BURST,
     PAGE_WINDOW, PLAYING_BURST, PLAYING_REFILL, RATE_BURST, RATE_WINDOW, RENAME_BURST,
     RENAME_REFILL, Reach, STATUS_BURST, STATUS_REFILL, STILL_BURST, STILL_REFILL, ServerMsg,
-    ShareId, UserId, VERSION, WATCH_BURST, WATCH_REFILL, benchmarking_v4, global_v6, private_ip,
-    valid_mentions, valid_name, valid_say, valid_still,
+    ShareId, UserId, VERSION, WATCH_BURST, WATCH_REFILL, benchmarking_v4, global_v6, log,
+    private_ip, valid_mentions, valid_name, valid_say, valid_still,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep_until, timeout};
 
+use crate::WRITE_TIMEOUT;
 use crate::blobs::{self, Shared};
 use crate::extension;
 use crate::hub::{Act, Ending, Login, OUTBOX, Outbox, ToHub};
 use crate::pace::{Bucket, Window};
 use crate::stills::Stills;
 use crate::store::{Lines, PageRead};
-use crate::{WRITE_TIMEOUT, log};
 
 /// The requests of one link that wait, at most: it reads no more until one
 /// goes, so a client cannot make the server hold what it sends.

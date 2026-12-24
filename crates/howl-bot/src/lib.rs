@@ -4,14 +4,12 @@
 
 #![warn(clippy::print_stderr)]
 
-/// Logs a line on stderr. One that cannot be written is lost: `eprintln!`
-/// panics on it, so a full disk under the log would end the bot.
+/// `howl_proto::log` with the syntax of `eprintln!`.
 #[macro_export]
 macro_rules! log {
-    ($($line:tt)*) => {{
-        use std::io::Write;
-        let _ = writeln!(std::io::stderr(), $($line)*);
-    }};
+    ($($line:tt)*) => {
+        howl_proto::log(format_args!($($line)*))
+    };
 }
 
 pub mod api;

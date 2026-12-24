@@ -27,7 +27,7 @@ pub use howl_client::{
     ServerKey, Settings, ShareBitrate, ShareFps, ShareId, ShareKind, ShareLayer, ShareProblem,
     ShareQuality, ShareSource, ShareStats, Sharing, ShownSticker, Source, Status, Sticker, Still,
     Talk, Threshold, Token, Transmit, Transport, Unfetched, Update, UserId, VERSION, Version,
-    Video, VoiceQuality, Volume, WatchLayers, WatchStats, WatcherStats, config_dir, now_ms,
+    Video, VoiceQuality, Volume, WatchLayers, WatchStats, WatcherStats, config_dir, log, now_ms,
 };
 use tokio::sync::{mpsc, oneshot};
 

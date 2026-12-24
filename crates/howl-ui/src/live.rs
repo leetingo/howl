@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
@@ -603,9 +603,7 @@ pub fn start(
         Core::start(dir, media, video).map_err(|e| match NewerStore::of(&e) {
             Some(_) => NotStarted::NewerData,
             None => {
-                // Not `eprintln!`, which panics where the log is a file on
-                // the same full disk.
-                let _ = writeln!(io::stderr(), "howl: the data does not open: {e}");
+                howl_client::log(format_args!("howl: the data does not open: {e}"));
                 NotStarted::Unreadable
             }
         })?;

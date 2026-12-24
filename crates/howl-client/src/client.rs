@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use howl_audio::Choice;
 use howl_audio::trigger::{Access, Bindings, Busy, Listener, Report};
-use howl_proto::{Invoke, Keypair, Sticker, UserId, load_or_create_keypair, replace_keypair};
+use howl_proto::{Invoke, Keypair, Sticker, UserId, load_or_create_keypair, log, replace_keypair};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::spawn_blocking;
 use tokio::time::{Instant, Interval, MissedTickBehavior, interval, sleep_until, timeout_at};
@@ -568,14 +568,14 @@ fn run_store(
         let count: usize = pending.iter().map(Vec::len).sum();
         if last {
             if count > 0 {
-                eprintln!(
+                log(format_args!(
                     "howl: {count} changes were not saved before exit: the store is locked or the disk is full"
-                );
+                ));
             }
             break;
         }
         if count > 0 && held.is_none() {
-            eprintln!("howl: {count} changes wait for the store");
+            log(format_args!("howl: {count} changes wait for the store"));
         }
         held = (count > 0).then(|| {
             let wait = held.map_or(retry, |(_, wait)| (wait * 2).min(STORE_RETRY_MAX));

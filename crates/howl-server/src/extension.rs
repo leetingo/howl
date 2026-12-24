@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use howl_proto::{
     CloseReason, ExtAct, ExtEvent, Hash, IDLE_TIMEOUT, Link, LinkError, MOVE_BURST, MOVE_REFILL,
-    RATE_BURST, RATE_WINDOW, Token, UserId, Wants, bound_commands, valid_mentions, valid_name,
+    RATE_BURST, RATE_WINDOW, Token, UserId, Wants, bound_commands, log, valid_mentions, valid_name,
     valid_say,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -17,7 +17,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::hub::{Act, Ending, ExtLogin, OUTBOX, Outbox, ToHub};
 use crate::pace::{Bucket, Window};
-use crate::{HandshakePermit, WRITE_TIMEOUT, log};
+use crate::{HandshakePermit, WRITE_TIMEOUT};
 
 /// The read and move budgets of each extension, by its key. They outlast
 /// its links, so a link that follows or replaces another starts with what

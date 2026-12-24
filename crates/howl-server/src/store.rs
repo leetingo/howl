@@ -18,7 +18,7 @@ use howl_proto::{
     Format, HISTORY, Hash, Image, Invoke, KEPT_MENTIONS, KEPT_RECALLS, Mention, PAGE, PART,
     PRESENCE_LINES, PRESENCE_REV, Picture, Posted, Presence, Quote, RECALL_REV, RELAY_BITRATES,
     RecalledBy, STICKERS_REV, SayId, Scopes, ServerInfo, Spot, Sticker, Token, UserId,
-    VoiceQuality, WIRE_REV, now_ms,
+    VoiceQuality, WIRE_REV, log, now_ms,
 };
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
@@ -26,7 +26,6 @@ use rusqlite::{
 use tokio::sync::{OwnedSemaphorePermit, oneshot, watch};
 
 use crate::index::Meta;
-use crate::log;
 use crate::members::{Book, Extension, ExtensionLink, Invite, Member};
 use crate::reads::Reads;
 use crate::recalls::Recalls;

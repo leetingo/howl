@@ -774,7 +774,10 @@ impl Store {
                     return deferred;
                 }
                 Err(e) => {
-                    eprintln!("howl: {} changes were not saved: {e}", step.len());
+                    howl_proto::log(format_args!(
+                        "howl: {} changes were not saved: {e}",
+                        step.len()
+                    ));
                 }
             }
         }
@@ -1186,7 +1189,7 @@ fn drop_copies(path: &Path, which: impl Fn(&Path) -> bool) {
         if let Err(e) = std::fs::remove_file(&copy)
             && e.kind() != io::ErrorKind::NotFound
         {
-            eprintln!("howl: cannot delete {}: {e}", copy.display());
+            howl_proto::log(format_args!("howl: cannot delete {}: {e}", copy.display()));
         }
     }
 }
