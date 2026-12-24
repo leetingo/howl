@@ -74,9 +74,10 @@ impl Shared {
     /// VPIO cancels only that (measured on a Mac), and what Android's
     /// canceller does is unverified: from a loudspeaker, the others would
     /// hear what the sides do not share. A speaker of unknown kind plays
-    /// them apart all the same: it is mostly a USB or Bluetooth headset,
-    /// and plain stereo music left no echo. One channel may play one side
-    /// alone (unverified).
+    /// them apart all the same: most are USB or Bluetooth headsets, plain
+    /// stereo music left no echo, and Windows, whose speakers all are of
+    /// unknown kind, cancels both sides by Sonora. One channel may play one
+    /// side alone (unverified).
     fn mixes(&self, echo: Echo) -> bool {
         let cancels = !matches!(echo, Echo::Off { .. });
         self.one_channel.load(Relaxed) || cancels && self.loud.load(Relaxed)

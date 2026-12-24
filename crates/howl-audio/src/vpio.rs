@@ -79,7 +79,7 @@ impl Unit {
         wanted: Channels,
         shared: &Arc<Shared>,
     ) -> Result<Self, DeviceError> {
-        Self::started(held, wanted, |channels| {
+        Self::started(held, wanted, shared, |channels| {
             let unit = instance(kAudioUnitSubType_VoiceProcessingIO)?;
             // SAFETY: `unit` is a new VPIO instance.
             let (frames, echo) = unsafe { configure(unit, devices, cancel_echo, channels) }
@@ -87,9 +87,6 @@ impl Unit {
                     // SAFETY: `unit` has no callback, and nothing uses it after this.
                     unsafe { dispose(unit) };
                 })?;
-            #[cfg(target_os = "macos")]
-            // SAFETY: `unit` is live.
-            shared.has_one_channel(unsafe { one_channel(unit) });
             let frames = (frames as usize).max(min_input);
             Self::over(unit, frames, Some(echo), channels, shared).rendering()
         })
@@ -104,7 +101,7 @@ impl Unit {
         frames: usize,
         shared: &Arc<Shared>,
     ) -> Result<Self, DeviceError> {
-        Self::started(false, Channels::Stereo, |channels| {
+        Self::started(false, Channels::Stereo, shared, |channels| {
             let unit = instance(kAudioUnitSubType_HALOutput)?;
             // SAFETY: `unit` is a new output unit.
             unsafe { configure_speaker(unit, speaker, frames as u32, channels) }.inspect_err(
@@ -113,8 +110,6 @@ impl Unit {
                     unsafe { dispose(unit) };
                 },
             )?;
-            // SAFETY: `unit` is live.
-            shared.has_one_channel(unsafe { one_channel(unit) });
             Self::over(unit, frames, None, channels, shared).rendering()
         })
     }
@@ -123,12 +118,18 @@ impl Unit {
     fn started(
         held: bool,
         wanted: Channels,
+        #[cfg_attr(target_os = "ios", expect(unused_variables))] shared: &Arc<Shared>,
         make: impl Fn(Channels) -> Result<Self, DeviceError>,
     ) -> Result<Self, DeviceError> {
         wanted.or_mono(|channels| {
             let unit = make(channels)?;
             unit.io().held.store(held, Relaxed);
             unit.start()?;
+            // Once it runs: a Bluetooth headset may go to its one channel
+            // for calls only as the microphone starts (unverified).
+            // SAFETY: the Unit's own unit is live.
+            #[cfg(target_os = "macos")]
+            shared.has_one_channel(unsafe { one_channel(unit.io().unit) });
             Ok(unit)
         })
     }
