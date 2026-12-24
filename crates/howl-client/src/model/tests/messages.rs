@@ -1,5 +1,5 @@
 use super::*;
-use howl_proto::{Presence, Spot};
+use howl_proto::{PRESENCE_REV, Presence, Spot};
 
 /// A message names whom it mentions by id as it goes: the `@` and the
 /// name of someone online. Another's message that names this user says
@@ -1927,6 +1927,32 @@ fn a_channel_whose_first_page_was_dropped_asks_again() {
     assert_eq!(pages(&out), [(SIDE, 10)]);
     assert_eq!(pages(&t.msg(A, link, page(10))), []);
     assert_eq!(t.chat(A).unwrap().messages.len(), 4);
+}
+
+/// A channel this user saw empty, which got messages while the link was
+/// down, asks for them as it opens. A server before wire revision 5 tells
+/// no presence line, so nothing was held there.
+#[test]
+fn a_channel_seen_empty_asks_for_the_messages_it_got_since() {
+    let mut t = T::new();
+    let rev = PRESENCE_REV - 1;
+    let link = t.online_at(A, vec![user(2, 1)], rev);
+    t.msg(A, link, history(1, 0..0));
+    t.msg(A, link, unread_to([0, 0], [0, 0]));
+    t.join(link, 2);
+    t.msg(A, link, history(2, 0..0));
+    t.join(link, 1);
+    t.msg(A, link, history(1, 0..0));
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    let link = T::dialed(&t.retry(A), A);
+    t.welcome_at(A, link, &["Lobby", "Side"], rev);
+    t.msg(A, link, history(1, 0..0));
+    t.msg(A, link, unread_to([0, 9], [0, 0]));
+    let out = t.act(Action::ViewChat {
+        server: A,
+        channel: Some(SIDE),
+    });
+    assert_eq!(pages(&out), [(SIDE, u64::MAX)]);
 }
 
 /// The server took presence lines before this client did: the cache an

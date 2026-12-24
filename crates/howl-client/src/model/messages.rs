@@ -582,8 +582,8 @@ impl Messages {
     /// tells it after the `History`. A mark that another device moved on
     /// counts here too; one this device moved past the server's goes to
     /// it. A channel whose lines held stop before its newest line of
-    /// either kind has a gap after them, so they go, and pages bring them
-    /// back. A server before wire revision 5 tells no presence line: its
+    /// either kind, or that was empty, has a gap after them, so they go,
+    /// and pages bring them back. A server before wire revision 5 tells no presence line: its
     /// newest message is its newest line.
     fn unread(
         &mut self,
@@ -599,7 +599,7 @@ impl Messages {
             self.lasts.insert(r.channel, r.last);
             let tail = r.tail.max(r.last);
             self.tails.insert(r.channel, tail);
-            if self.chats.tail(r.channel).is_some_and(|n| n < tail) {
+            if self.chats.tail(r.channel).unwrap_or(0) < tail {
                 let gone = self.chats.cut(r.channel, tail);
                 fx.writes(removes(key, gone));
             }
