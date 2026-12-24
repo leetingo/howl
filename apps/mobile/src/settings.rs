@@ -29,7 +29,7 @@ use howl_ui::theme::{
 use howl_ui::transfer::Transfer;
 use howl_ui::update::{InstallOutcome, UpdateStatus, can_self_install};
 
-use crate::look::{avatar, label, reach};
+use crate::look::{avatar, avatar_on, label, reach};
 use crate::parts::{
     Surface, Tile, bad_image, card, choices, footer, group, item, link, menu_key, picture_menu,
     side_page, slider_thumb, text_key, toggle,
@@ -287,6 +287,7 @@ fn identity(state: State) -> impl IntoElement {
                     test_id: "name",
                     error_id: None,
                     max: None,
+                    corrects: false,
                 },
                 name,
                 |t| core(|c| c.set_name(t)),
@@ -469,6 +470,7 @@ fn status(state: State) -> impl IntoElement {
                 test_id: "status-text",
                 error_id: Some("status-text-error"),
                 max: Some(MAX_NAME_CHARS as u32),
+                corrects: true,
             },
             note,
             |t| core(|c| c.set_note(t)),
@@ -723,6 +725,7 @@ fn server_name_row(state: State, s: ReadSignal<Server>, first: bool) -> impl Int
             test_id: "server-name",
             error_id: None,
             max: None,
+            corrects: false,
         },
         move || s.get().name.unwrap_or_default(),
         move |t| core(|c| c.set_server_name(key, t, &state.live.global_name())),
@@ -781,6 +784,8 @@ pub(crate) struct Field {
     pub(crate) error_id: Option<&'static str>,
     /// The most characters the field takes.
     pub(crate) max: Option<u32>,
+    /// Whether the keyboard corrects the words: a name is no such word.
+    pub(crate) corrects: bool,
 }
 
 /// A name the user types, kept as `Edit` says; a name the core would
@@ -810,6 +815,7 @@ pub(crate) fn name_row(
         .label(field.label)
         .test_id(field.test_id)
         .return_key_type(ReturnKeyType::Done)
+        .auto_correct(field.corrects)
         .when_some(field.max, |input, max| input.max_length(max))
         .on_change(move |t: &str| typed.write(t))
         .on_submit(move |_: &str| {
@@ -867,7 +873,8 @@ fn profile(state: State, name: impl Fn() -> String + Copy + 'static) -> impl Int
         .items_center()
         .gap(px(SPACE_4))
         .pt(px(SPACE_6))
-        .child(avatar(
+        .child(avatar_on(
+            || colors().surface_stage,
             face,
             l.card_avatar,
             || false,

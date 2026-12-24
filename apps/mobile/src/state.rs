@@ -21,11 +21,11 @@ use howl_ui::language::Word;
 use howl_ui::live::{self, Kept, Live, NotStarted, Shell, core};
 use howl_ui::media::Voice;
 use howl_ui::onboarding::Guide;
-use howl_ui::scene::{self, Phase};
+use howl_ui::scene::{self, Original, Phase};
 use howl_ui::share::{self, Watch};
 use howl_ui::stickers::Tab;
 use howl_ui::task::outlive;
-use howl_ui::theme::DURATION_NOTICE;
+use howl_ui::theme::{DURATION_NOTICE, PHONE};
 use howl_ui::update::Updater;
 
 use crate::corner::Corner;
@@ -825,6 +825,21 @@ impl State {
         Place::of(&self.chat_server()?)
     }
 
+    /// The message that the draft of the chat answers.
+    pub fn replies_to(&self) -> Option<Original> {
+        let at = self.chat_place()?;
+        (self.live.drafts).with(|d| d.reply(&at).cloned())
+    }
+
+    /// How much higher the composer is while its draft is a reply: what
+    /// floats over it stands on the bar.
+    pub fn reply_height(&self) -> f32 {
+        match self.replies_to() {
+            Some(_) => PHONE.reply_bar,
+            None => 0.0,
+        }
+    }
+
     pub fn chat(&self) -> Option<Chat> {
         let key = self.chat_server_key()?;
         self.live.chats.with(|c| c.get(&key).cloned())
@@ -885,10 +900,15 @@ impl State {
         self.live.address.get().and_then(|a| a.line_on(None))
     }
 
-    /// The address field changed: why the last address was not reached
-    /// no longer holds. One still on its way stays, so its answer lands.
+    /// The address field changed: the last address, and why it was not
+    /// reached, no longer hold. The user cannot type while it is dialed; a
+    /// link opened then takes its place. 重新信任 on its way stays.
     pub fn address_edited(&self) {
         self.live.clear_failed_address();
+        let address = self.live.address;
+        if address.get().is_some_and(|a| a.waits_on(None)) {
+            address.set(None);
+        }
     }
 }
 
@@ -964,13 +984,16 @@ fn open_asked_chat(state: State) {
 /// them to, unless they chose another chat to read. The core keeps a
 /// tap's move over an admin's while it is on its way.
 fn follow_my_channel(state: State) {
-    let last = Cell::new(None::<ChannelId>);
+    let last = Cell::new(None::<(ServerKey, Option<ChannelId>)>);
     effect(move || {
-        let mine = state.live.room().and_then(|r| scene::viewed(&r));
-        if mine == last.replace(mine) {
+        let mine = (state.live.server()).map(|s| (s.key, s.room.as_ref().and_then(scene::viewed)));
+        let before = last.replace(mine);
+        // Another server came into view: what showed it chose its page,
+        // and its channels are not those of the last one.
+        if mine == before || mine.map(|m| m.0) != before.map(|b| b.0) {
             return;
         }
-        if let Some(channel) = mine {
+        if let Some((_, Some(channel))) = mine {
             state.reroute(|r| match r {
                 Route::Room(room, over) => Route::Room(RoomPage { channel, ..room }, over),
                 root => root,
@@ -979,19 +1002,28 @@ fn follow_my_channel(state: State) {
     });
 }
 
-/// In voice, a chat read with 查看消息 lasts while its page shows: then
-/// the chat, and the room page with it, follow this user's own channel
-/// again. Out of voice the chat read is what the room page shows, and
-/// stays.
+/// In voice, a chat read with 查看消息 lasts while its page shows, or is
+/// asked for again: then the chat, and the room page with it, follow this
+/// user's own channel again. Out of voice the chat read is what the room
+/// page shows, and stays.
 fn end_peek(state: State) {
     effect(move || {
         let chat = state.route.get().pages().contains(&Page::Chat);
+        let asked = state.chat_asked.get();
         let Some(server) = state.live.server() else {
             return;
         };
-        let peek =
-            (server.room.as_ref()).is_some_and(|r| scene::in_voice(r) && r.viewing.is_some());
-        if peek && !chat {
+        let read = (server.room.as_ref())
+            .filter(|r| scene::in_voice(r))
+            .and_then(|r| r.viewing);
+        let Some(channel) = read else {
+            return;
+        };
+        let page = RoomPage {
+            server: server.key,
+            channel,
+        };
+        if !chat && asked != Some(page) {
             untracked(|| core(|c| c.view_chat(server.key, None)));
         }
     });

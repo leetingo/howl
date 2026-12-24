@@ -2,7 +2,7 @@
 //! layer of one native view for each screen, the watch's and the
 //! preview's, which each mount of that screen takes along; UIKit's
 //! switch, which only draws; the glass of a key, which reacts to the
-//! finger; and the system menu of a menu key.
+//! finger; the system menu of a menu key; and the screen kept on.
 
 #[allow(unsafe_code)]
 mod menu;
@@ -20,12 +20,12 @@ use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_foundation::NSString;
 use objc2_ui_kit::{
-    UIColor, UICornerConfiguration, UIGlassEffect, UIGlassEffectStyle, UIImage,
+    UIApplication, UIColor, UICornerConfiguration, UIGlassEffect, UIGlassEffectStyle, UIImage,
     UIImageRenderingMode, UIImageSymbolConfiguration, UIImageSymbolWeight, UIImageView, UISwitch,
     UIView, UIViewAutoresizing, UIViewContentMode, UIVisualEffectView,
 };
 
-use crate::{GLASS_VIEW, MENU_VIEW, REWIND, SWITCH_VIEW};
+use crate::{GLASS_VIEW, MENU_VIEW, REWIND, SCREEN_KEPT_ON, SWITCH_VIEW};
 
 thread_local! {
     /// The one view of each screen, by `Shows`: picture in picture needs
@@ -105,6 +105,14 @@ fn components(components: &Components) {
     components.register(
         MENU_VIEW,
         Rc::new(move |cx| Box::new(menu::Menu::new(cx, mtm))),
+    );
+    components.register(
+        SCREEN_KEPT_ON,
+        Rc::new(move |_| {
+            let view = UIView::new(mtm);
+            UIApplication::sharedApplication(mtm).setIdleTimerDisabled(true);
+            Box::new(ScreenKeptOn(view))
+        }),
     );
     components.register(
         GLASS_VIEW,
@@ -220,6 +228,23 @@ impl NativeComponent for Switch {
             }
             _ => {}
         }
+    }
+}
+
+/// The screen kept on while it is mounted. The app mounts one at a time.
+struct ScreenKeptOn(Retained<UIView>);
+
+impl NativeComponent for ScreenKeptOn {
+    fn view(&self) -> &UIView {
+        &self.0
+    }
+
+    fn set_prop(&mut self, _: &str, _: Option<&JsonValue>) {}
+}
+
+impl Drop for ScreenKeptOn {
+    fn drop(&mut self) {
+        UIApplication::sharedApplication(self.0.mtm()).setIdleTimerDisabled(false);
     }
 }
 
