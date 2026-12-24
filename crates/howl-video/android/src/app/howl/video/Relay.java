@@ -49,6 +49,14 @@ public final class Relay {
     private long last, lastAt;
     /** When the next picture is due, for `pace`; negative before the first. */
     private long due = -1;
+    /** When the picture that came too early goes out, by the source's clock. */
+    private long goes;
+    /**
+     * Draws that picture, which `texture` still holds. A newer one takes
+     * its place; after a source's last one, such as of a screen that now
+     * stands still, none comes.
+     */
+    private final Runnable owed = () -> paced(goes);
     private EGLDisplay egl = EGL14.EGL_NO_DISPLAY;
     private EGLContext gl = EGL14.EGL_NO_CONTEXT;
     private EGLSurface target = EGL14.EGL_NO_SURFACE;
@@ -199,13 +207,21 @@ public final class Relay {
 
     private void fresh() {
         if (texture == null) return;
-        // An early picture is still taken, so a keyframe's redraw shows it.
         texture.updateTexImage();
         texture.getTransformMatrix(st);
         drawn = true;
-        long time = texture.getTimestamp();
+        paced(texture.getTimestamp());
+    }
+
+    /** Draws the picture that `texture` holds, from `time`, now or once its wait is over. */
+    private void paced(long time) {
         long next = pace(fps, due, time);
-        if (next < 0) return;
+        handler.removeCallbacks(owed);
+        if (next < 0) {
+            goes = time - next;
+            handler.postDelayed(owed, -next / 1_000_000);
+            return;
+        }
         due = next;
         draw(time);
     }
@@ -239,8 +255,8 @@ public final class Relay {
 
     /**
      * The native pacer, which every platform's share keeps to: when the
-     * picture after the one from `time` is due, or negative when this one
-     * comes too early and is not drawn.
+     * picture after the one from `time` is due, or, when this one comes too
+     * early, how long it waits for a newer one, as a negative number.
      */
     private static native long pace(int fps, long due, long time);
 

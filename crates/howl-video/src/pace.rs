@@ -4,8 +4,8 @@
 
 use std::time::Duration;
 
-/// Lets pictures through at most a frame rate. An early picture is
-/// dropped, never held, so a share shows the newest picture.
+/// Which pictures go to the encoder as they come. An early one is held
+/// back, and not lost: it may be the last before the screen stands still.
 pub(crate) struct Pacer {
     interval: Duration,
     /// When the next picture is due.
@@ -137,7 +137,7 @@ mod tests {
         let mut next = -1;
         let mut kept = Vec::new();
         for t in source(30) {
-            if let Some(n) = admit_nanos(15, next, t as i64 * 1000) {
+            if let Ok(n) = admit_nanos(15, next, t as i64 * 1000) {
                 next = n;
                 kept.push(t);
             }

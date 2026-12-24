@@ -830,7 +830,8 @@ fn end(env: &mut JNIEnv<'_>, object: &JObject<'_>, method: &str) -> bool {
     env.call_method(object, method, "()V", &[]).is_ok()
 }
 
-/// The relay's pacer: `Pacer::admit` for the state the relay keeps.
+/// The relay's pacer: `admit_nanos` for the state the relay keeps, with a
+/// wait as a negative number.
 extern "system" fn on_pace(
     _: JNIEnv<'_>,
     _: JClass<'_>,
@@ -838,7 +839,7 @@ extern "system" fn on_pace(
     due: jlong,
     time: jlong,
 ) -> jlong {
-    admit_nanos(fps.max(1) as u32, due, time).unwrap_or(-1)
+    admit_nanos(fps.max(1) as u32, due, time).unwrap_or_else(|wait| -wait)
 }
 
 /// The relay's placement of a picture: `place`, into `mvp`.
@@ -869,12 +870,7 @@ extern "system" fn on_place(
 }
 
 /// The lens's rule of how the phone is held: `quarter`.
-extern "system" fn on_quarter(
-    _: JNIEnv<'_>,
-    _: JClass<'_>,
-    degrees: jint,
-    turned: jint,
-) -> jint {
+extern "system" fn on_quarter(_: JNIEnv<'_>, _: JClass<'_>, degrees: jint, turned: jint) -> jint {
     let [degrees, turned] = [degrees, turned].map(|d| d.rem_euclid(360) as u32);
     quarter(degrees, turned) as jint
 }
