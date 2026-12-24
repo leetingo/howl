@@ -1066,16 +1066,12 @@ async fn a_layer_makes_no_keyframe_unasked() {
     let keys = video.1.clone();
     let (mut p, _peers) = layered_on(Arc::new(video), t, Shape::default()).await;
     each_layer(&mut p, 0, true, t);
-    p.tick(t + S);
-    asked_key(&keys, 0).await;
-    each_layer(&mut p, 1, true, t + S);
-    keys.lock().unwrap().clear();
-    for s in [2, 12, 31] {
+    for s in [1, 11, 30] {
         each_layer(&mut p, s, false, t + s * S);
         p.tick(t + s * S);
     }
     assert!(top_layer(&p).is_some_and(|l| l.running), "still shares");
-    assert!(!asked_key(&keys, 0).await);
+    assert!(!asks(&p, &keys).await.contains(&0));
 }
 
 /// Two watchers that ask for a keyframe at once get one: the second ask
@@ -1088,27 +1084,16 @@ async fn watchers_that_ask_at_once_get_one_keyframe() {
     let keys = video.1.clone();
     let (mut p, [mut one, mut two]) = layered_on(Arc::new(video), t, Shape::default()).await;
     each_layer(&mut p, 0, true, t);
-    p.tick(t + S);
-    asked_key(&keys, 0).await;
-    each_layer(&mut p, 1, true, t + S);
     let on = |p: &Bound, id| match &p.lanes[&LaneId(id)].end {
         End::Sharer(s) => s.choice.target(),
         End::Watcher(_) => None,
     };
     assert_eq!([on(&p, 1), on(&p, 2)], [Some(0); 2]);
-    // The worker takes asks in order: once it has the lowest layer's, it
-    // has every ask before.
     let asked = async |p: &mut Bound, now| {
-        let e = p.encoder.as_mut().unwrap();
-        let lowest = e.layers.len() - 1;
-        e.layers[lowest].keys.wanted = true;
         p.tick(now);
-        assert!(asked_key(&keys, lowest as u8).await);
-        let all = std::mem::take(&mut *keys.lock().unwrap());
-        all.iter().filter(|&&l| l == 0).count()
+        asks(p, &keys).await.iter().filter(|&&l| l == 0).count()
     };
     let at = t + 5 * S;
-    keys.lock().unwrap().clear();
     one.send(0, &p, Packet::Keyframe).await;
     take(&mut p, at).await;
     two.send(0, &p, Packet::Keyframe).await;
@@ -1528,9 +1513,9 @@ async fn a_preview_waits_for_a_keyframe_and_asks_for_one() {
     p.captured(frame(false, b"bad"), t);
     p.captured(frame(false, b"p"), t + MS);
     assert!(top_layer(&p).unwrap().keys.wanted, "asks");
-    p.tick(t + MS);
+    p.tick(t + KEY_GAP);
     assert!(!top_layer(&p).unwrap().keys.wanted, "asked");
-    p.captured(frame(true, b"i2"), t + 2 * MS);
+    p.captured(frame(true, b"i2"), t + KEY_GAP + MS);
     assert_eq!(
         *shown.lock().unwrap(),
         [b"i".to_vec(), b"p".to_vec(), b"i2".to_vec()],
@@ -1886,6 +1871,49 @@ async fn asked_key(keys: &Mutex<Vec<u8>>, layer: u8) -> bool {
     false
 }
 
+/// The layers the encoder was asked for a keyframe of, oldest first, since
+/// this last read them.
+async fn asks(p: &Bound, keys: &Mutex<Vec<u8>>) -> Vec<u8> {
+    // The worker takes its jobs in order: once it took this one, it took
+    // every one before.
+    const LAST: u8 = u8::MAX;
+    p.worker.keyframe(LAST);
+    assert!(asked_key(keys, LAST).await);
+    let mut asked = std::mem::take(&mut *keys.lock().unwrap());
+    asked.pop();
+    asked
+}
+
+/// A layer's first frame is a keyframe, so a watch and a preview that
+/// start with it ask for none, also as a new quality starts the encoder
+/// again. A watcher who moves to another layer gets one keyframe of it.
+#[tokio::test]
+async fn a_start_asks_for_no_keyframe_and_a_move_for_one() {
+    let t = Instant::now();
+    let video = LayeredPreviews::default();
+    let keys = video.1.clone();
+    let (mut p, [mut one, mut two]) = layered_on(Arc::new(video), t, original()).await;
+    // With no report its estimate falls, which must not move it.
+    two.send(0, &p, Packet::Want(Some(0))).await;
+    take(&mut p, t).await;
+    p.command(ToPlane::Preview(true));
+    each_layer(&mut p, 0, true, t);
+    p.tick(t + S);
+    assert_eq!(asks(&p, &keys).await, [0; 0], "a start");
+
+    one.send(0, &p, Packet::Want(Some(1))).await;
+    take(&mut p, t + S).await;
+    p.tick(t + S + 10 * MS);
+    each_layer(&mut p, 1, true, t + S + 30 * MS);
+    p.tick(t + 2 * S);
+    assert_eq!(asks(&p, &keys).await, [1], "a move");
+
+    share(&mut p, Some(WINDOW));
+    layers_of(&mut p, &SIZES[1..], 2, true, t + 2 * S);
+    p.tick(t + 3 * S);
+    assert_eq!(asks(&p, &keys).await, [0; 0], "a new quality");
+}
+
 /// The preview shows the top layer, and keeps it running while every
 /// lane gets a smaller one.
 #[tokio::test]
@@ -1918,10 +1946,6 @@ async fn a_preview_of_a_running_share_asks_for_a_keyframe() {
     let (shown, keys) = ((video.0).0.clone(), video.1.clone());
     let (mut p, _peers) = layered_on(Arc::new(video), t, Shape::default()).await;
     each_layer(&mut p, 0, true, t);
-    p.tick(t + Duration::from_secs(1));
-    asked_key(&keys, 0).await;
-    keys.lock().unwrap().clear();
-
     p.command(ToPlane::Preview(true));
     p.tick(t + Duration::from_secs(2));
     assert!(asked_key(&keys, 0).await, "asks");

@@ -1109,7 +1109,7 @@ impl Plane {
         }
         self.previewer = shows.then(|| Preview::new(self.video.as_ref(), &self.wake));
         let top = self.encoder.as_mut().and_then(|e| e.layers.first_mut());
-        if shows && let Some(top) = top.filter(|l| l.size.is_some()) {
+        if shows && let Some(top) = top {
             top.keys.wanted = true;
         }
         self.events.push(PlaneEvent::Previewing(shows));
@@ -1373,6 +1373,10 @@ impl Plane {
         let (frame, sized) = (f.frame, layer.size != Some(f.size));
         layer.size = Some(f.size);
         layer.meter.add(frame.data.len(), 1);
+        if frame.keyframe && !layer.keys.pending {
+            // One made unasked, as a layer's first frame, costs as much.
+            layer.keys.next = layer.keys.next.max(now + KEY_GAP);
+        }
         if sized {
             self.weigh(now);
         }
@@ -1395,7 +1399,8 @@ impl Plane {
             None => (layer.owed, layer.made_at) = (0.0, None),
         }
         if frame.keyframe {
-            layer.keys.pending = false;
+            // It answers everyone who waited for one.
+            (layer.keys.wanted, layer.keys.pending) = (false, false);
             let last = !e.layers[n + 1..].iter().any(|l| l.running);
             self.stills.keyframe(f.layer, &frame, last, now);
         }
@@ -1680,7 +1685,7 @@ impl Plane {
     /// When `tick` has work next.
     pub fn deadline(&self) -> Option<Instant> {
         let layers = self.encoder.iter().flat_map(|e| &e.layers);
-        let keys = layers.filter_map(|l| l.keys.wanted.then_some(l.keys.next));
+        let keys = layers.filter_map(Run::key_at);
         let lanes = self.lanes.values();
         lanes
             .filter_map(Lane::deadline)
@@ -1713,9 +1718,8 @@ impl Plane {
         if self.glimpse_at().is_some_and(|at| at <= now) {
             self.stills.tried(now);
             match self.encoder.as_mut().and_then(|e| e.layers.first_mut()) {
-                // The preview alone keeps it running, in this layer, whose
-                // first frame is a keyframe unasked.
-                Some(top) => top.keys.wanted |= top.size.is_some(),
+                // The preview alone keeps it running, in this layer.
+                Some(top) => top.keys.wanted = true,
                 None => {
                     self.glimpse = Some(now + GLIMPSE);
                     self.refresh();
@@ -1732,7 +1736,7 @@ impl Plane {
             return;
         };
         for (n, layer) in e.layers.iter_mut().enumerate() {
-            if layer.keys.wanted && now >= layer.keys.next {
+            if layer.key_at().is_some_and(|at| now >= at) {
                 layer.keys = KeyPace {
                     wanted: false,
                     pending: true,
@@ -2043,8 +2047,8 @@ struct KeyPace {
 }
 
 impl KeyPace {
-    /// Whether the encoder was asked for a keyframe less than `span`
-    /// before `now`.
+    /// Whether the encoder was asked for its newest keyframe, or made it
+    /// unasked, less than `span` before `now`.
     fn asked_within(&self, span: Duration, now: Instant) -> bool {
         now + KEY_GAP < self.next + span
     }
@@ -2071,6 +2075,12 @@ impl Run {
             made_at: None,
             meter: Meter::default(),
         }
+    }
+
+    /// When the encoder is asked for the keyframe that someone waits for.
+    /// Not before the layer's first frame, which is a keyframe unasked.
+    fn key_at(&self) -> Option<Instant> {
+        (self.keys.wanted && self.size.is_some()).then_some(self.keys.next)
     }
 }
 

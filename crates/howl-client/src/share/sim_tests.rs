@@ -337,8 +337,6 @@ struct Sim {
     /// When the share's next 20 ms of sound goes, if it carries sound.
     next_sound: Option<Instant>,
     number: u32,
-    /// When the sharer last asked each layer for a keyframe.
-    keyed: [Option<Instant>; MAX_LAYERS],
     /// The plane's timers wake on the first multiple of this from the
     /// start at or after their deadline, as an OS's coarse timer does.
     timer: Option<Duration>,
@@ -439,7 +437,6 @@ impl Sim {
             next_frame: now,
             next_sound: None,
             number: 0,
-            keyed: [None; MAX_LAYERS],
             timer: None,
             start: now,
             keyframe: None,
@@ -635,8 +632,8 @@ impl Sim {
         }
     }
 
-    /// The sharer's next frame of each layer that runs: a keyframe when
-    /// its encoder was asked for one, about six frames' worth, else a
+    /// The sharer's next frame of each layer that runs: a keyframe first and
+    /// when its encoder was asked for one, about six frames' worth, else a
     /// frame at the layer's bitrate. A still picture gives only the
     /// keyframes asked for, as the encoders make them of the last picture.
     fn frame(&mut self) {
@@ -644,7 +641,7 @@ impl Sim {
             return;
         };
         let runs: Vec<_> = (e.layers.iter())
-            .map(|l| (l.running, l.keys.next, l.bitrate))
+            .map(|l| (l.running, l.keys.pending || l.size.is_none(), l.bitrate))
             .collect();
         // The picture fits the box the encoder was started with.
         let top = e.look.top.largest().unwrap_or((3840, 2160));
@@ -652,14 +649,12 @@ impl Sim {
             .into_iter()
             .chain(LOWER.into_iter().filter(|&(w, h)| w < top.0 && h < top.1));
         let mut made = false;
-        for (n, ((running, asked, bitrate), size)) in runs.into_iter().zip(sizes).enumerate() {
-            let keyframe = self.keyed[n] != Some(asked);
+        for (n, ((running, keyframe, bitrate), size)) in runs.into_iter().zip(sizes).enumerate() {
             if !running || self.still && !keyframe {
                 continue;
             }
             made = true;
             if keyframe {
-                self.keyed[n] = Some(asked);
                 self.keys.push(self.now);
             }
             let frame = bitrate.unwrap_or(8_000_000) as usize / 8 / 60;
