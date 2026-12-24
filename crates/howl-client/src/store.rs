@@ -6,6 +6,7 @@
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use howl_audio::trigger::{Bindings, Button, Hotkey, Key, Trigger};
 use howl_proto::{
@@ -54,6 +55,9 @@ impl std::error::Error for NewerStore {}
 const VERSION: i32 = 7;
 /// The oldest schema `Store::open` brings up to `VERSION`.
 const OLDEST: i32 = 1;
+/// How long the copy a migration made stays: the way back to the build
+/// before, which holds what was recalled since.
+const COPY_KEPT: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// The newest message each identity of this device has read in each
 /// channel of each server. An import changes the identity, and a mark
 /// of another identity is never this one's.
@@ -233,6 +237,7 @@ impl Saved {
 
 pub struct Store {
     db: Connection,
+    path: PathBuf,
 }
 
 /// The user's settings as kept: one row.
@@ -398,8 +403,8 @@ impl Store {
     /// Opens the file, or memory for `:memory:`, and creates the schema in
     /// an empty one. A store from `OLDEST` on moves up to this schema as
     /// `MIGRATIONS` says, after a copy as `copy_before_migration` says; its
-    /// read marks become `me`'s. Any other file is refused and left as
-    /// it was.
+    /// read marks become `me`'s. A copy older than `COPY_KEPT` goes. Any
+    /// other file is refused and left as it was.
     pub fn open(path: &Path, me: UserId) -> io::Result<Self> {
         let db = Connection::open(path).map_err(io::Error::other)?;
         let version: i32 = db
@@ -542,7 +547,14 @@ impl Store {
             ))
             .map_err(io::Error::other)?;
         }
-        Ok(Self { db })
+        drop_copies(path, |copy| {
+            let made = std::fs::metadata(copy).and_then(|m| m.modified());
+            made.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > COPY_KEPT))
+        });
+        Ok(Self {
+            db,
+            path: path.to_owned(),
+        })
     }
 
     /// What the store holds, with the read marks of `me` only.
@@ -769,20 +781,20 @@ impl Store {
         Vec::new()
     }
 
-    pub(crate) fn set_busy_timeout(
-        &mut self,
-        timeout: std::time::Duration,
-    ) -> rusqlite::Result<()> {
+    pub(crate) fn set_busy_timeout(&mut self, timeout: Duration) -> rusqlite::Result<()> {
         self.db.busy_timeout(timeout)
     }
 
-    /// Writes all of `batch` or none of it.
+    /// Writes all of `batch` or none of it. With a server's chat go the
+    /// copies older schemas left, which hold it too.
     pub fn write<'a>(
         &mut self,
         batch: impl IntoIterator<Item = &'a Write>,
     ) -> rusqlite::Result<()> {
         let tx = self.db.transaction()?;
+        let mut forgets = false;
         for write in batch {
+            forgets |= matches!(write, Write::RemoveServer(_) | Write::Rekey { .. });
             match write {
                 Write::Server(s) => tx.execute(
                     "INSERT INTO server (key, addr, label, name, connect, invite, avatar, color, voice,
@@ -988,7 +1000,11 @@ impl Store {
                 }
             };
         }
-        tx.commit()
+        tx.commit()?;
+        if forgets {
+            drop_copies(&self.path, |_| true);
+        }
+        Ok(())
     }
 }
 
@@ -1155,16 +1171,33 @@ fn migrate(db: &Connection, version: i32, me: UserId) -> rusqlite::Result<()> {
     tx.commit()
 }
 
-/// Copies the store at `path`, of schema `version`, to
-/// `<name>.schema-<version>.bak` beside it, in place of an older copy of
-/// that schema. A migration may lose what a later release finds it
-/// needed, and a build that reads only the old schema refuses the new
-/// one; the copy keeps the old data, and its name says which build reads
-/// it. A copy that fails refuses the migration.
-fn copy_before_migration(db: &Connection, path: &Path, version: i32) -> io::Result<()> {
+/// Where the copy of the store at `path` of schema `version` goes. Its name
+/// says which build reads it.
+fn copy_of(path: &Path, version: i32) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_owned();
     name.push(format!(".schema-{version}.bak"));
-    let to = path.with_file_name(name);
+    path.with_file_name(name)
+}
+
+/// Deletes the copies of the store at `path` that `which` picks.
+fn drop_copies(path: &Path, which: impl Fn(&Path) -> bool) {
+    let copies = (OLDEST..VERSION).map(|version| copy_of(path, version));
+    for copy in copies.filter(|copy| which(copy)) {
+        if let Err(e) = std::fs::remove_file(&copy)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            eprintln!("howl: cannot delete {}: {e}", copy.display());
+        }
+    }
+}
+
+/// Copies the store at `path`, of schema `version`, to `copy_of` it, in
+/// place of an older copy of that schema. A migration may lose what a later
+/// release finds it needed, and a build that reads only the old schema
+/// refuses the new one; the copy keeps the old data for `COPY_KEPT`. A copy
+/// that fails refuses the migration.
+fn copy_before_migration(db: &Connection, path: &Path, version: i32) -> io::Result<()> {
+    let to = copy_of(path, version);
     let dir = to.parent().filter(|d| !d.as_os_str().is_empty());
     let part = tempfile::Builder::new()
         .prefix("howl-store-")
@@ -2303,6 +2336,38 @@ mod tests {
         }
     }
 
+    /// The copy a migration made holds a server's chat and what was recalled
+    /// since: it goes with the server, with its chat as the server is
+    /// trusted again, and on its own after `COPY_KEPT`.
+    #[test]
+    fn a_copy_goes_with_a_servers_chat_and_in_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STORE_FILE);
+        let copy = |days: u64| {
+            let bak = dir.path().join(format!("{STORE_FILE}.schema-6.bak"));
+            let file = std::fs::File::create(&bak).unwrap();
+            let age = Duration::from_secs(days * 24 * 60 * 60);
+            file.set_modified(std::time::SystemTime::now() - age)
+                .unwrap();
+            bak
+        };
+        let bak = copy(13);
+        let mut store = Store::open(&path, ME).unwrap();
+        assert!(bak.exists());
+        let (a, b) = (ServerKey([1; 32]), ServerKey([2; 32]));
+        store.write(&[Write::Server(saved(1))]).unwrap();
+        assert!(bak.exists(), "nothing went");
+        store.write(&[Write::Rekey { old: a, new: b }]).unwrap();
+        assert!(!bak.exists());
+        copy(0);
+        store.write(&[Write::RemoveServer(b)]).unwrap();
+        assert!(!bak.exists());
+        drop(store);
+        copy(15);
+        drop(Store::open(&path, ME).unwrap());
+        assert!(!bak.exists());
+    }
+
     /// One step's changes land together or not at all: a server is never
     /// gone while its chat stays.
     #[test]
@@ -2549,7 +2614,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("howl.db");
         let mut store = Store::open(&db_path, ME).unwrap();
-        store.set_busy_timeout(std::time::Duration::ZERO).unwrap();
+        store.set_busy_timeout(Duration::ZERO).unwrap();
 
         let lock = Connection::open(&db_path).unwrap();
         lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
