@@ -9,6 +9,7 @@ use crate::support::drive::{WAIT, named, place, start, start_speaking, until};
 use crate::support::members_only_server;
 use howl_ui::theme;
 use nsh_core::prelude::{px, size};
+use nsh_core::{EventKind, EventPayload, PayloadValue};
 use nsh_testing::{DialogAnswer, Headless};
 
 /// The channels in the column, top to bottom.
@@ -164,8 +165,9 @@ fn an_admin_creates_renames_reorders_and_deletes_channels() {
     });
 }
 
-/// Escape in the column's name field leaves the channels as they are, for
-/// everyone: it makes no new channel and renames none.
+/// Escape in a channel's name field leaves the channels as they are, for
+/// everyone: in the column it makes no new channel and renames none, and
+/// in the server settings, which it closes, it renames none.
 #[test]
 fn escape_in_a_channel_s_name_changes_no_channel() {
     let (addr, key, admin) = members_only_server();
@@ -190,6 +192,23 @@ fn escape_in_a_channel_s_name_changes_no_channel() {
     app.press_key("escape").unwrap();
     until(&mut app, "no field", |a| {
         count(a, "id:rename-channel-4") == 0
+    });
+
+    app.press("id:server").unwrap();
+    app.choose_menu_item("服务器设置…").unwrap();
+    app.wait_id("id:server-name");
+    app.press("role:tab[频道]").unwrap();
+    app.wait_id("id:channel-name-3");
+    app.clear("id:channel-name-3").unwrap();
+    app.type_text("id:channel-name-3", "书房").unwrap();
+    // The desktops tell the field first and then close the window. The
+    // test driver closes it alone.
+    let field = app.screen().id("id:channel-name-3").unwrap();
+    let escape = vec![("key", PayloadValue::Str("Escape".into()))];
+    (app.engine().control()).dispatch_event(field, EventKind::KeyPress, EventPayload::Map(escape));
+    app.press_key("escape").unwrap();
+    until(&mut app, "the settings closed", |a| {
+        count(a, "id:channel-name-3") == 0
     });
 
     // The server does what it is asked in order: with this rename done, it
