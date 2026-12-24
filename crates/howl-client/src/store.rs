@@ -1182,7 +1182,6 @@ fn copy_of(path: &Path, version: i32) -> PathBuf {
     path.with_file_name(name)
 }
 
-/// Deletes the copies of the store at `path` that `which` picks.
 fn drop_copies(path: &Path, which: impl Fn(&Path) -> bool) {
     let copies = (OLDEST..VERSION).map(|version| copy_of(path, version));
     for copy in copies.filter(|copy| which(copy)) {

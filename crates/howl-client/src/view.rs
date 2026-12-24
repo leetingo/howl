@@ -1182,8 +1182,8 @@ pub enum Refusal {
     /// trusts the new key.
     KeyChanged,
     /// The server needs a build of at least `need`. Only an update of this
-    /// app gets past it, so the client connects again at its next start and
-    /// not before.
+    /// app gets past it, so the client connects again by itself only at its
+    /// next start.
     ClientTooOld {
         need: Version,
     },

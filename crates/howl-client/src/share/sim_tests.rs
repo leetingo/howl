@@ -252,7 +252,6 @@ struct Device {
     layers: usize,
 }
 
-/// Decodes into a list of frame numbers.
 struct Takes(Arc<Mutex<Vec<u32>>>);
 
 impl Decoding for Takes {

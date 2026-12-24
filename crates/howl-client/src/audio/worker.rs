@@ -133,7 +133,6 @@ impl WorkerControl {
         self.update(|s| s.refresh = true);
     }
 
-    /// The client wants no device.
     pub(super) fn idle(&self) -> bool {
         lock(&self.state).want.is_none()
     }
