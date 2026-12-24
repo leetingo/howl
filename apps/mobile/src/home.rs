@@ -545,7 +545,7 @@ pub fn notice(state: State) -> impl IntoElement {
                                     scene::trust_again_confirm(&s),
                                     admin::ask,
                                     move || {
-                                        let asked = core(|c| c.trust_again(&s));
+                                        let asked = core(|c| c.trust_again(&s, None));
                                         state.live.address.set(asked);
                                     },
                                 );

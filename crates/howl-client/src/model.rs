@@ -403,16 +403,20 @@ impl Model {
                 name,
                 request,
             } => (self.probes).add(request, &addr, channel, name, &mut self.fx),
-            Action::TrustAgain { server, request } => {
+            Action::TrustAgain {
+                server,
+                name,
+                request,
+            } => {
                 let addr = entry(&mut self.servers, server).map(|e| e.saved.addr.clone());
                 let known = addr.is_some();
-                (self.probes).trust_again(request, server, addr, &mut self.fx);
+                (self.probes).trust_again(request, server, addr, name, &mut self.fx);
                 if !known {
                     return;
                 }
             }
             Action::RemoveServer(key) => {
-                if self.forget(key).is_some() {
+                if self.forget(key) {
                     self.fx.write(Write::RemoveServer(key));
                 }
             }
@@ -2125,10 +2129,12 @@ impl Model {
     }
 
     /// Hangs up `key` and drops it from the list, with what the window
-    /// was told of it; returns where it was. The caller says what the
+    /// was told of it; whether it was there. The caller says what the
     /// store does with it.
-    fn forget(&mut self, key: ServerKey) -> Option<usize> {
-        let at = self.servers.iter().position(|e| e.saved.key == key)?;
+    fn forget(&mut self, key: ServerKey) -> bool {
+        let Some(at) = self.servers.iter().position(|e| e.saved.key == key) else {
+            return false;
+        };
         let asked = self.servers[at].lists.asked_members();
         self.servers[at].hang(&mut self.shares, &mut self.fx);
         self.servers.retain(|e| e.saved.key != key);
@@ -2148,21 +2154,34 @@ impl Model {
             self.prefs.active = None;
             self.save_settings();
         }
-        Some(at)
+        true
     }
 
     /// The server trusted again, now under the key it proved: a new
-    /// server without the old one's chat, in its place in the list. A key
-    /// already saved keeps its own place, and the old server goes.
+    /// server without the old one's chat, in its place in the list, with
+    /// the name and the avatar the user has there. A key already saved
+    /// keeps its own place, and the old server goes.
     fn replace(&mut self, old: ServerKey, key: ServerKey, addr: &str) {
-        let Some(at) = self.forget(old) else { return };
-        if entry(&mut self.servers, key).is_some() {
-            self.fx.write(Write::RemoveServer(old));
+        let Some(at) = self.servers.iter().position(|e| e.saved.key == old) else {
             return;
+        };
+        let known = entry(&mut self.servers, key).is_some();
+        if !known {
+            let was = &self.servers[at].saved;
+            let saved = Saved {
+                name: was.name.clone(),
+                avatar: was.avatar,
+                ..Saved::new(key, addr.to_owned())
+            };
+            // Before the old one goes, which would take the avatar's file
+            // with it.
+            self.servers.insert(at, Entry::new(saved));
         }
-        let saved = Saved::new(key, addr.to_owned());
-        self.servers.insert(at, Entry::new(saved));
-        self.fx.write(Write::Rekey { old, new: key });
+        self.forget(old);
+        self.fx.write(match known {
+            true => Write::RemoveServer(old),
+            false => Write::Rekey { old, new: key },
+        });
     }
 
     fn set_mic(&mut self, mic: Mic) {

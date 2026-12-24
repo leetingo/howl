@@ -1,6 +1,7 @@
 //! A saved server whose key changed: its card says so and offers
 //! 重新信任, which asks first, then replaces the server with the one
-//! that answers at its address, as an address alone joins.
+//! that answers at its address, as an address alone joins, under the name
+//! on the card.
 
 use crate::support::drive::{named, start, until};
 use crate::support::{open_server_on, stoppable_server};
@@ -34,6 +35,15 @@ fn a_changed_key_offers_trust_again_which_joins_the_new_server() {
     });
     assert!(named(&app, "加入").is_none(), "加入 would be refused again");
 
+    // A name no server takes says so, before any question.
+    app.clear("id:name").unwrap();
+    app.press("role:button[重新信任]").unwrap();
+    until(&mut app, "why the name does not go", |a| {
+        a.screen().texts().contains(&"请填写名字")
+    });
+    assert!(app.pending_dialog().is_none());
+    app.type_text("id:name", "林小舟").unwrap();
+
     // 重新信任 asks first; 取消 leaves the server as it is.
     app.press("role:button[重新信任]").unwrap();
     until(&mut app, "the question", |a| a.pending_dialog().is_some());
@@ -56,4 +66,7 @@ fn a_changed_key_offers_trust_again_which_joins_the_new_server() {
     });
     app.wait_id("role:button[离开语音]");
     assert!(named(&app, "已连接，大厅 / 杭州").is_none());
+    until(&mut app, "the name on the card", |a| {
+        named(a, "林小舟（你）").is_some()
+    });
 }

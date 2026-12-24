@@ -1,7 +1,7 @@
 //! The stage outside a call. A saved server can ask for another invitation or renewed trust.
 //! Adding another server keeps the current call in the dock.
 
-use howl_ui::core::Joined;
+use howl_ui::core::{Joined, typed_name};
 use howl_ui::language::Word;
 use howl_ui::live::{confirmed, core};
 use howl_ui::scene::{self, Phase};
@@ -21,16 +21,22 @@ fn trusts_again(state: State) -> bool {
     scene::needs_trust(&state.live.phase())
 }
 
-/// 重新信任, once confirmed: the card stays until the address answers,
-/// then shows the server saved under the new key, or why it was not
-/// reached.
+/// 重新信任 under the card's name, once confirmed: the card stays until the
+/// address answers, then shows the server saved under the new key, or why
+/// it was not reached.
 fn trust_again(state: State) {
     let Some(server) = state.server_untracked() else {
         return;
     };
+    let typed = untracked(|| state.lobby.name.get());
+    let global = untracked(|| state.live.global_name());
+    let name = match typed_name(Some(&server), typed.as_deref(), &global) {
+        Ok(name) => name,
+        Err(problem) => return state.lobby.problem.set(Some(problem.line())),
+    };
     confirmed(scene::trust_again_confirm(&server), ask, move || {
         let mut join = None;
-        core(|c| join = Some(c.trust_again(&server)));
+        core(|c| join = Some(c.trust_again(&server, name)));
         state.live.address.set(join);
     });
 }

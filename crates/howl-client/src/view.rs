@@ -55,11 +55,13 @@ pub enum Action {
     /// 重新信任 on a saved server: learns the key at its address as
     /// `AddAddress` does. Once the handshake proves another key, the server
     /// and its chat are forgotten and the server is saved under the new
-    /// key; then it connects and takes the microphone. Until then, and
-    /// after a handshake that fails, the server stays as it was. The answer
-    /// is the `Update::Added` with the same `request`.
+    /// key, with the user's own name and avatar there, and `name` applies
+    /// as `JoinName` does; then it connects and takes the microphone. Until
+    /// then, and after a handshake that fails, the server stays as it was.
+    /// The answer is the `Update::Added` with the same `request`.
     TrustAgain {
         server: ServerKey,
+        name: Option<String>,
         request: u64,
     },
     /// Disconnects the server and forgets it and its chat.
