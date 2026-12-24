@@ -6,6 +6,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -248,23 +249,38 @@ pub trait Shell: Copy + 'static {
         async move { opening.await.is_ok() }
     }
 
-    /// Lets the user keep `path`, a file Howl made, where they choose:
-    /// the desktop's save dialog, which offers the file's name, then a
-    /// copy there. A phone shows the share sheet instead. After
-    /// `Kept::Shared` the app the user chose still reads `path`.
+    /// Lets the user keep `path`, the identity file Howl made, where they
+    /// choose: the desktop's save dialog, which offers the file's name and
+    /// adds its type to a name typed without one, then a copy there. A
+    /// phone shows the share sheet instead. After `Kept::Shared` the app
+    /// the user chose still reads `path`.
     fn keep_file(self, path: PathBuf) -> impl Future<Output = Kept> + 'static {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let words = |part: Option<&OsStr>| part.map(|p| p.to_string_lossy().into_owned());
+        let kind = FileFilter::new(strings::IDENTITY_FILE.get(), words(path.extension()));
         let asking = file_dialog()
-            .file_name(name.unwrap_or_default())
+            .file_name(words(path.file_name()).unwrap_or_default())
+            .filter(kind)
             .save_file();
         async move {
-            match asking.await {
-                Ok(Some(to)) if std::fs::copy(&path, &to).is_ok() => Kept::Kept,
-                Ok(None) => Kept::Cancelled,
-                _ => Kept::Failed,
+            let to = match asking.await {
+                Ok(Some(to)) => to,
+                Ok(None) => return Kept::Cancelled,
+                Err(_) => return Kept::Failed,
+            };
+            match copied(move || std::fs::copy(path, to)).await {
+                Some(_) => Kept::Kept,
+                None => Kept::Failed,
             }
         }
     }
+}
+
+/// What `copy` gives, `None` if it failed. It runs off the app's thread,
+/// which a large file or a slow disk would hold for as long.
+async fn copied<T: Send + 'static>(
+    copy: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> Option<T> {
+    blocking(copy).await.ok()?.ok()
 }
 
 /// How `Shell::keep_file` ended.
@@ -845,7 +861,7 @@ impl Live {
                 self.handing.set(left);
                 for h in done {
                     match &got {
-                        Ok(path) => self.hand(shell, &h, path),
+                        Ok(path) => self.hand(shell, h, path.clone()),
                         Err(Unfetched::Gone) => self.refuse_file(FileProblem::Expired),
                         Err(Unfetched::Failed) => self.refuse_file(FileProblem::NotSaved),
                     }
@@ -1240,23 +1256,25 @@ impl Live {
 
     /// Hands a file asked for on, once the core has it: to the path the
     /// user chose, or to another app.
-    fn hand(self, shell: impl Shell, h: &Handing, path: &Path) {
-        if let Some(to) = &h.to {
-            if std::fs::copy(path, to).is_err() {
-                self.refuse_file(FileProblem::NotSaved);
-            }
-            return;
-        }
-        let Some(dir) = core(|c| c.handed_dir().to_owned()) else {
-            return;
-        };
-        let Ok(copy) = files::named_copy(path, &dir, &h.name) else {
-            return self.refuse_file(FileProblem::NotSaved);
-        };
-        let handing = shell.hand_off(copy);
+    fn hand(self, shell: impl Shell, h: Handing, path: PathBuf) {
+        let Handing { name, to, .. } = h;
         outlive(async move {
-            if !handing.await {
-                self.refuse_file(FileProblem::NotOpened);
+            if let Some(to) = to {
+                if copied(move || std::fs::copy(path, to)).await.is_none() {
+                    self.refuse_file(FileProblem::NotSaved);
+                }
+                return;
+            }
+            let Some(dir) = core(|c| c.handed_dir().to_owned()) else {
+                return;
+            };
+            match copied(move || files::named_copy(&path, &dir, &name)).await {
+                None => self.refuse_file(FileProblem::NotSaved),
+                Some(copy) => {
+                    if !shell.hand_off(copy).await {
+                        self.refuse_file(FileProblem::NotOpened);
+                    }
+                }
             }
         });
     }
@@ -2700,30 +2718,24 @@ mod tests {
         });
     }
 
-    /// A file asked for goes where the user chose once the core answers
-    /// for its hash, though the chat shows another channel by then; one
-    /// the server let go of, or this device could not keep, says so
-    /// instead.
+    /// The core's answer for a file asked for finds it by its hash, though
+    /// the chat shows another channel by then: one the server let go of, or
+    /// this device could not keep, says so.
     #[test]
-    fn a_file_asked_for_is_saved_on_the_cores_answer_whatever_chat_shows() {
+    fn a_file_asked_for_hears_why_it_failed_whatever_chat_shows() {
         with_live(|live, _app| {
-            let dir = std::env::temp_dir().join(format!("howl-hand-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
-            let blob = dir.join("blob");
-            std::fs::write(&blob, b"bytes").unwrap();
             let file = MessageFile {
                 hash: Hash([1; 32]),
                 name: "a.txt".into(),
                 size: 5,
                 state: howl_client::FileState::Remote,
             };
-            let fetched = |got| Update::Fetched {
+            let failed = |why| Update::Fetched {
                 server: A,
                 file: Hash([1; 32]),
-                got,
+                got: Err(why),
             };
-            let to = dir.join("saved.txt");
-            live.fetch_file(A, &file, Some(to.clone()));
+            live.fetch_file(A, &file, Some("saved.txt".into()));
             // The user moved: the chat of the new channel lacks the file.
             let moved = Chat {
                 events: Vec::new(),
@@ -2733,25 +2745,17 @@ mod tests {
             };
             let chat = Some(moved);
             live.apply(Bare(live), Update::Chat { server: A, chat });
-            assert!(!to.exists(), "not here yet");
-            live.apply(Bare(live), fetched(Ok(blob)));
-            assert_eq!(std::fs::read(&to).unwrap(), b"bytes");
-            assert!(live.handing.get_untracked().is_empty());
-
-            let later = dir.join("later.txt");
-            live.fetch_file(A, &file, Some(later.clone()));
-            live.apply(Bare(live), fetched(Err(Unfetched::Gone)));
+            live.apply(Bare(live), failed(Unfetched::Gone));
             let line = untracked(|| live.chat_problem_line());
             assert_eq!(line.as_deref(), Some(crate::strings::FILE_EXPIRED.get()));
             assert!(live.handing.get_untracked().is_empty());
-            assert!(!later.exists());
 
-            live.fetch_file(A, &file, Some(dir.join("unsaved.txt")));
-            live.apply(Bare(live), fetched(Err(Unfetched::Failed)));
+            live.fetch_file(A, &file, Some("unsaved.txt".into()));
+            live.apply(Bare(live), failed(Unfetched::Failed));
             let line = untracked(|| live.chat_problem_line());
             assert_eq!(line.as_deref(), Some(crate::strings::FILE_NOT_SAVED.get()));
             assert!(live.handing.get_untracked().is_empty());
-            std::fs::remove_dir_all(dir).unwrap();
+
             let stats = howl_client::ShareStats::default();
             let block = Update::Stats {
                 server: A,

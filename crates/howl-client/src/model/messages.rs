@@ -7,7 +7,7 @@ use std::time::Duration;
 use howl_proto::{
     ChannelRead, Chat as Said, ChatFile, ClientMsg, Invoke, KEPT_MENTIONS, Mention, Picture,
     Posted, Presence, Quote, Recall, RecalledBy, SayId, ServerMsg, Sticker, User, now_ms,
-    valid_say,
+    safe_file_name, valid_say,
 };
 use tokio::time::Instant;
 
@@ -859,7 +859,7 @@ impl Messages {
                 at_ms: said.at,
                 text: said.text.clone(),
                 picture: said.image.is_some(),
-                file: said.file.as_ref().map(|f| f.name.clone()),
+                file: said.file.as_ref().map(|f| safe_file_name(&f.name)),
                 sticker: said.sticker.is_some(),
                 read: false,
                 live,

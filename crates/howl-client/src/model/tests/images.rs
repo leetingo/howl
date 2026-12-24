@@ -375,6 +375,33 @@ fn their_file(n: u8, size: u32) -> ServerMsg {
     heard(1, chat)
 }
 
+/// An older peer, or one that means harm, sends a file under a name that
+/// Windows refuses or that text turned around makes read as another type:
+/// each place that names the file shows it under a safe one.
+#[test]
+fn a_file_from_a_peer_shows_under_a_name_any_device_saves_under() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    let name = "why?\u{202E}fdp.exe";
+    let ServerMsg::Chat { channel, mut chat } = their_file(1, 100) else {
+        unreachable!();
+    };
+    chat.file.as_mut().unwrap().name = name.into();
+    let excerpt = chat.excerpt();
+    assert_eq!(excerpt.as_ref().unwrap().file.as_deref(), Some(name));
+    chat.reply = Some(howl_proto::Quote {
+        seq: 1,
+        said: excerpt.map(|said| howl_proto::Excerpt { from: ME, ..said }),
+    });
+    t.msg(A, link, ServerMsg::Chat { channel, chat });
+    let m = t.chat(A).unwrap().messages[0].clone();
+    assert_eq!(m.file.unwrap().name, "why__fdp.exe");
+    let quoted = m.reply.unwrap().said.unwrap();
+    assert_eq!(quoted.file.as_deref(), Some("why__fdp.exe"));
+    let noted = t.room(A).mentions;
+    assert_eq!(noted[0].file.as_deref(), Some("why__fdp.exe"));
+}
+
 /// Each file asked for is answered once by its hash, whatever channel
 /// the chat shows by then: here, gone, or failed with the link.
 #[test]
