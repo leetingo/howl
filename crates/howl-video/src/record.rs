@@ -20,7 +20,7 @@ use ndk_sys::ANativeWindow_toSurface;
 
 use crate::mediacodec::Compressor;
 use crate::pace::admit_nanos;
-use crate::place::{place, quarter};
+use crate::place::{blocks, place, quarter};
 use crate::rate::ceiling;
 use crate::sink::Sink;
 use crate::size::fit;
@@ -661,7 +661,12 @@ impl Encoder {
         out: Out,
     ) -> Result<Self, Error> {
         let recorded = running(pick)?;
-        let size = fit(f64::from(recorded.0), f64::from(recorded.1), largest, codec);
+        let size = blocks(fit(
+            f64::from(recorded.0),
+            f64::from(recorded.1),
+            largest,
+            codec,
+        ));
         let sink = Self::sink(size, out);
         let most = ceiling(size, size, layout.fps, layout.bitrate);
         let compressor = Compressor::new(codec, size, layout.fps, most, sink.clone())?;

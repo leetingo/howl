@@ -1,5 +1,5 @@
 //! Where an Android share's relay draws each picture into the encoder's
-//! surface, and how a camera's stand as the phone turns.
+//! surface, at what size, and how a camera's stand as the phone turns.
 
 /// How many degrees past halfway the phone turns before it counts as held
 /// the next way: held near halfway, it would turn back and forth with the
@@ -16,6 +16,15 @@ pub(crate) fn quarter(degrees: u32, turned: u32) -> u32 {
     } else {
         (degrees + 45) / 90 % 4 * 90
     }
+}
+
+/// The size an encoder makes a picture of `fit`'s size at: whole blocks of
+/// 16 pixels each way. WebRTC gives Android's encoders no other size, as
+/// not every one takes it. `place` cuts what is over, at most 15 pixels
+/// of a side.
+pub(crate) fn blocks((width, height): (u32, u32)) -> (u32, u32) {
+    let whole = |side: u32| (side / 16 * 16).max(16);
+    (whole(width), whole(height))
 }
 
 /// The matrix, column-major for GL, that takes the relay's quad, -1 to 1
@@ -188,6 +197,32 @@ mod tests {
         assert_eq!(at((0.0, 0.0)), (0.0, 0.0));
         assert_eq!(at((1080.0, 0.0)), (540.0, 0.0));
         assert_eq!(at((1080.0, 2400.0)), (540.0, 1200.0));
+    }
+
+    #[test]
+    fn a_phones_screen_is_encoded_in_whole_blocks_and_stays_in_shape() {
+        use crate::{Codec, size::fit};
+        let p1080 = Some((1920, 1080));
+        for (w, h) in [(1080, 2340), (1220, 2712), (1344, 2992), (2560, 1600)] {
+            for largest in [None, p1080, Some((1280, 720))] {
+                let fits = fit(w.into(), h.into(), largest, Codec::H264);
+                let size = blocks(fits);
+                assert_eq!((size.0 % 16, size.1 % 16), (0, 0), "{size:?}");
+                let at = |x: u32, y: u32| shown(&SCREEN, (w, h), size, 0, (x.into(), y.into()));
+                let ((left, top), (right, bottom)) = (at(0, 0), at(w, h));
+                let across = (right - left) / f64::from(w);
+                let down = (bottom - top) / f64::from(h);
+                assert!((across - down).abs() < 1e-4, "a pixel stays square");
+                let cut = (
+                    right - left - f64::from(size.0),
+                    bottom - top - f64::from(size.1),
+                );
+                let some = |cut: f64| (-0.01..17.0).contains(&cut);
+                assert!(some(cut.0) && some(cut.1), "{w}x{h} as {size:?}: {cut:?}");
+            }
+        }
+        assert_eq!(blocks((1280, 720)), (1280, 720));
+        assert_eq!(blocks((2, 2)), (16, 16));
     }
 
     #[test]
