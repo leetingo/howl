@@ -660,6 +660,8 @@ impl Runner {
     fn start_plugin(&mut self) -> Result<(), String> {
         self.restart_at = None;
         self.runs += 1;
+        // The set keeps each task that ended until it is taken.
+        while self.tasks.try_join_next().is_some() {}
         let started = Plugin::start(
             &self.manifest,
             &self.dir,
