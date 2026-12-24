@@ -194,8 +194,8 @@ pub struct Saved {
     /// The name the server gave itself, as it last told it.
     pub title: Option<String>,
     pub name: Option<String>,
-    /// The core keeps the server connected, so it connects again at the
-    /// next start.
+    /// The server connects at the next start: the core keeps it connected,
+    /// or it refused for its version or this build's.
     pub connect: bool,
     /// Brought to each login until one that carried it lets the user in,
     /// or the server makes this user an admin.

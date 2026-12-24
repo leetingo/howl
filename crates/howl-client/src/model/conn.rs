@@ -465,9 +465,18 @@ impl Entry {
         self.leave(waiting, fx);
     }
 
-    /// Keeps whether the server connects at the next start.
+    /// Keeps whether the server connects at the next start. One refused for
+    /// its version, or for this build's, does: an update of either side
+    /// mends that, and this one's ends with a start.
     pub(super) fn keep_connect(&mut self, fx: &mut Fx) {
-        let connect = !matches!(self.conn, Conn::Off | Conn::Refused(_));
+        let connect = match self.conn {
+            Conn::Off => false,
+            Conn::Refused(why) => matches!(
+                why,
+                Refusal::ClientTooOld { .. } | Refusal::ServerTooOld { .. }
+            ),
+            Conn::Dialing { .. } | Conn::Online(_) | Conn::Waiting { .. } => true,
+        };
         if self.saved.connect != connect {
             self.saved.connect = connect;
             fx.write(Write::Server(self.saved.clone()));
