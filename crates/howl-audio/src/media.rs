@@ -792,8 +792,9 @@ pub struct Mic {
     /// The platform's voice processing already levels them (AGC), so
     /// `Media` sends them at the level they have.
     pub leveled: bool,
-    /// The Duplex's unit that captured them, counted from 1. A new one is
-    /// a new microphone, whose level `Media` learns anew.
+    /// The unit that captured them, counted from 1 over every Duplex of the
+    /// process. A new one is a new microphone, whose level `Media` learns
+    /// anew.
     pub unit: u64,
 }
 

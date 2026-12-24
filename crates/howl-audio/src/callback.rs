@@ -18,6 +18,10 @@ const OPEN: u8 = 0;
 const IN_CALL: u8 = 1;
 const CLOSED: u8 = 2;
 
+/// The units made so far, which `Mic::unit` counts: for the process, as a
+/// `Media` outlives the Duplex that runs it.
+static UNITS: AtomicU64 = AtomicU64::new(0);
+
 type Callback = Box<dyn FnMut(&[f32], Mic, &mut [f32], Option<&mut [f32]>) + Send>;
 
 /// What outlives each unit: the callback, which holds the call's state, and
@@ -29,8 +33,6 @@ pub(crate) struct Shared {
     callback: UnsafeCell<Option<Callback>>,
     /// A closer has taken the callback.
     dropped: AtomicBool,
-    /// The units made so far, which `Mic::unit` counts.
-    units: AtomicU64,
 }
 
 // SAFETY: the gate lets one thread at a time touch `callback`.
@@ -46,7 +48,6 @@ impl Shared {
             boundary,
             callback: UnsafeCell::new(Some(Box::new(callback))),
             dropped: AtomicBool::new(false),
-            units: AtomicU64::new(0),
         }
     }
 
@@ -127,7 +128,7 @@ impl Feed {
                     echo,
                     Echo::Platform { levels: true } | Echo::Off { levels: true }
                 ),
-                unit: shared.units.fetch_add(1, Relaxed) + 1,
+                unit: UNITS.fetch_add(1, Relaxed) + 1,
             }),
         }
     }
@@ -622,21 +623,30 @@ mod tests {
     #[test]
     fn each_feed_names_its_unit_in_every_period() {
         let units = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let seen = Arc::clone(&units);
-        let shared = Arc::new(Shared::new(
-            Boundary::default(),
-            move |_, mic: Mic, _, _| {
-                seen.lock().unwrap().push(mic.unit);
-            },
-        ));
-        let first = Feed::new(&shared, FRAMES, Echo::Off { levels: false });
-        let second = Feed::new(&shared, FRAMES, Echo::Software);
-        for feed in [&first, &second, &first] {
+        let duplex = || {
+            let seen = Arc::clone(&units);
+            Arc::new(Shared::new(
+                Boundary::default(),
+                move |_, mic: Mic, _, _| {
+                    seen.lock().unwrap().push(mic.unit);
+                },
+            ))
+        };
+        let (one, next) = (duplex(), duplex());
+        let first = Feed::new(&one, FRAMES, Echo::Off { levels: false });
+        let second = Feed::new(&one, FRAMES, Echo::Software);
+        // Its first unit, of a call after the one above.
+        let third = Feed::new(&next, FRAMES, Echo::Off { levels: false });
+        for feed in [&first, &second, &third, &first] {
             feed.run(&mut [0.0; FRAMES], |_, _| true);
         }
         let units = units.lock().unwrap();
-        assert_eq!(*units, [units[0], units[0] + 1, units[0]]);
-        assert!(units[0] > 0, "Mic::default names no unit");
+        let [a, b, c, again] = units[..] else {
+            panic!("{units:?}");
+        };
+        assert_eq!(a, again);
+        assert!(a != b && b != c && a != c, "{units:?}");
+        assert!(!units.contains(&0), "Mic::default names no unit");
     }
 
     /// Media levels every microphone but one whose platform levels it.
