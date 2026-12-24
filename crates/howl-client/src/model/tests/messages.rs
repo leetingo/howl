@@ -18,17 +18,11 @@ fn a_mention_goes_by_id_and_marks_the_message_that_names_this_user() {
         masked(out),
         [Out::Send(
             A,
-            ClientMsg::Say {
+            ClientMsg::from(Say {
                 channel: Some(LOBBY),
-                say_id: ANY,
-                text: "@user 2 hi".into(),
                 mentions: vec![bob],
-                image: None,
-                file: None,
-                command: None,
-                reply: None,
-                sticker: None,
-            }
+                ..Say::new(ANY, "@user 2 hi")
+            })
         )]
     );
     let me = Mention {
@@ -341,17 +335,10 @@ fn an_own_message_shows_at_once_and_turns_into_the_servers_copy() {
     let link = t.online(A, vec![]);
     let (kept, out) = t.say("one");
     let first = echo(&out, 5);
-    let say = ClientMsg::Say {
+    let say = ClientMsg::from(Say {
         channel: Some(LOBBY),
-        say_id: ANY,
-        text: "one".into(),
-        mentions: Vec::new(),
-        image: None,
-        file: None,
-        command: None,
-        reply: None,
-        sticker: None,
-    };
+        ..Say::new(ANY, "one")
+    });
     assert_eq!((kept, masked(out)), (true, vec![Out::Send(A, say)]));
     let second = echo(&t.say("one").1, 6);
     assert_ne!(first.say_id, second.say_id);
@@ -883,17 +870,10 @@ fn a_failed_message_is_resent_in_its_channel_only() {
     let again = echo(&out, 9);
     assert!(masked(out).contains(&Out::Send(
         A,
-        ClientMsg::Say {
+        ClientMsg::from(Say {
             channel: Some(LOBBY),
-            say_id: ANY,
-            text: "again".into(),
-            mentions: Vec::new(),
-            image: None,
-            file: None,
-            command: None,
-            reply: None,
-            sticker: None,
-        }
+            ..Say::new(ANY, "again")
+        })
     )),);
     assert_eq!(t.said(A), [s("again", Delivery::Sending)]);
     t.msg(A, link, heard(1, again));
@@ -1096,17 +1076,10 @@ fn a_failed_message_stays_until_the_user_resends_or_discards_it() {
     let out = t.resend(id);
     assert!(masked(out).contains(&Out::Send(
         A,
-        ClientMsg::Say {
+        ClientMsg::from(Say {
             channel: Some(LOBBY),
-            say_id: ANY,
-            text: "keep".into(),
-            mentions: Vec::new(),
-            image: None,
-            file: None,
-            command: None,
-            reply: None,
-            sticker: None,
-        }
+            ..Say::new(ANY, "keep")
+        })
     )));
 }
 
@@ -1302,17 +1275,10 @@ fn a_message_the_server_lost_a_blob_of_goes_again_once() {
     assert_eq!(t.said(A), [s("", sent), s("", Delivery::Failed)]);
     assert!(masked(t.say("still online").1).contains(&Out::Send(
         A,
-        ClientMsg::Say {
+        ClientMsg::from(Say {
             channel: Some(LOBBY),
-            say_id: ANY,
-            text: "still online".into(),
-            mentions: Vec::new(),
-            image: None,
-            file: None,
-            command: None,
-            reply: None,
-            sticker: None,
-        }
+            ..Say::new(ANY, "still online")
+        })
     )));
 }
 

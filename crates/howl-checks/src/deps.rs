@@ -34,6 +34,9 @@ const DEV: &[(&str, &str)] = &[
     (APP, "howl-client"),
 ];
 
+/// Features that hold what tests use: only a dev-dependency turns one on.
+const TEST_FEATURES: &[&str] = &["testing", "test-support"];
+
 /// Platform crate families, by name or by name and a `-` suffix, and the
 /// crates that may use them. A path into one is platform code (rule 3).
 pub const PLATFORM_CRATES: &[(&str, &[&str])] = &[
@@ -87,8 +90,24 @@ fn the_crate_graph_follows_the_layers() {
                 continue;
             }
         };
+        let tests_only =
+            |feature: &str| TEST_FEATURES.contains(&feature.rsplit('/').next().unwrap_or(feature));
+        for (feature, on) in &p.features {
+            if !tests_only(feature) && on.iter().any(|f| tests_only(f)) {
+                found.insert(format!(
+                    "{}: `{feature}` turns on {on:?}, which is for tests",
+                    p.name
+                ));
+            }
+        }
         for d in &p.deps {
             let edge = format!("{} -> {} ({:?})", p.name, d.name, d.kind);
+            if d.kind != Kind::Dev && d.features.iter().any(|f| tests_only(f)) {
+                found.insert(format!(
+                    "{edge}: turns on {:?}, which is for tests",
+                    d.features
+                ));
+            }
             let app = ws.package(&d.name).is_some_and(|p| p.is_app());
             if app || d.path.as_ref().is_some_and(|path| path.starts_with("apps")) {
                 found.insert(format!("{edge}: nothing depends on an app"));
@@ -118,8 +137,9 @@ fn the_crate_graph_follows_the_layers() {
     report(
         "1",
         "crate graph: a crate depends only on the crates its layer allows",
-        "Fix: route the use through the allowed crate. A new edge needs a decision in \
-         docs/architecture.md and a line in crates/howl-checks/src/deps.rs.",
+        "Fix: route the use through the allowed crate, and turn on a feature for tests in \
+         dev-dependencies. A new edge needs a decision in docs/architecture.md and a line in \
+         crates/howl-checks/src/deps.rs.",
         found,
     );
 }

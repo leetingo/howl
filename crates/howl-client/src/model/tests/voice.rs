@@ -481,16 +481,11 @@ fn played(sent: &[ClientMsg]) -> Vec<&ClientMsg> {
 fn a_message_goes_to_the_channel_viewed_in_voice_or_out_of_it() {
     let mut t = T::new();
     t.online(A, vec![]);
-    let say = |text: &str, channel| ClientMsg::Say {
-        channel: Some(channel),
-        say_id: ANY,
-        text: text.into(),
-        mentions: Vec::new(),
-        image: None,
-        file: None,
-        command: None,
-        reply: None,
-        sticker: None,
+    let say = |text: &str, channel| {
+        ClientMsg::from(Say {
+            channel: Some(channel),
+            ..Say::new(ANY, text)
+        })
     };
     t.m.updates();
     t.act(Action::ViewChat {

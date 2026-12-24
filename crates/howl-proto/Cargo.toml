@@ -12,6 +12,9 @@ cli = ["dep:lexopt"]
 update-http = ["dep:ureq"]
 # Streaming .tar.gz extraction for self-updating server tarballs.
 update-tar = ["dep:flate2"]
+# The `sample` module: for tests of the crates that use this one, never
+# for a product build.
+testing = []
 
 [dependencies]
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }

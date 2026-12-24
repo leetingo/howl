@@ -755,6 +755,7 @@ impl Budgets {
 #[cfg(test)]
 mod tests {
     use howl_proto::SayId;
+    use howl_proto::sample::Say;
     use tokio::io::DuplexStream;
 
     use super::*;
@@ -1046,17 +1047,10 @@ mod tests {
     }
 
     fn say(channel: Option<ChannelId>) -> ClientMsg {
-        ClientMsg::Say {
+        ClientMsg::from(Say {
             channel,
-            say_id: SayId::generate(),
-            text: "hi".into(),
-            mentions: Vec::new(),
-            image: None,
-            file: None,
-            command: None,
-            reply: None,
-            sticker: None,
-        }
+            ..Say::new(SayId::generate(), "hi")
+        })
     }
 
     fn state(off: bool, muted: bool) -> ClientMsg {
@@ -1817,17 +1811,7 @@ mod tests {
     async fn a_link_that_ends_drops_its_queue_before_the_hub_takes_its_join() {
         let (mut link, mut hub) = served(1 << 20).await;
         link.send(&hello()).await.unwrap();
-        let empty = ClientMsg::Say {
-            channel: None,
-            say_id: SayId::generate(),
-            text: String::new(),
-            mentions: Vec::new(),
-            image: None,
-            file: None,
-            command: None,
-            reply: None,
-            sticker: None,
-        };
+        let empty = ClientMsg::from(Say::new(SayId::generate(), ""));
         link.send(&empty).await.unwrap();
         let closed = link.recv::<ServerMsg>().await.unwrap();
         assert_eq!(closed, ServerMsg::Closed(CloseReason::BadMessage));
@@ -1841,21 +1825,14 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_say_whose_mention_misses_its_text_closes_with_bad_message() {
         let (mut link, _out, _hub) = logged_in(1 << 20).await;
-        let say = ClientMsg::Say {
-            channel: None,
-            say_id: SayId::generate(),
-            text: "hi Ann".into(),
+        let say = ClientMsg::from(Say {
             mentions: vec![howl_proto::Mention {
                 user: UserId([2; 32]),
                 start: 3,
                 end: 6,
             }],
-            image: None,
-            file: None,
-            command: None,
-            reply: None,
-            sticker: None,
-        };
+            ..Say::new(SayId::generate(), "hi Ann")
+        });
         link.send(&say).await.unwrap();
         assert_eq!(
             link.recv::<ServerMsg>().await.unwrap(),

@@ -7,6 +7,7 @@ use crate::common::{
     Session, blob_link, get, held, jpeg, open, put, released, run, start_at, start_running,
     start_with, wait_for,
 };
+use howl_proto::sample::Say;
 use howl_proto::{
     BlobReply, ChannelId, Chat, ClientMsg, Denied, Excerpt, HISTORY, Hash, Keypair, Mention, Open,
     Picture, PublicKey, Quote, RATE_WINDOW, Recall, RecalledBy, SayId, ServerMsg, UserId,
@@ -19,17 +20,11 @@ const LOBBY: ChannelId = ChannelId(1);
 const SIDE: ChannelId = ChannelId(2);
 
 fn text(text: &str, reply: Option<u64>) -> ClientMsg {
-    ClientMsg::Say {
+    ClientMsg::from(Say {
         channel: Some(LOBBY),
-        say_id: SayId::generate(),
-        text: text.into(),
-        mentions: Vec::new(),
-        image: None,
-        file: None,
-        command: None,
         reply,
-        sticker: None,
-    }
+        ..Say::new(SayId::generate(), text)
+    })
 }
 
 /// The next chat message `who` hears.
@@ -175,17 +170,11 @@ async fn a_reply_quotes_its_original_in_its_channel() {
     assert_eq!(third.reply, quote(&second), "one level");
     let lost = says(&mut ann, text("to no one", Some(7))).await;
     assert_eq!(lost.reply, None);
-    ann.send(ClientMsg::Say {
+    ann.send(ClientMsg::from(Say {
         channel: Some(SIDE),
-        say_id: SayId::generate(),
-        text: "elsewhere".into(),
-        mentions: Vec::new(),
-        image: None,
-        file: None,
-        command: None,
         reply: Some(first.seq),
-        sticker: None,
-    })
+        ..Say::new(SayId::generate(), "elsewhere")
+    }))
     .await;
     assert_eq!(heard(&mut ann).await.reply, None, "of another channel");
 
@@ -350,20 +339,16 @@ async fn a_login_reads_replies_to_it_and_no_recalled_mention() {
     let mine = says(&mut t.bob, text("who comes?", None)).await;
     let own = says(&mut t.bob, text("I do", Some(mine.seq))).await;
     drop(t.bob);
-    let at_bob = |words: &str| ClientMsg::Say {
-        channel: Some(LOBBY),
-        say_id: SayId::generate(),
-        text: format!("@Bob {words}"),
-        mentions: vec![Mention {
-            user: UserId(*t.bob_key.public()),
-            start: 0,
-            end: 4,
-        }],
-        image: None,
-        file: None,
-        command: None,
-        reply: None,
-        sticker: None,
+    let at_bob = |words: &str| {
+        ClientMsg::from(Say {
+            channel: Some(LOBBY),
+            mentions: vec![Mention {
+                user: UserId(*t.bob_key.public()),
+                start: 0,
+                end: 4,
+            }],
+            ..Say::new(SayId::generate(), format!("@Bob {words}"))
+        })
     };
     let mut said = Vec::new();
     for msg in [
@@ -518,22 +503,16 @@ async fn a_recalled_pictures_files_go_unless_another_message_names_them() {
         else {
             unreachable!()
         };
-        let picture = ClientMsg::Say {
+        let picture = ClientMsg::from(Say {
             channel,
-            say_id,
-            text: String::new(),
-            mentions: Vec::new(),
             image: Some(Picture {
                 full: Hash::of(&full),
                 thumb: Hash::of(thumb),
                 width: 640,
                 height: 480,
             }),
-            file: None,
-            command: None,
-            reply: None,
-            sticker: None,
-        };
+            ..Say::new(say_id, "")
+        });
         said.push(says(&mut t.bob, picture).await);
     }
     let reply = says(&mut t.bob, text("look", Some(said[0].seq))).await;
@@ -562,17 +541,10 @@ async fn a_recall_in_a_deleted_channel_harms_no_one() {
         let ClientMsg::Say { say_id, text, .. } = text(words, None) else {
             unreachable!()
         };
-        let aside = ClientMsg::Say {
+        let aside = ClientMsg::from(Say {
             channel: Some(SIDE),
-            say_id,
-            text,
-            mentions: Vec::new(),
-            image: None,
-            file: None,
-            command: None,
-            reply: None,
-            sticker: None,
-        };
+            ..Say::new(say_id, text)
+        });
         said.push(says(&mut ann, aside).await);
     }
     recalls(&mut ann, SIDE, said[0].seq).await;

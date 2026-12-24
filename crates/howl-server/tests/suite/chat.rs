@@ -6,6 +6,7 @@ use std::time::Duration;
 use crate::common::{
     Session, handshake, held, open, start_at, start_running, start_with, wait_for,
 };
+use howl_proto::sample::Say;
 use howl_proto::{
     ChannelId, ChannelRead, Chat, ClientMsg, CloseReason, HISTORY, KEPT_MENTIONS, Keypair,
     MAX_CHAT_CHARS, Mention, PAGE, PAGE_BURST, PAGE_WINDOW, Posted, PublicKey, RATE_BURST,
@@ -26,18 +27,8 @@ async fn says(
     text: &str,
     seen: &mut [&mut Session],
 ) -> Chat {
-    who.send(ClientMsg::Say {
-        channel: None,
-        say_id: SayId::generate(),
-        text: text.into(),
-        mentions: Vec::new(),
-        image: None,
-        file: None,
-        command: None,
-        reply: None,
-        sticker: None,
-    })
-    .await;
+    who.send(ClientMsg::from(Say::new(SayId::generate(), text)))
+        .await;
     let mut stamped = None;
     for member in std::iter::once(who).chain(seen.iter_mut().map(|m| &mut **m)) {
         loop {
@@ -127,16 +118,11 @@ async fn a_login_tells_what_its_user_read_and_the_mentions_they_did_not() {
         start: 0,
         end: 4,
     };
-    let to_bob = |text: &str| ClientMsg::Say {
-        channel: None,
-        say_id: SayId::generate(),
-        text: text.into(),
-        mentions: vec![at_bob],
-        image: None,
-        file: None,
-        command: None,
-        reply: None,
-        sticker: None,
+    let to_bob = |text: &str| {
+        ClientMsg::from(Say {
+            mentions: vec![at_bob],
+            ..Say::new(SayId::generate(), text)
+        })
     };
     moves(&mut ann, SIDE).await;
     let mut mentioned = Vec::new();
@@ -211,21 +197,14 @@ async fn mentions(who: &mut Session, whom: UserId, text: &str, n: usize) -> Vec<
         if i % RATE_BURST == 0 {
             advance(RATE_WINDOW).await;
         }
-        who.send(ClientMsg::Say {
-            channel: None,
-            say_id: SayId::generate(),
-            text: format!("@Bob {text} {i}"),
+        who.send(ClientMsg::from(Say {
             mentions: vec![Mention {
                 user: whom,
                 start: 0,
                 end: 4,
             }],
-            image: None,
-            file: None,
-            command: None,
-            reply: None,
-            sticker: None,
-        })
+            ..Say::new(SayId::generate(), format!("@Bob {text} {i}"))
+        }))
         .await;
         stamped.push(loop {
             if let ServerMsg::Chat { chat, .. } = who.next().await {
@@ -352,18 +331,8 @@ async fn a_chat_out_of_bounds_ends_the_link() {
         ] {
             let bob_inv = ann.invite(false).await;
             let mut bob = Session::join(addr, &key, "Bob", bob_inv).await;
-            bob.send(ClientMsg::Say {
-                channel: None,
-                say_id: SayId::generate(),
-                text: bad,
-                mentions: Vec::new(),
-                image: None,
-                file: None,
-                command: None,
-                reply: None,
-                sticker: None,
-            })
-            .await;
+            bob.send(ClientMsg::from(Say::new(SayId::generate(), bad)))
+                .await;
             assert_eq!(bob.next().await, ServerMsg::Closed(CloseReason::BadMessage));
             ann.until(&ServerMsg::Left(bob.id)).await;
         }
@@ -440,17 +409,7 @@ async fn a_say_sent_again_gets_back_the_message_taken_before() {
     let bob_inv = ann.invite(false).await;
     let mut bob = Session::join(addr, &key, "Bob", bob_inv).await;
     let say_id = SayId::generate();
-    let say = |text: &str| ClientMsg::Say {
-        channel: None,
-        say_id,
-        text: text.into(),
-        mentions: Vec::new(),
-        image: None,
-        file: None,
-        command: None,
-        reply: None,
-        sticker: None,
-    };
+    let say = |text: &str| ClientMsg::from(Say::new(say_id, text));
     ann.send(say("once")).await;
     let taken = loop {
         if let ServerMsg::Chat { chat, .. } = ann.next().await {
@@ -491,18 +450,7 @@ const WRITES: usize = 128;
 /// Sends a `Say` of `text` from `who`, and gives its `say_id`.
 async fn send_say(who: &mut Session, text: &str) -> SayId {
     let say_id = SayId::generate();
-    who.send(ClientMsg::Say {
-        channel: None,
-        say_id,
-        text: text.into(),
-        mentions: Vec::new(),
-        image: None,
-        file: None,
-        command: None,
-        reply: None,
-        sticker: None,
-    })
-    .await;
+    who.send(ClientMsg::from(Say::new(say_id, text))).await;
     say_id
 }
 
@@ -621,17 +569,10 @@ async fn mentions_of_members_stay_with_their_message() {
     let at = |user, start, end| Mention { user, start, end };
     let text = "@Bob @Zed hi";
     let stranger = UserId([9; 32]);
-    ann.send(ClientMsg::Say {
-        channel: None,
-        say_id: SayId::generate(),
-        text: text.into(),
+    ann.send(ClientMsg::from(Say {
         mentions: vec![at(bob.id, 0, 4), at(stranger, 5, 9)],
-        image: None,
-        file: None,
-        command: None,
-        reply: None,
-        sticker: None,
-    })
+        ..Say::new(SayId::generate(), text)
+    }))
     .await;
     let chat = loop {
         if let ServerMsg::Chat { chat, .. } = bob.next().await {
