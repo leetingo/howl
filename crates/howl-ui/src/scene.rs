@@ -1453,6 +1453,59 @@ impl Phase {
     }
 }
 
+/// What the dock's call capsule says on both apps: the channel, and a line
+/// under it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallCapsule {
+    pub title: String,
+    pub line: CallLine,
+}
+
+/// The line under the capsule's title.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CallLine {
+    /// The server's name.
+    Place(String),
+    /// The link is on its way, with the time left before the next try.
+    Waiting(String),
+    /// Why this user cannot talk.
+    Problem(String),
+}
+
+impl CallLine {
+    pub fn text(&self) -> &str {
+        match self {
+            CallLine::Place(t) | CallLine::Waiting(t) | CallLine::Problem(t) => t,
+        }
+    }
+}
+
+impl CallCapsule {
+    /// Of the call's server, with why this user cannot talk (`error`),
+    /// which goes before the link's state, which goes before the place.
+    /// `None` while online in no channel. Before a room says the channel,
+    /// the server's name is the title.
+    pub fn of(call: &Server, error: Option<Word>, now_ms: u64) -> Option<CallCapsule> {
+        let phase = Phase::of(Some(call));
+        let channel = call.room.as_ref().and_then(my_channel);
+        let line = if let Some(why) = error {
+            CallLine::Problem(why.get().to_owned())
+        } else if phase != Phase::Online {
+            let word = phase.call_state().unwrap_or_default().get();
+            let left = phase.notice(now_ms).and_then(|n| n.retry_left);
+            let parts: Vec<&str> = std::iter::once(word).chain(left.as_deref()).collect();
+            CallLine::Waiting(strings::spoken(&parts))
+        } else {
+            channel?;
+            CallLine::Place(call.label.clone())
+        };
+        Some(CallCapsule {
+            title: channel.unwrap_or(&call.label).to_owned(),
+            line,
+        })
+    }
+}
+
 /// The one action a phase's notice offers when the user can act.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PhaseAction {
@@ -2868,6 +2921,35 @@ mod tests {
         let bars = [Signal::Measuring, Signal::Good(5), poor].map(Signal::bars);
         assert_eq!(bars, [3, 3, 2]);
         assert_eq!(Signal::Reconnecting.bars(), 0);
+    }
+
+    /// The capsule says the most pressing thing: why this user cannot talk,
+    /// then the link, then where the call is.
+    #[test]
+    fn the_call_capsule_says_what_matters_most() {
+        let of = |s: &Server, error| CallCapsule::of(s, error, 2_000).map(|c| (c.title, c.line));
+        let mut s = server(Status::Online, Some(room(1, vec![member(1, 1)])));
+        let channel = my_channel(s.room.as_ref().unwrap()).unwrap().to_owned();
+        let place = CallLine::Place(s.label.clone());
+        assert_eq!(of(&s, None), Some((channel.clone(), place)));
+        let silenced = CallLine::Problem(strings::SILENCED.get().into());
+        let said = Some((channel.clone(), silenced));
+        assert_eq!(of(&s, Some(strings::SILENCED)), said);
+
+        s.status = retrying(1, 5_000);
+        let waiting = CallLine::Waiting("正在重连，3 s".into());
+        assert_eq!(of(&s, None), Some((channel, waiting)));
+        assert_eq!(of(&s, Some(strings::SILENCED)), said);
+
+        s.room = None;
+        s.status = Status::Connecting { attempt: 0 };
+        let connecting = CallLine::Waiting("正在连接".into());
+        assert_eq!(of(&s, None), Some((s.label.clone(), connecting)));
+
+        let mut nowhere = room(1, vec![member(1, 1)]);
+        nowhere.channels.clear();
+        let nowhere = server(Status::Online, Some(nowhere));
+        assert_eq!(of(&nowhere, None), None);
     }
 
     /// With voice blocked, no round trip makes the link good, and the
