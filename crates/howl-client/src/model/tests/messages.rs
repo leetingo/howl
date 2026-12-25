@@ -275,11 +275,11 @@ fn the_chat_shown_goes_with_its_channel_and_the_send_target_with_it() {
         server: A,
         channel: Some(SIDE),
     });
-    t.m.updates();
+    t.updates();
     let mut gone = two_channels();
     gone.channels.pop();
     t.msg(A, link, ServerMsg::Server(gone));
-    let chats: Vec<_> = (t.m.updates().into_iter())
+    let chats: Vec<_> = (t.updates().into_iter())
         .filter_map(|u| match u {
             Update::Chat { server: A, chat } => Some(chat.map(|c| c.channel)),
             _ => None,
@@ -1210,9 +1210,9 @@ fn the_chat_shows_a_suffix_once_a_join_or_rename_shares_a_name() {
             },
         ),
     );
-    t.m.updates();
+    t.updates();
     let chat_suffix = |t: &mut T| {
-        (t.m.updates().into_iter()).find_map(|u| match u {
+        (t.updates().into_iter()).find_map(|u| match u {
             Update::Chat { chat: Some(c), .. } => Some(c.messages[0].suffix.clone()),
             _ => None,
         })
@@ -1223,7 +1223,7 @@ fn the_chat_shows_a_suffix_once_a_join_or_rename_shares_a_name() {
     };
     t.msg(A, link, ServerMsg::Joined(wide));
     assert_eq!(t.chat(A).unwrap().messages[0].suffix, None, "width");
-    t.m.updates();
+    t.updates();
     t.msg(
         A,
         link,
@@ -1234,7 +1234,7 @@ fn the_chat_shows_a_suffix_once_a_join_or_rename_shares_a_name() {
     );
     assert_eq!(chat_suffix(&mut t), Some(Some("#0202".into())));
     t.msg(A, link, ServerMsg::Left(UserId([3; 32])));
-    t.m.updates();
+    t.updates();
     t.msg(
         A,
         link,
@@ -1948,21 +1948,15 @@ fn a_cache_kept_before_presence_lines_comes_back_whole_from_the_server() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("howl.db");
     let bob = UserId([2; 32]);
-    let mut t = T::with(Store::open(&path, ME).unwrap());
-    let link = t.online(A, vec![user(2, 1)]);
-    for seq in [1].into_iter().chain(3..=27) {
-        t.msg(A, link, heard(1, chat(bob, seq, "hi")));
-    }
-    drop(t);
-    crate::store::before_schema_7(&path);
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute_batch(
-            "ALTER TABLE setting DROP COLUMN share_game;
-             DROP TABLE presence;
-             PRAGMA user_version = 4;",
+    let line = |seq| {
+        format!(
+            "INSERT INTO message (seq, server, channel, author, name, at, text, delivery, say_id)
+                 VALUES ({seq}, x'{}', 1, zeroblob(32), 'Bob', {seq}, 'hi', 0, zeroblob(6));",
+            "0a".repeat(32)
         )
-        .unwrap();
+    };
+    let kept: String = [1].into_iter().chain(3..=27).map(line).collect();
+    crate::store::old_store(&path, 4, &kept);
 
     let mut t = T::with(Store::open(&path, ME).unwrap());
     let link = t.online(A, vec![user(2, 1)]);
@@ -1984,4 +1978,97 @@ fn a_cache_kept_before_presence_lines_comes_back_whole_from_the_server() {
     t.msg(A, link, page);
     assert_eq!(shown_events(&mut t), [2]);
     assert_eq!(t.chat(A).unwrap().messages.len(), 26);
+}
+
+/// The server kept "one" of this user's in Side as 1, but the link went
+/// before its echo; then Bob said "two" there. The next login finds `tail`
+/// newest in Side. Returns its link, the failed line and the echo.
+fn echo_lost(t: &mut T, tail: u64) -> (u64, i64, howl_proto::Chat) {
+    let link = t.online(A, vec![user(2, 1)]);
+    t.msg(A, link, unread_to([0, 0], [0, 0]));
+    let _ = t.m.say(A, SIDE, "one", None, None);
+    let one = echo(&t.step(), 1);
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    let link = T::dialed(&t.retry(A), A);
+    t.welcome(A, link, &["Lobby", "Side"]);
+    t.msg(A, link, unread_to([0, tail], [0, tail]));
+    let out = t.act(Action::ViewChat {
+        server: A,
+        channel: Some(SIDE),
+    });
+    assert_eq!(pages(&out), [(SIDE, u64::MAX)]);
+    let id = t.chat(A).unwrap().messages[0].id;
+    (link, id, one)
+}
+
+/// The echo of a message sent again overtakes the page that holds it and
+/// what others said since: the page still comes in, so none of theirs is
+/// left out, here or in the store.
+#[test]
+fn a_message_sent_again_before_the_page_hides_no_other() {
+    let mut t = T::new();
+    let (link, id, one) = echo_lost(&mut t, 2);
+    t.resend(id);
+    t.msg(A, link, heard(2, one.clone()));
+    let page = ServerMsg::Page {
+        channel: SIDE,
+        before: u64::MAX,
+        chats: vec![one, chat(UserId([2; 32]), 2, "two")],
+        events: Vec::new(),
+        start: true,
+    };
+    assert_eq!(pages(&t.msg(A, link, page)), []);
+    let whole = [s("one", Delivery::Sent), s("two", Delivery::Sent)];
+    assert_eq!(t.said(A), whole);
+    assert_eq!(t.kept(A), whole);
+}
+
+/// More presence lines came since than a page holds, so what the login
+/// brings stops short of the message sent again: it leaves the chat until
+/// the user pages back to it, past what others said.
+#[test]
+fn a_message_sent_again_from_before_the_lines_held_comes_with_its_page() {
+    let mut t = T::new();
+    let bob = UserId([2; 32]);
+    let (link, id, one) = echo_lost(&mut t, 111);
+    let page = |before, chats, events, start| ServerMsg::Page {
+        channel: SIDE,
+        before,
+        chats,
+        events: presences(2, events),
+        start,
+    };
+    let newest = vec![chat(bob, 111, "three")];
+    t.msg(A, link, page(u64::MAX, newest, 15..=110, false));
+    t.resend(id);
+    t.msg(A, link, heard(2, one.clone()));
+    assert_eq!(t.said(A), [s("three", Delivery::Sent)]);
+    assert_eq!(pages(&t.act(Action::Older(A))), [(SIDE, 15)]);
+    let rest = vec![one, chat(bob, 2, "two")];
+    t.msg(A, link, page(15, rest, 3..=14, true));
+    let all = ["one", "two", "three"].map(|text| s(text, Delivery::Sent));
+    assert_eq!(t.said(A), all);
+}
+
+/// The picture of a message sent again stays on this device until the page
+/// brings the message back, as the server took it.
+#[test]
+fn a_picture_sent_again_before_the_page_is_not_fetched() {
+    let mut t = T::new();
+    let link = t.online(A, vec![]);
+    t.show(picture(1));
+    t.blob(A, link, BlobEvent::Stored(hash(1)));
+    let one = echo(&t.blob(A, link, BlobEvent::Stored(hash(101))), 1);
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    let link = T::dialed(&t.retry(A), A);
+    t.welcome(A, link, &["Lobby", "Side"]);
+    t.msg(A, link, unread_to([2, 0], [2, 0]));
+    let id = t.chat(A).unwrap().messages[0].id;
+    t.resend(id);
+    for n in [1, 101] {
+        t.blob(A, link, BlobEvent::Stored(hash(n)));
+    }
+    t.msg(A, link, heard(1, one));
+    assert_eq!(t.said(A), []);
+    assert_eq!(t.deleted(), []);
 }

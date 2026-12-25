@@ -229,6 +229,8 @@ impl Voice {
     }
 }
 
+// A method with a default counts too: left out, it does nothing, in silence.
+#[deny(clippy::missing_trait_methods)]
 impl Media for Voice {
     fn output_carries_mic(&self) -> bool {
         howl_audio::OUTPUT_CARRIES_MIC

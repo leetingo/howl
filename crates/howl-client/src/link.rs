@@ -815,11 +815,12 @@ impl Online {
                         }
                     };
                     check = Some(Check { asked, until: now + CHECK_WAIT });
-                    // The answer says nothing of the voice's way: a NAT may
-                    // give it a new port now, which the server learns from
-                    // the next datagram.
+                    // The answer says nothing of the voice's way or a lane's:
+                    // a NAT may give either a new port now, which the server
+                    // learns from the next datagram.
                     keepalive = Keepalive::afresh(now);
                     reach.afresh(now);
+                    self.gather.afresh(now);
                 }
                 () = sleep_until(silent) => return Some(LinkFailure::Timeout),
             }

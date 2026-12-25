@@ -4,11 +4,11 @@ use super::*;
 #[test]
 fn a_step_reports_only_the_blocks_that_changed() {
     let mut t = T::new();
-    t.m.updates();
+    t.updates();
     let link = t.online(A, vec![user(2, 1)]);
-    t.m.updates();
+    t.updates();
     let kinds = |t: &mut T| -> Vec<&'static str> {
-        (t.m.updates().iter())
+        (t.updates().iter())
             .map(|u| match u {
                 Update::Settings(_) => "settings",
                 Update::Servers(_) => "servers",

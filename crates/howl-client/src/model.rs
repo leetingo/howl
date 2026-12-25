@@ -554,7 +554,7 @@ impl Model {
                 if self.set_pref(|p| &mut p.share_volume, volume) {
                     let gain = volume.gain();
                     let sounds =
-                        (self.servers.iter()).filter_map(|e| e.room.as_ref()?.shares.sound);
+                        (self.servers.iter()).filter_map(|e| e.room.as_ref()?.shares.on_link.sound);
                     self.fx
                         .extend(sounds.map(|speaker| Out::Gain { speaker, gain }));
                 }
@@ -644,6 +644,7 @@ impl Model {
                 if let Some(c) = e.conn.session_mut() {
                     c.outbox.renew([image]);
                 }
+                self.fx.chat_changed(server);
             }
             Action::OpenStickers(server) => {
                 let Some(e) = entry(&mut self.servers, server) else {
@@ -2139,7 +2140,7 @@ impl Model {
         if e.conn.session()?.link != link {
             return None;
         }
-        e.room.as_ref()?.shares.sound
+        e.room.as_ref()?.shares.on_link.sound
     }
 
     /// Whom the microphone's packets are for: the people in one channel

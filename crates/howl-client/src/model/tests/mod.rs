@@ -35,6 +35,7 @@ mod room;
 mod settings;
 mod shares;
 mod show;
+mod sim;
 mod stickers;
 mod talk;
 mod voice;
@@ -140,6 +141,8 @@ struct T {
     files: Vec<FileJob>,
     /// The files the disk fails to write, or finds changed.
     bad_files: HashSet<Hash>,
+    /// What the front end was told since the last `updates`.
+    news: Vec<Update>,
 }
 
 impl T {
@@ -173,6 +176,7 @@ impl T {
             now: Instant::now(),
             files: Vec::new(),
             bad_files: HashSet::new(),
+            news: Vec::new(),
         };
         t.act(Action::SetName("Ann".into()));
         for key in [A, B] {
@@ -190,9 +194,30 @@ impl T {
         t
     }
 
-    /// Ends a step, as the loop does, with the files task done with what
-    /// it was asked; returns all else the model asked for.
+    /// Ends a step, as the loop does: the front end is told what changed.
+    /// Returns what the model asked for.
     fn step(&mut self) -> Vec<Out> {
+        let outs = self.run_out();
+        self.tell();
+        outs
+    }
+
+    /// Tells the front end what changed. A change the model did not mark
+    /// is told to no one, and fails here.
+    fn tell(&mut self) {
+        self.news.extend(self.m.updates());
+        self.m.assert_told();
+    }
+
+    /// What the front end was told since the last call.
+    fn updates(&mut self) -> Vec<Update> {
+        self.tell();
+        std::mem::take(&mut self.news)
+    }
+
+    /// Does what the model asked of the store and the files task; returns
+    /// all else it asked for.
+    fn run_out(&mut self) -> Vec<Out> {
         let mut outs = Vec::new();
         loop {
             let writes = self.m.take_writes();
@@ -779,7 +804,7 @@ impl T {
     }
 
     fn bad_images(&mut self) -> Vec<ImageError> {
-        (self.m.updates().into_iter())
+        (self.updates().into_iter())
             .filter_map(|u| match u {
                 Update::BadImage(why) => Some(why),
                 _ => None,
@@ -822,7 +847,7 @@ impl T {
 
     /// The answers to `FetchFile` since the last updates.
     fn fetched(&mut self) -> Vec<(Hash, Result<std::path::PathBuf, Unfetched>)> {
-        (self.m.updates().into_iter())
+        (self.updates().into_iter())
             .filter_map(|u| match u {
                 Update::Fetched {
                     server: A,

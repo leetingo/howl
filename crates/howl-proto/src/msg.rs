@@ -1825,14 +1825,29 @@ impl Chat {
 
     /// Takes away all it says, and notes who recalled it.
     pub fn recall(&mut self, by: RecalledBy) {
-        self.text.clear();
-        self.mentions.clear();
-        self.image = None;
-        self.file = None;
-        self.sticker = None;
-        self.command = None;
-        self.reply = None;
-        self.recalled = Some(by);
+        // It names every field, so none is added without a choice here.
+        let Self {
+            seq: _,
+            from: _,
+            say_id: _,
+            name: _,
+            color: _,
+            at: _,
+            bot: _,
+            text,
+            mentions,
+            image,
+            file,
+            sticker,
+            command,
+            reply,
+            recalled,
+        } = self;
+        text.clear();
+        mentions.clear();
+        (*image, *file, *sticker) = (None, None, None);
+        (*command, *reply) = (None, None);
+        *recalled = Some(by);
     }
 
     /// The blobs it names.
@@ -1870,15 +1885,13 @@ impl Chat {
                 && line(&said.text, EXCERPT_CHARS)
                 && (said.file.as_deref()).is_none_or(|name| line(name, EXCERPT_CHARS))
         });
-        let silent = self.text.is_empty()
-            && self.mentions.is_empty()
-            && self.image.is_none()
-            && self.file.is_none()
-            && self.sticker.is_none()
-            && self.command.is_none()
-            && self.reply.is_none();
         let alone = self.sticker.is_none() || self.command.is_none();
-        quote && alone && (self.recalled.is_none() || silent)
+        let silent = self.recalled.is_none_or(|by| {
+            let mut left = self.clone();
+            left.recall(by);
+            left == *self
+        });
+        quote && alone && silent
     }
 }
 
@@ -2891,19 +2904,41 @@ mod tests {
     fn a_recalled_message_says_nothing() {
         let said = worst_reply(7, MAX_CHAT_CHARS, 1);
         assert!(said.whole());
-        let mut recalled = said.clone();
+        let hash = Hash([1; 32]);
+        let mut recalled = Chat {
+            image: Some(Picture {
+                full: hash,
+                thumb: hash,
+                width: 1,
+                height: 1,
+            }),
+            sticker: Some(Sticker {
+                hash,
+                width: 1,
+                height: 1,
+            }),
+            command: Some(Invoke {
+                bot: UserId([1; 32]),
+                name: "roll".into(),
+            }),
+            ..said.clone()
+        };
         recalled.recall(RecalledBy::Author);
         assert!(recalled.whole());
         assert_eq!(recalled.excerpt(), None);
-        assert_eq!(
-            (recalled.seq, recalled.from, recalled.at),
-            (said.seq, said.from, said.at)
-        );
         let both = Chat {
             recalled: Some(RecalledBy::Author),
-            ..said
+            ..said.clone()
         };
         assert!(!both.whole());
+        let left = Chat {
+            text: String::new(),
+            mentions: Vec::new(),
+            file: None,
+            reply: None,
+            ..both
+        };
+        assert_eq!(recalled, left);
     }
 
     /// A peer before revision 8 gets no recalled message, no word of a

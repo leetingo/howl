@@ -144,6 +144,8 @@ impl<E: Encoding + 'static> Share<E> {
     }
 }
 
+// A method with a default counts too: left out, it does nothing, in silence.
+#[deny(clippy::missing_trait_methods)]
 impl<E: Encoding> Encoding for Turning<E> {
     fn keyframe(&self, layer: u8) {
         if let Some(encoder) = &self.run.lock().unwrap().encoder {

@@ -487,12 +487,12 @@ fn a_message_goes_to_the_channel_viewed_in_voice_or_out_of_it() {
             ..Say::new(ANY, text)
         })
     };
-    t.m.updates();
+    t.updates();
     t.act(Action::ViewChat {
         server: A,
         channel: Some(SIDE),
     });
-    let sent = t.m.updates().into_iter().find_map(|u| match u {
+    let sent = t.updates().into_iter().find_map(|u| match u {
         Update::Servers(s) => s[0].room.as_ref().map(|r| r.viewing),
         _ => None,
     });

@@ -56,7 +56,7 @@ fn asked(out: &[Out], key: ServerKey) -> Vec<ClientMsg> {
 
 /// The answers about extensions the front end gets now.
 fn answers(t: &mut T) -> Vec<Update> {
-    (t.m.updates().into_iter())
+    (t.updates().into_iter())
         .filter(|u| matches!(u, Update::Extensions { .. } | Update::ExtensionLink { .. }))
         .collect()
 }
@@ -267,7 +267,7 @@ fn an_admin_sets_and_removes_an_extension() {
 fn an_extension_link_answers_its_request_or_its_refusal() {
     let mut t = T::new();
     let (link, _) = online_at(&mut t, A, WIRE_REV);
-    t.m.updates();
+    t.updates();
     let ask = |request| Action::CreateExtensionLink { server: A, request };
     assert_eq!(asked(&t.act(ask(7)), A), [ClientMsg::ExtensionLink]);
     assert_eq!(asked(&t.act(ask(8)), A), [ClientMsg::ExtensionLink]);
