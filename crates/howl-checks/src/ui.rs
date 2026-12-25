@@ -731,3 +731,132 @@ fn popups_opened_by_hand_are_found() {
         assert_eq!(bad(body), 0, "{body}");
     }
 }
+
+/// Presses that only the pointer has, each by its app, its test id and what
+/// the keyboard and the screen reader have for it.
+const POINTER_ONLY: &[(&str, &str, &str)] = &[
+    ("desktop", "resend", "重新发送 in the message row's menu"),
+    (
+        "desktop",
+        "cancel-reply",
+        "Escape in the field, which keeps the focus",
+    ),
+    (
+        "desktop",
+        "menu-item",
+        "the arrow keys and Return, as the key keeps the focus",
+    ),
+    ("desktop", "share-view", "the key 全屏"),
+    ("desktop", "watch-lost", "the slider under it"),
+    ("desktop", "avatar", "更换头像… under it"),
+];
+
+/// Finds `.on_press(..)` in a chain that takes the view from the keyboard
+/// or the screen reader for good, with the chain's test id.
+#[derive(Default)]
+struct PointerOnly(Vec<(usize, Option<String>)>);
+
+impl PointerOnly {
+    fn of(items: &[Item]) -> Vec<(usize, Option<String>)> {
+        let mut v = Self::default();
+        items.iter().for_each(|i| v.visit_item(i));
+        v.0
+    }
+}
+
+impl<'ast> Visit<'ast> for PointerOnly {
+    fn visit_expr_method_call(&mut self, last: &'ast ExprMethodCall) {
+        let (mut press, mut hidden, mut id) = (None, false, None);
+        let mut call = last;
+        let start = loop {
+            let arg = call.args.first();
+            match unraw(&call.method).as_str() {
+                "on_press" => press = Some(span_line(call.method.span())),
+                "focusable" | "accessible" => {
+                    let off = |e: &Expr| matches!(e, Expr::Lit(l) if matches!(&l.lit, Lit::Bool(b) if !b.value));
+                    hidden |= arg.is_some_and(off);
+                }
+                "test_id" => id = arg.and_then(eval_str_expr),
+                _ => {}
+            }
+            call.args.iter().for_each(|a| self.visit_expr(a));
+            match &*call.receiver {
+                Expr::MethodCall(next) => call = next,
+                start => break start,
+            }
+        };
+        self.visit_expr(start);
+        if let Some(at) = press.filter(|_| hidden) {
+            self.0.push((at, id));
+        }
+    }
+
+    fn visit_macro(&mut self, mac: &'ast Macro) {
+        visit_macro_args(mac, self);
+    }
+}
+
+#[test]
+fn a_press_is_the_keyboards_and_the_screen_readers_too() {
+    let mut found = BTreeSet::new();
+    let mut used = BTreeSet::new();
+    for m in ui_modules().iter().filter(|m| m.file.starts_with("apps")) {
+        for (at, id) in PointerOnly::of(&m.items) {
+            let known = POINTER_ONLY.iter().find(|(app, known, _)| {
+                m.file.starts_with(format!("apps/{app}")) && id.as_deref() == Some(known)
+            });
+            if let Some((app, known, _)) = known {
+                used.insert((app, known));
+            } else {
+                let id = id.unwrap_or_default();
+                found.insert(format!(
+                    "{}:{at} `.on_press(..)` of {id:?}",
+                    m.file.display()
+                ));
+            }
+        }
+    }
+    for (app, id, _) in POINTER_ONLY {
+        if !used.contains(&(app, id)) {
+            found.insert(format!(
+                "{app} has no {id:?} any more: take it off POINTER_ONLY"
+            ));
+        }
+    }
+    report(
+        "5g",
+        "UI: a press is a stop of the keyboard and an element of the screen reader",
+        "Fix: drop `.focusable(false)` and `.accessible(false)`, or, where another control does the same, name it in POINTER_ONLY.",
+        found,
+    );
+}
+
+#[test]
+fn presses_of_the_pointer_alone_are_found() {
+    let hits = |body: &str| {
+        let file = syn::parse_file(&format!("fn f() {{ {body} }}")).unwrap();
+        PointerOnly::of(&file.items)
+    };
+    for body in [
+        "view().focusable(false).on_press(go);",
+        "view().on_press(go).accessible(false);",
+        "key().focusable(false).accessible(false).on_press(move || open());",
+        "row().child(view().focusable(false).on_press(go));",
+        "when(a, move || view().accessible(false).child(x).on_press(go));",
+        "vec![view().focusable(false).on_press(go)];",
+    ] {
+        assert_eq!(hits(body).len(), 1, "{body}");
+    }
+    let named = hits("view().focusable(false).test_id(\"x\").on_press(go);");
+    assert_eq!(named[0].1.as_deref(), Some("x"));
+    for body in [
+        "view().on_press(go);",
+        "view().focusable(false).child(x);",
+        "view().accessible(true).on_press(go);",
+        "view().focusable(can).on_press(go);",
+        "view().focusable(false).child(view().on_press(go));",
+        "view().on_press(go).child(view().accessible(false));",
+    ] {
+        assert!(hits(body).is_empty(), "{body}");
+    }
+}

@@ -20,7 +20,8 @@
 //! 9. Nothing moves as a call starts or ends: the text's two lines change
 //!    where they stand.
 //!
-//! `tests/ui/dock.rs` measures the regions and presses them.
+//! `howl-checks` refuses a press the keyboard or the screen reader cannot
+//! reach, and `tests/ui/dock.rs` measures the regions and presses them.
 
 use howl_ui::icons;
 use howl_ui::live::core;
