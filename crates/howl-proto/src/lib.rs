@@ -1,5 +1,8 @@
 //! Messages and the encrypted link shared by the Howl server and client.
 
+// It panics when the line cannot be written; `log` does not.
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
+
 mod blob;
 #[cfg(feature = "cli")]
 pub mod cli;

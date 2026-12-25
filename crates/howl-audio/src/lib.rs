@@ -6,6 +6,8 @@
 //! It also holds the push-to-talk trigger, the global key or button that
 //! opens the microphone, as the one other device input Howl reads.
 
+// It panics when the line cannot be written.
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
 // The unit tests share the helpers of the test binaries, which name this
 // crate from outside.
 #[cfg(test)]

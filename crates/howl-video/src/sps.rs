@@ -13,9 +13,16 @@ pub fn of_keyframe(codec: Codec, data: &[u8]) -> Option<(u32, u32)> {
             let obus = obu::obus(data)?;
             let header = obus.iter().find(|o| o.kind == obu::SEQUENCE_HEADER)?;
             let header = SequenceHeader::parse(header.payload)?;
-            Some((header.width, header.height))
+            Some((header.width, header.height)).filter(sane)
         }
     }
+}
+
+/// The stream is another user's: a side of no pixels, or of more than twice
+/// what a share is made at (`size::fit`), comes from a damaged one.
+fn sane(&(width, height): &(u32, u32)) -> bool {
+    let side = 1..=16_384;
+    side.contains(&width) && side.contains(&height)
 }
 
 /// The size in pixels, after the cropping, that the SPS among `params`
@@ -31,6 +38,7 @@ pub(crate) fn size(codec: Codec, params: &[&[u8]]) -> Option<(u32, u32)> {
             .and_then(|u| h265(u)),
         Codec::Av1 => None,
     }
+    .filter(sane)
 }
 
 /// The bits of a NAL unit's payload, without its emulation prevention.
@@ -153,16 +161,23 @@ fn h264(unit: &[u8]) -> Option<(u32, u32)> {
         (2, _) => (2, lines),
         _ => (1, lines),
     };
-    let width = (width_mbs * 16).checked_sub((crop[0] + crop[1]) * unit_x)?;
-    let height = (lines * height_units * 16).checked_sub((crop[2] + crop[3]) * unit_y)?;
-    Some((width, height))
+    Some((
+        cropped(width_mbs, 16, crop[0], crop[1], unit_x)?,
+        cropped(height_units, 16 * lines, crop[2], crop[3], unit_y)?,
+    ))
+}
+
+/// `count` blocks of `block` pixels without `unit` pixels for each of the
+/// two crops; `None` for what no u32 holds.
+fn cropped(count: u32, block: u32, start: u32, end: u32, unit: u32) -> Option<u32> {
+    (count.checked_mul(block)?).checked_sub(start.checked_add(end)?.checked_mul(unit)?)
 }
 
 fn scaling_list(b: &mut Bits, size: usize) -> Option<()> {
-    let (mut last, mut next) = (8, 8);
+    let (mut last, mut next) = (8_i32, 8);
     for _ in 0..size {
         if next != 0 {
-            next = (last + b.se()? + 256) % 256;
+            next = last.wrapping_add(b.se()?) & 0xff;
         }
         if next != 0 {
             last = next;
@@ -208,8 +223,8 @@ fn h265(unit: &[u8]) -> Option<(u32, u32)> {
         _ => (1, 1),
     };
     Some((
-        width.checked_sub((crop[0] + crop[1]) * unit_x)?,
-        height.checked_sub((crop[2] + crop[3]) * unit_y)?,
+        cropped(width, 1, crop[0], crop[1], unit_x)?,
+        cropped(height, 1, crop[2], crop[3], unit_y)?,
     ))
 }
 
@@ -235,5 +250,72 @@ mod tests {
         assert_eq!(size(Codec::H264, &[&[0x67, 0x64, 0x00]]), None);
         assert_eq!(size(Codec::H265, &[&[0x42, 0x01, 0x01]]), None);
         assert_eq!(size(Codec::H264, &[&[0x68, 0xee]]), None, "no SPS");
+    }
+
+    #[test]
+    fn the_largest_share_is_sane() {
+        assert!(sane(&(8192, 4320)) && sane(&(4320, 8192)) && sane(&(2, 2)));
+    }
+
+    #[test]
+    fn an_av1_header_names_a_sane_size_or_none() {
+        // Sides of 16 bits: 64 pixels, then 65,536.
+        let small = [0x0a, 9, 8, 0x3f, 0xc0, 0x0f, 0xc0, 0x0f, 0xc0, 0, 0x80];
+        assert_eq!(of_keyframe(Codec::Av1, &small), Some((64, 64)));
+        let large = [0x0a, 9, 8, 0x3f, 0xff, 0xff, 0xff, 0xff, 0xc0, 0, 0x80];
+        assert_eq!(of_keyframe(Codec::Av1, &large), None);
+    }
+
+    #[test]
+    fn a_scaling_list_takes_any_delta() {
+        // se(v) at its largest.
+        let mut b = Bits::new(&[0, 0, 0, 1, 0xff, 0xff, 0xff, 0xfc]);
+        assert_eq!(scaling_list(&mut b, 1), Some(()));
+    }
+
+    /// Runs `check` on `runs` copies of `data`, each with 1 to 4 edits in
+    /// its first 100 bytes, which hold the size: the same edits in every
+    /// run of the test.
+    fn damaged(data: &[u8], runs: usize, check: impl Fn(&[u8])) {
+        let mut x = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut below = |n: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % n as u64) as usize
+        };
+        for _ in 0..runs {
+            let mut data = data.to_vec();
+            for _ in 0..=below(4) {
+                let at = below(100);
+                match below(4) {
+                    0 => data[at] ^= 1 << below(8),
+                    1 => data[at] = [0, 1, 0x7f, 0x80, 0xff][below(5)],
+                    2 => drop(data.remove(at)),
+                    _ => data.insert(at, [0, below(256) as u8][below(2)]),
+                }
+            }
+            check(&data);
+        }
+    }
+
+    #[test]
+    fn a_damaged_keyframe_names_a_sane_size_or_none() {
+        let streams: [(Codec, &[u8]); 4] = [
+            (Codec::H264, &include_bytes!("../tests/h264.264")[..160]),
+            (Codec::H264, include_bytes!("../tests/bars-709.h264")),
+            (Codec::H265, &include_bytes!("../tests/h265.265")[..160]),
+            // Whole: a unit that ends early names no size.
+            (Codec::Av1, include_bytes!("../tests/av1-small.obu")),
+        ];
+        for (codec, data) in streams {
+            assert!(of_keyframe(codec, data).is_some(), "{codec:?}");
+            damaged(data, 50_000, |data| {
+                if let Some((w, h)) = of_keyframe(codec, data) {
+                    let fits = (1..=16_384).contains(&w.min(h)) && w.max(h) <= 16_384;
+                    assert!(fits, "{codec:?} {w}x{h}: {data:02x?}");
+                }
+            });
+        }
     }
 }

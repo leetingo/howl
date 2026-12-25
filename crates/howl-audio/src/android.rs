@@ -188,6 +188,22 @@ fn focus_changed(change: i32) {
     }
 }
 
+/// Gives the native method of the app's Java `class` its function. Without
+/// it the notification's keys, or a change of focus, do nothing, and only
+/// Android's log says why.
+fn register(env: &mut JNIEnv<'_>, class: &GlobalRef, name: &str, sig: &str, fn_ptr: *mut c_void) {
+    let method = NativeMethod {
+        name: name.into(),
+        sig: sig.into(),
+        fn_ptr,
+    };
+    let class = <&JClass<'_>>::from(class.as_obj());
+    if env.register_native_methods(class, &[method]).is_err() {
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+    }
+}
+
 fn android_bridge() -> Option<&'static AndroidBridge> {
     static BRIDGE: OnceLock<Option<AndroidBridge>> = OnceLock::new();
     BRIDGE.get_or_init(AndroidBridge::init).as_ref()
@@ -227,30 +243,24 @@ impl AndroidBridge {
                 cls.and_then(|c| env.new_global_ref(c).ok())
             };
             let call_service = load(env, "app.howl.audio.CallService");
-            if let Some(ref service_cls) = call_service {
-                let methods = [NativeMethod {
-                    name: "nativeControl".into(),
-                    sig: "(I)V".into(),
-                    fn_ptr: on_call_control as *mut c_void,
-                }];
-                let _ = env
-                    .register_native_methods(<&JClass<'_>>::from(service_cls.as_obj()), &methods);
-                if env.exception_check().unwrap_or(false) {
-                    let _ = env.exception_clear();
-                }
+            if let Some(class) = &call_service {
+                register(
+                    env,
+                    class,
+                    "nativeControl",
+                    "(I)V",
+                    on_call_control as *mut c_void,
+                );
             }
             let call_audio = load(env, "app.howl.audio.CallAudio");
-            if let Some(ref audio_cls) = call_audio {
-                let methods = [NativeMethod {
-                    name: "nativeFocusChanged".into(),
-                    sig: "(I)V".into(),
-                    fn_ptr: on_focus_change as *mut c_void,
-                }];
-                let _ =
-                    env.register_native_methods(<&JClass<'_>>::from(audio_cls.as_obj()), &methods);
-                if env.exception_check().unwrap_or(false) {
-                    let _ = env.exception_clear();
-                }
+            if let Some(class) = &call_audio {
+                register(
+                    env,
+                    class,
+                    "nativeFocusChanged",
+                    "(I)V",
+                    on_focus_change as *mut c_void,
+                );
             }
             let call_route = load(env, "app.howl.audio.CallRoute");
             Ok((context, call_service, call_audio, call_route))
