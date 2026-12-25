@@ -2829,6 +2829,9 @@ mod tests {
             let writer = s.spawn(move || {
                 while !done.load(std::sync::atomic::Ordering::Relaxed) {
                     assert!(disk.marks_have_members(), "marks before their book");
+                    // The lock is not fair: without a pause here the hub may
+                    // never get it.
+                    std::thread::yield_now();
                 }
             });
             for n in 2..=100 {

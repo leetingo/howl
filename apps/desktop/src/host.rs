@@ -71,6 +71,8 @@ impl Host {
 }
 
 thread_local! {
+    // Clippy on Android misses the const block.
+    #[allow(clippy::missing_const_for_thread_local)]
     static HOST: Cell<Host> = const { Cell::new(Host::NONE) };
 }
 
