@@ -270,11 +270,12 @@ pub fn page(
         )
 }
 
-/// 通知 or 我, pushed over the root or a room page.
+/// A page of the dock's, pushed over the root or a room page.
 pub fn side_page(state: State, side: Side, title: Word, content: impl IntoElement) -> NavPage {
     let (key, id, surface) = match side {
         Side::Inbox => ("inbox", "page-inbox", Surface::List),
-        Side::Me(_) => ("me", "page-me", Surface::Form),
+        Side::Me { .. } => ("me", "page-me", Surface::Form),
+        Side::Settings(_) => ("settings", "page-settings", Surface::Form),
     };
     page(key, title, surface, content)
         .test_id(id)

@@ -692,7 +692,7 @@ fn member(state: State, id: UserId, width: impl Fn() -> f32 + Copy + 'static) ->
         .test_id("card")
         .on_press(move || {
             if untracked(me) {
-                state.show_side(Side::Me(None));
+                state.show_side(Side::Me { profile: false });
             } else if let Some(server) = untracked(|| state.live.server()) {
                 state.sheet.set(Some(Sheet::Volume(server.key, id)));
             }

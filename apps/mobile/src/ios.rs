@@ -197,6 +197,8 @@ impl NativeComponent for Glass {
             ("symbol", Some(v)) => self.name = v.as_str().unwrap_or_default().to_owned(),
             ("size", Some(v)) => self.size = v.as_f64().unwrap_or_default(),
             ("tint", Some(v)) => self.tint = color(v),
+            // The symbol alone, on glass another view draws.
+            ("bare", Some(_)) => self.view.setEffect(None),
             _ => return,
         }
         self.show();

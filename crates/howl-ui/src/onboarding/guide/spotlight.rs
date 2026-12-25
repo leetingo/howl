@@ -102,7 +102,7 @@ impl Frame {
             Target::Voice | Target::General if layout == Layout::Desktop => {
                 w - theme::SPACE_16 * 3.0
             }
-            Target::MeVoice | Target::Permission | Target::Look => w * 0.4,
+            Target::VoiceRow | Target::Permission | Target::Look => w * 0.4,
             _ => w * 0.66,
         };
         let y = match target {

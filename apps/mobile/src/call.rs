@@ -560,7 +560,7 @@ pub fn mic_key(state: State, key: View) -> View {
             haptic(Haptic::Selection);
         }
         if core(|c| c.press_mic(untracked(button))) == Some(true) {
-            state.show_side(Side::Me(Some(Setting::Voice)));
+            state.show_side(Side::Settings(Some(Setting::Voice)));
         }
     };
     let down = {

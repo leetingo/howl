@@ -33,7 +33,8 @@ pub enum Target {
     Mute,
     Join,
     Dock,
-    MeVoice,
+    /// 语音 in the phone's list of settings.
+    VoiceRow,
     Voice,
     Permission,
     Notifications,
@@ -172,7 +173,7 @@ impl Guide {
     ) -> impl IntoElement {
         let entrances = pages
             .iter()
-            .take_while(|(_, t)| matches!(t, Target::Dock | Target::MeVoice))
+            .take_while(|(_, t)| matches!(t, Target::Dock | Target::VoiceRow))
             .count();
         let index = move || {
             self.settings()
@@ -193,8 +194,8 @@ impl Guide {
                     Target::Dock if layout == Layout::Desktop => {
                         (strings::GUIDE_SETTINGS, strings::GUIDE_SETTINGS_ENTRY)
                     }
-                    Target::Dock => (strings::GUIDE_ME, strings::GUIDE_SETTINGS_ENTRY),
-                    Target::MeVoice => (strings::GUIDE_OPEN_VOICE, strings::GUIDE_VOICE_ENTRY),
+                    Target::Dock => (strings::GUIDE_GEAR, strings::GUIDE_SETTINGS_ENTRY),
+                    Target::VoiceRow => (strings::GUIDE_OPEN_VOICE, strings::GUIDE_VOICE_ENTRY),
                     Target::Voice => (
                         strings::GUIDE_VOICE_TITLE,
                         if layout == Layout::Phone {

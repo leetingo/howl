@@ -14,7 +14,7 @@ use crate::look::{icon, ios, label, styled};
 use crate::parts::{menu_key, toggle};
 use crate::state::State;
 
-/// The toggle of `s`, here and in 我 › 语音.
+/// The toggle of `s`, here and in 设置 › 语音.
 pub fn voice_toggle(state: State, s: VoiceSwitch) -> View {
     toggle(
         s.name,
