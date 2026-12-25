@@ -44,9 +44,12 @@
 #    commit the Cargo.lock that the next build writes. Set the same
 #    version and build in apps/mobile/nsh.json (package.sh refuses a
 #    mismatch), and add the release to RELEASES in
-#    crates/howl-proto/src/rev.rs. Run scripts/compat-e2e.sh against each
-#    release in the window.
-# 2. On the merge commit, in a clean checkout: scripts/package.sh
+#    crates/howl-proto/src/rev.rs, with WIRE_REV as its revision (a run
+#    of every target refuses another). Run scripts/compat-e2e.sh against
+#    each release in the window.
+# 2. On the merge commit, in a clean checkout: scripts/package.sh. Only a
+#    run of every target signs latest.json, so after a target fails, run
+#    it whole again: it keeps what cargo built.
 # 3. Before a server update: howl-server backup --db <db> <new file>, and
 #    keep the server's key file (--key) with the copy, which lacks it.
 # 4. Tag v<version>, create the GitHub release with Chinese notes, and
@@ -109,6 +112,40 @@ read_version() {
     version=$(cargo metadata --locked --no-deps --format-version 1 --manifest-path "$root/Cargo.toml" |
         jq -r '[.packages[].version] | unique | if length == 1 then .[0] else "crates differ: \(join(", "))" end')
     check_version "$version"
+}
+
+# Prints which of the targets that latest.json lists are not among $@, or
+# build nothing for a release. An app whose platform latest.json leaves out
+# tells its user that it is up to date.
+unbuilt() {
+    local target
+    for target in mac windows android ios server; do
+        if [[ " $* " != *" $target "* ]] || { [ "$target" = mac ] && $team; }; then
+            printf ' %s' "$target"
+        fi
+    done
+}
+
+# Fails unless RELEASES in rev.rs, $1, gives $version the wire revision that
+# this build writes, when the targets $2... make a release: between releases
+# WIRE_REV may be ahead. With a lower one in RELEASES, WIRE_LOCK=update would
+# rewrite a layout that users already run.
+check_release() {
+    local speaks says
+    [ -z "$(unbuilt "${@:2}")" ] || return 0
+    speaks=$(awk '$3 == "WIRE_REV:" {print $6 + 0}' "$1")
+    says=$(awk -v version="$version" '
+        /^pub const RELEASES/ {on = 1}
+        /^];/ {on = 0}
+        !on {next}
+        $1 == "major:" {major = $2 + 0}
+        $1 == "minor:" {minor = $2 + 0}
+        $1 == "patch:" {patch = $2 + 0}
+        $1 == "rev:" && major "." minor "." patch == version {print $2 + 0}' "$1")
+    if [ -z "$speaks" ] || [ "$speaks" != "$says" ]; then
+        echo "$version writes wire revision ${speaks:-unknown}, and RELEASES in $1 says ${says:-nothing}" >&2
+        return 1
+    fi
 }
 
 # Sets build to the build number of every package (CFBundleVersion,
@@ -318,11 +355,7 @@ update_key_path() {
 # needs it.
 check_tools() {
     local need=(git cargo jq rg shasum unzip awk python3) files=() rust_targets=() target missing=() tool
-    local signed=false
     for target; do
-        # What target/dist gets from any target but bot is in latest.json.
-        # A --team dmg does not go there.
-        [ "$target" = bot ] || { [ "$target" = mac ] && $team; } || signed=true
         case $target in
             mac)
                 need+=(hdiutil codesign plutil vtool)
@@ -361,7 +394,7 @@ check_tools() {
                 ;;
         esac
     done
-    if $signed; then
+    if [ -z "$(unbuilt "$@")" ]; then
         update_key_path
         files+=("$update_key")
     fi
@@ -743,6 +776,7 @@ main() {
     check_checkout "$root"
     cd "$root"
     read_version
+    check_release "$root/crates/howl-proto/src/rev.rs" "${targets[@]}"
     read_build "$version"
     read_scheme
     check_nsh_json "$root/apps/mobile/nsh.json"
@@ -768,7 +802,7 @@ main() {
         "package_$target"
     done
     write_sums
-    write_manifest
+    write_manifest "${targets[@]}"
 }
 
 # Writes SHA256SUMS.txt for this run's packages, and lists them.
@@ -781,16 +815,17 @@ write_sums() {
     (cd "$dist" && ls -l "${built[@]}" SHA256SUMS.txt)
 }
 
-# Signs latest.json into target/dist when this run built a package that an
-# updater installs: howl-bot is none. Fails without the key: every app's
+# Signs latest.json into target/dist when this run's targets $@ built all it
+# lists; else says why there is none. Fails without the key: every app's
 # update check fails on a release without latest.json.
 write_manifest() (
     set +x
-    local name signed=false
-    for name in ${built[@]+"${built[@]}"}; do
-        [[ $name == howl-bot-* ]] || signed=true
-    done
-    $signed || return 0
+    local lacks
+    lacks=$(unbuilt "$@")
+    if [ -n "$lacks" ]; then
+        echo "no latest.json: it lists$lacks too, which this run did not build for a release"
+        return 0
+    fi
     update_key_path
     if [ ! -r "$update_key" ]; then
         echo "cannot read $update_key, which signs latest.json" >&2

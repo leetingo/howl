@@ -9,6 +9,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::ops::RangeInclusive;
 use std::time::Duration;
 
+use crate::rev::gate;
 use crate::voice::{MAX_PLAIN, Opener, Sealer, two_keys};
 use crate::wire::{Reader, Schema, Wire, WireError, Writer};
 
@@ -256,7 +257,7 @@ const UPGRADE: u8 = 12;
 const KEYFRAME_FLAG: u8 = 1;
 /// The first revision whose sharer reads `Want::Nothing`. An older one
 /// drops the packet, and goes on with what the watcher wanted before.
-pub const NO_PICTURE_REV: u16 = 9;
+pub const NO_PICTURE_REV: u16 = gate(9);
 /// The most layers a share is encoded in at once.
 pub const MAX_LAYERS: usize = 3;
 /// What `Offer` writes for no layer, and `Want` for `Want::Auto`.
