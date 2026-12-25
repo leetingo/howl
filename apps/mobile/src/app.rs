@@ -7,7 +7,7 @@
 use nsh_core::element::desktop::window;
 use nsh_core::prelude::*;
 
-use howl_ui::live::NotStarted;
+use howl_ui::live::NoCore;
 use howl_ui::strings;
 use howl_ui::theme::{PHONE, colors, weight};
 use howl_ui::update::RELEASES_URL;
@@ -31,7 +31,14 @@ pub fn App() -> impl IntoElement {
             .bg(move || colors().surface_rail)
             .text_color(move || colors().text_primary)
             .child(when(
-                move || state.live.loaded.get() && state.live.servers.with(Vec::is_empty),
+                move || state.live.died.get(),
+                || no_core(NoCore::Died),
+            ))
+            .child(when(
+                move || {
+                    let empty = state.live.servers.with(Vec::is_empty);
+                    state.live.loaded.get() && empty && !state.live.died.get()
+                },
                 move || welcome::page(state),
             ))
             .child(when(
@@ -73,9 +80,9 @@ pub fn App() -> impl IntoElement {
     })
 }
 
-/// The page when the app's data started no core: it says why and what to
-/// do. Nothing on it can change that data.
-fn no_core(why: NotStarted) -> impl IntoElement {
+/// The page while no core runs: it says why and what to do. Nothing on it
+/// starts one.
+fn no_core(why: NoCore) -> impl IntoElement {
     let l = &PHONE;
     let (wrong, remedy) = why.lines();
     view()

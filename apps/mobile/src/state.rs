@@ -18,7 +18,7 @@ use howl_ui::drafts::Place;
 use howl_ui::images::Face;
 use howl_ui::inbox::NoteTarget;
 use howl_ui::language::Word;
-use howl_ui::live::{self, Kept, Live, NotStarted, Shell, core};
+use howl_ui::live::{self, Kept, Live, NoCore, Shell, core};
 use howl_ui::media::Voice;
 use howl_ui::onboarding::Guide;
 use howl_ui::scene::{self, Original, Phase};
@@ -911,7 +911,7 @@ impl State {
     }
 }
 
-pub fn start() -> Result<State, NotStarted> {
+pub fn start() -> Result<State, NoCore> {
     platform::register_updater();
     let config = CONFIG.lock().unwrap().take().unwrap_or_else(|| Config {
         dir: data_dir().unwrap_or_default(),

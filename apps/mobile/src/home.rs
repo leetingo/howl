@@ -568,10 +568,7 @@ pub fn notice(state: State) -> impl IntoElement {
                                 live::confirmed(
                                     scene::trust_again_confirm(&s),
                                     admin::ask,
-                                    move || {
-                                        let asked = core(|c| c.trust_again(&s, None));
-                                        state.live.address.set(asked);
-                                    },
+                                    move || state.live.trust_again(&s, None),
                                 );
                             }
                             // The same join would meet the same refusal.

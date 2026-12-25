@@ -1,6 +1,7 @@
 //! Off-loop worker that opens, switches, refreshes, and closes the platform's
 //! `Duplex` without blocking the `howl-client` thread.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
@@ -260,6 +261,17 @@ pub(super) fn spawn_worker(control: Arc<WorkerControl>, init: WorkerInit) -> Dev
     }
 }
 
+/// What `work` gives. A panic counts as a device that failed, as it does
+/// on a Duplex's own thread, so the worker goes on: the user is told, and
+/// the next choice or refresh tries again.
+fn tried<T>(work: impl FnOnce() -> Result<T, DeviceError>) -> Result<T, DeviceError> {
+    let failed = DeviceError::Os {
+        step: "device worker",
+        status: -1,
+    };
+    catch_unwind(AssertUnwindSafe(work)).unwrap_or(Err(failed))
+}
+
 /// Each job may block in the system, so the worker reads the state anew
 /// after each one: a request made meanwhile is never lost or acted on late.
 fn run(control: &WorkerControl, init: WorkerInit) {
@@ -314,7 +326,7 @@ fn run(control: &WorkerControl, init: WorkerInit) {
         };
         match job {
             Job::List => {
-                let event = match list() {
+                let event = match tried(&mut list) {
                     Ok((inputs, outputs)) => AudioEvent::Devices { inputs, outputs },
                     Err(error) => AudioEvent::Failed(error),
                 };
@@ -364,7 +376,7 @@ fn run(control: &WorkerControl, init: WorkerInit) {
                     let _ = to.send((tag.load(Relaxed), event));
                 });
                 let callback: AudioCb = Box::new(move |period| guard.call(period));
-                match open(choice, boundary.clone(), on_event, callback) {
+                match tried(|| open(choice, boundary.clone(), on_event, callback)) {
                     Ok(handle) => duplex = Some(handle),
                     Err(error) => {
                         let _ = events.send((device, AudioEvent::Failed(error)));

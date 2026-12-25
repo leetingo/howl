@@ -98,6 +98,10 @@ define_flows! {
     /// Howl 的数据 and what to do, and leaves the data as it is. On the
     /// desktop closing that window ends the app.
     UNREADABLE_DATA = "unreadable_data",
+    /// The core died while the app ran: in place of all it showed, the app
+    /// says Howl 出错，通话和消息已停止 and 请重新启动 Howl. The desktop
+    /// opens its window for it, and closing that ends the app.
+    CORE_DIED = "core_died",
     /// Scrolled up near its top, the chat asks for older messages, the top
     /// line says so, and the message in view stays in place as they come;
     /// at the first message the line says there are no more.

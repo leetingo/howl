@@ -257,6 +257,34 @@ fn wait_events(voice: &mut Voice, min: usize) -> Vec<AudioEvent> {
     out
 }
 
+/// A panic as the worker lists or opens devices is told as a failure of
+/// theirs, and the next choice still finds the worker and the media.
+#[test]
+fn a_panic_over_a_device_is_a_failure_and_the_next_choice_tries_again() {
+    let list: Lister = Box::new(|| panic!("the fake list's own panic"));
+    let mut opens = 0;
+    let open: Opener = Box::new(move |_, _, _, _| {
+        opens += 1;
+        assert!(opens > 1, "the fake device's own panic");
+        Err(DeviceError::NoVoiceProcessing)
+    });
+    let (mut voice, _) = Voice::build(open, list, None, Overrides::default(), None, true).unwrap();
+    let mut failure = || match wait_events(&mut voice, 1).pop() {
+        Some(AudioEvent::Failed(error)) => {
+            voice.choose(&choice(None, None));
+            error
+        }
+        other => panic!("{other:?}"),
+    };
+    let panicked = DeviceError::Os {
+        step: "device worker",
+        status: -1,
+    };
+    assert_eq!(failure(), panicked, "the list");
+    assert_eq!(failure(), panicked, "the first open");
+    assert_eq!(failure(), DeviceError::NoVoiceProcessing, "the second");
+}
+
 /// Drives `Voice::collect`, `Voice::deliver`, and `Voice::set_gain`
 /// end-to-end through `Voice` and fake device callbacks (item 14).
 #[test]

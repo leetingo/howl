@@ -35,9 +35,7 @@ fn trust_again(state: State) {
         Err(problem) => return state.lobby.problem.set(Some(problem.line())),
     };
     confirmed(scene::trust_again_confirm(&server), ask, move || {
-        let mut join = None;
-        core(|c| join = Some(c.trust_again(&server, name)));
-        state.live.address.set(join);
+        state.live.trust_again(&server, name);
     });
 }
 

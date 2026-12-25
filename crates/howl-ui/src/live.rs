@@ -69,10 +69,6 @@ pub fn running() -> Option<Live> {
     LIVE.get()
 }
 
-fn notice_until() -> u64 {
-    now_ms() + theme::DURATION_NOTICE as u64
-}
-
 /// Why the last message, picture or file went nowhere, or a sticker of the
 /// chat did not join 我的表情: what the app found, or what the core said.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,12 +235,6 @@ pub trait Shell: Copy + 'static {
     /// The server whose chat is on screen, with nothing over it.
     fn chat_shown(self) -> Option<ServerKey>;
 
-    /// A line only this app has shows until a time on [`Live::now`], so
-    /// the clock must tick.
-    fn shows_time(self) -> bool {
-        false
-    }
-
     /// Hands `path`, a chat file's copy under its own name, to another
     /// app: the system opens it in its default app. False if none took it.
     fn hand_off(self, path: PathBuf) -> impl Future<Output = bool> + 'static {
@@ -327,7 +317,7 @@ pub struct Live {
     /// online to open it.
     pub opening: Signal<Option<Opening>>,
     /// The invite link the user asked to copy, until its answer comes.
-    pub invite: Signal<Option<InviteCopy>>,
+    invite: Signal<Option<InviteCopy>>,
     /// The server added by its address alone, from 加入 or 重新信任 until
     /// the core saved it; a failure stays for its line.
     pub address: Signal<Option<AddressJoin>>,
@@ -384,6 +374,11 @@ pub struct Live {
     /// asked for, went nowhere, and in which chat, until the time in ms
     /// since the Unix epoch.
     chat_problem: Signal<Option<((Place, ChatProblem), u64)>>,
+    /// The core died, for good: the app shows `NoCore::Died`.
+    pub died: Signal<bool>,
+    /// When the last line that shows for a while ends: the clock ticks
+    /// until then.
+    notices_until: Signal<u64>,
     /// The files the user asked to save or open, until they are here.
     handing: Signal<Vec<Handing>>,
     /// Where 导出身份 or 导入身份 stands.
@@ -442,6 +437,8 @@ impl Default for Live {
             bad_image: signal(None),
             viewing: signal(None),
             chat_problem: signal(None),
+            died: signal(false),
+            notices_until: signal(0),
             handing: signal(Vec::new()),
             transfer: signal(Transfer::default()),
             feeds: Feeds::new(),
@@ -559,31 +556,34 @@ impl Reach {
     }
 }
 
-/// Why `start` started no core. The app then shows one page, which says
-/// `lines`.
+/// Why no core runs: `start` started none, or it died. The app then shows
+/// one page, which says `lines`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NotStarted {
+pub enum NoCore {
     /// A later build of Howl wrote the client's data. The core reads none
     /// of it and leaves it as it is; only an update gets past it.
     NewerData,
     /// The client's data does not open: a full disk is enough, as is a
     /// damaged file, which the core never replaces.
     Unreadable,
+    /// The core started and died: `Live::died`.
+    Died,
 }
 
-impl NotStarted {
-    /// What is wrong with the data, then what to do about it.
+impl NoCore {
+    /// What is wrong, then what to do about it.
     pub fn lines(self) -> (Word, Word) {
         match self {
-            NotStarted::NewerData => (strings::NEWER_DATA, strings::UPDATE_HOWL),
-            NotStarted::Unreadable => (strings::UNREADABLE_DATA, strings::CHECK_STORAGE),
+            NoCore::NewerData => (strings::NEWER_DATA, strings::UPDATE_HOWL),
+            NoCore::Unreadable => (strings::UNREADABLE_DATA, strings::CHECK_STORAGE),
+            NoCore::Died => (strings::CORE_DIED, strings::RESTART_HOWL),
         }
     }
 
     /// An update gets past it, so the page has 打开发布页: the updater in
     /// the settings is out of reach.
     pub fn needs_update(self) -> bool {
-        self == NotStarted::NewerData
+        self == NoCore::NewerData
     }
 }
 
@@ -597,14 +597,14 @@ pub fn start(
     dir: &Path,
     media: Box<dyn Media>,
     video: Arc<dyn Video>,
-) -> Result<(), NotStarted> {
+) -> Result<(), NoCore> {
     let live = shell.live();
     let (started, mut updates) =
         Core::start(dir, media, video).map_err(|e| match NewerStore::of(&e) {
-            Some(_) => NotStarted::NewerData,
+            Some(_) => NoCore::NewerData,
             None => {
                 howl_client::log(format_args!("howl: the data does not open: {e}"));
-                NotStarted::Unreadable
+                NoCore::Unreadable
             }
         })?;
     CORE.set(Some(started));
@@ -709,6 +709,15 @@ pub fn start(
             notes.settle(false);
             live.open_pressed(shell);
         }
+        // `end_core` takes the core before it ends it, so one still here
+        // died. What is left of it ends, and with the servers the call goes
+        // from the tray and from the phone's notification.
+        if CORE.take().is_some() {
+            batch(|| {
+                live.servers.set(Vec::new());
+                live.died.set(true);
+            });
+        }
     });
     effect(move || {
         let background = lifecycle() == Lifecycle::Background;
@@ -716,15 +725,7 @@ pub fn start(
     });
     live.close_gone_viewer();
     live.forget_opening_elsewhere();
-    let ticks = computed(move || {
-        // The server in view counts down to its retry also with no call.
-        let retries = live.phase().is_waiting_to_retry() || live.call_phase().is_waiting_to_retry();
-        let lines = live.bad_image_line().is_some()
-            || active_notice(live.now, live.chat_problem).is_some()
-            || (live.adding_stickers)
-                .with(|all| all.values().any(|a| a.line(live.now.get()).is_some()));
-        shell.shows_time() || retries || lines
-    });
+    let ticks = computed(move || live.ticks());
     effect(move || {
         if ticks.get() {
             live.now.set(now_ms());
@@ -909,9 +910,25 @@ impl Live {
         }
     }
 
+    /// Whether something on screen follows the clock: a wait for a retry,
+    /// also of the server in view with no call, or a line that ends.
+    fn ticks(&self) -> bool {
+        self.phase().is_waiting_to_retry()
+            || self.call_phase().is_waiting_to_retry()
+            || self.now.get() < self.notices_until.get()
+    }
+
+    /// Until when, on [`Live::now`], a line that shows for a while from now
+    /// shows.
+    pub fn notice_until(self) -> u64 {
+        let until = now_ms() + theme::DURATION_NOTICE as u64;
+        self.notices_until.set(until);
+        until
+    }
+
     /// Shows why an image the user chose was of no use, for a while.
     fn refuse_image(self, why: ImageError) {
-        self.bad_image.set(Some((why, notice_until())));
+        self.bad_image.set(Some((why, self.notice_until())));
     }
 
     /// The line that says why the last image the user chose was of no
@@ -948,7 +965,7 @@ impl Live {
     /// Shows for a while, under the chat at `at` alone, why what the user
     /// asked for there went nowhere.
     fn refuse(self, at: &Place, why: ChatProblem) {
-        (self.chat_problem).set(Some(((at.clone(), why), notice_until())));
+        (self.chat_problem).set(Some(((at.clone(), why), self.notice_until())));
     }
 
     /// Shows why a file the user chose or asked for went nowhere.
@@ -1141,15 +1158,17 @@ impl Live {
         if chosen.is_empty() {
             return;
         }
+        // One batch, as `notice_until` starts the clock, and the line that
+        // reads it must not read `adding_stickers` in the middle of a change.
         let adding = move |change: &dyn Fn(&mut stickers::Adding)| {
-            (self.adding_stickers).update(|all| change(all.entry(set).or_default()));
+            batch(|| (self.adding_stickers).update(|all| change(all.entry(set).or_default())));
         };
         adding(&stickers::Adding::pick);
         for one in chosen {
             let source = match one {
                 Ok((_, source)) => source,
                 Err(FileProblem::TooMany(most)) => {
-                    adding(&|a| a.cut(most, notice_until()));
+                    adding(&|a| a.cut(most, self.notice_until()));
                     continue;
                 }
                 Err(why) => {
@@ -1157,7 +1176,7 @@ impl Live {
                         FileProblem::TooLarge => strings::IMAGE_TOO_LARGE,
                         _ => strings::IMAGE_UNREADABLE,
                     };
-                    adding(&|a| a.fail(why, notice_until()));
+                    adding(&|a| a.fail(why, self.notice_until()));
                     continue;
                 }
             };
@@ -1167,7 +1186,7 @@ impl Live {
             adding(&|a| a.left += 1);
             outlive(async move {
                 let added = added.await;
-                adding(&|a| a.settle(added, notice_until()));
+                adding(&|a| a.settle(added, self.notice_until()));
             });
         }
     }
@@ -1631,6 +1650,17 @@ impl Live {
         (self.extensions).with(|all| extensions::extension_sheet(&shown, all.get(&server)?, id))
     }
 
+    /// Asks for an invite link of `server`, an admin's if `admin`; the
+    /// clipboard takes it as it comes.
+    pub fn copy_invite(self, server: ServerKey, admin: bool) {
+        self.invite.set(core(|c| c.copy_invite(server, admin)));
+    }
+
+    /// `Core::trust_again`; the window waits for its answer.
+    pub fn trust_again(self, server: &Server, name: Option<String>) {
+        self.address.set(core(|c| c.trust_again(server, name)));
+    }
+
     /// 添加扩展 on `server`: its sheet shows `extension_link` from now.
     pub fn add_extension(self, server: ServerKey) {
         self.extension_link.set(core(|c| c.add_extension(server)));
@@ -2090,6 +2120,32 @@ mod tests {
             call: true,
             ..Audio::default()
         }
+    }
+
+    /// The clock starts as the end of a line is noted, and what shows the
+    /// line then reads it: never while the line is still being changed.
+    #[test]
+    fn a_line_shown_as_the_clock_starts_reads_whole() {
+        with_live(|live, _app| {
+            let (reads, read) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+            let (began, ended) = (Rc::clone(&reads), Rc::clone(&read));
+            effect(move || {
+                began.set(began.get() + 1);
+                live.sticker_line(None);
+                ended.set(ended.get() + 1);
+            });
+            effect(move || {
+                if live.ticks() {
+                    live.now.set(now_ms());
+                }
+            });
+            // The clock stood still since the last line.
+            live.now.set(0);
+            live.add_stickers(None, vec![Err(FileProblem::TooLarge)]);
+            let line = untracked(|| live.sticker_line(None));
+            assert_eq!(line.as_deref(), Some(strings::IMAGE_TOO_LARGE.get()));
+            assert_eq!(reads.get(), read.get(), "no read panicked");
+        });
     }
 
     /// A new network, a wake, or a phone back in front redials links that
@@ -3013,15 +3069,17 @@ mod tests {
     fn a_bad_image_says_why_until_its_time() {
         with_live(|live, _app| {
             let line = || untracked(|| live.bad_image_line());
-            assert_eq!(line(), None);
+            let ticks = || untracked(|| live.ticks());
+            assert_eq!((line(), ticks()), (None, false));
             live.apply(Bare(live), Update::BadImage(ImageError::NotSaved));
             assert_eq!(line(), Some(crate::strings::IMAGE_NOT_SAVED));
             let to = Target::Avatar(None);
             live.use_images(&to, vec![Err(ImageError::TooLarge)]);
             assert_eq!(line(), Some(crate::strings::IMAGE_TOO_LARGE));
+            assert!(ticks(), "the clock runs to its end");
             let until = live.bad_image.get_untracked().unwrap().1;
             live.now.set(until);
-            assert_eq!(line(), None);
+            assert_eq!((line(), ticks()), (None, false));
         });
     }
 

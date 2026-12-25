@@ -1,7 +1,7 @@
 //! What every part of the window reads: the core's latest state, what
 //! only the window decides, and the window's frame.
 
-use howl_ui::core::{ChannelId, Core, Member, Server, ServerKey, ShareId, UserId, now_ms};
+use howl_ui::core::{ChannelId, Core, Member, Server, ServerKey, ShareId, UserId};
 use howl_ui::drafts::Place;
 use howl_ui::images;
 use howl_ui::inbox::NoteTarget;
@@ -10,7 +10,6 @@ use howl_ui::onboarding::{Guide, JoinDraft};
 use howl_ui::scene::{self, Mark, Phase, TalkLine, TalkSettings};
 use howl_ui::share::{self, Asked, ShareChoices, Watch};
 use howl_ui::stickers::Tab;
-use howl_ui::theme;
 use howl_ui::update::Updater;
 use nsh_core::element::desktop::{WindowRef, current_window};
 use nsh_core::prelude::*;
@@ -144,7 +143,7 @@ impl Shell for State {
     }
 
     fn copied(self, server: ServerKey) {
-        let until = now_ms() + theme::DURATION_NOTICE as u64;
+        let until = self.live.notice_until();
         self.invite_copied.set(Some((server, until)));
     }
 
@@ -175,11 +174,6 @@ impl Shell for State {
     fn chat_shown(self) -> Option<ServerKey> {
         let server = self.live.server()?;
         (self.chat_open.get() && self.live.room().is_some()).then_some(server.key)
-    }
-
-    fn shows_time(self) -> bool {
-        let copied = self.invite_copied.get();
-        copied.is_some_and(|(_, until)| self.live.now.get() < until)
     }
 }
 

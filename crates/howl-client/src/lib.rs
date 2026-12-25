@@ -20,6 +20,7 @@ mod prepare;
 mod send;
 mod share;
 mod store;
+mod survive;
 mod video;
 mod view;
 

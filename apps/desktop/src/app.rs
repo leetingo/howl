@@ -3,12 +3,13 @@
 
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use howl_ui::core::{Media, Video};
 use howl_ui::invite::Invite;
 use howl_ui::language;
-use howl_ui::live::{self, NotStarted, core, end_core};
+use howl_ui::live::{self, NoCore, core, end_core};
 use howl_ui::media;
 use howl_ui::onboarding::{Layout, Target};
 use howl_ui::strings;
@@ -116,7 +117,7 @@ pub fn configure(config: Config) {
     *slot = Some(config);
 }
 
-fn start() -> Result<State, NotStarted> {
+fn start() -> Result<State, NoCore> {
     let config = CONFIG
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -161,13 +162,13 @@ pub fn App() -> impl IntoElement {
     let started = start();
     // Closing the main window keeps the app and its call running while
     // 关闭窗口后继续在后台运行 holds: the menu bar or tray icon, the Dock
-    // and a later launch open it again. Off, or with data that started no
-    // core and so no state, closing it ends the app on every platform.
-    // However the app ends (its last window, Quit, the icon's 退出 Howl,
-    // the system), the core ends first, as nothing drops what a process
-    // holds at its exit.
+    // and a later launch open it again. Off, or with no core, closing it
+    // ends the app on every platform. However the app ends (its last
+    // window, Quit, the icon's 退出 Howl, the system), the core ends first,
+    // as nothing drops what a process holds at its exit.
     effect(move || {
-        set_quit_mode(if started.is_ok_and(|s| s.keep_running.get()) {
+        let runs_on = |s: State| s.keep_running.get() && !s.live.died.get();
+        set_quit_mode(if started.is_ok_and(runs_on) {
             QuitMode::Explicit
         } else {
             QuitMode::LastWindowClosed
@@ -191,6 +192,12 @@ pub fn App() -> impl IntoElement {
             core(|c| c.show_watch(open));
         });
         on_reopen(move || state.show_window());
+        // A call that ran on with no window has stopped: the window says so.
+        effect(move || {
+            if state.live.died.get() {
+                state.window_open.set(true);
+            }
+        });
         tray::tray(state);
         crate::idle::watch();
         crate::playing::watch(state);
@@ -224,7 +231,7 @@ pub fn App() -> impl IntoElement {
             });
             asked
         });
-    let launch = howl_ui::onboarding::launch(Layout::Desktop);
+    let launch = Rc::new(howl_ui::onboarding::launch(Layout::Desktop));
     match started {
         Ok(state) => window
             .open(state.window_open)
@@ -234,14 +241,22 @@ pub fn App() -> impl IntoElement {
                     state.main_focused.set(false);
                 }
             })
-            .content(move || main(state).child(launch())),
+            .content(move || {
+                let launch = Rc::clone(&launch);
+                let died = move || {
+                    crate::state::hold_window(state.window);
+                    no_core(NoCore::Died)
+                };
+                when(move || state.live.died.get(), died)
+                    .otherwise(move || main(state).child(launch()))
+            }),
         Err(why) => window.content(move || no_core(why)),
     }
 }
 
-/// The window when the client's data started no core: it says why and
-/// what to do. Nothing in it can change that data.
-fn no_core(why: NotStarted) -> impl IntoElement {
+/// The window while no core runs: it says why and what to do. Nothing in
+/// it starts one.
+fn no_core(why: NoCore) -> impl IntoElement {
     let (wrong, remedy) = why.lines();
     // Windows sends each later launch here, where this window may lie
     // under others.
