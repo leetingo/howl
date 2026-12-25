@@ -5,15 +5,16 @@
 //! recalled. Scrolled near its top, it asks for older messages. Over the
 //! field, the room's notice strip, then the message a draft answers.
 
+use howl_ui::composer::{Composer, Offers};
 use howl_ui::core::{Delivery, Message, Older, ServerKey};
 use howl_ui::files::{self, Chosen};
 use howl_ui::images::{self, Shown};
 use howl_ui::jump::Jump;
 use howl_ui::language::Word;
-use howl_ui::live::{Shell, core};
+use howl_ui::live::Shell;
 use howl_ui::mention::{Picker, Row};
 use howl_ui::motion::{self, Feedback};
-use howl_ui::picker::{self, Field};
+use howl_ui::picker;
 use howl_ui::scene::{
     ChatPowers, FoldRow, Head, MessageAction, MessageItem, NoticeLine, Original, Phase,
     PresenceRow, Quoted,
@@ -974,51 +975,7 @@ fn send_chosen(state: State, chosen: impl FnOnce() -> Vec<Chosen>) {
 /// while they write a command, the list of the bots' commands. A reply
 /// shows what it answers right over the field.
 fn composer(state: State) -> impl IntoElement {
-    let drafts = state.live.drafts;
-    let input = Field::new();
-    let picker = Picker::new(state.live, input, move || state.conversation());
-    let commands = slash::Picker::new(state.live, input, move || state.conversation());
-    howl_ui::bot_card::follow_fill(state.live, input, move || state.conversation());
-    let draft = move || {
-        state
-            .conversation()
-            .map(|at| drafts.with(|d| d.get(&at).to_owned()))
-            .unwrap_or_default()
-    };
-    let corrects = move || {
-        let at = state.conversation();
-        !at.is_some_and(|at| drafts.with(|d| d.invokes(&at)))
-    };
-    let write = move |text: &str| {
-        if let Some(at) = untracked(|| state.conversation()) {
-            drafts.update(|d| d.write(at, text));
-        }
-    };
-    // The draft goes to the conversation it was written in, or stays. A
-    // field focused as the link dropped still takes Return, and the draft
-    // stays then too.
-    let send = move || {
-        // A name two bots declare goes nowhere until the user picks one:
-        // the / list shows again, after Escape too.
-        if commands.holds() {
-            return;
-        }
-        if let Some(at) = untracked(|| state.conversation().filter(|_| state.live.online())) {
-            drafts.update(|d| {
-                core(|c| c.send(d, &at));
-            });
-        }
-    };
-    let attach = move || {
-        if let Some(at) = untracked(|| state.conversation().filter(|_| state.live.online())) {
-            state.live.pick_file(at);
-        }
-    };
-    let picture = move || {
-        if let Some(at) = untracked(|| state.conversation().filter(|_| state.live.online())) {
-            state.live.pick_photos(at);
-        }
-    };
+    let composer = Composer::new(state.live, move || state.conversation());
     let open = move || Shell::chat_shown(state).is_some();
     let online = move || state.live.online() && open();
     let dims = move || state.live.phase() != Phase::Online || !open();
@@ -1027,17 +984,12 @@ fn composer(state: State) -> impl IntoElement {
     let paste = move |e: &PasteEvent| {
         let files = files::pasted(e);
         if files.is_empty() {
-            input.paste(&e.text);
+            composer.input.paste(&e.text);
         } else {
             send_chosen(state, || files);
         }
     };
-    let original = move || replies_to(state);
-    let drop_reply = move || {
-        if let Some(at) = untracked(|| state.conversation()) {
-            state.live.reply_to(&at, None);
-        }
-    };
+    let original = move || composer.original();
     let key = |label: Word, glyph: &'static str| {
         crate::look::header_key(move || glyph, move || label, || false).disabled(move || !online())
     };
@@ -1069,22 +1021,13 @@ fn composer(state: State) -> impl IntoElement {
         .child(
             field
                 .child(
-                    theme::field()
-                        .value(draft)
-                        .element_ref(&input.at)
-                        .on_change(move |v: &str| write(v))
-                        .on_selection_change(move |s: &Selection| input.selected(s))
-                        .on_focus(move || input.focus(true))
-                        .on_blur(move || input.focus(false))
-                        .on_submit(move |_: &str| send())
-                        .auto_correct(corrects)
+                    composer
+                        .field()
                         .paste_max_size(files::READ_MAX)
                         .paste_behavior(PasteBehavior::Report)
                         .on_paste(paste)
                         .disabled(move || !online())
                         .placeholder(move || strings::write_to(&state.chat_channel_name()))
-                        .label(strings::WRITE)
-                        .test_id("message")
                         .flex_1()
                         .min_w(px(0.0))
                         .h_full()
@@ -1097,12 +1040,12 @@ fn composer(state: State) -> impl IntoElement {
         .child(
             key(strings::SEND_IMAGE, "image")
                 .test_id("attach-image")
-                .on_press(picture),
+                .on_press(move || composer.pick_photos()),
         )
         .child(
             key(strings::SEND_FILE, "plus")
                 .test_id("attach")
-                .on_press(attach),
+                .on_press(move || composer.pick_file()),
         );
     view()
         .relative()
@@ -1120,12 +1063,12 @@ fn composer(state: State) -> impl IntoElement {
         .test_id("composer")
         .child(when(
             move || original().is_some(),
-            move || reply_bar(original, drop_reply),
+            move || reply_bar(composer),
         ))
         .child(row)
         // A list open over the field takes Escape first.
         .child(when(
-            move || original().is_some() && input.focused() && !picker.shows() && !commands.shows(),
+            move || original().is_some() && composer.input.focused() && composer.offers().is_none(),
             move || {
                 on_key_with(
                     "escape",
@@ -1133,27 +1076,19 @@ fn composer(state: State) -> impl IntoElement {
                         when: When::Always,
                         ..KeyOptions::default()
                     },
-                    move |_| drop_reply(),
+                    move |_| composer.drop_reply(),
                 );
                 view().absolute()
             },
         ))
-        .child(mention_list(state, picker))
-        .child(command_list(state, commands))
-}
-
-/// The message the draft of the chat in view answers.
-fn replies_to(state: State) -> Option<Original> {
-    let at = state.conversation()?;
-    (state.live.drafts).with(|d| d.reply(&at).cloned())
+        .child(mention_list(composer))
+        .child(command_list(composer))
 }
 
 /// Over the field while the user writes a reply: whose message it answers,
 /// what that says, and the key that drops it.
-fn reply_bar(
-    original: impl Fn() -> Option<Original> + Copy + 'static,
-    drop_reply: impl Fn() + Copy + 'static,
-) -> impl IntoElement {
+fn reply_bar(composer: Composer) -> impl IntoElement {
+    let original = move || composer.original();
     let line = view()
         .h(px(theme::HIT_MIN))
         .flex_row()
@@ -1192,7 +1127,7 @@ fn reply_bar(
             .label(strings::CANCEL_REPLY)
             .tooltip(tip(strings::CANCEL_REPLY))
             .test_id("cancel-reply")
-            .on_press(drop_reply)
+            .on_press(move || composer.drop_reply())
             .child(icon("x", theme::ICON_SM, move || colors().text_secondary)),
     )
 }
@@ -1202,16 +1137,17 @@ fn reply_bar(
 /// click picks; Up and Down move the highlight, Return and Tab pick it,
 /// and Escape closes the list until the query changes. While it shows,
 /// Return picks and sends nothing.
-fn mention_list(state: State, picker: Picker) -> impl IntoElement {
+fn mention_list(composer: Composer) -> impl IntoElement {
+    let picker = composer.mentions;
     when(
-        move || picker.shows(),
+        move || composer.offers() == Some(Offers::People),
         move || {
             list_keys(
                 move |by| picker.step(by),
                 move || picker.choose(),
                 move || picker.close(),
             );
-            list_surface(state)
+            list_surface()
                 .label(strings::MENTION)
                 .test_id("mentions")
                 .child(
@@ -1251,21 +1187,14 @@ fn list_keys(
     on_key_with("escape", keys(), move |_| close());
 }
 
-/// A list's surface over the composer.
-fn list_surface(state: State) -> View {
+/// A list's surface, on the composer however high it is.
+fn list_surface() -> View {
     crate::look::popover_surface()
         .absolute()
         .left(px(theme::SPACE_6))
         .right(px(theme::SPACE_6))
-        // Over the composer: its field, the bar of a reply and its padding,
-        // then a gap.
-        .bottom(move || {
-            let top = match replies_to(state) {
-                Some(_) => theme::SPACE_2 + theme::HIT_MIN + theme::SPACE_2,
-                None => theme::SPACE_6,
-            };
-            px(top + theme::INPUT_HEIGHT + theme::SPACE_8 + theme::SPACE_4)
-        })
+        .bottom(relative(1.0))
+        .mb(px(theme::SPACE_4))
         .p(px(theme::SPACE_3))
         // A press on a row would end the field's editing first, its blur
         // would hide the list, and the click would pick nothing.
@@ -1277,16 +1206,17 @@ fn list_surface(state: State) -> View {
 /// draft starts with `/` and a name the caret is in, or names a command
 /// two bots declare and no pick was made: `picker::SHOWN` rows, then it
 /// scrolls. Keys and clicks as in the mention list.
-fn command_list(state: State, picker: slash::Picker) -> impl IntoElement {
+fn command_list(composer: Composer) -> impl IntoElement {
+    let picker = composer.commands;
     when(
-        move || picker.shows(),
+        move || composer.offers() == Some(Offers::Commands),
         move || {
             list_keys(
                 move |by| picker.step(by),
                 move || picker.choose(),
                 move || picker.close(),
             );
-            list_surface(state)
+            list_surface()
                 .label(strings::COMMANDS)
                 .test_id("commands")
                 .child(

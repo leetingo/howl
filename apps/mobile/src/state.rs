@@ -21,7 +21,7 @@ use howl_ui::language::Word;
 use howl_ui::live::{self, Kept, Live, NoCore, Shell, core};
 use howl_ui::media::Voice;
 use howl_ui::onboarding::Guide;
-use howl_ui::scene::{self, Mark, Original, Phase};
+use howl_ui::scene::{self, Mark, Phase};
 use howl_ui::share::{self, Watch};
 use howl_ui::stickers::Tab;
 use howl_ui::task::outlive;
@@ -851,17 +851,13 @@ impl State {
         Place::of(&self.chat_server()?)
     }
 
-    pub fn replies_to(&self) -> Option<Original> {
-        let at = self.chat_place()?;
-        (self.live.drafts).with(|d| d.reply(&at).cloned())
-    }
-
     /// How much higher the composer is while its draft is a reply: what
     /// floats over it stands on the bar.
     pub fn reply_height(&self) -> f32 {
-        match self.replies_to() {
-            Some(_) => PHONE.reply_bar,
-            None => 0.0,
+        let at = self.chat_place();
+        match at.is_some_and(|at| self.live.drafts.with(|d| d.reply(&at).is_some())) {
+            true => PHONE.reply_bar,
+            false => 0.0,
         }
     }
 

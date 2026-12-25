@@ -60,6 +60,8 @@ struct Draft {
     /// The bot command the user picked, kept while the text starts with
     /// its name, as `invoked` reads it.
     command: Option<Invoke>,
+    /// As `Drafts::as_typed`.
+    as_typed: bool,
     /// The message it answers. A draft of a reply alone, with no text yet,
     /// stays.
     reply: Option<Original>,
@@ -140,7 +142,7 @@ pub struct Answer {
 
 /// Whether the core would take `text` as a message, as the send key
 /// shows: the core, not the field, decides what of it goes.
-pub fn sendable(text: &str) -> Sent {
+pub(crate) fn sendable(text: &str) -> Sent {
     chat_text(text).map(drop)
 }
 
@@ -181,6 +183,7 @@ impl Drafts {
             if let Entry::Vacant(free) = self.all.entry(Place { server, channel }) {
                 self.edits += 1;
                 free.insert(Draft {
+                    as_typed: kept.text.starts_with('/'),
                     text: kept.text,
                     command: kept.command,
                     reply: kept.reply.and_then(Original::quoted),
@@ -196,10 +199,14 @@ impl Drafts {
         self.all.get(at)?.command.as_ref()
     }
 
-    /// Whether the draft at `at` starts with a bot command, as `invoked`
-    /// reads it, picked or typed: none of it is a word to correct.
-    pub fn invokes(&self, at: &Place) -> bool {
-        invoked(self.get(at)).is_some()
+    /// Whether the system corrects none of the draft at `at`: from a `/`
+    /// at its start, where a bot command begins, until it is empty again.
+    /// An Android keyboard starts anew as this changes, which would leave
+    /// the first letter of the pinyin it composes as a letter. So it
+    /// changes with the `/` and the last character gone, and not with the
+    /// letters after the `/`, or written before it or in its place.
+    pub(crate) fn as_typed(&self, at: &Place) -> bool {
+        self.all.get(at).is_some_and(|d| d.as_typed)
     }
 
     /// The message the draft at `at` answers.
@@ -280,6 +287,7 @@ impl Drafts {
         self.edits += 1;
         let draft = self.all.entry(at.clone()).or_default();
         draft.text = text.to_owned();
+        draft.as_typed = text.starts_with('/') || draft.as_typed && !text.is_empty();
         draft.version = self.edits;
         let named = |c: &Invoke| invoked(text).is_some_and(|(name, _)| name == c.name);
         draft.command = draft.command.take().filter(named);
@@ -746,20 +754,30 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_invokes_while_it_starts_with_a_command() {
+    fn a_draft_stays_as_typed_from_a_slash_at_its_start_until_it_is_empty() {
         let mut drafts = Drafts::default();
         let at = Place::of(&server(&["大厅"], 1)).unwrap();
-        assert!(!drafts.invokes(&at));
-        for (text, invokes) in [
-            ("/", false),
-            ("/ro", true),
-            ("/roll 2d20 \"hi\"", true),
+        for (text, as_typed) in [
+            ("", false),
             ("say /roll", false),
-            ("hello", false),
+            ("", false),
+            // Before a letter follows, which pinyin composes.
+            ("/", true),
+            ("/roll 2d20 \"hi\"", true),
+            // Pinyin in place of it all, or before it.
+            ("n", true),
+            ("你/roll", true),
+            ("", false),
+            ("n", false),
         ] {
             drafts.write(at.clone(), text);
-            assert_eq!(drafts.invokes(&at), invokes, "{text}");
+            assert_eq!(drafts.as_typed(&at), as_typed, "{text}");
         }
+        drafts.write(at.clone(), "/roll");
+        let kept = drafts.all[&at].kept();
+        let mut next = Drafts::default();
+        next.load(vec![(at.server, at.channel, kept)]);
+        assert!(next.as_typed(&at), "in the next run");
     }
 
     /// A pick writes `/`, the name and a space in place of the command the

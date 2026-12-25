@@ -143,8 +143,7 @@ pub struct Picker {
 }
 
 impl Picker {
-    pub fn new(live: Live, field: Field, place: impl Fn() -> Option<Place> + 'static) -> Picker {
-        let place = computed(place);
+    pub(crate) fn new(live: Live, field: Field, place: Memo<Option<Place>>) -> Picker {
         let query = computed(move || {
             let at = place.get()?;
             let typed = field
@@ -176,14 +175,14 @@ impl Picker {
 
     /// Whether the list shows: the field has the focus and its query
     /// finds a command, and Escape did not close it.
-    pub fn shows(&self) -> bool {
+    pub(crate) fn shows(&self) -> bool {
         self.list.shows()
     }
 
     /// Whether the draft starts with a command name that two bots or more
     /// declare and the user picked none: it waits for a pick, focused or
     /// not.
-    pub fn waits(&self) -> bool {
+    fn waits(&self) -> bool {
         let Some(at) = self.place.get_untracked() else {
             return false;
         };
@@ -196,7 +195,7 @@ impl Picker {
 
     /// A send while the draft `waits` goes nowhere: the list opens again,
     /// after Escape too. Whether it held the send.
-    pub fn holds(&self) -> bool {
+    pub(crate) fn holds(&self) -> bool {
         let waits = self.waits();
         if waits {
             // On the next frame: a list that showed now would take the

@@ -275,7 +275,6 @@ fn name_editor(
                 .child(icon("channel", theme::ICON_ROW, card_tertiary))
                 .child(
                     theme::field()
-                        .auto_correct(false)
                         .value(move || draft.get())
                         .on_change(move |v: &str| {
                             draft.set(v.to_owned());
