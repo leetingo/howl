@@ -38,15 +38,16 @@ use windows::Win32::Media::MediaFoundation::{
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{GUID, Interface};
 
-use crate::layers::Make;
+use crate::framer::seal;
+use crate::layers::{Compress, Make, Out};
 use crate::mf::{Blitter, Gpu, gpu, kind, made};
 use crate::output::Output;
 use crate::rate::within;
 use crate::wgc_rules::refused;
-use crate::{Codec, Error, Frame, annexb, obu};
+use crate::{Codec, Error, Frame};
 
 /// Pictures the encoder may hold at once, and the last one kept for a
-/// keyframe. A capture that gets ahead of it drops its newest picture.
+/// keyframe. A capture that gets ahead of it draws over that last one.
 const PICTURES: u32 = 6;
 
 /// The longest an encoder that ends waits for the frames of the pictures
@@ -71,10 +72,7 @@ struct Shared {
     transform: IMFTransform,
     codec_api: ICodecAPI,
     allocator: IMFVideoSampleAllocatorEx,
-    size: (u32, u32),
-    fps: u32,
-    /// The most bitrate its pictures are given.
-    most: u32,
+    make: Make,
     output: Output,
     /// Held through each call into the encoder, which takes one at a time.
     feed: Mutex<Feed>,
@@ -100,20 +98,14 @@ struct Feed {
     /// The last picture and its time, encoded again as a keyframe when one
     /// is asked for: a window that does not change gives no new picture.
     last: Option<(IMFSample, i64)>,
+    /// The encoder has had `last`, and may still read it.
+    last_given: bool,
     processor: Option<((u32, u32), Blitter)>,
 }
 
-impl Compressor {
-    /// Starts the first of the GPU's encoders of `codec` that takes
-    /// `width` x `height` pictures at `fps`, given at most `most` bits a
-    /// second. It scales a picture of any size to fit.
-    pub(crate) fn new(
-        codec: Codec,
-        (width, height): (u32, u32),
-        fps: u32,
-        most: u32,
-        out: impl FnMut(Result<Frame, Error>) + Send + 'static,
-    ) -> Result<Arc<Self>, Error> {
+impl Compress for Compressor {
+    /// Starts the first of the GPU's encoders of `codec` that takes `make`.
+    fn new(codec: Codec, make: Make, out: Out) -> Result<Self, Error> {
         let gpu = gpu().ok_or(Error::Unsupported)?;
         let mf = crate::mf::mf().ok_or(Error::Unsupported)?;
         let encoders = mf.transforms(
@@ -128,7 +120,7 @@ impl Compressor {
         for encoder in encoders {
             // SAFETY: a plain call on the system's activation object.
             let made = unsafe { encoder.ActivateObject::<IMFTransform>() }.and_then(|t| {
-                match start(&gpu, &t, codec, (width, height), fps, most) {
+                match start(&gpu, &t, codec, &make) {
                     Ok(api) => Ok((t, api)),
                     // An asynchronous encoder runs its own queue from the
                     // moment it is made, until it shuts down.
@@ -147,7 +139,7 @@ impl Compressor {
             }
         }
         let (transform, codec_api) = started.ok_or(refusal)?;
-        let allocator = pool(&gpu, (width, height), fps).map_err(failed);
+        let allocator = pool(&gpu, make.size, make.fps).map_err(failed);
         let allocator = match allocator {
             Ok(allocator) => allocator,
             Err(e) => {
@@ -160,9 +152,7 @@ impl Compressor {
             transform,
             codec_api,
             allocator,
-            size: (width, height),
-            fps,
-            most,
+            make,
             output,
             feed: Mutex::default(),
             out: Condvar::new(),
@@ -173,10 +163,10 @@ impl Compressor {
             .spawn(move || events.run())
             .map_err(|_| Error::System(-1));
         match events {
-            Ok(events) => Ok(Arc::new(Self {
+            Ok(events) => Ok(Self {
                 shared,
                 events: Some(events),
-            })),
+            }),
             Err(e) => {
                 shut_down(&shared.transform);
                 Err(e)
@@ -184,6 +174,46 @@ impl Compressor {
         }
     }
 
+    fn keyframe(&self) {
+        let s = &self.shared;
+        s.output
+            .force_key
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.again();
+    }
+
+    fn again(&self) {
+        let s = &self.shared;
+        let mut feed = s.feed();
+        let Some((picture, time)) = feed.last.as_mut() else {
+            return;
+        };
+        // Each picture's time must pass the one before. A capture gives
+        // its next picture a frame later, far more than 1 ms.
+        *time += 10_000;
+        // SAFETY: a plain call; an encoder that took the picture before
+        // read its time then, long ago.
+        if unsafe { picture.SetSampleTime(*time) }.is_ok() {
+            feed.pending = Some(picture.clone());
+            s.give(&mut feed);
+        }
+    }
+
+    fn bitrate(&self, bps: u32) {
+        let s = &self.shared;
+        let rate = within(bps, s.make.most);
+        // Held like each other call into the encoder.
+        let _feed = s.feed();
+        let _ = set(
+            &s.codec_api,
+            &CODECAPI_AVEncCommonMeanBitRate,
+            rate.into(),
+            false,
+        );
+    }
+}
+
+impl Compressor {
     /// Encodes the top left `width` x `height` pixels of `texture`, a
     /// BGRA texture on the shared device, taken at `time`, and keeps it.
     pub(crate) fn encode(
@@ -207,49 +237,6 @@ impl Compressor {
     pub(crate) fn keep(&self, texture: &ID3D11Texture2D, width: u32, height: u32, time: Duration) {
         let s = &self.shared;
         s.feed().keep(s, texture, (width, height), time);
-    }
-
-    /// Makes a keyframe of the last picture at once: a window that does
-    /// not change gives no new picture to make it from.
-    pub(crate) fn keyframe(&self) {
-        let s = &self.shared;
-        s.output
-            .force_key
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        self.again();
-    }
-
-    /// Encodes the last picture, one only kept or once more.
-    fn again(&self) {
-        let s = &self.shared;
-        let mut feed = s.feed();
-        let Some((picture, time)) = feed.last.as_mut() else {
-            return;
-        };
-        // Each picture's time must pass the one before. A capture gives
-        // its next picture a frame later, far more than 1 ms.
-        *time += 10_000;
-        // SAFETY: a plain call; an encoder that took the picture before
-        // read its time then, long ago.
-        if unsafe { picture.SetSampleTime(*time) }.is_ok() {
-            feed.pending = Some(picture.clone());
-            s.give(&mut feed);
-        }
-    }
-
-    /// Encodes the next frames at `bps`, at most what the picture's size
-    /// is given. A rate the encoder does not take leaves the one before.
-    pub(crate) fn bitrate(&self, bps: u32) {
-        let s = &self.shared;
-        let rate = within(bps, s.most);
-        // Held like each other call into the encoder.
-        let _feed = s.feed();
-        let _ = set(
-            &s.codec_api,
-            &CODECAPI_AVEncCommonMeanBitRate,
-            rate.into(),
-            false,
-        );
     }
 
     /// No frame reaches the sink from now on.
@@ -309,6 +296,7 @@ impl Shared {
         let Some(picture) = feed.pending.take() else {
             return;
         };
+        feed.last_given |= (feed.last.as_ref()).is_some_and(|(last, _)| *last == picture);
         let forced = self.output.take_key();
         // SAFETY: plain calls on the live encoder, one at a time under
         // `feed`; the value lives for the call.
@@ -429,15 +417,13 @@ impl Shared {
     }
 }
 
-/// Sets up `transform`, one of the GPU's encoders, for `codec` at `size`,
-/// and starts it streaming.
+/// Sets up `transform`, one of the GPU's encoders, for `codec` as `make`
+/// says, and starts it streaming.
 fn start(
     gpu: &Gpu,
     transform: &IMFTransform,
     codec: Codec,
-    (width, height): (u32, u32),
-    fps: u32,
-    rate: u32,
+    &Make { size, fps, most }: &Make,
 ) -> windows::core::Result<ICodecAPI> {
     // SAFETY: plain calls on an encoder this side owns, in the order Media
     // Foundation's hardware encoders are set up: unlocked, the device, the
@@ -471,11 +457,11 @@ fn start(
             cbr.into(),
             false,
         )?;
-        set(&api, &CODECAPI_AVEncCommonMeanBitRate, rate.into(), false)?;
+        set(&api, &CODECAPI_AVEncCommonMeanBitRate, most.into(), false)?;
         let mf = crate::mf::mf().ok_or(E_NOTIMPL)?;
         let output = mf.media_type()?;
         output.SetGUID(&MF_MT_SUBTYPE, &kind(codec).1)?;
-        output.SetUINT32(&MF_MT_AVG_BITRATE, rate)?;
+        output.SetUINT32(&MF_MT_AVG_BITRATE, most)?;
         match codec {
             Codec::H264 => {
                 output.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?
@@ -488,7 +474,7 @@ fn start(
         let input = mf.media_type()?;
         input.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
         for kind in [&output, &input] {
-            describe(kind, (width, height), fps)?;
+            describe(kind, size, fps)?;
         }
         transform.SetOutputType(0, &output, 0)?;
         transform.SetInputType(0, &input, 0)?;
@@ -570,8 +556,8 @@ impl Feed {
     ) -> Option<IMFSample> {
         let picture = match self.convert(s, texture, content) {
             Ok(Some(picture)) => picture,
-            // The encoder holds every picture: it is behind, and this one
-            // is dropped.
+            // The encoder has every picture: it is behind, and this one is
+            // dropped.
             Ok(None) => return None,
             Err(e) => {
                 s.output.lost(e.code().0, false);
@@ -579,18 +565,21 @@ impl Feed {
             }
         };
         let time = (time.as_nanos() / 100) as i64;
-        // SAFETY: a plain call on a sample no one else holds yet.
+        // SAFETY: a plain call on a sample the encoder has not had.
         if let Err(e) = unsafe { picture.SetSampleTime(time) } {
             s.output.lost(e.code().0, false);
             return None;
         }
         self.last = Some((picture.clone(), time));
+        self.last_given = false;
         Some(picture)
     }
 
     /// The picture of `texture`'s top left `content` pixels, in a texture
     /// of the pool: scaled to fit the share's size with its shape kept, on
-    /// black. `None` when the encoder holds every texture of the pool.
+    /// black. An encoder that is behind leaves the pool empty: the picture
+    /// then goes over the last one, which is older. `None` when the encoder
+    /// has that too.
     fn convert(
         &mut self,
         s: &Shared,
@@ -602,11 +591,18 @@ impl Feed {
         unsafe { texture.GetDesc(&mut desc) };
         let input = (desc.Width, desc.Height);
         if self.processor.as_ref().is_none_or(|(p, _)| *p != input) {
-            self.processor = Some((input, Blitter::new(&s.gpu, input, s.size, s.fps, false)?));
+            self.processor = Some((
+                input,
+                Blitter::new(&s.gpu, input, s.make.size, s.make.fps, false)?,
+            ));
         }
         let (_, blitter) = self.processor.as_ref().ok_or(E_POINTER)?;
+        // The last one is drawn over rather than let go: the pool may take
+        // back a sample later than its release.
+        let unread = (self.last.as_ref()).filter(|_| !self.last_given);
         // SAFETY: a plain call; an empty pool fails it.
-        let Ok(picture) = (unsafe { s.allocator.AllocateSample() }) else {
+        let picture = unsafe { s.allocator.AllocateSample() }.ok();
+        let Some(picture) = picture.or_else(|| unread.map(|(last, _)| last.clone())) else {
             return Ok(None);
         };
         let (into, index) = target(&picture)?;
@@ -619,7 +615,7 @@ impl Feed {
             (texture, 0),
             (&into, (into_desc.ArraySize != 1).then_some(index)),
             src,
-            s.size,
+            s.make.size,
             None,
         )?;
         Ok(Some(picture))
@@ -642,22 +638,9 @@ fn target(picture: &IMFSample) -> windows::core::Result<(ID3D11Texture2D, u32)> 
 }
 
 /// The compressors of a share's layers, which its source feeds.
-pub(crate) struct Layers(crate::layers::Layers<Arc<Compressor>>);
+pub(crate) type Layers = crate::layers::Layers<Compressor>;
 
 impl Layers {
-    /// A compressor for each layer of a `source` picture in `layout`.
-    pub(crate) fn new(
-        source: (u32, u32),
-        codec: Codec,
-        layout: &crate::Layout,
-        out: impl FnMut(Result<crate::Encoded, Error>) + Send + 'static,
-    ) -> Result<Arc<Self>, Error> {
-        let make = |make: Make, out| Compressor::new(codec, make.size, make.fps, make.most, out);
-        let again = |c: &Arc<Compressor>| c.again();
-        let layers = crate::layers::Layers::new(source, codec, layout, out, make, again)?;
-        Ok(Arc::new(Self(layers)))
-    }
-
     /// Encodes the top left `width` x `height` pixels of `texture` in each
     /// layer, or only keeps them there, as `layers::Layers::picture` says.
     pub(crate) fn encode(
@@ -667,41 +650,13 @@ impl Layers {
         height: u32,
         time: Duration,
     ) {
-        self.0.picture(Some(time), |c, on| {
+        self.picture(Some(time), |c, on| {
             if on {
                 c.encode(texture, width, height, time);
             } else {
                 c.keep(texture, width, height, time);
             }
         });
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    pub(crate) fn keyframe(&self, layer: u8) {
-        if let Some(c) = self.0.get(layer) {
-            c.keyframe();
-        }
-    }
-
-    pub(crate) fn bitrate(&self, layer: u8, bps: u32) {
-        if let Some(c) = self.0.get(layer) {
-            c.bitrate(bps);
-        }
-    }
-
-    pub(crate) fn pause(&self, layer: u8, paused: bool) {
-        self.0.pause(layer, paused);
-    }
-
-    pub(crate) fn fail(&self, error: Error) {
-        self.0.fail(error);
-    }
-
-    pub(crate) fn close(&self) {
-        self.0.close();
     }
 }
 
@@ -723,17 +678,7 @@ fn frame_of(
         let keyframe = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
         (data?, keyframe)
     };
-    let data = annexb::without_filler(codec, data);
-    let data = match (keyframe, codec) {
-        (false, _) => data,
-        (true, Codec::Av1) => obu::with_sequence_header(data, header)?,
-        (true, _) => annexb::with_parameter_sets(codec, data, header),
-    };
-    Some(Frame {
-        codec,
-        keyframe,
-        data,
-    })
+    Some(seal(codec, keyframe, data, header))
 }
 
 /// The parameter sets or sequence header an output type carries.
@@ -750,7 +695,7 @@ fn sequence_header(kind: &IMFMediaType) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc::channel;
+    use std::sync::mpsc::{Sender, channel};
     use std::time::Instant;
 
     use windows::Win32::Graphics::Direct3D11::D3D11_BIND_SHADER_RESOURCE;
@@ -781,6 +726,42 @@ mod tests {
         texture.unwrap()
     }
 
+    /// An encoder that tells `frames` of each frame.
+    fn compressor(frames: Sender<bool>) -> Compressor {
+        let make = Make {
+            size: SIZE,
+            fps: 60,
+            most: 8_000_000,
+        };
+        let out = move |f: Result<Frame, Error>| {
+            let _ = frames.send(f.is_ok());
+        };
+        Compressor::new(Codec::H264, make, Box::new(out)).expect("this PC encodes it")
+    }
+
+    /// A pool with no picture left, as when the GPU is behind: the newest
+    /// picture still goes out, over the one that waits.
+    #[test]
+    fn a_picture_that_finds_the_pool_empty_takes_the_place_of_the_last() {
+        let Some(gpu) = gpu() else {
+            eprintln!("skipped: no GPU here");
+            return;
+        };
+        let texture = texture(&gpu);
+        let (tx, frames) = channel();
+        let c = compressor(tx);
+        c.keep(&texture, SIZE.0, SIZE.1, Duration::ZERO);
+        // SAFETY: a plain call; an empty pool fails it.
+        let rest: Vec<_> =
+            std::iter::from_fn(|| unsafe { c.shared.allocator.AllocateSample() }.ok()).collect();
+        c.encode(&texture, SIZE.0, SIZE.1, Duration::from_millis(16));
+        assert_eq!(frames.recv_timeout(Duration::from_secs(5)), Ok(true));
+        // The encoder has the last one now, so there is none to draw over.
+        c.encode(&texture, SIZE.0, SIZE.1, Duration::from_millis(32));
+        assert!(frames.recv_timeout(Duration::from_millis(200)).is_err());
+        drop(rest);
+    }
+
     /// An encoder that ends too early takes the whole program down, so a
     /// failure here is a crash. The moment that does it is a fraction of
     /// a millisecond while a picture is encoded, so the end sweeps over
@@ -794,10 +775,7 @@ mod tests {
         let texture = texture(&gpu);
         for n in 0..200 {
             let (tx, frames) = channel();
-            let c = Compressor::new(Codec::H264, SIZE, 60, 8_000_000, move |f| {
-                let _ = tx.send(f.is_ok());
-            })
-            .expect("this PC encodes it");
+            let c = compressor(tx);
             let encode = |n: u64| c.encode(&texture, SIZE.0, SIZE.1, Duration::from_millis(16 * n));
             let mut took = Duration::ZERO;
             for n in 0..3 {

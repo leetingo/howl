@@ -424,8 +424,6 @@ pub struct Sharing {
     /// Where it runs: its sharer's channel. A move ends it.
     pub channel: ChannelId,
     pub kind: ShareKind,
-    /// Milliseconds since the Unix epoch, by the server's clock.
-    pub started_ms: u64,
     /// Sends no pictures for now; its watchers keep watching.
     pub paused: bool,
     /// It has as many watchers as it may: the server refuses another.
@@ -882,9 +880,9 @@ pub enum Update {
     /// The microphone as the meter shows it, while `Action::Meter` is on
     /// and the level or the gate changed. Not kept.
     Meter(MicLevel),
-    /// The answer to the `CreateInvite` with this `request`: the link, or
-    /// why the server refused it, which the room's notice also shows. Not
-    /// state: it comes once.
+    /// The server's answer to the `CreateInvite` with this `request`: the
+    /// link, or why the server refused it, which the room's notice also
+    /// shows. Not state: it comes once, or never where the request says so.
     Invite {
         server: ServerKey,
         request: u64,
@@ -926,9 +924,10 @@ pub enum Update {
         server: ServerKey,
         extensions: Vec<ExtensionInfo>,
     },
-    /// The answer to the `CreateExtensionLink` with this `request`: the
-    /// link, which an extension's runner takes, or why the server refused
-    /// it, which the room's notice also shows. Not state: it comes once.
+    /// The server's answer to the `CreateExtensionLink` with this
+    /// `request`: the link, which an extension's runner takes, or why the
+    /// server refused it, which the room's notice also shows. Not state: it
+    /// comes once, or never, as for `CreateInvite`.
     ExtensionLink {
         server: ServerKey,
         request: u64,

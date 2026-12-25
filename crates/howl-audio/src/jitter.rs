@@ -200,22 +200,35 @@ fn held_fec(slots: &[Slot], seq: i64) -> Option<&[u8]> {
 impl JitterBuffer {
     /// Discards every buffered packet and resets stream timing without allocating.
     pub fn reset(&mut self) {
-        for slot in &mut self.slots {
+        // By name, so a new field does not compile until it has its place.
+        let Self {
+            slots,
+            over,
+            // `route` counts those that hold.
+            delays: _,
+            route,
+            led,
+            floor,
+            target,
+            clock,
+            concealed,
+            next,
+            heard,
+            newest,
+            // Each packet sets it.
+            pace: _,
+            picture,
+        } = self;
+        for slot in slots {
             slot.seq = 0;
             slot.len = 0;
             slot.fec = false;
         }
-        self.over.clear();
-        self.route = 0;
-        self.led = LEAD;
-        self.floor = 0;
-        self.target = 0;
-        self.clock = 0;
-        self.concealed = 0;
-        self.next = None;
-        self.heard = 0;
-        self.newest = 0;
-        self.picture = 0;
+        over.clear();
+        (*route, *led) = (0, LEAD);
+        (*floor, *target, *clock) = (0, 0, 0);
+        (*concealed, *next) = (0, None);
+        (*heard, *newest, *picture) = (0, 0, 0);
     }
 
     /// Holds from the next packet on, as the target follows each arrival.

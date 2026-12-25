@@ -221,7 +221,6 @@ fn controls(
 /// hides takes no row from an open sheet.
 fn shown_actions(state: State, server: ServerKey, user: UserId) -> Vec<PersonAction> {
     let shown = state.live.server().filter(|s| s.key == server);
-    let shown = shown.map(|s| state.live.shown(s));
     shown.map_or_else(Vec::new, |s| admin::admin_actions(state, &s, user))
 }
 

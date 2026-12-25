@@ -3,6 +3,7 @@
 
 use crate::channels::moved;
 use crate::common::{Session, held, start_at, start_running, start_with, wait_for};
+use howl_proto::sample::Say;
 use howl_proto::{
     ChannelId, ChannelInfo, ClientMsg, Codec, Denied, Keypair, MANAGE_REFILL, MAX_CHANNELS,
     MOVE_BURST, MOVE_REFILL, RATE_WINDOW, SayId, ServerMsg, ShareEnd, ShareId, ShareKind, UserId,
@@ -25,18 +26,8 @@ fn names(channels: &[ChannelInfo]) -> Vec<(u32, &str)> {
 }
 
 async fn says(who: &mut Session, text: &str) {
-    who.send(ClientMsg::Say {
-        channel: None,
-        say_id: SayId::generate(),
-        text: text.into(),
-        mentions: Vec::new(),
-        image: None,
-        file: None,
-        command: None,
-        reply: None,
-        sticker: None,
-    })
-    .await;
+    who.send(ClientMsg::from(Say::new(SayId::generate(), text)))
+        .await;
     loop {
         if let ServerMsg::Chat { chat, .. } = who.next().await
             && chat.text == text

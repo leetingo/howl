@@ -89,11 +89,11 @@ fn a_start_tells_the_drafts_the_last_run_kept() {
     t.act(Action::Background(true));
     drop(t);
     let mut t = T::with(Store::open(&path, ME).unwrap());
-    let updates = t.m.updates();
+    let updates = t.updates();
     assert!(updates.contains(&Update::Drafts(vec![(A, SIDE, text("hi"))])));
     assert!(updates.iter().any(|u| matches!(u, Update::Servers(_))));
     t.act(Action::SetName("Annie".into()));
-    let again = t.m.updates();
+    let again = t.updates();
     assert!(!again.iter().any(|u| matches!(u, Update::Drafts(_))));
 }
 

@@ -204,12 +204,12 @@ impl Model {
             share: self.shares.share_view(e.saved.key),
             shares_known: r.shares.known,
             watch: self.shares.watch_view(e.saved.key, r),
-            watching: (r.shares.watching).map(|(sharer, ready)| Feed { sharer, ready }),
-            watchers: r.shares.watchers.clone(),
-            previewing: r.shares.previewing,
+            watching: (r.shares.on_link.watching).map(|(sharer, ready)| Feed { sharer, ready }),
+            watchers: r.shares.on_link.watchers.clone(),
+            previewing: r.shares.on_link.previewing,
             watch_layers: self.shares.layers_view(e.saved.key, r),
-            playback: r.shares.playback,
-            reach: r.shares.reach,
+            playback: r.shares.on_link.playback,
+            reach: r.shares.on_link.reach,
             share_problem: r.shares.problem.map(|(p, _)| p),
         });
         Server {
@@ -323,4 +323,30 @@ fn quote(mut quote: Quote) -> Quote {
         *name = safe_file_name(name);
     }
     quote
+}
+
+#[cfg(test)]
+impl Model {
+    /// Fails unless every block is as the front end was last told it, just
+    /// after `updates`: what changed one did not mark it in `Fx`.
+    pub(super) fn assert_told(&self) {
+        let servers: Vec<_> = self.servers.iter().map(|e| self.server(e)).collect();
+        assert_eq!(
+            self.shown.servers.as_ref(),
+            Some(&servers),
+            "not told: servers"
+        );
+        for e in &self.servers {
+            let key = e.saved.key;
+            let chat = self.chat(key);
+            assert_eq!(self.shown.chats.get(&key), chat.as_ref(), "not told: chat");
+            if let (Some(told), Some(now)) = (self.shown.members.get(&key), e.lists.list()) {
+                assert_eq!(told, now, "not told: members");
+            }
+        }
+        for set in self.servers.iter().map(|e| Some(e.saved.key)).chain([None]) {
+            let told = self.shown.stickers.get(&set).cloned().unwrap_or_default();
+            assert_eq!(told, self.stickers(set), "not told: stickers");
+        }
+    }
 }

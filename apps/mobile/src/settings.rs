@@ -10,7 +10,7 @@ use nsh_base::SliderValue;
 use nsh_core::LiveRegion;
 use nsh_core::prelude::*;
 
-use howl_ui::core::{FieldProblem, MAX_NAME_CHARS, Server, VERSION};
+use howl_ui::core::{FieldProblem, MAX_NAME_CHARS, Server, VERSION, VOICE_SWITCHES};
 use howl_ui::core::{LEVEL_FLOOR, Threshold};
 use howl_ui::edit::Edit;
 use howl_ui::feeds::Feed;
@@ -22,12 +22,12 @@ use howl_ui::notify::{self, Permission, permission_line};
 use howl_ui::onboarding::{Layout, Target as GuideTarget};
 use howl_ui::scene::{self, GateControl, TRANSMITS, db_label, transmit_label};
 use howl_ui::strings;
-use howl_ui::task::{outlive, owned};
+use howl_ui::task::owned;
 use howl_ui::theme::{
     self, Appearance, PHONE, SPACE_2, SPACE_4, SPACE_6, SPACE_10, colors, dimmed, weight,
 };
 use howl_ui::transfer::Transfer;
-use howl_ui::update::{InstallOutcome, UpdateStatus, can_self_install};
+use howl_ui::update::Now;
 
 use crate::look::{avatar, avatar_on, label, reach};
 use crate::parts::{
@@ -35,6 +35,7 @@ use crate::parts::{
     side_page, slider_thumb, text_key, toggle,
 };
 use crate::state::{Page, Setting, Side, State, seen};
+use crate::voice::voice_toggle;
 
 impl Setting {
     /// In the order 我 lists them: 状态 and 个人资料, then the rest.
@@ -402,6 +403,17 @@ fn action_row(
     id: &'static str,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
+    key_row(first, title, id, false, press)
+}
+
+/// An `action_row`, semibold where it is its page's main step.
+fn key_row(
+    first: bool,
+    title: Word,
+    id: &'static str,
+    main: bool,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
     let l = &PHONE;
     item(first)
         .row_feedback()
@@ -412,6 +424,7 @@ fn action_row(
         .child(
             label(title, l.row_title)
                 .flex_1()
+                .when(main, |t| t.font_weight(weight(l.semibold)))
                 .text_color(move || colors().action)
                 .accessibility_elements_hidden(true),
         )
@@ -521,184 +534,56 @@ fn notifications(state: State) -> impl IntoElement {
     )
 }
 
-fn install_update(state: State) {
-    state.updater.install(|outcome| match outcome {
-        InstallOutcome::OpenPath(path) => {
-            outlive(async move {
-                let _ = open_path(path).await;
-            });
-        }
-        InstallOutcome::Restart | InstallOutcome::Quit | InstallOutcome::HandedOff => {}
-    });
-}
-
 /// 软件更新: current version, check/install actions, and release notes.
 fn update(state: State) -> impl IntoElement {
     let l = &PHONE;
+    let quiet = move |line: SharedString, size| {
+        label(line, size).text_color(move || colors().text_secondary)
+    };
     let action_card = card(
         view()
             .child(
                 item(true)
                     .child(label(strings::CURRENT_VERSION, l.row_title).flex_1())
-                    .child(
-                        label(strings::version_tag(VERSION), l.row_title)
-                            .text_color(move || colors().text_secondary),
-                    ),
+                    .child(quiet(strings::version_tag(VERSION).into(), l.row_title)),
             )
-            .child(dynamic(move || match state.updater.status.get() {
-                UpdateStatus::Checking => Some(
-                    item(false)
-                        .child(
-                            label(strings::CHECKING_UPDATE, l.row_title)
-                                .text_color(move || colors().text_secondary),
-                        )
-                        .into_element(),
-                ),
-                UpdateStatus::Downloading {
-                    received, total, ..
-                } => Some(
-                    item(false)
-                        .child(
-                            label(strings::downloading_update(received, total), l.row_title)
-                                .text_color(move || colors().text_secondary),
-                        )
-                        .into_element(),
-                ),
-                UpdateStatus::Installing { .. } => Some(
-                    item(false)
-                        .child(
-                            label(strings::INSTALLING_UPDATE, l.row_title)
-                                .text_color(move || colors().text_secondary),
-                        )
-                        .into_element(),
-                ),
-                UpdateStatus::Available(u) => {
-                    let button = if can_self_install() {
-                        strings::UPDATE_NOW
-                    } else {
-                        strings::DOWNLOAD_UPDATE
-                    };
-                    Some(
+            .child(dynamic(move || {
+                let page = state.updater.page();
+                match page.now {
+                    Now::Busy(line) => item(false).child(quiet(line, l.row_title)),
+                    Now::Key { label, id } => {
+                        let offered = page.note.filter(|_| page.offers);
                         view()
-                            .child(
-                                item(false).child(
-                                    label(strings::update_available(u.version), l.body)
-                                        .text_color(move || colors().text_secondary),
-                                ),
+                            .children(
+                                offered.map(|(line, _)| item(false).child(quiet(line, l.body))),
                             )
-                            .child(
-                                item(false)
-                                    .row_feedback()
-                                    .role(AccessibilityRole::Button)
-                                    .label(button)
-                                    .test_id("install-update")
-                                    .on_press(move || install_update(state))
-                                    .child(
-                                        label(button, l.row_title)
-                                            .font_weight(weight(l.semibold))
-                                            .text_color(move || colors().action)
-                                            .accessibility_elements_hidden(true),
-                                    ),
-                            )
-                            .into_element(),
-                    )
+                            .child(key_row(false, label, id, true, move || {
+                                state.updater.press()
+                            }))
+                    }
                 }
-                UpdateStatus::Idle
-                | UpdateStatus::UpToDate
-                | UpdateStatus::HandedOff { .. }
-                | UpdateStatus::Failed { .. } => Some(
-                    item(false)
-                        .row_feedback()
-                        .role(AccessibilityRole::Button)
-                        .label(strings::CHECK_UPDATE)
-                        .test_id("check-update")
-                        .on_press(move || state.updater.check_now())
-                        .child(
-                            label(strings::CHECK_UPDATE, l.row_title)
-                                .font_weight(weight(l.semibold))
-                                .text_color(move || colors().action)
-                                .accessibility_elements_hidden(true),
-                        )
-                        .into_element(),
-                ),
             })),
     );
     view()
         .gap(px(SPACE_10))
         .child(action_card.map(state.guide.anchor(GuideTarget::Update)))
-        .child(dynamic(move || match state.updater.status.get() {
-            UpdateStatus::UpToDate => Some(
-                card(item(true).child(
-                    label(strings::UP_TO_DATE, l.body).text_color(move || colors().text_secondary),
-                ))
-                .into_element(),
-            ),
-            UpdateStatus::Available(u) => Some(
-                card(
-                    item(true)
-                        .row_feedback()
-                        .role(AccessibilityRole::Button)
-                        .label(strings::RELEASE_NOTES)
-                        .test_id("update-notes")
-                        .on_press(move || {
-                            let url = u.notes_url.clone();
-                            owned(async move {
-                                let _ = open_url(&url).await;
-                            });
-                        })
-                        .child(
-                            label(strings::RELEASE_NOTES, l.row_title)
-                                .flex_1()
-                                .text_color(move || colors().action)
-                                .accessibility_elements_hidden(true),
-                        ),
-                )
-                .into_element(),
-            ),
-            UpdateStatus::HandedOff { .. } => Some(
-                card(
-                    item(true).child(
-                        label(strings::INSTALLER_OPENED, l.body)
-                            .text_color(move || colors().text_secondary),
-                    ),
-                )
-                .into_element(),
-            ),
-            UpdateStatus::Failed { kind, notes_url } => Some(
-                card(
-                    view()
-                        .child(item(true).child(
-                            label(kind.message(), l.body).text_color(move || colors().danger),
-                        ))
-                        .child(dynamic(move || {
-                            let url = notes_url.clone()?;
-                            Some(
-                                item(false)
-                                    .row_feedback()
-                                    .role(AccessibilityRole::Button)
-                                    .label(strings::OPEN_RELEASE_PAGE)
-                                    .test_id("update-release-page")
-                                    .on_press(move || {
-                                        let url = url.clone();
-                                        owned(async move {
-                                            let _ = open_url(&url).await;
-                                        });
-                                    })
-                                    .child(
-                                        label(strings::OPEN_RELEASE_PAGE, l.row_title)
-                                            .flex_1()
-                                            .text_color(move || colors().action)
-                                            .accessibility_elements_hidden(true),
-                                    ),
-                            )
-                        })),
-                )
-                .into_element(),
-            ),
-            UpdateStatus::Idle
-            | UpdateStatus::Checking
-            | UpdateStatus::Downloading { .. }
-            | UpdateStatus::Installing { .. } => None,
+        .child(dynamic(move || {
+            let page = state.updater.page();
+            let note = page.note.filter(|_| !page.offers);
+            let alone = note.is_none();
+            let note = note.map(|(line, failed)| {
+                item(true).child(label(line, l.body).text_color(move || {
+                    if failed {
+                        colors().danger
+                    } else {
+                        colors().text_secondary
+                    }
+                }))
+            });
+            let link = page
+                .link
+                .map(|k| action_row(alone, k.label, k.id, move || k.open()));
+            (note.is_some() || link.is_some()).then(|| card(view().children(note).children(link)))
         }))
 }
 
@@ -921,28 +806,11 @@ fn voice(state: State) -> impl IntoElement {
     let unopened = signal(false);
     let problems = card(
         view()
-            .child(
-                item(true)
-                    .child(label(strings::NOISE_SUPPRESSION, l.row_title).flex_1())
-                    .child(toggle(
-                        strings::NOISE_SUPPRESSION,
-                        move || state.live.voice_settings().denoise,
-                        |on| {
-                            core(|c| c.set_denoise(on));
-                        },
-                    )),
-            )
-            .child(
-                item(false)
-                    .child(label(strings::ECHO_CANCELLATION, l.row_title).flex_1())
-                    .child(toggle(
-                        strings::ECHO_CANCELLATION,
-                        move || state.live.voice_settings().echo_cancel,
-                        |on| {
-                            core(|c| c.set_echo_cancel(on));
-                        },
-                    )),
-            )
+            .children(VOICE_SWITCHES.into_iter().enumerate().map(|(at, s)| {
+                item(at == 0)
+                    .child(label(s.name, l.row_title).flex_1())
+                    .child(voice_toggle(state, s))
+            }))
             .child(when(
                 move || error().is_some(),
                 move || {

@@ -89,7 +89,7 @@ impl RoomState {
     }
 
     /// The session speaks of extensions: an older one never names them,
-    /// and fails to send what asks for them.
+    /// and cannot carry what asks for them.
     pub(super) fn extensions(&self) -> bool {
         self.rev >= EXTENSIONS_REV
     }

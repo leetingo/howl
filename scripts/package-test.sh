@@ -1,6 +1,7 @@
 #!/bin/bash
 # Tests the checks of package.sh on stub tools and small files, without
-# building a package. Prints what failed and exits 1, or exits 0.
+# building a package. Prints what failed and exits 1, or exits 0. A test
+# whose tool this machine lacks says NOT RUN: some come with macOS alone.
 set -uo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
@@ -20,6 +21,18 @@ failed=0
 fail() {
     echo "FAIL: $*" >&2
     failed=1
+}
+
+# Fails, and says that the calling test does not run, when one of the tools
+# $@ is missing.
+needs() {
+    local tool
+    for tool; do
+        if ! command -v "$tool" >/dev/null; then
+            echo "NOT RUN: package-test.sh ${FUNCNAME[1]}: no $tool"
+            return 1
+        fi
+    done
 }
 
 # Runs "$@" in a subshell with errexit on, as the script runs; its stderr
@@ -70,6 +83,22 @@ test_build() {
         fail "this checkout's build number is out of range"
 }
 
+test_release() {
+    # rev.rs, writing revision $1. Between releases it writes one that
+    # RELEASES lacks.
+    rev_rs() {
+        sed "s/^\\(pub const WIRE_REV: u16 = \\)[0-9]*/\\1$1/" "$here/../crates/howl-proto/src/rev.rs" >"$tmp/rev.rs"
+    }
+    local all=(mac windows android ios server bot)
+    rev_rs 9
+    version=0.1.14 run check_release "$tmp/rev.rs" "${all[@]}" || fail "0.1.14 with its revision failed: $(cat "$tmp/err")"
+    version=99.9.9 run check_release "$tmp/rev.rs" "${all[@]}" && fail "a release that RELEASES lacks passed"
+    rev_rs 10
+    version=0.1.14 run check_release "$tmp/rev.rs" ios || fail "a phone app between releases failed: $(cat "$tmp/err")"
+    version=0.1.14 run check_release "$tmp/rev.rs" "${all[@]}" && fail "0.1.14 with a later revision passed"
+    rg -qF "revision 10" "$tmp/err" && rg -qF "says 9" "$tmp/err" || fail "the revisions' report: $(cat "$tmp/err")"
+}
+
 # A package of kind $2 at $1 holding the file content $3 and the notices $4.
 package_with() {
     local files=$tmp/pack
@@ -88,6 +117,7 @@ package_with() {
 test_scan() {
     local kind
     for kind in zip tar.gz dmg; do
+        [ "$kind" != dmg ] || needs hdiutil || continue
         package_with "$tmp/home.$kind" "$kind" "x$HOME/.cargo/registry/src/lib.rs"
         run scan_package "$tmp/home.$kind" && fail "a $kind with the home path passed"
         rg -q 'app/bin' "$tmp/err" || fail "the $kind's report names no file"
@@ -117,6 +147,7 @@ test_scan() {
 }
 
 test_setup() {
+    needs makensis || return
     # makensis warns of a file named setup.exe alone.
     local stage=$tmp/setup setup=$tmp/Howl-9.9.9-windows-x64-setup.exe
     mkdir -p "$stage"
@@ -139,6 +170,10 @@ test_licences() {
     export CARGO_NET_OFFLINE=true
     while read -r crate target want; do
         if ! run put_licences "$dir" "$crate" "$target"; then
+            if rg -qF "no COPYING of MinGW-w64" "$tmp/err"; then
+                echo "NOT RUN: package-test.sh test_licences of $crate for $target: no COPYING of MinGW-w64"
+                continue
+            fi
             fail "no licences of $crate for $target: $(cat "$tmp/err")"
             continue
         fi
@@ -278,11 +313,10 @@ test_tools() {
         stub "$tool" 'exit 0'
     done
     stub rustup 'printf "%s\n" x86_64-pc-windows-gnu x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin'
-    touch "$tmp/tools.key"
-    HOWL_UPDATE_KEY=$tmp/tools.key run check_tools windows server bot || fail "the tools of windows, server and bot failed: $(cat "$tmp/err")"
-    HOWL_UPDATE_KEY=$tmp/no-key run check_tools windows bot && fail "windows passed without the update key"
+    HOWL_UPDATE_KEY=$tmp/no-key run check_tools windows server bot ||
+        fail "the tools of windows, server and bot failed: $(cat "$tmp/err")"
+    HOWL_UPDATE_KEY=$tmp/no-key run check_tools mac windows android ios server && fail "a release passed without the update key"
     rg -qxF "  $tmp/no-key" "$tmp/err" || fail "the report does not name the update key: $(cat "$tmp/err")"
-    HOWL_UPDATE_KEY=$tmp/no-key run check_tools bot || fail "bot asked for the update key: $(cat "$tmp/err")"
     rm "$tmp/bin/zig" "$tmp/bin/makensis"
     stub rustup 'echo x86_64-pc-windows-gnu'
     # Only the stubs and the tools every target needs: this machine's own
@@ -309,6 +343,7 @@ test_tools() {
 }
 
 test_minos() {
+    needs lipo vtool || return
     lipo /usr/bin/true -thin arm64e -output "$tmp/true"
     vtool -set-build-version macos "$mac_min" "$mac_min" -replace -output "$tmp/min" "$tmp/true" 2>/dev/null
     vtool -set-build-version macos 11.0 "$mac_min" -replace -output "$tmp/old" "$tmp/true" 2>/dev/null
@@ -318,6 +353,7 @@ test_minos() {
 }
 
 test_mac_icon() {
+    needs xcrun plutil || return
     run mac_icon "$tmp/Howl.app" || fail "the Mac icon failed: $(cat "$tmp/err")"
     for file in Assets.car Howl.icns; do
         [ -s "$tmp/Howl.app/Contents/Resources/$file" ] || fail "Howl.app has no $file"
@@ -342,6 +378,7 @@ test_sums() {
 }
 
 test_tar() {
+    needs xattr || return
     local stage=$tmp/tar
     mkdir -p "$stage/app"
     echo x >"$stage/app/bin"
@@ -359,6 +396,7 @@ test_manifest() {
     mkdir -p "$d"
     printf 'fake-exe' >"$d/Howl-9.9.9-windows-x64-setup.exe"
     printf 'fake-dmg' >"$d/Howl-9.9.9.dmg"
+    printf 'fake' | tee "$d"/Howl-9.9.9.{apk,ipa} >/dev/null
     cargo=$(command -v cargo)
     "$cargo" run --quiet --locked --offline --manifest-path "$here/../Cargo.toml" \
         -p howl-proto --example sign_update -- keygen "$k" >/dev/null || {
@@ -368,15 +406,22 @@ test_manifest() {
     # Signs this run's packages with the key $1.
     sign_run() (
         dist=$d version=9.9.9
-        built=(howl-bot-9.9.9-windows-x64.zip Howl-9.9.9-windows-x64-setup.exe Howl-9.9.9.dmg)
-        HOWL_UPDATE_KEY=$1 run write_manifest >/dev/null
+        HOWL_UPDATE_KEY=$1 run write_manifest "${@:2}" >/dev/null
     )
-    sign_run "$tmp/no-key" && fail "a run without the update key passed"
+    local all=(mac windows android ios server bot)
+    sign_run "$tmp/no-key" "${all[@]}" && fail "a run without the update key passed"
     rg -qF "$tmp/no-key" "$tmp/err" || fail "the report does not name the update key: $(cat "$tmp/err")"
     [ -e "$out" ] && fail "a run without the update key wrote latest.json"
     # sign_update takes a key that the apps do not trust only when told to.
     stub cargo "exec '$cargo' \"\$@\" --allow-other-key"
-    sign_run "$k" || fail "write_manifest failed: $(cat "$tmp/err")"
+    sign_run "$k" "${all[@]}" && fail "a run that lost the server's packages passed"
+    rg -qF "howl-server-9.9.9-linux-aarch64.tar.gz" "$tmp/err" || fail "the report does not name them: $(cat "$tmp/err")"
+    [ -e "$out" ] && fail "a run that lost a package wrote latest.json"
+    printf 'fake' | tee "$d"/howl-server-9.9.9-linux-{x86_64,aarch64}.tar.gz >/dev/null
+    sign_run "$tmp/no-key" server bot || fail "a run of some targets failed at latest.json: $(cat "$tmp/err")"
+    (team=true && sign_run "$tmp/no-key" "${all[@]}") || fail "a --team run failed at latest.json: $(cat "$tmp/err")"
+    [ -e "$out" ] && fail "a run without every target wrote latest.json"
+    sign_run "$k" "${all[@]}" || fail "write_manifest failed: $(cat "$tmp/err")"
     rm -f "$tmp/bin/cargo"
     [ -s "$out" ] || fail "latest.json missing"
     sha=$(shasum -a 256 "$d/Howl-9.9.9.dmg" | awk '{print $1}')
@@ -384,20 +429,7 @@ test_manifest() {
     [ "$(jq -r '.version' "$out")" = "9.9.9" ] || fail "latest.json version mismatch"
 }
 
-# A run of only `bot` signs no latest.json: no updater installs howl-bot.
-test_bot_manifest() {
-    local d=$tmp/bot-dist
-    mkdir -p "$d"
-    (
-        dist=$d
-        built=(howl-bot-9.9.9-linux-x86_64.tar.gz howl-bot-9.9.9-windows-x64.zip)
-        HOWL_UPDATE_KEY=$tmp/no-key run write_manifest
-    ) || fail "a run of only bot failed at latest.json: $(cat "$tmp/err")"
-    [ -e "$d/latest.json" ] && fail "a run of only bot wrote latest.json"
-    rg -qF "$tmp/no-key" "$tmp/err" && fail "a run of only bot looked for the update key"
-}
-
-for t in checkout version build scan setup licences phone_lock nsh nsh_json weak_framework sign_apk sign_mac tools minos mac_icon sums tar manifest bot_manifest; do
+for t in checkout version build release scan setup licences phone_lock nsh nsh_json weak_framework sign_apk sign_mac tools minos mac_icon sums tar manifest; do
     "test_$t"
 done
 if [ "$failed" -ne 0 ]; then

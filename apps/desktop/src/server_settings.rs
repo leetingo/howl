@@ -35,9 +35,8 @@ use crate::controls::{
 };
 use crate::extensions;
 use crate::look::bare_key;
-use crate::parts::{Face, Typeset, admin_badge, avatar, bad_image, face};
+use crate::parts::{Face, Typeset, admin_badge, avatar, bad_image, face, least_size};
 use crate::popup::{ActionMenu, MenuItem, ValueMenu, value_menu};
-use crate::settings::least_size;
 use crate::state::State;
 use crate::stickers;
 use crate::volume::ask;
@@ -112,9 +111,16 @@ pub fn dialog(state: State) -> impl IntoElement {
             title.get().to_owned()
         })
         .default_size(size(px(theme::DIALOG_WIDTH), px(theme::DIALOG_HEIGHT)))
-        .attributes(least_size())
-        .open(state.server_settings_open)
-        .on_open_change(move |e: &OpenChange| state.server_settings_open.set(e.open))
+        .attributes(least_size(
+            theme::SETTINGS_MIN_WIDTH,
+            theme::SETTINGS_MIN_HEIGHT,
+        ))
+        .open(move || state.server_settings_open.get().is_some())
+        .on_open_change(move |e: &OpenChange| {
+            if !e.open {
+                state.server_settings_open.set(None);
+            }
+        })
         .content(move || content(state))
 }
 
@@ -627,7 +633,6 @@ fn channels(state: State, key: ServerKey) -> impl IntoElement {
 /// A name's field, `what` it is, its border red while `problem` holds.
 fn name_input(what: Word, id: &str, problem: Signal<Option<Word>>) -> Input {
     theme::field()
-        .auto_correct(false)
         .placeholder(what)
         .label(what)
         .test_id(id)

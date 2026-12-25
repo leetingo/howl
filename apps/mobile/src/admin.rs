@@ -3,7 +3,7 @@
 //! removal asks first, the menu a long press on a person opens, a
 //! channel's name, and why the server refused the last request.
 
-use howl_ui::core::{ChannelId, Denied, FieldProblem, Server, ServerKey, UserId};
+use howl_ui::core::{ChannelId, Denied, FieldProblem, Server, UserId};
 use howl_ui::language::Word;
 use howl_ui::live::{self, core};
 use howl_ui::scene::{self, Answer, Confirm, PersonAction};
@@ -84,7 +84,7 @@ pub fn choose(state: State, id: &str) {
         return;
     };
     match choice {
-        Choice::AdminInvite => copy_invite(state, server.key, true),
+        Choice::AdminInvite => state.live.copy_invite(server.key, true),
         Choice::Invites => {
             state.live.invites_open(server.key);
             state.sheet.set(Some(Sheet::Invites(server.key)));
@@ -111,14 +111,8 @@ pub fn copy_member_invite(state: State) {
         return;
     };
     if scene::server_menu(Some(&server)).copy_invite {
-        copy_invite(state, server.key, false);
+        state.live.copy_invite(server.key, false);
     }
-}
-
-/// Asks for an invite link of `server` to copy: an admin's if `admin`.
-fn copy_invite(state: State, server: ServerKey, admin: bool) {
-    let asked = core(|c| c.copy_invite(server, admin));
-    state.live.invite.set(asked);
 }
 
 /// What the platform's menu reports when `action` is chosen.

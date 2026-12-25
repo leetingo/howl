@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 use crate::common::{TestServer, User, WAIT};
 use howl_client::harness::Pipe;
 use howl_client::{
-    Action, AdminChange, ChannelId, MicLevel, NoticeKind, Refusal, ServerKey, Status, UserId,
+    Action, AdminChange, ChannelId, MicLevel, NotSent, NoticeKind, Refusal, ServerKey, Status,
+    UserId,
 };
 use howl_proto::RATE_BURST;
 
@@ -43,6 +44,19 @@ fn hears_nothing(from: &User, to: &User, text: &str) {
         !heard.iter().any(|h| h.2 == text.as_bytes()),
         "heard {text}"
     );
+}
+
+/// What a client whose thread panicked is asked is answered as not done.
+#[tokio::test]
+async fn a_dead_client_takes_no_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let ann = User::start(dir.path(), "Ann", &[]);
+    ann.media.die();
+    ann.ended();
+    let (server, channel) = (ServerKey([1; 32]), ChannelId(1));
+    let said = (ann.client).say(server, channel, "hi".into(), None, None);
+    assert_eq!(said.await, Err(NotSent::NotHere));
+    assert_eq!(ann.client.resend(1).await, Err(NotSent::NotHere));
 }
 
 fn muted(user: &User, server: ServerKey, who: UserId) -> Option<(bool, bool)> {

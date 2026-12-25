@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::fmt;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::ops::RangeInclusive;
@@ -12,6 +13,7 @@ use crate::lane::{
     Candidate, Codecs, DEFAULT_RELAY_BITRATE, LaneId, LaneSetup, RELAY_BITRATES, Role,
 };
 use crate::link::MAX_MESSAGE;
+use crate::rev::gate;
 use crate::voice::{VoiceId, VoiceQuality, VoiceSetup};
 use crate::wire::{self, Reader, Schema, Wire, WireError, Writer};
 
@@ -55,7 +57,7 @@ pub const KEPT_MENTIONS: usize = 100;
 pub const UNREAD_PARTS: usize = 17;
 /// The first revision whose login hears of every mention up to
 /// `KEPT_MENTIONS`, in as many `Unread` messages as they need.
-const UNREAD_SPLIT: u16 = 2;
+const UNREAD_SPLIT: u16 = gate(2);
 /// The most chat messages a user gets on entering a channel: the channel's
 /// last ones, as many as fit one `History`.
 pub const HISTORY: usize = 24;
@@ -155,32 +157,32 @@ pub const MAX_BANS: usize = 256;
 /// The first revision with extensions: `Open::Extension`, the bot mark on
 /// `User` and `Chat`, and the requests that manage extensions. A client
 /// hides them from an older server.
-pub const EXTENSIONS_REV: u16 = 3;
+pub const EXTENSIONS_REV: u16 = gate(3);
 /// The first revision with bot commands: `about` and `commands` of
 /// `Wants` and `ExtensionInfo`, `CHAT_COMMANDS`, and `Invoke` on `Say`
 /// and `Chat`.
-pub const COMMANDS_REV: u16 = 4;
+pub const COMMANDS_REV: u16 = gate(4);
 /// The first revision with presence events: `Presence` lines in a
 /// channel's `History`, `Page` and news, `ChannelRead::tail`, the channel
 /// a login asks for, `PRESENCE_READ`, and the presence fields and `Voice`
 /// of `ExtEvent`.
-pub const PRESENCE_REV: u16 = 5;
+pub const PRESENCE_REV: u16 = gate(5);
 /// The first revision with a share's still: `ClientMsg::Still` and
 /// `ServerMsg::Still`.
-pub const STILL_REV: u16 = 7;
+pub const STILL_REV: u16 = gate(7);
 /// The first revision with the game a user plays: `User::playing`,
 /// `ClientMsg::SetPlaying` and `ServerMsg::Playing`.
-pub const PLAYING_REV: u16 = 6;
+pub const PLAYING_REV: u16 = gate(6);
 /// The first revision with recalls and replies: `Chat::reply` and
 /// `Chat::recalled`, the reply of a `Say`, `ClientMsg::Recall`,
 /// `ServerMsg::Recalled` and the recall a login names.
-pub const RECALL_REV: u16 = 8;
+pub const RECALL_REV: u16 = gate(8);
 /// The first revision with stickers: `Chat::sticker`, the sticker of a
 /// `Say`, `ServerMsg::Stickers`, `ClientMsg::AddSticker` and
 /// `ClientMsg::RemoveSticker`.
-pub const STICKERS_REV: u16 = 8;
+pub const STICKERS_REV: u16 = gate(8);
 /// The first revision with `ServerMsg::Redeemed`.
-pub const REDEEMED_REV: u16 = 9;
+pub const REDEEMED_REV: u16 = gate(9);
 /// The most stickers a server's set holds, and one user's own. The whole
 /// set fits one `Stickers`; a test checks it does.
 pub const MAX_STICKERS: usize = 200;
@@ -1210,6 +1212,8 @@ pub enum Open {
     },
 }
 
+/// What a client asks in its session. Anyone but an admin who sends one that
+/// is for admins only gets `Denied(NotAdmin)`.
 #[derive(Clone, Debug, PartialEq, Eq, Wire)]
 #[expect(
     clippy::large_enum_variant,
@@ -1287,17 +1291,15 @@ pub enum ClientMsg {
     /// still open makes this member an admin and is spent; any other
     /// changes nothing. The answer is `Redeemed`.
     Redeem(Token),
-    // Only an admin may send the requests below; anyone else gets
-    // `Denied(NotAdmin)`.
-    /// Makes a member an admin, or no longer one.
+    /// Makes a member an admin, or no longer one. Admins only.
     SetAdmin {
         id: UserId,
         admin: bool,
     },
     /// Removes a member and the invites they made. Any other invite still
-    /// open lets them back in.
+    /// open lets them back in. Admins only.
     Remove(UserId),
-    /// `valid_name` must hold.
+    /// `valid_name` must hold. Admins only.
     SetServerName(String),
     /// Starts this user's share in their channel, or changes it.
     ///
@@ -1334,17 +1336,19 @@ pub enum ClientMsg {
     /// budget.
     SetAvatar(Option<Hash>),
     /// An icon must fit `Purpose::Avatar`, or the server answers
-    /// `Denied(NoImage)`.
+    /// `Denied(NoImage)`. Admins only.
     SetServerIcon(Option<Hash>),
+    /// As `SetServerIcon`, for a channel. Admins only.
     SetChannelIcon {
         channel: ChannelId,
         icon: Option<Hash>,
     },
+    /// Admins only.
     SetChannelQuality {
         channel: ChannelId,
         quality: VoiceQuality,
     },
-    /// Must be in `ServerInfo::relay_bitrates`.
+    /// Must be in `ServerInfo::relay_bitrates`. Admins only.
     SetRelayBitrate(u32),
     /// From the sharer of a lane on which no path opened, or whose straight
     /// path is too slow: the server relays the lane and tells both ends
@@ -1363,36 +1367,38 @@ pub enum ClientMsg {
     /// `Candidate` of the `Reach` its range has, and drops one no peer can
     /// punch. More close the link.
     Candidates(Vec<SocketAddr>),
-    /// Whether anyone who connects becomes a member.
+    /// Whether anyone who connects becomes a member. Admins only.
     SetOpen(bool),
     /// Bans a member's identity and ends their membership; with `ip`, also
     /// new links from the address of their latest link since the server
     /// started. An admin bans neither themselves, their own address, nor
-    /// the last admin. The answer is `Bans`.
+    /// the last admin. The answer is `Bans`. Admins only.
     Ban {
         id: UserId,
         ip: bool,
     },
-    /// The answer is `Bans`, also when no such ban was kept.
+    /// The answer is `Bans`, also when no such ban was kept. Admins only.
     Unban(BanTarget),
-    /// Asks for every ban; the answer is `Bans`.
+    /// Asks for every ban; the answer is `Bans`. Admins only.
     Bans,
-    /// Adds a channel after the others; `valid_name` must hold.
+    /// Adds a channel after the others; `valid_name` must hold. Admins only.
     CreateChannel(String),
     /// Deletes a channel and its chat. The people in it move to the
-    /// first channel left, as an admin's `MoveUser` moves them.
+    /// first channel left, as an admin's `MoveUser` moves them. Admins only.
     DeleteChannel(ChannelId),
-    /// `valid_name` must hold.
+    /// `valid_name` must hold. Admins only.
     RenameChannel {
         channel: ChannelId,
         name: String,
     },
     /// Puts the channel before `before`, or after the others for `None`.
+    /// Admins only.
     PlaceChannel {
         channel: ChannelId,
         before: Option<ChannelId>,
     },
-    /// Moves a user online to a channel, as their own `Move` would.
+    /// Moves a user online to a channel, as their own `Move` would. Admins
+    /// only.
     MoveUser {
         id: UserId,
         channel: ChannelId,
@@ -1819,14 +1825,29 @@ impl Chat {
 
     /// Takes away all it says, and notes who recalled it.
     pub fn recall(&mut self, by: RecalledBy) {
-        self.text.clear();
-        self.mentions.clear();
-        self.image = None;
-        self.file = None;
-        self.sticker = None;
-        self.command = None;
-        self.reply = None;
-        self.recalled = Some(by);
+        // It names every field, so none is added without a choice here.
+        let Self {
+            seq: _,
+            from: _,
+            say_id: _,
+            name: _,
+            color: _,
+            at: _,
+            bot: _,
+            text,
+            mentions,
+            image,
+            file,
+            sticker,
+            command,
+            reply,
+            recalled,
+        } = self;
+        text.clear();
+        mentions.clear();
+        (*image, *file, *sticker) = (None, None, None);
+        (*command, *reply) = (None, None);
+        *recalled = Some(by);
     }
 
     /// The blobs it names.
@@ -1864,59 +1885,59 @@ impl Chat {
                 && line(&said.text, EXCERPT_CHARS)
                 && (said.file.as_deref()).is_none_or(|name| line(name, EXCERPT_CHARS))
         });
-        let silent = self.text.is_empty()
-            && self.mentions.is_empty()
-            && self.image.is_none()
-            && self.file.is_none()
-            && self.sticker.is_none()
-            && self.command.is_none()
-            && self.reply.is_none();
         let alone = self.sticker.is_none() || self.command.is_none();
-        quote && alone && (self.recalled.is_none() || silent)
+        let silent = self.recalled.is_none_or(|by| {
+            let mut left = self.clone();
+            left.recall(by);
+            left == *self
+        });
+        quote && alone && silent
     }
 }
 
 fn fits_at<T: Wire>(msg: &T, rev: u16) -> bool {
-    wire::to_vec(msg, rev).is_ok_and(|bytes| bytes.len() <= MAX_MESSAGE)
+    size_at(msg, rev) <= MAX_MESSAGE
 }
 
-fn trim_front_to_fit<T: Clone>(
-    rev: u16,
-    mut items: Vec<T>,
-    min_len: usize,
-    build: impl Fn(Vec<T>) -> ServerMsg,
-) -> (Vec<T>, bool) {
-    let mut trimmed = false;
-    while items.len() > min_len && !fits_at(&build(items.clone()), rev) {
-        items.remove(0);
-        trimmed = true;
-    }
-    (items, trimmed)
+/// The bytes that `empty`, a message with nothing in its lists, leaves for
+/// their items at `rev`.
+fn room(empty: &ServerMsg, rev: u16) -> usize {
+    // What the lengths of two lists may add to the empty message.
+    const SLACK: usize = 2 * 5;
+    (MAX_MESSAGE - SLACK).saturating_sub(size_at(empty, rev))
 }
 
-/// `chats` and `events`, each oldest first, without their oldest lines of
-/// either kind until `build` of them fits one message at `rev`, so the
-/// lines left hold every line between them; and whether any went.
-fn trim_lines_to_fit(
+/// How many items, of `sizes` bytes each, fit in `room` before the first
+/// that does not.
+fn fitting(mut room: usize, sizes: impl Iterator<Item = usize>) -> usize {
+    let fits = |size: &usize| {
+        let fits = *size <= room;
+        room = room.saturating_sub(*size);
+        fits
+    };
+    sizes.take_while(fits).count()
+}
+
+/// Drops the oldest lines of either kind until the rest fit in `empty`, so
+/// the lines left hold every line between them; whether any went. A peer
+/// before `PRESENCE_REV` gets no `events` to begin with.
+fn trim_lines(
     rev: u16,
-    mut chats: Vec<Chat>,
-    mut events: Vec<Presence>,
-    build: impl Fn(Vec<Chat>, Vec<Presence>) -> ServerMsg,
-) -> (Vec<Chat>, Vec<Presence>, bool) {
-    let mut trimmed = false;
-    while !(chats.is_empty() && events.is_empty())
-        && !fits_at(&build(chats.clone(), events.clone()), rev)
-    {
-        let chat = chats.first().map(|c| c.seq);
-        let event = events.first().map(|e| e.seq);
-        if event.is_none_or(|e| chat.is_some_and(|c| c < e)) {
-            chats.remove(0);
-        } else {
-            events.remove(0);
-        }
-        trimmed = true;
-    }
-    (chats, events, trimmed)
+    empty: &ServerMsg,
+    chats: &mut Vec<Chat>,
+    events: &mut Vec<Presence>,
+) -> bool {
+    let mut lines: Vec<_> = (chats.iter().map(|c| (c.seq, size_at(c, rev))))
+        .chain(events.iter().map(|e| (e.seq, size_at(e, rev))))
+        .collect();
+    lines.sort_unstable_by_key(|(seq, _)| Reverse(*seq));
+    let kept = fitting(room(empty, rev), lines.iter().map(|(_, size)| *size));
+    let Some(&(gone, _)) = lines.get(kept) else {
+        return false;
+    };
+    chats.retain(|c| c.seq > gone);
+    events.retain(|e| e.seq > gone);
+    true
 }
 
 impl ServerMsg {
@@ -1944,17 +1965,7 @@ impl ServerMsg {
         };
         let users = |users: &[User]| users.iter().map(user).collect();
         let off = |users: &[User]| users.iter().any(|u| u.state.off);
-        Some(match self {
-            ServerMsg::Extensions(_) | ServerMsg::ExtensionLink { .. } if rev < EXTENSIONS_REV => {
-                return None;
-            }
-            ServerMsg::Availability { .. } if rev < 3 => return None,
-            ServerMsg::Presence { .. } if rev < PRESENCE_REV => return None,
-            ServerMsg::Playing { .. } if rev < PLAYING_REV => return None,
-            ServerMsg::Still { .. } if rev < STILL_REV => return None,
-            ServerMsg::Recalled { .. } if rev < RECALL_REV => return None,
-            ServerMsg::Stickers(_) if rev < STICKERS_REV => return None,
-            ServerMsg::Redeemed { .. } if rev < REDEEMED_REV => return None,
+        let read = match self {
             ServerMsg::State { id, state } if rev < 3 && state.off => {
                 Cow::Owned(ServerMsg::State {
                     id: *id,
@@ -1984,19 +1995,15 @@ impl ServerMsg {
                 chats,
                 events,
             } if !all(chats) || !fits_at(self, rev) => {
-                let (chats, events, _) =
-                    trim_lines_to_fit(rev, keep(chats), events.clone(), |chats, events| {
-                        ServerMsg::History {
-                            channel: *channel,
-                            chats,
-                            events,
-                        }
-                    });
-                Cow::Owned(ServerMsg::History {
+                let of = |chats, events| ServerMsg::History {
                     channel: *channel,
                     chats,
                     events,
-                })
+                };
+                let empty = of(Vec::new(), Vec::new());
+                let (mut chats, mut events) = (keep(chats), events.clone());
+                trim_lines(rev, &empty, &mut chats, &mut events);
+                Cow::Owned(of(chats, events))
             }
             ServerMsg::Page {
                 channel,
@@ -2005,42 +2012,37 @@ impl ServerMsg {
                 start,
                 events,
             } if !all(chats) || !fits_at(self, rev) => {
-                let (chats, events, truncated) =
-                    trim_lines_to_fit(rev, keep(chats), events.clone(), |chats, events| {
-                        ServerMsg::Page {
-                            channel: *channel,
-                            before: *before,
-                            chats,
-                            start: *start,
-                            events,
-                        }
-                    });
-                Cow::Owned(ServerMsg::Page {
+                let of = |chats, events, start| ServerMsg::Page {
                     channel: *channel,
                     before: *before,
                     chats,
-                    start: *start && !truncated,
+                    start,
                     events,
-                })
+                };
+                let empty = of(Vec::new(), Vec::new(), false);
+                let (mut chats, mut events) = (keep(chats), events.clone());
+                let cut = trim_lines(rev, &empty, &mut chats, &mut events);
+                Cow::Owned(of(chats, events, *start && !cut))
             }
             ServerMsg::Unread { channels, mentions }
                 if !mentions.iter().all(|p| p.chat.readable_at(rev)) || !fits_at(self, rev) =>
             {
-                let kept: Vec<_> = (mentions.iter())
+                let of = |mentions| ServerMsg::Unread {
+                    channels: channels.clone(),
+                    mentions,
+                };
+                let mut mentions: Vec<_> = (mentions.iter())
                     .filter(|p| p.chat.readable_at(rev))
                     .cloned()
                     .collect();
-                let (mentions, _) = trim_front_to_fit(rev, kept, 0, |m| ServerMsg::Unread {
-                    channels: channels.clone(),
-                    mentions: m,
-                });
-                Cow::Owned(ServerMsg::Unread {
-                    channels: channels.clone(),
-                    mentions,
-                })
+                let sizes = mentions.iter().rev().map(|p| size_at(p, rev));
+                let kept = fitting(room(&of(Vec::new()), rev), sizes);
+                mentions.drain(..mentions.len() - kept);
+                Cow::Owned(of(mentions))
             }
             _ => Cow::Borrowed(self),
-        })
+        };
+        read.holds(rev).then_some(read)
     }
 
     /// The `Unread` messages of a login at `rev`, oldest mentions first,
@@ -2056,18 +2058,15 @@ impl ServerMsg {
             mentions.drain(..mentions.len().saturating_sub(UNREAD_MENTIONS));
             return vec![ServerMsg::Unread { channels, mentions }];
         }
-        // What the list's length may add to the empty message.
-        const SLACK: usize = 5;
         let empty = ServerMsg::Unread {
             channels: channels.clone(),
             mentions: Vec::new(),
         };
-        let empty = wire::to_vec(&empty, rev).map_or(usize::MAX, |b| b.len());
-        let room = MAX_MESSAGE.saturating_sub(empty + SLACK);
+        let room = room(&empty, rev);
         let mut parts = vec![Vec::new()];
         let mut left = room;
         for posted in mentions {
-            let need = wire::to_vec(&posted, rev).map_or(usize::MAX, |b| b.len());
+            let need = size_at(&posted, rev);
             let last = parts.last().unwrap();
             if !last.is_empty() && (last.len() == UNREAD_MENTIONS || need > left) {
                 parts.push(Vec::new());
@@ -2506,7 +2505,7 @@ mod tests {
             height: u16::MAX,
         };
         let news = ServerMsg::Stickers(vec![sticker; MAX_STICKERS]);
-        assert!(fits_at(&news, STICKERS_REV));
+        assert!(fits(&news));
     }
 
     #[test]
@@ -2739,7 +2738,7 @@ mod tests {
             channel: ChannelId(u32::MAX),
             presence: worst_presence(1),
         };
-        assert!(fits_at(&news, PRESENCE_REV));
+        assert!(fits(&news));
         assert!(fits(&ServerMsg::Unread {
             channels: vec![read; MAX_KEPT_CHANNELS],
             mentions: vec![
@@ -2819,11 +2818,13 @@ mod tests {
             .collect();
         let history = ServerMsg::History {
             channel: ChannelId(1),
-            chats,
+            chats: chats.clone(),
             events,
         };
         let packed = history.readable_at(WIRE_REV).unwrap().into_owned();
         assert!(fits(&packed));
+        let left = MAX_MESSAGE - size_at(&packed, WIRE_REV);
+        assert!(left < size_at(&chats[0], WIRE_REV), "one more message fits");
         let ServerMsg::History { chats, events, .. } = packed else {
             panic!("not History");
         };
@@ -2903,19 +2904,41 @@ mod tests {
     fn a_recalled_message_says_nothing() {
         let said = worst_reply(7, MAX_CHAT_CHARS, 1);
         assert!(said.whole());
-        let mut recalled = said.clone();
+        let hash = Hash([1; 32]);
+        let mut recalled = Chat {
+            image: Some(Picture {
+                full: hash,
+                thumb: hash,
+                width: 1,
+                height: 1,
+            }),
+            sticker: Some(Sticker {
+                hash,
+                width: 1,
+                height: 1,
+            }),
+            command: Some(Invoke {
+                bot: UserId([1; 32]),
+                name: "roll".into(),
+            }),
+            ..said.clone()
+        };
         recalled.recall(RecalledBy::Author);
         assert!(recalled.whole());
         assert_eq!(recalled.excerpt(), None);
-        assert_eq!(
-            (recalled.seq, recalled.from, recalled.at),
-            (said.seq, said.from, said.at)
-        );
         let both = Chat {
             recalled: Some(RecalledBy::Author),
-            ..said
+            ..said.clone()
         };
         assert!(!both.whole());
+        let left = Chat {
+            text: String::new(),
+            mentions: Vec::new(),
+            file: None,
+            reply: None,
+            ..both
+        };
+        assert_eq!(recalled, left);
     }
 
     /// A peer before revision 8 gets no recalled message, no word of a
@@ -3004,7 +3027,7 @@ mod tests {
             newest: u64::MAX,
             cut: false,
         };
-        assert!(fits_at(&news, RECALL_REV));
+        assert!(fits(&news));
     }
 
     /// From revision 2 a login hears of every mention up to
@@ -3278,7 +3301,7 @@ mod tests {
             commands: Vec::new(),
         };
         let list = ServerMsg::Extensions(vec![extension.clone(); MAX_EXTENSIONS]);
-        assert!(fits_at(&list, EXTENSIONS_REV));
+        assert!(fits(&list));
         // The most bytes `check_commands` lets through: in the longest
         // characters, and the most of the bound's length prefixes.
         let emoji = |n: usize| "\u{1F600}".repeat(n);
@@ -3298,7 +3321,7 @@ mod tests {
             ..extension
         };
         let list = ServerMsg::Extensions(vec![full; MAX_EXTENSIONS]);
-        assert!(fits_at(&list, COMMANDS_REV));
+        assert!(fits(&list));
     }
 
     /// A revision-2 session never hears of extensions: the messages would

@@ -334,11 +334,11 @@ extern "system" fn on_consented(env: JNIEnv<'_>, _: JClass<'_>, code: jint, data
 
 type Stopped = Box<dyn FnOnce(Error) + Send>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Starting,
     Running,
-    Ended,
+    /// And why.
+    Ended(Error),
 }
 
 /// The screen's recording.
@@ -350,6 +350,17 @@ struct Shot {
     stopped: Option<Stopped>,
     /// The running encoder's, which the end of the recording ends too.
     sink: Weak<Sink<Frame>>,
+}
+
+impl Shot {
+    /// The size of a recording that runs.
+    fn size(&self) -> Result<(u32, u32), Error> {
+        match self.phase {
+            Phase::Running => Ok(self.size),
+            Phase::Ended(why) => Err(why),
+            Phase::Starting => Err(Error::Stopped),
+        }
+    }
 }
 
 static SCREEN: Mutex<Option<Shot>> = Mutex::new(None);
@@ -367,9 +378,9 @@ pub fn hold(goal: Option<&Source>, stopped: impl FnOnce(Error) + Send + 'static)
     };
     let mut screen = lock(&SCREEN);
     if let Some(shot) = screen.as_mut().filter(|s| Some(s.pick) == want) {
-        if shot.phase == Phase::Ended {
+        if let Phase::Ended(why) = shot.phase {
             drop(screen);
-            stopped(Error::Stopped);
+            stopped(why);
         } else {
             shot.stopped = Some(Box::new(stopped));
         }
@@ -470,7 +481,10 @@ fn record(bridge: &Bridge, grant: &Grant) -> Result<(u32, u32), Error> {
 
 extern "system" fn on_started(_: JNIEnv<'_>, _: JClass<'_>, ok: jboolean) {
     let mut screen = lock(&SCREEN);
-    let Some(shot) = screen.as_mut().filter(|s| s.phase == Phase::Starting) else {
+    let Some(shot) = screen
+        .as_mut()
+        .filter(|s| matches!(s.phase, Phase::Starting))
+    else {
         return;
     };
     CHANGED.notify_all();
@@ -478,11 +492,12 @@ extern "system" fn on_started(_: JNIEnv<'_>, _: JClass<'_>, ok: jboolean) {
         shot.phase = Phase::Running;
         return;
     }
-    shot.phase = Phase::Ended;
+    let why = Error::System(-1);
+    shot.phase = Phase::Ended(why);
     let stopped = shot.stopped.take();
     drop(screen);
     if let Some(stopped) = stopped {
-        let _ = catch_unwind(AssertUnwindSafe(|| stopped(Error::System(-1))));
+        let _ = catch_unwind(AssertUnwindSafe(|| stopped(why)));
     }
 }
 
@@ -525,7 +540,7 @@ extern "system" fn on_stopped(_: JNIEnv<'_>, _: JClass<'_>) {
     let Some(shot) = screen.as_mut() else {
         return;
     };
-    shot.phase = Phase::Ended;
+    shot.phase = Phase::Ended(Error::Stopped);
     let (stopped, sink) = (shot.stopped.take(), shot.sink.upgrade());
     CHANGED.notify_all();
     drop(screen);
@@ -580,8 +595,8 @@ pub struct Encoder {
     compressor: Compressor,
 }
 
-// SAFETY: the lens's handle is only freed, once, as the encoder drops;
-// the rest may be used from any thread.
+// SAFETY: the lens's handle is only freed, once, as the encoder drops,
+// after the lens closed; the rest may be used from any thread.
 unsafe impl Send for Encoder {}
 
 impl Encoder {
@@ -700,11 +715,10 @@ impl Encoder {
         encoder.feed = Feed::Screen { relay, input };
         let turned = {
             let mut screen = lock(&SCREEN);
-            let shot = (screen.as_mut())
-                .filter(|s| s.pick == pick && s.phase == Phase::Running)
-                .ok_or(Error::Stopped)?;
+            let shot = screen.as_mut().filter(|s| s.pick == pick);
+            let shot = shot.ok_or(Error::Stopped)?;
             shot.sink = Arc::downgrade(&encoder.sink);
-            shot.size != recorded
+            shot.size()? != recorded
         };
         if turned {
             // The phone turned while it was made.
@@ -794,13 +808,11 @@ fn running(pick: u32) -> Result<(u32, u32), Error> {
     let (screen, _) = CHANGED
         .wait_timeout_while(screen, START, |s| {
             s.as_ref()
-                .is_some_and(|s| s.pick == pick && s.phase == Phase::Starting)
+                .is_some_and(|s| s.pick == pick && matches!(s.phase, Phase::Starting))
         })
         .unwrap_or_else(PoisonError::into_inner);
-    (screen.as_ref())
-        .filter(|s| s.pick == pick && s.phase == Phase::Running)
-        .map(|s| s.size)
-        .ok_or(Error::Stopped)
+    let shot = screen.as_ref().filter(|s| s.pick == pick);
+    shot.ok_or(Error::Stopped)?.size()
 }
 
 impl Drop for Encoder {
@@ -816,10 +828,12 @@ impl Drop for Encoder {
                 let _ = bridge.call_void(&relay, "close");
             }
             Feed::Lens { lens, handle } => {
-                let _ = bridge.call_void(&lens, "close");
-                // SAFETY: the lens closed, so it gives the handle back no
-                // more.
-                drop(unsafe { Box::from_raw(handle) });
+                // A lens that may still run keeps its handle.
+                if bridge.call_void(&lens, "close").is_ok() {
+                    // SAFETY: the lens closed, so it gives the handle back
+                    // no more.
+                    drop(unsafe { Box::from_raw(handle) });
+                }
             }
         }
         let _ = bridge.call_void(&self.surface, "release");

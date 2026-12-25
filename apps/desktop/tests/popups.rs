@@ -1,20 +1,25 @@
 //! Every popup of `howl_desktop`'s tables, opened over the smallest window
 //! and a large one, in Chinese with a short name and in English with a long
 //! one, and measured against the rules `src/popup.rs` states. A new entry of a table
-//! needs a way to open it here before this file compiles.
+//! needs a way to open it here before this file compiles. `pages` measures
+//! the settings pages under them in the same windows.
 
 mod support;
+
+#[path = "popups/pages.rs"]
+mod pages;
 
 use howl_client::harness::{Extension, FakeVideo, Wants};
 use howl_client::{Scopes, ShareSource};
 use howl_desktop::{ActionMenu, Config, Popover, ValueMenu};
 use howl_server::Keypair;
-use howl_ui::core::{AudioDevice, AudioEvent, AudioPlayback, DeviceName, Media};
+use howl_ui::core::AudioEvent;
 use howl_ui::theme;
 use nsh_core::EllipsizeMode;
 use nsh_core::platform::Os;
 use nsh_core::prelude::{AccessibilityRole, Bounds, Points, Size, point, px, size};
 
+use support::audio::{FakeAudio, dev};
 use support::drive::{Driver, open_chat, place, point_at_picture, start_speaking, until};
 use support::{Peer, config, keep_invites, members_only_server_granting};
 
@@ -23,31 +28,16 @@ const LONG_DEVICE: &str =
     "Studio Display Speakers, USB Audio Class 2.0, Front Left and Right (Meeting Room)";
 
 /// The devices each start tells of: two short names and a long one.
-struct Devices(Vec<AudioEvent>);
-
-impl Devices {
-    fn new() -> Self {
-        let all = |kind: &str| {
-            [("one", kind, true), ("two", LONG_DEVICE, false)]
-                .map(|(uid, name, default)| AudioDevice {
-                    uid: format!("{kind}-{uid}"),
-                    name: DeviceName::Given(name.into()),
-                    default,
-                    playback: AudioPlayback::Unknown,
-                })
-                .to_vec()
-        };
-        Self(vec![AudioEvent::Devices {
-            inputs: all("Mic"),
-            outputs: all("Out"),
-        }])
-    }
-}
-
-impl Media for Devices {
-    fn events(&mut self, report: &mut dyn FnMut(AudioEvent)) {
-        self.0.drain(..).for_each(report);
-    }
+fn devices() -> Box<FakeAudio> {
+    let all = |kind: &str| {
+        [("one", kind, true), ("two", LONG_DEVICE, false)]
+            .map(|(uid, name, default)| dev(&format!("{kind}-{uid}"), name, default))
+            .to_vec()
+    };
+    Box::new(FakeAudio::with_events(vec![AudioEvent::Devices {
+        inputs: all("Mic"),
+        outputs: all("Out"),
+    }]))
 }
 
 /// One run: a language, and names as short or as long as they come.
@@ -290,11 +280,9 @@ fn check_popover(
     let popup = Sides::of(app, id);
     stays_in(popup, window, &what);
     // The screen reader finds the id where it finds the dialog.
-    if !matches!(which, Popover::Person | Popover::Bot | Popover::Live) {
-        let surface = app.screen().accessibility(Some(id)).unwrap().unwrap();
-        assert_eq!(surface.role, Some(AccessibilityRole::Dialog), "{what}");
-        assert!(!surface.name.is_empty(), "{what} has no name");
-    }
+    let surface = app.screen().accessibility(Some(id)).unwrap().unwrap();
+    assert_eq!(surface.role, Some(AccessibilityRole::Dialog), "{what}");
+    assert!(!surface.name.is_empty(), "{what} has no name");
     let key = Sides::of(app, key);
     assert!(
         popup.left <= key.middle() && key.middle() <= popup.right,
@@ -366,7 +354,7 @@ fn launch(case: &Case, config: Config) -> Driver {
     start_speaking(
         case.language,
         Config {
-            media: Some(Box::new(Devices::new())),
+            media: Some(devices()),
             ..config
         },
     )
@@ -659,13 +647,8 @@ fn the_settings_menus_keep_the_rules() {
 /// height.
 #[test]
 fn a_menu_opens_where_it_shows_whole_at_any_height_of_the_window() {
-    let device = |n: usize| AudioDevice {
-        uid: format!("out-{n}"),
-        name: DeviceName::Given(format!("Device {n}")),
-        default: n == 0,
-        playback: AudioPlayback::Unknown,
-    };
-    let media = Devices(vec![AudioEvent::Devices {
+    let device = |n: usize| dev(&format!("out-{n}"), &format!("Device {n}"), n == 0);
+    let media = FakeAudio::with_events(vec![AudioEvent::Devices {
         inputs: vec![device(0)],
         outputs: (0..6).map(device).collect(),
     }]);

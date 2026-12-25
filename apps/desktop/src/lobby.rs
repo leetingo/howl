@@ -35,9 +35,7 @@ fn trust_again(state: State) {
         Err(problem) => return state.lobby.problem.set(Some(problem.line())),
     };
     confirmed(scene::trust_again_confirm(&server), ask, move || {
-        let mut join = None;
-        core(|c| join = Some(c.trust_again(&server, name)));
-        state.live.address.set(join);
+        state.live.trust_again(&server, name);
     });
 }
 
@@ -281,7 +279,6 @@ fn join_button(state: State) -> View {
 
 fn field(state: State, value: Signal<String>, label: Word, id: &'static str) -> impl IntoElement {
     theme::field()
-        .auto_correct(false)
         .value(move || value.get())
         .on_change(move |v: &str| {
             value.set(v.to_owned());
@@ -299,7 +296,6 @@ fn field(state: State, value: Signal<String>, label: Word, id: &'static str) -> 
 fn name_field(state: State) -> impl IntoElement {
     let d = state.lobby;
     theme::field()
-        .auto_correct(false)
         .value(move || state.card_name())
         .on_change(move |v: &str| {
             d.name.set(Some(v.to_owned()));

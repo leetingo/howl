@@ -353,6 +353,8 @@ mod tests {
     use crate::fixture::{self, member, room};
 
     const A: ServerKey = ServerKey([1; 32]);
+    /// When the shares began.
+    const STARTED_MS: u64 = 1_765_000_000_000;
 
     fn online(members: Vec<Member>) -> Server {
         fixture::server(A, Status::Online, Some(room(members)))
@@ -378,7 +380,7 @@ mod tests {
             name: m.name.clone(),
             color: m.color,
             kind: s.kind,
-            at_ms: s.started_ms,
+            at_ms: STARTED_MS,
             read: false,
         }
     }
@@ -406,7 +408,7 @@ mod tests {
         let e = &inbox.entries()[0];
         let share = two.sharing.unwrap();
         assert_eq!(e.what, What::Share(share.id, ShareKind::Screen));
-        assert_eq!((e.who, e.at_ms), (two.id, share.started_ms));
+        assert_eq!((e.who, e.at_ms), (two.id, STARTED_MS));
         assert_eq!(e.channel, "大厅");
         assert_eq!(e.does(), strings::STARTED_SHARING);
         let window = Entry {

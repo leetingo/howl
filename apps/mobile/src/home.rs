@@ -229,13 +229,12 @@ type Note = (u64, String, bool);
 
 /// What floats above the bars, so no row under it moves: the room's
 /// notice strip, by `scene::notice_lines`, as the desktop shows it under
-/// its chat; then why the last share or watch ended, which the desktop
-/// says beside its share button, or why the picker or camera could not
-/// open.
+/// its chat; then `share::went_wrong`, on whichever server, which the
+/// desktop says beside its share button.
 pub fn notes(state: State) -> impl IntoElement {
     let l = &PHONE;
     let lines = computed(move || -> Vec<Note> {
-        let Some(server) = state.live.server().map(|s| state.live.shown(s)) else {
+        let Some(server) = state.live.server() else {
             return Vec::new();
         };
         let copied = state
@@ -247,10 +246,10 @@ pub fn notes(state: State) -> impl IntoElement {
             .flatten();
         let room = scene::notice_lines(&server, copied, chat);
         let room = room.iter().map(|n| (n.key(), n.label(), n.problem()));
-        // Why the phone's picker or camera could not open goes first.
         let picker = state.live.pick_problem.get().map(|(why, _)| why);
-        let share = picker
-            .or(server.room.as_ref().and_then(|r| r.share_problem))
+        let call = state.live.call();
+        let share = (state.live.servers)
+            .with(|all| share::went_wrong(all, call.as_ref(), picker))
             .map(|p| (u64::MAX - 1, share::problem_line(p).get().to_owned(), true));
         room.chain(share).collect()
     });
@@ -477,11 +476,8 @@ pub fn notice(state: State) -> impl IntoElement {
         }
         info().and_then(|n| n.action)
     };
-    let signal = move || {
-        state.live.server().map_or(scene::Signal::Off, |s| {
-            scene::Signal::of(&state.live.shown(s))
-        })
-    };
+    let signal =
+        move || (state.live.server()).map_or(scene::Signal::Off, |s| scene::Signal::of(&s));
     let room = move || state.live.phase().shows_room();
     view()
         .pt(move || {
@@ -568,10 +564,7 @@ pub fn notice(state: State) -> impl IntoElement {
                                 live::confirmed(
                                     scene::trust_again_confirm(&s),
                                     admin::ask,
-                                    move || {
-                                        let asked = core(|c| c.trust_again(&s, None));
-                                        state.live.address.set(asked);
-                                    },
+                                    move || state.live.trust_again(&s, None),
                                 );
                             }
                             // The same join would meet the same refusal.
@@ -632,7 +625,7 @@ fn channel(state: State, id: ChannelId, current: Highlight<ChannelId>) -> impl I
         let server = state.live.server();
         server.is_some_and(|s| state.live.channel_unread(&s, id))
     };
-    let can_join = move || mine() || state.live.can_join_channel();
+    let can_join = move || mine() || state.live.online();
     let people = move || {
         (state.live.room())
             .map(|r| {
@@ -758,11 +751,11 @@ fn channel(state: State, id: ChannelId, current: Highlight<ChannelId>) -> impl I
 }
 
 fn person(state: State, id: UserId) -> impl IntoElement {
-    let member = move || state.member(id);
-    let mark = move || match (state.live.server(), member()) {
-        (Some(server), Some(m)) => state.live.mark(&server, &m),
-        _ => Mark::None,
-    };
+    let shown = state.person(id);
+    let member = move || shown.get().map(|p| p.member);
+    let mark = move || shown.with(|p| p.as_ref().map_or(Mark::None, |p| p.mark));
+    let me = move || shown.with(|p| p.as_ref().is_some_and(|p| p.me));
+    let face = move || shown.get().map(|p| p.face).unwrap_or_default();
     let speaking = move || mark() == Mark::Speaking;
     let name = move || {
         member()
@@ -771,7 +764,6 @@ fn person(state: State, id: UserId) -> impl IntoElement {
     };
     let admin = move || member().is_some_and(|m| m.admin);
     let bot = move || member().is_some_and(|m| m.bot);
-    let me = move || state.live.room().is_some_and(|r| r.me == id);
     let status = move || member().as_ref().and_then(scene::status_dot);
     let game = move || {
         let playing = member()?.playing?;
@@ -811,12 +803,7 @@ fn person(state: State, id: UserId) -> impl IntoElement {
             }
         })
         .child(guide())
-        .child(avatar(
-            move || state.face(id),
-            l.avatar_tree,
-            speaking,
-            status,
-        ))
+        .child(avatar(face, l.avatar_tree, speaking, status))
         .child(
             view()
                 .flex_1()

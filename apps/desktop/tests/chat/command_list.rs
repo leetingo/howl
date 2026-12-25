@@ -49,6 +49,12 @@ fn field(app: &Headless) -> String {
     text.unwrap_or_default().to_owned()
 }
 
+/// The message shows and its draft left the field, which would lead the
+/// next one typed.
+fn went(app: &Headless, text: &str) -> bool {
+    message_row(app, text).is_some() && field(app).is_empty()
+}
+
 /// A bot that shows in the tree, hears its commands and says, and
 /// declares `commands`.
 fn wants(commands: &[(&str, &str, &str)]) -> Wants {
@@ -111,9 +117,7 @@ fn slash_lists_the_bots_commands_and_a_pick_reaches_that_bot() {
     assert!(message_row(&app, "/roll").is_none(), "nothing sent");
     app.type_text("id:message", "2d20").unwrap();
     app.press_key("enter").unwrap();
-    until(&mut app, "the message sent", |a| {
-        message_row(a, "/roll 2d20").is_some()
-    });
+    until(&mut app, "the message sent", |a| went(a, "/roll 2d20"));
     assert_eq!(dice.command(), Some(("roll".into(), "/roll 2d20".into())));
 
     // The chip, bold on its fill.
@@ -130,7 +134,7 @@ fn slash_lists_the_bots_commands_and_a_pick_reaches_that_bot() {
     app.press_key("escape").unwrap();
     until(&mut app, "closed", |a| shown(a) == 0);
     app.press_key("enter").unwrap();
-    until(&mut app, "sent", |a| message_row(a, "/roll").is_some());
+    until(&mut app, "sent", |a| went(a, "/roll"));
     assert_eq!(dice.command(), Some(("roll".into(), "/roll".into())));
 
     // Two bots declare `roll`: a row each, and the pick decides.
@@ -156,9 +160,7 @@ fn slash_lists_the_bots_commands_and_a_pick_reaches_that_bot() {
     until(&mut app, "Dice's written", |a| field(a) == "/roll ");
     app.type_text("id:message", "3d6").unwrap();
     app.press_key("enter").unwrap();
-    until(&mut app, "sent to Dice", |a| {
-        message_row(a, "/roll 3d6").is_some()
-    });
+    until(&mut app, "sent to Dice", |a| went(a, "/roll 3d6"));
     assert_eq!(dice.command(), Some(("roll".into(), "/roll 3d6".into())));
 
     // Typed whole with no pick, the name two bots declare keeps the list
@@ -178,8 +180,26 @@ fn slash_lists_the_bots_commands_and_a_pick_reaches_that_bot() {
         field(a) == "/roll 1d4" && shown(a) == 0
     });
     app.press_key("enter").unwrap();
-    until(&mut app, "sent to Coin", |a| {
-        message_row(a, "/roll 1d4").is_some()
-    });
+    until(&mut app, "sent to Coin", |a| went(a, "/roll 1d4"));
     assert_eq!(coin.command(), Some(("roll".into(), "/roll 1d4".into())));
+
+    // An `@` in the arguments of a command that waits for a pick: the @
+    // list takes the place of the / list, which comes back after it.
+    app.type_text("id:message", "/roll ").unwrap();
+    until(&mut app, "the list waits", |a| names(a).len() == 2);
+    app.type_text("id:message", "@").unwrap();
+    until(&mut app, "the @ list", |a| {
+        a.screen().count("id:mentions").unwrap() == 1
+    });
+    assert_eq!(shown(&app), 0, "one list at a time");
+    // Escape closes the @ list alone.
+    app.press_key("escape").unwrap();
+    until(&mut app, "the / list after Escape", |a| names(a).len() == 2);
+    app.press_key("backspace").unwrap();
+    app.type_text("id:message", "@").unwrap();
+    until(&mut app, "the @ list again", |a| shown(a) == 0);
+    app.press_key("enter").unwrap();
+    until(&mut app, "the mention, and the / list again", |a| {
+        field(a) == "/roll @Coin " && names(a).len() == 2
+    });
 }

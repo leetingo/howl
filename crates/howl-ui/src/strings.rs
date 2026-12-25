@@ -766,7 +766,7 @@ words! {
     /// The tag after this user's name in the channel tree.
     YOU_TAG: "你", "You";
 
-    // The app's one page where this device's data keeps it from starting.
+    // The app's one page while no core runs.
     /// A later build wrote the data, which this one leaves as it is.
     NEWER_DATA: "数据来自更新版本的 Howl", "A newer version of Howl wrote this data";
     UPDATE_HOWL: "请更新 Howl", "Update Howl";
@@ -774,6 +774,9 @@ words! {
     UNREADABLE_DATA: "无法打开 Howl 的数据", "Howl can't open its data";
     CHECK_STORAGE: "请检查存储空间，然后重新启动 Howl",
         "Check your storage space, then restart Howl";
+    /// The part of the app that holds the calls and the chat died.
+    CORE_DIED: "Howl 出错，通话和消息已停止", "An error in Howl stopped calls and messages";
+    RESTART_HOWL: "请重新启动 Howl", "Restart Howl";
 
     // The inbox and its notes.
     TODAY: "今天", "Today";
@@ -1127,20 +1130,12 @@ pub fn version_tag(version: impl std::fmt::Display) -> String {
 }
 
 /// Download progress label.
-pub fn downloading_update(received: u64, total: Option<u64>) -> String {
-    if let Some(total) = total.filter(|&n| n > 0) {
-        let pct = ((received.saturating_mul(100)) / total).min(100);
-        by(
-            || format!("正在下载 {pct}%"),
-            || format!("Downloading {pct}%"),
-        )
-    } else {
-        let size = file_size(received);
-        by(
-            || format!("正在下载 {size}"),
-            || format!("Downloading {size}"),
-        )
-    }
+pub fn downloading_update(received: u64, total: u64) -> String {
+    let pct = (received.saturating_mul(100) / total.max(1)).min(100);
+    by(
+        || format!("正在下载 {pct}%"),
+        || format!("Downloading {pct}%"),
+    )
 }
 
 /// What the phone's address field shows while empty: an address in the
@@ -1494,7 +1489,7 @@ mod tests {
             ("version_tag", version_tag("0.3.0")),
             (
                 "downloading_update",
-                downloading_update(512 * 1024, Some(1024 * 1024)),
+                downloading_update(512 * 1024, 1024 * 1024),
             ),
         ]
     }

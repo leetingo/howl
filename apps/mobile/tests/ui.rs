@@ -8,12 +8,14 @@
 //! Everything is found the way assistive technology finds it, and each
 //! flow names its id in `howl_ui::flows`.
 
+#[path = "../../../tests/hidden_drop.rs"]
+mod hidden;
 mod support;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use howl_client::harness::{Extension, Wants};
+use howl_client::harness::{Dying, Extension, Wants};
 use howl_client::{
     Action, AudioDevice, AudioError, AudioEvent, CallControl, Choice, Client, Cue, DeviceName,
     Game, Lens, Media, ShareKind, ShareSource, host_of,
@@ -473,79 +475,9 @@ fn place(app: &Headless, selector: &str) -> (f32, f32, f32, f32) {
     (b.origin.x.0, b.origin.y.0, b.size.width.0, b.size.height.0)
 }
 
-/// The guide points to `selector`, and its buttons leave every control
-/// pressable.
-fn points_to(app: &Headless, selector: &str) {
-    let (x, y, _, _) = place(app, "id:guide-cursor");
-    let (left, top, w, h) = place(app, selector);
-    assert!(
-        (left..left + w).contains(&x) && (top..top + h).contains(&y),
-        "{selector}: ({x}, {y}) outside ({left}, {top}, {w}, {h})"
-    );
-    guide_clear(app);
-}
-
-/// Fails when a guide button covers a control: a view that takes presses
-/// itself, in the view that holds the guide, where it shows. The tour must
-/// leave every control pressable.
-fn guide_clear(app: &Headless) {
-    let screen = app.screen();
-    let nodes = screen.layout_nodes();
-    let Some(host) = (nodes.iter())
-        .find(|n| n.test_id.as_deref() == Some("guide"))
-        .map(|n| n.parent)
-    else {
-        return;
-    };
-    let under = |mut id, root| loop {
-        if id == root {
-            return true;
-        }
-        match nodes.iter().find(|n| n.id == id) {
-            Some(n) => id = n.parent,
-            None => return false,
-        }
-    };
-    let overlap = |a: Bounds<Points>, b: Bounds<Points>| {
-        !b.is_empty()
-            && a.origin.x.0 < b.origin.x.0 + b.size.width.0
-            && b.origin.x.0 < a.origin.x.0 + a.size.width.0
-            && a.origin.y.0 < b.origin.y.0 + b.size.height.0
-            && b.origin.y.0 < a.origin.y.0 + a.size.height.0
-    };
-    // What a scroll view or a clipping view around a view hides of it
-    // takes no press.
-    let shown = |n: &nsh_testing::LayoutNode| {
-        let mut bounds = n.bounds;
-        let mut at = n.parent;
-        while let Some(p) = nodes.iter().find(|p| p.id == at) {
-            if p.scroll.is_some() || p.clips {
-                bounds = bounds.intersect(&p.bounds);
-            }
-            at = p.parent;
-        }
-        bounds
-    };
-    let buttons = (nodes.iter())
-        .filter(|n| matches!(n.test_id.as_deref(), Some("guide-skip" | "guide-next")));
-    let covered: Vec<_> = buttons
-        .flat_map(|button| {
-            (nodes.iter())
-                .filter(|n| {
-                    !n.hidden
-                        && under(n.id, host)
-                        && !under(n.id, button.id)
-                        && overlap(button.bounds, shown(n))
-                        && screen.press_target(&format!("view:{}", n.id)) == Ok(Some(n.id))
-                })
-                .map(|n| (button.test_id.clone(), n.test_id.clone(), shown(n)))
-        })
-        .collect();
-    assert!(
-        covered.is_empty(),
-        "the guide covers controls: {covered:#?}"
-    );
-}
+#[path = "../../../tests/guide.rs"]
+mod guide;
+use guide::{guide_clear, points_to};
 
 /// Taps the watch badge `badge` on the channel list. The call's float
 /// starts in the top right corner, over the first rows' badges, so the
@@ -2803,6 +2735,11 @@ fn share(app: &mut Headless, video: &FakeVideo, xu: &Peer) {
 }
 
 #[test]
+fn a_dead_core_shows_a_page() {
+    both_os(|os, _| core_died(os));
+}
+
+#[test]
 fn every_flow_on_an_iphone() {
     every_flow(Os::Ios);
 }
@@ -2819,6 +2756,8 @@ fn every_flow(os: Os) {
     covered.push(flows::NEWER_DATA);
     unreadable_data(os);
     covered.push(flows::UNREADABLE_DATA);
+    core_died(os);
+    covered.push(flows::CORE_DIED);
     language(os);
     covered.push(flows::LANGUAGE);
     check_update(os);
@@ -2923,8 +2862,8 @@ fn mention_list(os: Os) {
     assert_eq!(app.count("id:mentions"), 0, "{os:?}: the list goes");
     app.type_text("id:message", "八点见").unwrap();
     app.submit("id:message").unwrap();
-    until(&mut app, "阿岚 mentioned", |_| {
-        lan.mentioned().iter().any(|t| t == "@阿岚 八点见")
+    until(&mut app, "阿岚 mentioned, the draft gone", |a| {
+        lan.mentioned().iter().any(|t| t == "@阿岚 八点见") && field(a).is_empty()
     });
 
     app.type_text("id:message", "@D").unwrap();
@@ -2978,7 +2917,9 @@ fn command_list(os: Os) {
         let text = a.screen().input_text("id:message").unwrap();
         text.unwrap_or_default().to_owned()
     };
+    let sent = |a: &mut Headless| until(a, "the draft gone", |a| field(a).is_empty());
     let roll = |a: &mut Headless, bot: usize, args: &str| {
+        sent(a);
         a.type_text("id:message", "/ro").unwrap();
         until(a, "each bot's /roll", |a| {
             listed(a, "id:commands") == ["/roll [NdM]，掷骰子，Dice", "/roll [NdM]，掷骰子，Toss"]
@@ -3002,6 +2943,7 @@ fn command_list(os: Os) {
 
     // A name two bots declare, typed whole, waits for a pick: send sends
     // nothing, and the list stays.
+    sent(&mut app);
     app.type_text("id:message", "/roll 3d6").unwrap();
     app.submit("id:message").unwrap();
     until(&mut app, "the pick waits", |a| {
@@ -3019,6 +2961,18 @@ fn command_list(os: Os) {
     roll(&mut app, 0, "1d6");
     let heard = Some(("roll".to_owned(), "/roll 1d6".to_owned()));
     assert_eq!(dice.command(), heard, "{os:?}: Dice heard its own");
+
+    // An `@` in the arguments of a command that waits for a pick: the @
+    // list takes the place of the / list, until send asks for the pick.
+    sent(&mut app);
+    app.type_text("id:message", "/roll @").unwrap();
+    until(&mut app, "the @ list", |a| a.count("id:mentions") == 1);
+    assert_eq!(app.count("id:commands"), 0, "{os:?}: one list at a time");
+    app.submit("id:message").unwrap();
+    until(&mut app, "the pick asked for", |a| {
+        listed(a, "id:commands").len() == 2 && a.count("id:mentions") == 0
+    });
+    assert_eq!(field(&app), "/roll @", "{os:?}: the draft stays");
 }
 
 /// The selector of the message that says `text`, if it shows.
@@ -3082,6 +3036,13 @@ fn reply(os: Os) {
     assert_eq!(place(&app, "id:message"), field, "{os:?}: the field stays");
     let bar = place(&app, "id:reply-bar");
     assert!(bar.1 + bar.3 <= field.1, "{os:?}: over the field");
+    // The reply puts the caret first.
+    app.settle();
+    app.type_text("id:message", "@").unwrap();
+    app.wait_id("id:mentions");
+    let list = place(&app, "id:mentions");
+    assert!(list.1 + list.3 <= bar.1, "{os:?}: a list over the bar");
+    app.clear("id:message").unwrap();
     // The × takes it back, and the draft stays.
     app.type_text("id:message", "快了").unwrap();
     app.tap("id:cancel-reply");
@@ -5022,6 +4983,41 @@ fn a_link_back_within_the_grace_keeps_server_settings_and_the_name_typed() {
     }
 }
 
+/// A drop the app hides changes nothing on it, whatever is open. 网络 counts
+/// the drop, and what needs the link on a message or a person goes off with
+/// it.
+#[test]
+fn a_hidden_drop_changes_nothing_on_any_page() {
+    let pages: [fn(&mut Headless); 4] = [
+        |app| {
+            server_menu(app, "服务器设置…");
+            app.wait_id("id:settings-channels");
+            app.tap("id:settings-channels");
+            app.wait_id("id:new-channel");
+        },
+        |app| {
+            server_menu(app, "服务器设置…");
+            app.wait_id("id:settings-channels");
+        },
+        |_| {},
+        open_my_channel,
+    ];
+    both_os(|os, dir| {
+        for (n, open) in pages.into_iter().enumerate() {
+            let dir = dir.join(n.to_string());
+            let (admin, members) = staffed_server(1);
+            let _xu = Peer::join_by_link(&dir.join("xu"), &members[0], "老许");
+            let pipe = Pipe::to(&admin);
+            let mut app = start(os, &dir.join("me"));
+            let watch = hidden::Watch::on(&mut app);
+            welcome(&mut app, &pipe.link);
+            until(&mut app, "老许 there", |a| named(a, "老许").is_some());
+            open(&mut app);
+            watch.holds_still(&mut app, &pipe.inner);
+        }
+    });
+}
+
 /// A launch invite previews its server and waits for 加入.
 #[test]
 fn a_launch_link_fills_the_first_launch_screen() {
@@ -5784,6 +5780,24 @@ fn unreadable_data(os: Os) {
     drop(app);
     let after = std::fs::read(&store).unwrap();
     assert_eq!(after, damaged, "{os:?}: left as it was");
+}
+
+/// The core dies in a call: one page says so and what to do, in place of
+/// the call and the server.
+fn core_died(os: Os) {
+    let (link, _) = server("杭州");
+    let dirs = tempfile::tempdir().unwrap();
+    let media = Dying::default();
+    let mut app = start_on(os, &dirs.path().join("me"), Box::new(media.clone()));
+    welcome(&mut app, &link);
+    open_my_channel(&mut app);
+    until(&mut app, "the call", |a| a.count("id:call") == 1);
+    media.die();
+    until(&mut app, "what happened", |a| {
+        named(a, "Howl 出错，通话和消息已停止").is_some() && named(a, "请重新启动 Howl").is_some()
+    });
+    let rest = app.count("id:page-home") + app.count("id:call");
+    assert_eq!(rest, 0, "{os:?}: nothing else shows");
 }
 
 /// The words of this test's people, server and channels, which stay as
@@ -7602,7 +7616,6 @@ fn a_chat_of_presence_events_pages_back_by_a_tap_under_an_open_fold() {
     // Leave a page for the tap after both automatic requests.
     let toggles = 3 * 96 + 8;
     let _others = {
-        drop(join);
         for _ in 0..toggles {
             toggle(&mut app);
         }

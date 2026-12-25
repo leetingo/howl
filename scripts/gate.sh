@@ -1,8 +1,10 @@
 #!/bin/bash
-# The merge gate: format, clippy on the host and on each cross target, then
-# the workspace tests. Runs every step even after one fails, prints each
-# step's wall time, and exits non-zero if any step failed.
-# Usage: scripts/gate.sh [STEP...]   (steps: fmt clippy windows ios android test)
+# The merge gate: format, clippy on the host, on the code that ships and on
+# each cross target, then the workspace tests. Runs every step even after
+# one fails, prints each step's wall time, and exits non-zero if any step
+# failed. Off a Mac, name the steps that need none: fmt clippy product test.
+# Usage: scripts/gate.sh [STEP...]
+# (steps: fmt clippy product windows ios android test)
 # JOBS sets cargo's -j (default 8). Logs go to $GATE_LOGS (default
 # target/gate).
 set -u
@@ -15,6 +17,18 @@ mkdir -p "$logs"
 now() { perl -MTime::HiRes=time -e 'printf "%.1f\n", time'; }
 
 clippy() { cargo clippy --locked --workspace --all-targets -j "$jobs" "$@" -- -D warnings; }
+
+# What users get. The other steps build all targets of the workspace at
+# once, so cargo gives its libraries the features that only tests use, and
+# their iPhone is the simulator.
+product() {
+    local crate
+    for crate in howl-desktop howl-server howl-bot; do
+        cargo clippy --locked -p "$crate" -j "$jobs" -- -D warnings || return 1
+    done
+    [ "$(uname -s)" != Darwin ] ||
+        cargo clippy --locked -p howl-mobile --target aarch64-apple-ios -j "$jobs" -- -D warnings
+}
 
 # CMake, which builds libopus for Android, finds the NDK only through
 # ANDROID_NDK_HOME. The NDK ships x86_64 host tools for macOS and Linux
@@ -57,7 +71,8 @@ lane() {
 # cargo test runs its test executables one after another. So the step
 # builds them as `cargo test --workspace` does and runs that build's own
 # executables in lanes side by side: the phone app's (the longest), the
-# desktop app's, the rest, and the doc tests. The video lane follows them:
+# desktop app's, the rest, the doc tests, and the Python tests of the
+# presence-webhook plugin, which mostly wait. The video lane follows them:
 # on a Mac scripts/test-runner runs its hardware tests alone, which would
 # hold up the lane it is in until the others end. No executable runs twice,
 # and no lane builds again: a cargo test per lane would select other
@@ -73,21 +88,24 @@ tests() {
         echo "gate: no list of test executables from $build (is jq installed?)" >&2
         return 1
     fi
-    local names=(phone desktop rest doc) pids=() status=0 i
+    local names=(phone desktop rest doc plugin) pids=() status=0 i
     for i in 0 1 2; do
         lane "${names[$i]}" <"$list" >"$logs/test-${names[$i]}.log" 2>&1 &
         pids+=($!)
     done
     cargo test --workspace --locked --no-fail-fast -j "$jobs" --doc >"$logs/test-doc.log" 2>&1 &
     pids+=($!)
-    for i in 0 1 2 3; do
+    python3 -B crates/howl-bot/examples/presence-webhook/test_forward.py >"$logs/test-plugin.log" 2>&1 &
+    pids+=($!)
+    for i in "${!pids[@]}"; do
         wait "${pids[$i]}" || status=1
     done
     names+=(video)
     lane video <"$list" >"$logs/test-video.log" 2>&1 || status=1
-    for i in 0 1 2 3 4; do
-        echo "== ${names[$i]}"
-        cat "$logs/test-${names[$i]}.log"
+    local name
+    for name in "${names[@]}"; do
+        echo "== $name"
+        cat "$logs/test-$name.log"
     done
     return "$status"
 }
@@ -96,6 +114,7 @@ run_step() {
     case $1 in
         fmt) cargo fmt --all --check ;;
         clippy) clippy ;;
+        product) product ;;
         windows) clippy --target x86_64-pc-windows-gnu ;;
         ios) clippy --target aarch64-apple-ios-sim ;;
         android) android ;;
@@ -104,7 +123,7 @@ run_step() {
     esac
 }
 
-[ $# -gt 0 ] || set -- fmt clippy windows ios android test
+[ $# -gt 0 ] || set -- fmt clippy product windows ios android test
 failed=()
 start=$(now)
 for step; do

@@ -185,9 +185,9 @@ fn a_late_correction_reaches_the_front_end() {
     let link = t.online(A, vec![user(2, 1)]);
     hear(&mut t, link, (0..100).filter(|s| !(90..96).contains(s)));
     pong(&mut t, link, 33);
-    t.m.updates();
+    t.updates();
     let shown = |t: &mut T| -> Vec<Vec<(u32, u32)>> {
-        (t.m.updates().into_iter())
+        (t.updates().into_iter())
             .filter_map(|u| match u {
                 Update::Servers(s) => Some(s[0].room.as_ref().unwrap().link.clone()),
                 _ => None,

@@ -6,6 +6,7 @@ use crate::common::{
     Bot, Session, bind, blob_link, get, held, jpeg, open, put, released, run, serve, start_running,
     webp,
 };
+use howl_proto::sample::Say;
 use howl_proto::{
     BlobReply, ChannelId, Chat, ClientMsg, Denied, ExtEvent, Hash, Hello, KEPT_MENTIONS, Keypair,
     Picture, PublicKey, RATE_WINDOW, STICKERS_REV, SayId, Scopes, ServerMsg, Sticker, Wants,
@@ -19,17 +20,12 @@ const LOBBY: ChannelId = ChannelId(1);
 type Up = howl_proto::Link<TcpStream>;
 
 fn say(sticker: Option<Sticker>, text: &str, reply: Option<u64>) -> ClientMsg {
-    ClientMsg::Say {
+    ClientMsg::from(Say {
         channel: Some(LOBBY),
-        say_id: SayId::generate(),
-        text: text.into(),
-        mentions: Vec::new(),
-        image: None,
-        file: None,
-        command: None,
         reply,
         sticker,
-    }
+        ..Say::new(SayId::generate(), text)
+    })
 }
 
 fn stuck(sticker: Sticker) -> ClientMsg {
@@ -218,22 +214,15 @@ async fn a_sticker_is_said_as_a_picture_is() {
     let quoted = answer.reply.clone().unwrap().said.unwrap();
     assert!(quoted.sticker && !quoted.picture && quoted.text.is_empty());
     // A picture's blob, however small, is no sticker, nor the reverse.
-    let as_picture = ClientMsg::Say {
-        channel: None,
-        say_id: SayId::generate(),
-        text: String::new(),
-        mentions: Vec::new(),
+    let as_picture = ClientMsg::from(Say {
         image: Some(Picture {
             full: ours.hash,
             thumb: ours.hash,
             width: 320,
             height: 200,
         }),
-        file: None,
-        command: None,
-        reply: None,
-        sticker: None,
-    };
+        ..Say::new(SayId::generate(), "")
+    });
     t.bob.send(as_picture).await;
     assert!(matches!(news(&mut t.bob).await, ServerMsg::NotSaid(_)));
     let bob = Session::log_in(t.server.0, &t.server.1, &t.bob_key, &open("Bob", None)).await;

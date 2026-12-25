@@ -4,19 +4,12 @@ use std::sync::atomic::AtomicUsize;
 use std::thread;
 
 use howl_audio::{
-    DEFAULT_BITRATE, Decoder, Device, DeviceError, DeviceEvent, Direction, Encoder, FRAME, Mic,
+    DEFAULT_BITRATE, Decoder, Device, DeviceError, DeviceEvent, Direction, Encoder, FRAME, Period,
     SAMPLE_RATE,
 };
 
 use super::worker::{AudioCb, DeviceHandle, EventCb, lock};
 use super::*;
-
-fn mic(boundary: &Boundary) -> Mic {
-    Mic {
-        epoch: boundary.epoch(),
-        ..Mic::default()
-    }
-}
 
 fn sine(frames: usize) -> Vec<f32> {
     (0..frames * FRAME)
@@ -160,15 +153,7 @@ impl FakeRig {
         let mut played = vec![[0.0; 2]; output.len()];
         let epoch = lock(&self.0.boundary).as_ref().map_or(0, Boundary::epoch);
         if let Some(cb) = lock(&self.0.audio_cb).as_mut() {
-            cb(
-                input,
-                Mic {
-                    epoch,
-                    ..Mic::default()
-                },
-                &mut played,
-                None,
-            );
+            cb(Period::new(input, &mut played, epoch));
         }
         for (output, [left, right]) in output.iter_mut().zip(played) {
             assert_eq!(left, right);
@@ -270,6 +255,34 @@ fn wait_events(voice: &mut Voice, min: usize) -> Vec<AudioEvent> {
         thread::sleep(Duration::from_millis(5));
     }
     out
+}
+
+/// A panic as the worker lists or opens devices is told as a failure of
+/// theirs, and the next choice still finds the worker and the media.
+#[test]
+fn a_panic_over_a_device_is_a_failure_and_the_next_choice_tries_again() {
+    let list: Lister = Box::new(|| panic!("the fake list's own panic"));
+    let mut opens = 0;
+    let open: Opener = Box::new(move |_, _, _, _| {
+        opens += 1;
+        assert!(opens > 1, "the fake device's own panic");
+        Err(DeviceError::NoVoiceProcessing)
+    });
+    let (mut voice, _) = Voice::build(open, list, None, Overrides::default(), None, true).unwrap();
+    let mut failure = || match wait_events(&mut voice, 1).pop() {
+        Some(AudioEvent::Failed(error)) => {
+            voice.choose(&choice(None, None));
+            error
+        }
+        other => panic!("{other:?}"),
+    };
+    let panicked = DeviceError::Os {
+        step: "device worker",
+        status: -1,
+    };
+    assert_eq!(failure(), panicked, "the list");
+    assert_eq!(failure(), panicked, "the first open");
+    assert_eq!(failure(), DeviceError::NoVoiceProcessing, "the second");
 }
 
 /// Drives `Voice::collect`, `Voice::deliver`, and `Voice::set_gain`
@@ -667,22 +680,25 @@ fn switching_to_the_key_drops_the_gate_pre_roll_and_the_queue_at_once() {
     let boundary = port.boundary();
     let mut voice = Voice::from_port(port);
     voice.set_mic(true);
-    let mut out = [[0.0; 2]; FRAME];
+    let mut capture = |frame: &[f32; FRAME]| {
+        let mut out = [[0.0; 2]; FRAME];
+        media.process(Period::new(frame, &mut out, boundary.epoch()));
+    };
     let mut sent: Vec<u32> = Vec::new();
     let talk = speech(6);
     let mut talk = talk.as_chunks::<FRAME>().0.iter();
     // Frame 0: Silero has no full window yet, so the gate holds it.
-    media.process(talk.next().unwrap(), mic(&boundary), &mut out, None);
+    capture(talk.next().unwrap());
     voice.collect(&mut |f, _| sent.push(f));
     assert!(sent.is_empty());
     // Frame 1 waits in the queue.
-    media.process(talk.next().unwrap(), mic(&boundary), &mut out, None);
+    capture(talk.next().unwrap());
     voice.set_talk(Some(false));
     voice.collect(&mut |f, _| sent.push(f));
     assert!(sent.is_empty(), "the key is up: {sent:?}");
     voice.set_talk(None);
     for chunk in talk {
-        media.process(chunk, mic(&boundary), &mut out, None);
+        capture(chunk);
         voice.collect(&mut |f, _| sent.push(f));
     }
     assert!(!sent.is_empty(), "the gate sends speech again");

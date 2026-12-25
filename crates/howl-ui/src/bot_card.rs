@@ -6,7 +6,7 @@
 use howl_client::{
     Color, ExtensionInfo, Invoke, MemberInfo, Scopes, Server, ServerKey, UserId, hears_commands,
 };
-use nsh_core::prelude::{effect, next_frame};
+use nsh_core::prelude::{Memo, effect, next_frame};
 
 use crate::drafts::{Fill, Place};
 use crate::extensions::SCOPES;
@@ -150,7 +150,6 @@ impl Live {
     /// The card of the bot `id` on `server`, as the app shows that server.
     pub fn bot_card(&self, server: ServerKey, id: UserId) -> Option<BotCard> {
         let shown = (self.servers).with(|all| all.iter().find(|s| s.key == server).cloned())?;
-        let shown = self.shown(shown);
         let list = self.extensions.with(|all| all.get(&server).cloned());
         let listed = self.members.with(|all| all.get(&server).cloned());
         bot_card(
@@ -182,8 +181,7 @@ impl Live {
             name: name.to_owned(),
         };
         let mut caret = 0;
-        self.drafts
-            .update(|d| caret = d.command(at.clone(), invoke));
+        self.drafts.update(|d| caret = d.command(at, invoke));
         self.fill.set(Some(Fill { at, caret }));
     }
 }
@@ -191,12 +189,12 @@ impl Live {
 /// The composer's side of `Live::fill_command`: while `field`, the
 /// composer's field, shows the draft of `place`, it takes the fill meant
 /// for it, once.
-pub fn follow_fill(live: Live, field: Field, place: impl Fn() -> Option<Place> + 'static) {
+pub(crate) fn follow_fill(live: Live, field: Field, place: Memo<Option<Place>>) {
     effect(move || {
         let Some(fill) = live.fill.get() else {
             return;
         };
-        if place().as_ref() != Some(&fill.at) {
+        if place.get().as_ref() != Some(&fill.at) {
             return;
         }
         // A composer that shows with the fill, as a phone's chat page
@@ -415,8 +413,8 @@ mod tests {
             server: KEY,
             channel: ChannelId(1),
         };
-        live.drafts.update(|d| d.write(at.clone(), "hi"));
-        live.fill_command(at.clone(), DICE, "roll");
+        live.drafts.update(|d| d.write(at, "hi"));
+        live.fill_command(at, DICE, "roll");
         let draft = live.drafts.with_untracked(|d| d.get(&at).to_owned());
         assert_eq!(draft, "/roll hi");
         assert_eq!(live.fill.get_untracked(), Some(Fill { at, caret: 6 }));

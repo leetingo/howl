@@ -28,6 +28,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::model::LinkEvent;
 use crate::share::{Plane, SoundPacket, ToPlane, any_socket, captured};
+use crate::survive::survive;
 use crate::video::Video;
 use crate::view::{Failure, ServerKey};
 use gather::{Gather, QUICK, QUICK_FOR};
@@ -156,7 +157,12 @@ impl Handle {
             plane: plane_rx,
             check: check.clone(),
         };
-        let task = tokio::spawn(run(dial, queues, video, tell));
+        let task = tokio::spawn(async move {
+            if survive(run(dial, queues, video, &tell)).await.is_none() {
+                let lost = LinkEvent::Lost(Failure::Dropped);
+                tell(FromLink::Event(Box::new(lost)));
+            }
+        });
         Self {
             msgs,
             voice,
@@ -478,13 +484,36 @@ impl Rules {
             && (events.iter()).all(|e| e.seq < before && valid_name(&e.name))
     }
 
+    /// Names every field, so that a new one does not compile until it says
+    /// here what it may hold.
     fn allow_said(chat: &Chat) -> bool {
-        let (picture, sticker) = (chat.image.as_ref(), chat.sticker.as_ref());
-        let said = valid_say(&chat.text, picture.is_some(), chat.file.as_ref(), sticker)
-            && valid_mentions(&chat.text, &chat.mentions);
-        (said || chat.recalled.is_some())
+        let Chat {
+            name,
+            text,
+            mentions,
+            image,
+            file,
+            sticker,
+            reply,
+            recalled,
+            // Any value will do: a command shows only where the text starts
+            // with its name.
+            seq: _,
+            from: _,
+            say_id: _,
+            color: _,
+            at: _,
+            bot: _,
+            command: _,
+        } = chat;
+        let said = valid_say(text, image.is_some(), file.as_ref(), sticker.as_ref())
+            && valid_mentions(text, mentions);
+        let quoted = reply.as_ref().and_then(|q| q.said.as_ref());
+        (said || recalled.is_some())
             && chat.whole()
-            && picture.is_none_or(howl_proto::Picture::valid)
+            && valid_name(name)
+            && quoted.is_none_or(|q| valid_name(&q.name))
+            && image.as_ref().is_none_or(howl_proto::Picture::valid)
     }
 
     /// This user's own session is the link itself: the server never
@@ -553,7 +582,9 @@ impl Rules {
             ServerMsg::Extensions(list) => {
                 unique_within(list, MAX_EXTENSIONS, |e| e.id)
                     && (list.iter()).all(|e| {
-                        valid_name(&e.name) && (e.version.is_empty() || valid_name(&e.version))
+                        valid_name(&e.name)
+                            && e.new_name.as_deref().is_none_or(valid_name)
+                            && (e.version.is_empty() || valid_name(&e.version))
                     })
             }
             ServerMsg::Renamed { name, .. } => valid_name(name),
@@ -790,11 +821,12 @@ impl Online {
                         }
                     };
                     check = Some(Check { asked, until: now + CHECK_WAIT });
-                    // The answer says nothing of the voice's way: a NAT may
-                    // give it a new port now, which the server learns from
-                    // the next datagram.
+                    // The answer says nothing of the voice's way or a lane's:
+                    // a NAT may give either a new port now, which the server
+                    // learns from the next datagram.
                     keepalive = Keepalive::afresh(now);
                     reach.afresh(now);
+                    self.gather.afresh(now);
                 }
                 () = sleep_until(silent) => return Some(LinkFailure::Timeout),
             }

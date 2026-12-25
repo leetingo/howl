@@ -267,11 +267,8 @@ fn channels(state: State, server: ServerKey, editing: Signal<bool>) -> impl Into
             .unwrap_or_default()
     };
     motion::arrange_on(move || (editing.get(), ids()));
-    // Through a drop the app hides, it stays.
-    let creates = move || {
-        let shown = shown().map(|s| state.live.shown(s));
-        shown.is_some_and(|s| scene::channel_menu(&s).contains(&ChannelAction::Create))
-    };
+    let creates =
+        move || shown().is_some_and(|s| scene::channel_menu(&s).contains(&ChannelAction::Create));
     scrolled(
         groups(state).child(card(
             view()

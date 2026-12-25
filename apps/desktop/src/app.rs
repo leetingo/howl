@@ -3,12 +3,13 @@
 
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::rc::Rc;
+use std::sync::{Arc, Condvar, Mutex};
 
 use howl_ui::core::{Media, Video};
 use howl_ui::invite::Invite;
 use howl_ui::language;
-use howl_ui::live::{self, NotStarted, core, end_core};
+use howl_ui::live::{self, NoCore, core, end_core};
 use howl_ui::media;
 use howl_ui::onboarding::{Layout, Target};
 use howl_ui::strings;
@@ -27,6 +28,7 @@ use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 
 use crate::controls::{Button, button};
+use crate::host::{self, Host, host};
 use crate::layer::{Layer, on};
 use crate::parts::{Typeset, base, card_fill, fluent, mica};
 use crate::player::{Place, player};
@@ -37,14 +39,16 @@ use crate::{chat, column, dock, drag, kept, rail, stage, tray, volume, welcome};
 /// only as it finishes the launch, when the app already runs.
 pub type AtLogin = Pin<Box<dyn Future<Output = bool> + Send>>;
 
-/// Where the client keeps its files, the name to set, a server to add at
-/// start, and optional media: `None` runs silent `()` so tests never open real
-/// audio devices; `Config::from_env()` wires the platform's voice media.
+/// What the system gives the app, where the client keeps its files, the
+/// name to set, a server to add at start, and optional media: `None` runs
+/// silent `()` so tests never open real audio devices;
+/// `Config::from_env()` wires the platform's voice media.
 /// `video` shares and watches; `None` runs `()`, which does neither, and
 /// the platform entry sets the device's. `at_login`: the system opened the
 /// app as the user logged in, so it starts with no window, in the menu bar
 /// or the tray; the platform entry sets it. The main window waits for it.
 pub struct Config {
+    pub host: Host,
     pub dir: PathBuf,
     pub name: Option<String>,
     pub server: Option<Invite>,
@@ -57,9 +61,10 @@ pub struct Config {
 impl Config {
     /// `HOWL_DIR`, else the platform's place for app data; `HOWL_NAME`;
     /// and `HOWL_INVITE`, an invite link. Wires real platform voice media.
-    pub fn from_env() -> Config {
+    pub fn from_env(host: Host) -> Config {
         let var = |name| std::env::var(name).ok();
         Config {
+            host,
             dir: var("HOWL_DIR").map_or_else(howl_ui::core::config_dir, PathBuf::from),
             name: var("HOWL_NAME"),
             server: var("HOWL_INVITE").and_then(|link| Invite::parse(&link)),
@@ -78,15 +83,6 @@ impl Config {
 static CONFIG: Mutex<Option<Config>> = Mutex::new(None);
 /// An app took its config.
 static TAKEN: Condvar = Condvar::new();
-/// The platform draws the window's title bar, as Windows does; else the
-/// rail's top holds the window's buttons, as on macOS.
-static SYSTEM_TITLE_BAR: OnceLock<()> = OnceLock::new();
-
-/// The platform entry calls it before the app runs where the window keeps
-/// the system's title bar.
-pub fn use_system_title_bar() {
-    let _ = SYSTEM_TITLE_BAR.set(());
-}
 
 /// The most bytes a watch keeps to go back in: about a minute of the
 /// 8 Mbit/s a 1080p60 share is given.
@@ -116,7 +112,7 @@ pub fn configure(config: Config) {
     *slot = Some(config);
 }
 
-fn start() -> Result<State, NotStarted> {
+fn start() -> Result<State, NoCore> {
     let config = CONFIG
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -126,6 +122,7 @@ fn start() -> Result<State, NotStarted> {
     // NSH keeps up to 256 MiB of decoded pictures by default. The pictures of
     // a moving sticker take tens of MiB, and a chat closed keeps them.
     nsh_core::image::budget().set_limit(64 << 20);
+    host::start(config.host);
     theme::start_pick(&config.dir);
     language::start_pick(&config.dir);
     let state = State::new(
@@ -161,13 +158,13 @@ pub fn App() -> impl IntoElement {
     let started = start();
     // Closing the main window keeps the app and its call running while
     // 关闭窗口后继续在后台运行 holds: the menu bar or tray icon, the Dock
-    // and a later launch open it again. Off, or with data that started no
-    // core and so no state, closing it ends the app on every platform.
-    // However the app ends (its last window, Quit, the icon's 退出 Howl,
-    // the system), the core ends first, as nothing drops what a process
-    // holds at its exit.
+    // and a later launch open it again. Off, or with no core, closing it
+    // ends the app on every platform. However the app ends (its last
+    // window, Quit, the icon's 退出 Howl, the system), the core ends first,
+    // as nothing drops what a process holds at its exit.
     effect(move || {
-        set_quit_mode(if started.is_ok_and(|s| s.keep_running.get()) {
+        let runs_on = |s: State| s.keep_running.get() && !s.live.died.get();
+        set_quit_mode(if started.is_ok_and(runs_on) {
             QuitMode::Explicit
         } else {
             QuitMode::LastWindowClosed
@@ -191,12 +188,18 @@ pub fn App() -> impl IntoElement {
             core(|c| c.show_watch(open));
         });
         on_reopen(move || state.show_window());
+        // A call that ran on with no window has stopped: the window says so.
+        effect(move || {
+            if state.live.died.get() {
+                state.window_open.set(true);
+            }
+        });
         tray::tray(state);
         crate::idle::watch();
         crate::playing::watch(state);
     }
     let mut attributes = WindowAttributes::default();
-    if SYSTEM_TITLE_BAR.get().is_none() {
+    if !host().title_bar {
         let mut bar = TitleBarOptions::default();
         bar.style = TitleBarStyle::Hidden;
         // The window's buttons keep the system's place, inside the rail's
@@ -224,7 +227,7 @@ pub fn App() -> impl IntoElement {
             });
             asked
         });
-    let launch = howl_ui::onboarding::launch(Layout::Desktop);
+    let launch = Rc::new(howl_ui::onboarding::launch(Layout::Desktop));
     match started {
         Ok(state) => window
             .open(state.window_open)
@@ -234,14 +237,22 @@ pub fn App() -> impl IntoElement {
                     state.main_focused.set(false);
                 }
             })
-            .content(move || main(state).child(launch())),
+            .content(move || {
+                let launch = Rc::clone(&launch);
+                let died = move || {
+                    crate::state::hold_window(state.window);
+                    no_core(NoCore::Died)
+                };
+                when(move || state.live.died.get(), died)
+                    .otherwise(move || main(state).child(launch()))
+            }),
         Err(why) => window.content(move || no_core(why)),
     }
 }
 
-/// The window when the client's data started no core: it says why and
-/// what to do. Nothing in it can change that data.
-fn no_core(why: NotStarted) -> impl IntoElement {
+/// The window while no core runs: it says why and what to do. Nothing in
+/// it starts one.
+fn no_core(why: NoCore) -> impl IntoElement {
     let (wrong, remedy) = why.lines();
     // Windows sends each later launch here, where this window may lie
     // under others.
@@ -331,7 +342,7 @@ fn servers(state: State) -> View {
         .flex_row()
         .relative()
         .child(on(
-            under(state, rail::rail(state, SYSTEM_TITLE_BAR.get().is_some())),
+            under(state, rail::rail(state, host().title_bar)),
             Layer::Base,
         ))
         .child(on(under(state, card(state)), Layer::Base))

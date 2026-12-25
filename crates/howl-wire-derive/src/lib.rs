@@ -110,6 +110,16 @@ fn encode_field(value: TokenStream, f: &Field) -> TokenStream {
     }
 }
 
+/// Whether the revision has every variant in the field, or leaves the
+/// field out.
+fn holds_field(value: TokenStream, f: &Field) -> TokenStream {
+    let holds = quote!(::howl_proto::wire::Wire::holds(#value, rev));
+    match f.gate.cond() {
+        None => holds,
+        Some(c) => quote!((!(#c) || #holds)),
+    }
+}
+
 fn decode_field(f: &Field) -> TokenStream {
     let dec = quote!(<_ as ::howl_proto::wire::Wire>::decode(r)?);
     match f.gate.cond() {
@@ -164,12 +174,16 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let name = &input.ident;
     let name_str = name.to_string();
     let (impl_g, ty_g, where_g) = input.generics.split_for_impl();
-    let (kind, encode, decode, schema) = match &input.data {
+    let (kind, encode, holds, decode, schema) = match &input.data {
         Data::Struct(data) => {
             let fs = fields(&data.fields)?;
             let encs = fs.iter().map(|f| {
                 let m = &f.member;
                 encode_field(quote!(&self.#m), f)
+            });
+            let holds = fs.iter().map(|f| {
+                let m = &f.member;
+                holds_field(quote!(&self.#m), f)
             });
             let built = construct(quote!(Self), &data.fields, &fs);
             let records = record_fields(&fs, &name_str, "");
@@ -177,12 +191,14 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             (
                 "struct",
                 quote!(#(#encs)* Ok(())),
+                quote!(true #(&& #holds)*),
                 quote!(Ok(#built)),
                 quote!(#records #lines),
             )
         }
         Data::Enum(data) => {
             let mut enc_arms = Vec::new();
+            let mut hold_arms = Vec::new();
             let mut dec_arms = Vec::new();
             let mut lines = Vec::new();
             for (i, v) in data.variants.iter().enumerate() {
@@ -201,6 +217,12 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     let b = &f.bind;
                     encode_field(quote!(#b), f)
                 });
+                let holds = fs.iter().map(|f| {
+                    let b = &f.bind;
+                    holds_field(quote!(#b), f)
+                });
+                let open = gate.cond().unwrap_or(quote!(true));
+                hold_arms.push(quote!(#pat => #open #(&& #holds)*,));
                 let refuse = gate.cond().map(|c| {
                     quote!(if !(#c) {
                         return Err(::howl_proto::wire::WireError::NotInRev {
@@ -230,6 +252,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             (
                 "enum",
                 quote!(match self { #(#enc_arms)* } Ok(())),
+                quote!(match self { #(#hold_arms)* }),
                 quote!(Ok(match r.variant()? {
                     #(#dec_arms)*
                     index => return Err(::howl_proto::wire::WireError::UnknownVariant {
@@ -252,6 +275,10 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             fn encode(&self, w: &mut ::howl_proto::wire::Writer) -> ::core::result::Result<(), ::howl_proto::wire::WireError> {
                 let rev = w.rev();
                 #encode
+            }
+            #[allow(unused_variables)]
+            fn holds(&self, rev: u16) -> bool {
+                #holds
             }
             #[allow(unused_variables)]
             fn decode(r: &mut ::howl_proto::wire::Reader<'_>) -> ::core::result::Result<Self, ::howl_proto::wire::WireError> {

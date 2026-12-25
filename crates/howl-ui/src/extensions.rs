@@ -533,6 +533,12 @@ mod tests {
     const WANTS: Scopes =
         Scopes(Scopes::PRESENCE.0 | Scopes::CHAT_MENTIONS.0 | Scopes::CHAT_WRITE.0);
 
+    #[test]
+    fn every_scope_has_a_switch() {
+        let shown = SCOPES.iter().fold(Scopes::NONE, |all, (s, _)| all | *s);
+        assert_eq!(shown, Scopes::ALL);
+    }
+
     /// Each extension stands where its asks, an admin's last decision and
     /// its switch put it: it asks for new scopes only once an admin
     /// approved it and its program asks beyond what it asked for then. A

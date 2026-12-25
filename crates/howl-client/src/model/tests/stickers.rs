@@ -455,7 +455,7 @@ fn the_files_of_a_servers_set_stay_while_it_holds_them() {
 fn each_set_is_told_as_it_changes() {
     let mut t = T::new();
     let told = |t: &mut T| -> Vec<_> {
-        (t.m.updates().into_iter())
+        (t.updates().into_iter())
             .filter_map(|u| match u {
                 Update::Stickers { server, stickers } => Some((server, stickers.len())),
                 _ => None,

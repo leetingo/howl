@@ -45,10 +45,7 @@ fn styled_text(content: impl IntoReactive<SharedString>, f: Font) -> Text {
 
 fn panel(state: State, key: ServerKey) -> impl IntoElement {
     let l = &PHONE;
-    let server = computed(move || {
-        let s = state.live.server().filter(|s| s.key == key)?;
-        Some(state.live.shown(s))
-    });
+    let server = computed(move || state.live.server().filter(|s| s.key == key));
     let link = move || server.with(|s| s.as_ref().map_or(Link::Off, Link::of));
     let span = signal(Span::TenMinutes);
     let trend = computed(move || {

@@ -41,6 +41,14 @@ pub struct Spawned<T> {
     pub thread: thread::JoinHandle<()>,
 }
 
+impl<T> Spawned<T> {
+    /// Lets the server run until the process ends.
+    pub fn forever(self) -> (SocketAddr, PublicKey, T) {
+        std::mem::forget(self.stop);
+        (self.addr, self.key, self.setup)
+    }
+}
+
 /// Binds a server as `Server::bind` does, lets `setup` prepare it, and runs
 /// it with `run_or_exit` on a thread and runtime of its own, so the caller
 /// needs no runtime. Panics when the bind or `setup` fails.

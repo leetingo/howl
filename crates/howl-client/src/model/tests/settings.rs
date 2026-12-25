@@ -77,6 +77,7 @@ fn the_server_chosen_for_the_mic_is_kept_across_starts() {
         now: Instant::now(),
         files: Vec::new(),
         bad_files: HashSet::new(),
+        news: Vec::new(),
     };
     assert_eq!(t.active(), Some(B));
     let out = t.m.take_out();
@@ -187,6 +188,7 @@ fn every_setting_lasts_across_a_restart() {
         now: Instant::now(),
         files: Vec::new(),
         bad_files: HashSet::new(),
+        news: Vec::new(),
     };
     let after = t.settings();
     assert_eq!(avatar(&after), Some(hash(1)));

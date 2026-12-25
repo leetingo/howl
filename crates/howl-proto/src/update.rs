@@ -7,11 +7,10 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-use curve25519_dalek::edwards::{CompressedEdwardsY, EdwardsPoint};
-use curve25519_dalek::scalar::Scalar;
 use data_encoding::{HEXLOWER, HEXLOWER_PERMISSIVE};
+use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256, Sha512};
+use sha2::{Digest, Sha256};
 
 use crate::rev::Version;
 
@@ -156,85 +155,18 @@ pub fn parse_hex_32(text: &str) -> Option<[u8; 32]> {
         .ok()
 }
 
-/// Parses 128 hex chars (case-insensitive) into 64 bytes.
-pub fn parse_hex_64(text: &str) -> Option<[u8; 64]> {
-    if text.len() != 128 {
-        return None;
-    }
-    HEXLOWER_PERMISSIVE
-        .decode(text.as_bytes())
-        .ok()?
-        .try_into()
-        .ok()
+/// The Ed25519 key pair of a 32-byte RFC 8032 private seed.
+fn key_pair(seed: &[u8; 32]) -> Ed25519KeyPair {
+    Ed25519KeyPair::from_seed_unchecked(seed).expect("a seed is 32 bytes")
 }
 
-/// Derives an RFC 8032 Ed25519 public key from a 32-byte private seed.
+/// The Ed25519 public key of a 32-byte RFC 8032 private seed.
 pub fn ed25519_public_key(seed: &[u8; 32]) -> [u8; 32] {
-    let hash: [u8; 64] = Sha512::digest(seed).into();
-    let clamped: [u8; 32] = hash[..32].try_into().expect("32-byte slice");
-    EdwardsPoint::mul_base_clamped(clamped)
-        .compress()
-        .to_bytes()
-}
-
-/// Signs `message` with a 32-byte RFC 8032 Ed25519 private seed.
-pub fn ed25519_sign(seed: &[u8; 32], message: &[u8]) -> [u8; 64] {
-    let hash: [u8; 64] = Sha512::digest(seed).into();
-    let mut scalar_bytes: [u8; 32] = hash[..32].try_into().expect("32-byte slice");
-    scalar_bytes[0] &= 248;
-    scalar_bytes[31] &= 63;
-    scalar_bytes[31] |= 64;
-    let s_secret = Scalar::from_bytes_mod_order(scalar_bytes);
-    let prefix = &hash[32..];
-    let public = EdwardsPoint::mul_base(&s_secret).compress().to_bytes();
-
-    let mut r_hasher = Sha512::new();
-    r_hasher.update(prefix);
-    r_hasher.update(message);
-    let r_digest: [u8; 64] = r_hasher.finalize().into();
-    let r = Scalar::from_bytes_mod_order_wide(&r_digest);
-    let r_bytes = EdwardsPoint::mul_base(&r).compress().to_bytes();
-
-    let mut k_hasher = Sha512::new();
-    k_hasher.update(r_bytes);
-    k_hasher.update(public);
-    k_hasher.update(message);
-    let k_digest: [u8; 64] = k_hasher.finalize().into();
-    let k = Scalar::from_bytes_mod_order_wide(&k_digest);
-
-    let big_s = r + k * s_secret;
-    let mut out = [0u8; 64];
-    out[..32].copy_from_slice(&r_bytes);
-    out[32..].copy_from_slice(&big_s.to_bytes());
-    out
-}
-
-/// Verifies an RFC 8032 Ed25519 signature.
-///
-/// Rejects non-canonical `S` scalars and small-order public keys.
-pub fn ed25519_verify(public: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
-    let r_bytes: [u8; 32] = signature[..32].try_into().expect("32-byte R");
-    let s_bytes: [u8; 32] = signature[32..].try_into().expect("32-byte S");
-
-    let Some(s) = Option::<Scalar>::from(Scalar::from_canonical_bytes(s_bytes)) else {
-        return false;
-    };
-    let Some(a_point) = CompressedEdwardsY(*public).decompress() else {
-        return false;
-    };
-    if a_point.is_small_order() || CompressedEdwardsY(r_bytes).decompress().is_none() {
-        return false;
-    }
-
-    let mut k_hasher = Sha512::new();
-    k_hasher.update(r_bytes);
-    k_hasher.update(public);
-    k_hasher.update(message);
-    let k_digest: [u8; 64] = k_hasher.finalize().into();
-    let k = Scalar::from_bytes_mod_order_wide(&k_digest);
-
-    let expected_r = EdwardsPoint::vartime_double_scalar_mul_basepoint(&k, &(-a_point), &s);
-    expected_r.compress().to_bytes() == r_bytes
+    let public = *key_pair(seed).public_key();
+    public
+        .as_ref()
+        .try_into()
+        .expect("a public key is 32 bytes")
 }
 
 /// Validates an update URL: `https://` everywhere, or local `http://127.0.0.1` /
@@ -342,8 +274,7 @@ impl Manifest {
     /// Signs the canonical manifest representation using `seed`.
     pub fn sign(&mut self, seed: &[u8; 32], allow_local_http: bool) -> Result<(), UpdateError> {
         let msg = self.signing_bytes(allow_local_http)?;
-        let sig = ed25519_sign(seed, &msg);
-        self.signature = HEXLOWER.encode(&sig);
+        self.signature = HEXLOWER.encode(key_pair(seed).sign(&msg).as_ref());
         Ok(())
     }
 
@@ -356,10 +287,12 @@ impl Manifest {
         let manifest: Self = serde_json::from_slice(bytes)
             .map_err(|e| UpdateError::InvalidManifest(e.to_string()))?;
         let msg = manifest.signing_bytes(allow_local_http)?;
-        let sig = parse_hex_64(&manifest.signature).ok_or(UpdateError::InvalidSignature)?;
-        if !ed25519_verify(pubkey, &msg, &sig) {
-            return Err(UpdateError::InvalidSignature);
-        }
+        let sig = HEXLOWER_PERMISSIVE
+            .decode(manifest.signature.as_bytes())
+            .map_err(|_| UpdateError::InvalidSignature)?;
+        UnparsedPublicKey::new(&ED25519, pubkey)
+            .verify(&msg, &sig)
+            .map_err(|_| UpdateError::InvalidSignature)?;
         Ok(manifest)
     }
 
@@ -585,10 +518,10 @@ mod http {
         url: &str,
         dest: &Path,
         expected_sha256: &str,
-        expected_size: Option<u64>,
+        expected_size: u64,
         proxy: Option<&str>,
         allow_local_http: bool,
-        on_progress: &mut dyn FnMut(u64, Option<u64>),
+        on_progress: &mut dyn FnMut(u64, u64),
     ) -> Result<(), UpdateError> {
         let want_hash = parse_hex_32(expected_sha256).ok_or_else(|| {
             UpdateError::InvalidManifest(format!("invalid sha256 {expected_sha256:?}"))
@@ -616,8 +549,8 @@ mod http {
                 Duration::from_secs(30),
                 None,
             )?;
-            let total = resp.body().content_length().or(expected_size);
-            if total.is_some_and(|n| n > MAX_PACKAGE_BYTES) {
+            let total = resp.body().content_length().unwrap_or(expected_size);
+            if total > MAX_PACKAGE_BYTES {
                 return Err(UpdateError::TooLarge);
             }
             let mut file = File::create(&part)?;
@@ -650,9 +583,7 @@ mod http {
             file.flush()?;
             drop(file);
             on_progress(received, total);
-            if let Some(exp) = expected_size
-                && received != exp
-            {
+            if received != expected_size {
                 return Err(UpdateError::ChecksumMismatch);
             }
             let actual: [u8; 32] = hasher.finalize().into();
@@ -918,68 +849,20 @@ pub use archive::{extract_tar_gz_file, pack_tar_gz_bytes};
 mod tests {
     use super::*;
 
-    fn hex_bytes<const N: usize>(s: &str) -> [u8; N] {
-        HEXLOWER_PERMISSIVE
-            .decode(s.as_bytes())
-            .unwrap()
-            .try_into()
-            .unwrap()
-    }
-
-    /// Official RFC 8032 §7.1 test vectors 1, 2, and 3.
+    /// RFC 8032 §7.1, test 3.
     #[test]
-    fn rfc8032_ed25519_vectors() {
-        // Vector 1: empty message
-        let sk1: [u8; 32] =
-            hex_bytes("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
-        let pk1: [u8; 32] =
-            hex_bytes("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
-        let sig1: [u8; 64] = hex_bytes(
-            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155\
-             5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
-        );
-        assert_eq!(ed25519_public_key(&sk1), pk1);
-        assert_eq!(ed25519_sign(&sk1, b""), sig1);
-        assert!(ed25519_verify(&pk1, b"", &sig1));
-
-        // Vector 2: 1-byte message 0x72
-        let sk2: [u8; 32] =
-            hex_bytes("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
-        let pk2: [u8; 32] =
-            hex_bytes("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c");
-        let sig2: [u8; 64] = hex_bytes(
-            "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da\
-             085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
-        );
-        assert_eq!(ed25519_public_key(&sk2), pk2);
-        assert_eq!(ed25519_sign(&sk2, &[0x72]), sig2);
-        assert!(ed25519_verify(&pk2, &[0x72], &sig2));
-
-        // Vector 3: 2-byte message 0xaf82
-        let sk3: [u8; 32] =
-            hex_bytes("c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7");
-        let pk3: [u8; 32] =
-            hex_bytes("fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025");
-        let sig3: [u8; 64] = hex_bytes(
-            "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac\
-             18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a",
-        );
-        assert_eq!(ed25519_public_key(&sk3), pk3);
-        assert_eq!(ed25519_sign(&sk3, &[0xaf, 0x82]), sig3);
-        assert!(ed25519_verify(&pk3, &[0xaf, 0x82], &sig3));
-
-        // Tampered message / signature / key / identity small-order key are rejected.
-        assert!(!ed25519_verify(&pk3, &[0xaf, 0x83], &sig3));
-        let mut bad_sig = sig3;
-        bad_sig[0] ^= 1;
-        assert!(!ed25519_verify(&pk3, &[0xaf, 0x82], &bad_sig));
-        assert!(!ed25519_verify(&pk1, &[0xaf, 0x82], &sig3));
-        let identity_point = [
-            1u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            0, 0, 0, 0,
-        ];
-        assert!(!ed25519_verify(&identity_point, &[0xaf, 0x82], &sig3));
+    fn a_seed_signs_as_rfc_8032_says() {
+        let seed = "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7";
+        let public = "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025";
+        let signature = "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac\
+                         18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a";
+        let seed = parse_hex_32(seed).unwrap();
+        assert_eq!(HEXLOWER.encode(&ed25519_public_key(&seed)), public);
+        let signed = key_pair(&seed).sign(&[0xaf, 0x82]);
+        assert_eq!(HEXLOWER.encode(signed.as_ref()), signature);
     }
+
+    const SEED: [u8; 32] = [7; 32];
 
     fn sample_manifest() -> Manifest {
         let mut assets = BTreeMap::new();
@@ -1003,11 +886,9 @@ mod tests {
 
     #[test]
     fn manifest_sign_verify_and_version_comparison() {
-        let seed: [u8; 32] =
-            hex_bytes("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
-        let pubkey = ed25519_public_key(&seed);
+        let pubkey = ed25519_public_key(&SEED);
         let mut m = sample_manifest();
-        m.sign(&seed, false).unwrap();
+        m.sign(&SEED, false).unwrap();
         let json = serde_json::to_vec(&m).unwrap();
         let parsed = Manifest::parse_and_verify(&json, &pubkey, false).unwrap();
         assert_eq!(parsed, m);
@@ -1029,39 +910,49 @@ mod tests {
             Err(UpdateError::MissingAsset)
         );
 
+        let refused = Err(UpdateError::InvalidSignature);
+        let other = ed25519_public_key(&[8; 32]);
+        assert_eq!(Manifest::parse_and_verify(&json, &other, false), refused);
+        for signature in ["", "00", "no hex", &"0".repeat(128)] {
+            let unsigned = Manifest {
+                signature: signature.into(),
+                ..parsed.clone()
+            };
+            let json = serde_json::to_vec(&unsigned).unwrap();
+            assert_eq!(Manifest::parse_and_verify(&json, &pubkey, false), refused);
+        }
+
         // Tampering any field fails signature verification.
         let mut tampered = parsed.clone();
         tampered.assets.get_mut("macos-arm64").unwrap().size += 1;
         let bad_json = serde_json::to_vec(&tampered).unwrap();
         assert_eq!(
             Manifest::parse_and_verify(&bad_json, &pubkey, false),
-            Err(UpdateError::InvalidSignature)
+            refused
         );
     }
 
     #[test]
     fn manifest_rejects_unsafe_urls_and_paths() {
-        let seed: [u8; 32] =
-            hex_bytes("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
         let mut m = sample_manifest();
         m.assets.get_mut("macos-arm64").unwrap().url =
             "http://example.com/Howl-0.3.0.dmg".to_owned();
         assert!(matches!(
-            m.sign(&seed, false),
+            m.sign(&SEED, false),
             Err(UpdateError::InvalidManifest(_))
         ));
 
         let mut m = sample_manifest();
         m.assets.get_mut("macos-arm64").unwrap().name = "../Howl.dmg".to_owned();
         assert!(matches!(
-            m.sign(&seed, false),
+            m.sign(&SEED, false),
             Err(UpdateError::InvalidManifest(_))
         ));
 
         let mut m = sample_manifest();
         m.notes_url = "https://github.com/leetingo/howl\nasset=evil".to_owned();
         assert!(matches!(
-            m.sign(&seed, false),
+            m.sign(&SEED, false),
             Err(UpdateError::InvalidManifest(_))
         ));
     }

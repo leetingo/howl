@@ -1,6 +1,7 @@
 //! Renames, seen from real sessions.
 
 use crate::common::{Session, held, start, start_with};
+use howl_proto::sample::Say;
 use howl_proto::{ChannelId, ClientMsg, CloseReason, MAX_NAME_CHARS, SayId, ServerMsg};
 
 #[tokio::test(start_paused = true)]
@@ -31,18 +32,8 @@ async fn a_rename_reaches_everyone_and_later_messages_carry_it() {
         assert_eq!(ann.next().await, renamed);
         assert_eq!(bob.next().await, renamed);
 
-        ann.send(ClientMsg::Say {
-            channel: None,
-            say_id: SayId::generate(),
-            text: "hi".into(),
-            mentions: Vec::new(),
-            image: None,
-            file: None,
-            command: None,
-            reply: None,
-            sticker: None,
-        })
-        .await;
+        ann.send(ClientMsg::from(Say::new(SayId::generate(), "hi")))
+            .await;
         let ServerMsg::Chat { chat, .. } = ann.next().await else {
             panic!("no Chat")
         };

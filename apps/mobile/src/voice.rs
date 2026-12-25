@@ -2,10 +2,9 @@
 //! cancellation, and the devices: input and output, or the one audio
 //! device that carries both.
 
-use howl_ui::core::Core;
-use howl_ui::language::Word;
+use howl_ui::core::{VOICE_SWITCHES, VoiceSwitch};
 use howl_ui::live::core;
-use howl_ui::scene::{DeviceControl, DeviceOption, VoiceSettings};
+use howl_ui::scene::{DeviceControl, DeviceOption};
 use howl_ui::strings;
 use howl_ui::theme::{PHONE, SPACE_3, colors};
 use nsh_base::MenuButtonItem;
@@ -15,41 +14,26 @@ use crate::look::{icon, ios, label, styled};
 use crate::parts::{menu_key, toggle};
 use crate::state::State;
 
-/// A switch above the device rows: its name, its value, and how the user
-/// sets it.
-struct Switch {
-    name: Word,
-    on: fn(&VoiceSettings) -> bool,
-    set: fn(&Core, bool),
+/// The toggle of `s`, here and in 我 › 语音.
+pub fn voice_toggle(state: State, s: VoiceSwitch) -> View {
+    toggle(
+        s.name,
+        move || (s.on)(&state.live.voice_settings()),
+        move |on| {
+            core(|c| (s.set)(c, on));
+        },
+    )
 }
 
-/// `page` builds a row for each switch and `height` counts them, so the
-/// panel's travel fits every row.
-const SWITCHES: [Switch; 2] = [
-    Switch {
-        name: strings::NOISE_SUPPRESSION,
-        on: |v| v.denoise,
-        set: Core::set_denoise,
-    },
-    Switch {
-        name: strings::ECHO_CANCELLATION,
-        on: |v| v.echo_cancel,
-        set: Core::set_echo_cancel,
-    },
-];
-
-/// The panel: the switches, then each side's device, whose row opens the
+/// The panel: the switches, which `height` counts so the panel's travel
+/// fits every row, then each side's device, whose row opens the
 /// system's menu of 跟随系统 and the devices.
 pub fn page(state: State) -> impl IntoElement {
     let l = &PHONE;
-    let switches = SWITCHES.map(|Switch { name, on, set }| {
-        row().child(label(name, l.row_title).flex_1()).child(toggle(
-            name,
-            move || on(&state.live.voice_settings()),
-            move |turn| {
-                core(|c| set(c, turn));
-            },
-        ))
+    let switches = VOICE_SWITCHES.map(|s| {
+        row()
+            .child(label(s.name, l.row_title).flex_1())
+            .child(voice_toggle(state, s))
     });
     view()
         .test_id("panel")
@@ -68,7 +52,7 @@ pub fn height(state: State) -> f32 {
         .into_iter()
         .filter(|d| !matches!(d, DeviceControl::Hidden))
         .count();
-    (SWITCHES.len() + devices) as f32 * row_height()
+    (VOICE_SWITCHES.len() + devices) as f32 * row_height()
 }
 
 fn row() -> View {

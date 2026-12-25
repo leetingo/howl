@@ -113,11 +113,12 @@ fn cmd_sign(args: &[String]) -> Result<(), String> {
         .unwrap_or_else(|| format!("https://github.com/{repo}/releases/download/v{version}"));
     let notes_url = format!("https://github.com/{repo}/releases/tag/v{version}");
 
-    let mut assets = BTreeMap::new();
+    let (mut assets, mut missing) = (BTreeMap::new(), Vec::new());
     for target in UpdateTarget::ALL {
         let name = target.asset_name(&version);
         let path = dist.join(&name);
         if !path.is_file() {
+            missing.push(name);
             continue;
         }
         let size = fs::metadata(&path)
@@ -134,8 +135,9 @@ fn cmd_sign(args: &[String]) -> Result<(), String> {
             },
         );
     }
-    if assets.is_empty() {
-        return Err(format!("no release packages found in {}", dist.display()));
+    // An app whose platform the manifest leaves out says it is up to date.
+    if !missing.is_empty() {
+        return Err(format!("{} lacks {}", dist.display(), missing.join(", ")));
     }
 
     let mut manifest = Manifest {

@@ -19,10 +19,13 @@ const TAG: usize = 16;
 /// The largest plaintext one message can carry.
 pub(crate) const MAX_MESSAGE: usize = MAX_FRAME - TAG;
 
-/// Whether `msg` fits one message at every revision the window holds.
+/// Whether `msg` fits one message at every revision of the window that has
+/// it, this build's among them.
 #[cfg(test)]
 pub(crate) fn fits<T: Wire>(msg: &T) -> bool {
+    assert!(msg.holds(crate::rev::WIRE_REV));
     (crate::rev::MIN_PEER_REV..=crate::rev::WIRE_REV)
+        .filter(|rev| msg.holds(*rev))
         .all(|rev| wire::to_vec(msg, rev).unwrap().len() <= MAX_MESSAGE)
 }
 /// The largest XX message: e, encrypted s, and a hello with its tag. A
@@ -35,10 +38,6 @@ pub enum LinkError {
     Io(#[from] std::io::Error),
     #[error("noise: {0}")]
     Noise(#[from] snow::Error),
-    /// This side's bug: the value is not on the wire at the session's
-    /// revision.
-    #[error("cannot send: {0}")]
-    Encode(WireError),
     #[error("bad message: {0}")]
     Decode(WireError),
     /// A message of a variant this build does not know. The link stays:
@@ -196,9 +195,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Link<S> {
         &self.peer
     }
 
-    /// Lays out `msg` at the session revision.
+    /// Lays out `msg` at the session revision. One that the revision lacks
+    /// is this side's bug: a debug build panics, so that a test finds it.
+    /// In a release it costs that message, as an unknown one costs its
+    /// reader, and not the link. The sender does not learn of it, so one
+    /// that waits for an answer checks the revision first.
     pub async fn send<T: Wire>(&mut self, msg: &T) -> Result<(), LinkError> {
-        let plain = wire::to_vec(msg, self.rev).map_err(LinkError::Encode)?;
+        let plain = match wire::to_vec(msg, self.rev) {
+            Ok(plain) => plain,
+            Err(e) => {
+                debug_assert!(false, "{e}");
+                crate::log(format_args!("howl: did not send a message: {e}"));
+                return Ok(());
+            }
+        };
         if plain.len() > MAX_MESSAGE {
             return Err(LinkError::TooLarge);
         }
@@ -280,6 +290,7 @@ fn is_low_order(me: &Keypair, peer: &PublicKey) -> bool {
 mod tests {
     use super::*;
     use crate::rev::{Version, WIRE_REV};
+    use crate::{Denied, ServerMsg};
 
     #[test]
     fn low_order_points_are_found() {
@@ -352,6 +363,22 @@ mod tests {
         assert_eq!((c.unwrap(), s.unwrap()), (2, 2));
         let (c, s) = pair(hello(2, 1), hello(3, 2)).await;
         assert_eq!((c.unwrap(), s.unwrap()), (2, 2));
+    }
+
+    #[tokio::test]
+    #[cfg_attr(debug_assertions, should_panic(expected = "not on the wire"))]
+    async fn a_message_the_session_lacks_costs_no_link() {
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let key = Keypair::generate();
+        let public = *key.public();
+        let accepting = tokio::spawn(async move { accept(b, &key).await });
+        let me = Keypair::generate();
+        let mut old = connect_as(a, &me, &public, hello(2, 1)).await.unwrap();
+        let (mut new, _) = accepting.await.unwrap().unwrap();
+        new.send(&ServerMsg::Denied(Denied::Busy)).await.unwrap();
+        new.send(&ServerMsg::Pong).await.unwrap();
+        let heard = old.recv::<ServerMsg>().await.unwrap();
+        assert_eq!(heard, ServerMsg::Pong);
     }
 
     #[tokio::test]

@@ -172,8 +172,7 @@ pub struct Picker {
 }
 
 impl Picker {
-    pub fn new(live: Live, field: Field, place: impl Fn() -> Option<Place> + 'static) -> Picker {
-        let place = computed(place);
+    pub(crate) fn new(live: Live, field: Field, place: Memo<Option<Place>>) -> Picker {
         let query = computed(move || {
             let (at, caret) = (place.get()?, field.caret()?);
             live.drafts.with(|d| query(d.get(&at), caret))
@@ -203,7 +202,7 @@ impl Picker {
 
     /// Whether the list shows: the field has the focus and its query
     /// finds someone, and Escape did not close it.
-    pub fn shows(&self) -> bool {
+    pub(crate) fn shows(&self) -> bool {
         self.list.shows()
     }
 

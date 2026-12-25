@@ -88,7 +88,7 @@ fn list(state: State, open: Signal<Option<UserId>>) -> impl IntoElement {
             },
         ))
         .child(crate::bot_card::popover(state, card, move || {
-            state.server_settings_open.set(false)
+            state.server_settings_open.set(None)
         }))
 }
 

@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use crate::common::{Session, Voice, corked, handshake, held, id, open, start};
+use howl_proto::sample::Say;
 use howl_proto::{
     ChannelId, ClientMsg, CloseReason, IDLE_TIMEOUT, Keypair, LinkError, PING_INTERVAL, SayId,
     ServerMsg, VoiceState,
@@ -148,17 +149,7 @@ async fn a_link_that_ends_during_its_login_leaves_no_user_online() {
         let mut ghost_link = corked(addr, &key, &ghost).await;
         // The empty message ends the link before the hub takes the Open, so
         // no one may ever hear of this user.
-        let bad = ClientMsg::Say {
-            channel: None,
-            say_id: SayId::generate(),
-            text: String::new(),
-            mentions: Vec::new(),
-            image: None,
-            file: None,
-            command: None,
-            reply: None,
-            sticker: None,
-        };
+        let bad = ClientMsg::from(Say::new(SayId::generate(), ""));
         (ghost_link)
             .send_together(&open("Ghost", Some(ghost_inv)), &[bad])
             .await;
@@ -230,17 +221,7 @@ async fn a_request_before_the_open_ends_the_link_with_the_reason() {
             ClientMsg::Ping,
             ClientMsg::Move(ChannelId(1)),
             ClientMsg::SetState(Default::default()),
-            ClientMsg::Say {
-                channel: None,
-                say_id: SayId::generate(),
-                text: "hi".into(),
-                mentions: Vec::new(),
-                image: None,
-                file: None,
-                command: None,
-                reply: None,
-                sticker: None,
-            },
+            ClientMsg::from(Say::new(SayId::generate(), "hi")),
             ClientMsg::Rename("Ann".into()),
         ] {
             let mut link = handshake(addr, &key, &Keypair::generate()).await;

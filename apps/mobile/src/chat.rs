@@ -4,22 +4,21 @@
 //! then a picture key and a file key; the keyboard's send key sends too.
 //! In voice or out of it, a message goes to the channel the page shows.
 
+use howl_ui::composer::{Composer, Offers};
 use howl_ui::core::{Delivery, Message, Older};
-use howl_ui::drafts;
 use howl_ui::images::{self, Shown};
 use howl_ui::jump::Jump;
 use howl_ui::language::Word;
-use howl_ui::live::core;
 use howl_ui::mention::{self, Picker};
 use howl_ui::motion::{self, Feedback};
-use howl_ui::picker::{self, Field};
+use howl_ui::picker;
 use howl_ui::scene::{
     self, ChatPowers, FoldRow, Head, MessageItem, Original, Phase, PresenceRow, Quoted, RunKind,
     clock, name_tail, spoken_message,
 };
 use howl_ui::slash;
 use howl_ui::strings;
-use howl_ui::theme::{PHONE, SPACE_2, colors, dimmed, field, weight};
+use howl_ui::theme::{PHONE, SPACE_2, colors, dimmed, weight};
 use howl_ui::widgets::{InView, Timeline, a11y_expanded, presence_did};
 use nsh_core::prelude::*;
 use nsh_core::{LiveRegion, TouchEvent, TouchPhase};
@@ -131,7 +130,7 @@ fn timeline(state: State) -> impl IntoElement {
     let ask = move || state.live.ask_older(state.chat_server_key());
     let chat = Around {
         state,
-        powers: computed(move || ChatPowers::of(state.chat_server().as_ref())),
+        powers: computed(move || state.live.chat_powers(state.chat_server())),
         jump: timeline.jump,
     };
     timeline
@@ -773,32 +772,11 @@ fn picture_box(state: State, row: ReadSignal<Row>) -> impl IntoElement {
 /// shows what it answers in the field's surface, over the field.
 fn composer(state: State, fit: Fit) -> impl IntoElement {
     let l = &PHONE;
-    let drafts = state.live.drafts;
-    let input = Field::new();
-    let picker = Picker::new(state.live, input, move || state.chat_place());
-    let commands = slash::Picker::new(state.live, input, move || state.chat_place());
-    howl_ui::bot_card::follow_fill(state.live, input, move || state.chat_place());
+    let composer = Composer::new(state.live, move || state.chat_place());
+    // The keyboard may still compose a word as its draft goes.
+    composer.input.follow(move || composer.draft());
     let online = move || state.live.online();
     let shown_online = move || state.live.phase() == Phase::Online;
-    let draft = move || {
-        state
-            .chat_place()
-            .map(|at| drafts.with(|d| d.get(&at).to_owned()))
-            .unwrap_or_default()
-    };
-    input.follow(draft);
-    let send = move || {
-        // A name two bots declare goes nowhere until the user picks one
-        // in the / list, which shows it: Return picks there on a desktop.
-        if commands.holds() {
-            return;
-        }
-        if let Some(at) = untracked(|| state.chat_place().filter(|_| online())) {
-            drafts.update(|d| {
-                core(|c| c.send(d, &at));
-            });
-        }
-    };
     let attach = move |glyph: &'static str, word: Word, id: &'static str| {
         bar_key(glyph)
             .label(word)
@@ -806,16 +784,12 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
             .opacity(move || if shown_online() { 1.0 } else { l.disabled })
             .test_id(id)
     };
-    let image = attach("image", strings::ATTACH_PHOTOS, "attach-image").on_press(move || {
-        if let Some(at) = untracked(|| state.chat_place().filter(|_| online())) {
-            state.live.pick_photos(at);
-        }
-    });
-    let file = attach("plus", strings::ATTACH_FILE, "attach-file")
-        .on_press(move || crate::file::pick(state));
-    let sendable = move || drafts::sendable(&draft()).is_ok();
-    let ready = move || online() && sendable();
-    let shown_ready = move || shown_online() && sendable();
+    let image = attach("image", strings::ATTACH_PHOTOS, "attach-image")
+        .on_press(move || composer.pick_photos());
+    let file =
+        attach("plus", strings::ATTACH_FILE, "attach-file").on_press(move || composer.pick_file());
+    let ready = move || online() && composer.sendable();
+    let shown_ready = move || shown_online() && composer.sendable();
     let send_key = view()
         .w(px(l.hit))
         .h(px(l.hit))
@@ -832,7 +806,7 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
             ..AccessibilityState::default()
         })
         .test_id("send")
-        .on_press(send)
+        .on_press(move || composer.send())
         .child(
             view()
                 .size(px(l.hit - l.row_gap))
@@ -865,7 +839,6 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
                 .ease_out()
                 .child(icon("send", l.icon)),
         );
-    let original = move || state.replies_to();
     let surface = floating(
         view()
             .flex_1()
@@ -880,7 +853,8 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
         .flex_row()
         .items_center()
         .child(
-            field()
+            composer
+                .field()
                 .flex_1()
                 // Offline, nothing is sent: the draft stays until the link is
                 // back.
@@ -889,35 +863,18 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
                 .h(px(l.composer_field))
                 .text_size(px(l.body))
                 .placeholder(move || strings::write_to(&channel(state)))
-                .value(draft)
-                .element_ref(&input.at)
-                .on_selection_change(move |s: &Selection| input.selected(s))
-                .on_focus(move || {
-                    input.focus(true);
-                    state.stickers.set(None);
-                })
-                .on_blur(move || input.focus(false))
+                .on_focus(move || state.stickers.set(None))
                 .role(AccessibilityRole::Textbox)
-                .label(strings::WRITE)
-                .test_id("message")
                 .return_key_type(ReturnKeyType::Send)
-                .on_change(move |t: &str| {
-                    input.typed(t);
-                    if let Some(at) = untracked(|| state.chat_place()) {
-                        drafts.update(|d| d.write(at, t));
-                    }
-                })
-                // A field focused as the link dropped still takes Return.
-                .on_submit(move |_: &str| send())
                 // The keyboard stays for the next message.
                 .submit_behavior(SubmitBehavior::Submit),
         )
-        .child(crate::stickers::key(state, input.at))
+        .child(crate::stickers::key(state, composer.input.at))
         .child(send_key);
     let surface = surface
         .child(when(
-            move || original().is_some(),
-            move || reply_bar(state, original),
+            move || composer.original().is_some(),
+            move || reply_bar(composer),
         ))
         .child(field);
     // The keys stay by the field as the bar over it comes.
@@ -927,8 +884,8 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
         .flex_none()
         .px(px(l.room_x))
         .child(unsent(state))
-        .child(mention_list(state, picker, fit))
-        .child(command_list(state, commands, fit))
+        .child(mention_list(state, composer, fit))
+        .child(command_list(state, composer, fit))
         .child(
             view()
                 .min_h(px(l.touch))
@@ -944,11 +901,9 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
 
 /// Over the field while the user writes a reply: whose message it answers,
 /// what that says, and the key that drops it.
-fn reply_bar(
-    state: State,
-    original: impl Fn() -> Option<Original> + Copy + 'static,
-) -> impl IntoElement {
+fn reply_bar(composer: Composer) -> impl IntoElement {
     let l = &PHONE;
+    let original = move || composer.original();
     let line = view()
         .h(px(l.reply_bar))
         .flex_row()
@@ -983,11 +938,7 @@ fn reply_bar(
             .role(AccessibilityRole::Button)
             .label(strings::CANCEL_REPLY)
             .test_id("cancel-reply")
-            .on_press(move || {
-                if let Some(at) = untracked(|| state.chat_place()) {
-                    state.live.reply_to(&at, None);
-                }
-            })
+            .on_press(move || composer.drop_reply())
             .child(icon("x", l.icon_tiny)),
     )
 }
@@ -996,17 +947,19 @@ fn reply_bar(
 /// the field has the focus: by group, `picker::SHOWN` rows, then it
 /// scrolls.
 /// A tap picks, and the keyboard stays up.
-fn mention_list(state: State, picker: Picker, fit: Fit) -> impl IntoElement {
+fn mention_list(state: State, composer: Composer, fit: Fit) -> impl IntoElement {
     let l = &PHONE;
+    let picker = composer.mentions;
     when(
-        move || picker.shows(),
+        move || composer.offers() == Some(Offers::People),
         move || {
             floating(
                 view()
                     .absolute()
                     .left(px(l.room_x))
                     .right(px(l.room_x))
-                    .bottom(move || px(l.touch + state.reply_height() + l.bar_stack_gap))
+                    .bottom(relative(1.0))
+                    .mb(px(l.bar_stack_gap))
                     .pt(px(l.mention_top))
                     .pb(px(l.bar_stack_gap))
                     .rounded(px(l.mention_radius))
@@ -1047,12 +1000,10 @@ fn list_height(state: State, rows: &[mention::Row], fit: Fit) -> f32 {
 /// chat's top and the composer, at least one row.
 fn list_room(state: State, fit: Fit) -> f32 {
     let l = &PHONE;
-    // The composer's row and its gaps, the list's padding.
+    // The composer, a gap on each side of the list, the list's padding.
     let taken = (fit.above)(state)
-        + crate::dock::page_end(state)
-        + l.touch
-        + state.reply_height()
-        + 3.0 * l.bar_stack_gap
+        + crate::dock::composer_top(state)
+        + 2.0 * l.bar_stack_gap
         + l.mention_top
         + l.bar_stack_gap;
     (window().height.0 - taken).max(l.mention_row)
@@ -1124,17 +1075,19 @@ fn mention_row(picker: Picker, row: ReadSignal<mention::Row>) -> View {
 /// `/` and the name typed so far, over the composer's row as the mention
 /// list floats: `picker::SHOWN` rows, then it scrolls. A tap writes the
 /// command and records its bot, and the keyboard stays up.
-fn command_list(state: State, picker: slash::Picker, fit: Fit) -> impl IntoElement {
+fn command_list(state: State, composer: Composer, fit: Fit) -> impl IntoElement {
     let l = &PHONE;
+    let picker = composer.commands;
     when(
-        move || picker.shows(),
+        move || composer.offers() == Some(Offers::Commands),
         move || {
             floating(
                 view()
                     .absolute()
                     .left(px(l.room_x))
                     .right(px(l.room_x))
-                    .bottom(move || px(l.touch + state.reply_height() + l.bar_stack_gap))
+                    .bottom(relative(1.0))
+                    .mb(px(l.bar_stack_gap))
                     .pt(px(l.mention_top))
                     .pb(px(l.bar_stack_gap))
                     .rounded(px(l.mention_radius))
@@ -1243,7 +1196,8 @@ fn unsent(state: State) -> impl IntoElement {
                 .absolute()
                 .left(px(0.0))
                 .right(px(0.0))
-                .bottom(move || px(l.hit + state.reply_height() + l.bar_stack_gap))
+                .bottom(relative(1.0))
+                .mb(px(l.bar_stack_gap))
                 .items_center()
                 .child(
                     floating(

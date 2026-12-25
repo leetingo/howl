@@ -1,12 +1,11 @@
 //! A drop the core repairs at once never shows. A server whose link drops
 //! after it was online, other than by a protocol break, is held for up to
 //! `GRACE`: the apps show it online, so a link back within it shows no
-//! 正在重连, no dimming and no reconnecting bars. Only what the user sees reads
-//! the hold: the status words, the signal, the dimming, and which open
-//! windows and sheets stay (`Live::kept_open`), so a drop closes none and
-//! keeps what the user typed. Sending, joins, menu entries and every other
-//! action read the link as the core sent it, so nothing acts on a link
-//! that is down.
+//! 正在重连, no dimming and no reconnecting bars. The hold is applied here,
+//! once, to the lists on their way to the app: every `Server` the app has
+//! is the one it shows, so a drop closes no window and keeps what the user
+//! typed. What needs the link itself, as a join or a message, takes a
+//! `Linked`, which only a link that is up now gives.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -24,12 +23,29 @@ pub const GRACE: Duration = Duration::from_secs(1);
 pub struct Held(pub(crate) HashSet<ServerKey>);
 
 impl Held {
-    /// `server` as the window shows it: online while it is held.
-    pub fn shown(&self, mut server: Server) -> Server {
-        if self.0.contains(&server.key) {
-            server.status = Status::Online;
+    /// The held ones of `servers` show online.
+    fn show(&self, servers: &mut [Server]) {
+        for s in servers.iter_mut().filter(|s| self.0.contains(&s.key)) {
+            s.status = Status::Online;
         }
-        server
+    }
+
+    /// `server`, as the app shows it, if its link is up now.
+    pub(crate) fn linked(&self, server: Server) -> Option<Linked> {
+        let up = server.status == Status::Online && !self.0.contains(&server.key);
+        up.then_some(Linked(server))
+    }
+}
+
+/// A server whose link was up when `Live::linked` was asked: what goes out
+/// to it now takes one of these.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Linked(Server);
+
+impl std::ops::Deref for Linked {
+    type Target = Server;
+    fn deref(&self) -> &Server {
+        &self.0
     }
 }
 
@@ -39,6 +55,9 @@ impl Held {
 pub struct Grace {
     online: HashSet<ServerKey>,
     dropped: HashMap<ServerKey, Instant>,
+    /// The core's last list while a link is held: what shows as the hold
+    /// ends.
+    last: Vec<Server>,
 }
 
 impl Grace {
@@ -87,18 +106,23 @@ impl Grace {
             .filter(|s| s.status == Status::Online)
             .map(|s| s.key)
             .collect();
+        self.last.clear();
+        if !self.dropped.is_empty() {
+            self.last.extend_from_slice(servers);
+        }
     }
 }
 
-/// Passes the core's blocks from `from` to `to` in order, each with the
-/// servers held when that set changed, and the set alone as a hold ends.
+/// Passes the core's blocks from `from` to `to` in order, the held servers
+/// in them online, each with the servers held when that set changed. As a
+/// hold ends, the list goes again as the core sent it.
 /// It ends once the core's side closes, or at its next send once the
 /// app's side has.
 pub fn run(from: &Receiver<Vec<Update>>, to: &UnboundedSender<(Vec<Update>, Option<Held>)>) {
     let mut grace = Grace::default();
     let mut sent = Held::default();
     loop {
-        let blocks = match grace.deadline() {
+        let mut blocks = match grace.deadline() {
             Some(at) => match from.recv_timeout(at.saturating_duration_since(Instant::now())) {
                 Ok(blocks) => blocks,
                 Err(RecvTimeoutError::Timeout) => Vec::new(),
@@ -113,6 +137,14 @@ pub fn run(from: &Receiver<Vec<Update>>, to: &UnboundedSender<(Vec<Update>, Opti
         grace.note(&blocks, now);
         let held = grace.held(now);
         let changed = (held != sent).then(|| held.clone());
+        if changed.is_some() && !blocks.iter().any(|b| matches!(b, Update::Servers(_))) {
+            blocks.push(Update::Servers(grace.last.clone()));
+        }
+        for block in &mut blocks {
+            if let Update::Servers(servers) = block {
+                held.show(servers);
+            }
+        }
         if blocks.is_empty() && changed.is_none() {
             continue;
         }
@@ -226,10 +258,17 @@ mod tests {
     #[test]
     fn a_held_server_shows_online_and_the_others_as_the_core_sent_them() {
         let h = held(&[A]);
-        assert_eq!(h.shown(server(A, retrying())).status, Status::Online);
-        assert_eq!(h.shown(server(B, retrying())).status, retrying());
+        let shown = |s: Server| {
+            let mut all = [s];
+            h.show(&mut all);
+            all[0].status.clone()
+        };
+        assert_eq!(shown(server(A, retrying())), Status::Online);
+        assert_eq!(shown(server(B, retrying())), retrying());
         let connecting = Status::Connecting { attempt: 0 };
-        assert_eq!(h.shown(server(B, connecting.clone())).status, connecting);
+        assert_eq!(shown(server(B, connecting.clone())), connecting);
+        assert_eq!(h.linked(server(A, Status::Online)), None, "down in truth");
+        assert!(h.linked(server(B, Status::Online)).is_some());
     }
 
     /// Runs `run` on its own thread with the core's lists in `steps`, each
@@ -264,21 +303,29 @@ mod tests {
             (0, list(&[(A, retrying()), (B, Status::Online)])),
             (250, list(&[(A, retrying()), (B, retrying())])),
         ]);
-        // Each list as the core sent it, in order; then the set alone as
-        // A's hold ends and as B's does.
-        let lists: Vec<_> = passed.iter().filter(|(_, b, _)| !b.is_empty()).collect();
-        assert_eq!(lists.len(), 3, "{passed:?}");
-        assert_eq!(lists[2].1, list(&[(A, retrying()), (B, retrying())]));
-        assert_eq!(lists[2].2, Some(held(&[A, B])), "held with the list");
-        let ends: Vec<_> = (passed.iter())
-            .filter(|(_, b, _)| b.is_empty())
-            .map(|(at, _, h)| (*at, h.clone()))
-            .collect();
-        let [(_, after_a), (b_ends, after_b)] = &ends[..] else {
-            panic!("two holds end, one at a time: {passed:?}");
+        // Each list as the apps show it, in order, each with who is held;
+        // then the list again as A's hold ends and as B's does.
+        let up = |a: Status, b: Status| list(&[(A, a), (B, b)]);
+        let [
+            _,
+            _,
+            (_, both, held_both),
+            (_, after_a, held_b),
+            (b_ends, after_b, none),
+        ] = &passed[..]
+        else {
+            panic!("three lists, then two holds end one at a time: {passed:?}");
         };
-        assert_eq!(*after_a, Some(held(&[B])), "A's end keeps B held");
-        assert_eq!(*after_b, Some(held(&[])));
+        assert_eq!(*both, up(Status::Online, Status::Online));
+        assert_eq!(*held_both, Some(held(&[A, B])), "held with the list");
+        assert_eq!(
+            *after_a,
+            up(retrying(), Status::Online),
+            "A's end keeps B held"
+        );
+        assert_eq!(*held_b, Some(held(&[B])));
+        assert_eq!(*after_b, up(retrying(), retrying()));
+        assert_eq!(*none, Some(held(&[])));
         assert!(
             *b_ends >= GRACE,
             "B's hold ended {b_ends:?} after it dropped"

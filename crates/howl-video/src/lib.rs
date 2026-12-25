@@ -17,16 +17,13 @@
 //! measure a share with: stamped test pictures as a source, and what
 //! reads the stamps back. No product build turns it on.
 
+// It panics when the line cannot be written.
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
+
 // Each platform uses its own part: only the Apple codecs convert, and only
-// the Mac's encoder both ways; Android takes Annex B as it comes and only
-// finds the parameter sets; Windows only adds them to a keyframe that
-// lacks them.
-#[cfg(any(
-    target_vendor = "apple",
-    target_os = "android",
-    target_os = "windows",
-    test
-))]
+// the Mac's encoder both ways; Android and Windows take Annex B as it
+// comes, find the parameter sets, and add them to a keyframe that lacks
+// them.
 #[cfg_attr(not(test), allow(dead_code))]
 mod annexb;
 #[cfg(any(target_vendor = "apple", target_os = "windows", test))]
@@ -35,12 +32,6 @@ mod annexb;
     allow(dead_code, reason = "only its tests run here")
 )]
 mod found;
-#[cfg(any(
-    target_vendor = "apple",
-    target_os = "android",
-    target_os = "windows",
-    test
-))]
 #[cfg_attr(not(test), allow(dead_code))]
 mod obu;
 #[cfg(any(target_vendor = "apple", target_os = "windows", test))]
@@ -79,6 +70,8 @@ mod display;
 #[cfg(target_vendor = "apple")]
 #[allow(unsafe_code)]
 mod encode;
+#[cfg(any(target_vendor = "apple", target_os = "windows"))]
+mod encoder;
 #[cfg(all(target_vendor = "apple", feature = "measure"))]
 #[allow(unsafe_code)]
 mod meter;
@@ -120,13 +113,15 @@ pub use buffer::Picture;
 #[cfg(target_os = "ios")]
 pub use camera::{allow_camera, cameras};
 #[cfg(target_vendor = "apple")]
-pub use capture::{Encoder, LAYERS, MOST_FPS};
+pub use capture::{LAYERS, MOST_FPS};
 #[cfg(target_vendor = "apple")]
 pub use decode::{Decoder, decodes};
 #[cfg(target_vendor = "apple")]
 pub use display::{Screen, Shown};
 #[cfg(target_vendor = "apple")]
 pub use encode::{encodes, has_encoder};
+#[cfg(any(target_vendor = "apple", target_os = "windows"))]
+pub use encoder::Encoder;
 #[cfg(all(target_vendor = "apple", feature = "measure"))]
 pub use meter::Meter;
 #[cfg(all(target_os = "macos", feature = "measure"))]
@@ -142,7 +137,11 @@ pub use sound::hears;
 #[cfg(target_os = "macos")]
 pub use sound::{Hearing, hear};
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(target_os = "android", target_os = "windows", test))]
+#[cfg_attr(
+    target_os = "windows",
+    allow(dead_code, reason = "only `seal` runs there")
+)]
 mod framer;
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)]
@@ -192,6 +191,8 @@ mod mf_encode;
     test
 ))]
 mod pace;
+#[cfg(any(target_os = "windows", test))]
+mod quiet;
 mod rate;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 #[cfg_attr(
@@ -235,9 +236,7 @@ pub use webp::{MovingWebp, Pictures, WebpFormat, say_alpha, webp};
 #[cfg(target_os = "windows")]
 use wgc::listed;
 #[cfg(target_os = "windows")]
-pub use wgc::{
-    Encoder, LAYERS, LISTS_SOURCES, MOST_FPS, encodes, has_encoder, still, system_too_old,
-};
+pub use wgc::{LAYERS, LISTS_SOURCES, MOST_FPS, encodes, has_encoder, still, system_too_old};
 
 #[cfg(any(target_vendor = "apple", target_os = "windows", target_os = "android"))]
 mod still;
@@ -468,6 +467,7 @@ pub enum Error {
     Turned,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }

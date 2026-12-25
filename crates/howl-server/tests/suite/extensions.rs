@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::common::{Bot, Session, held, id, open, released, start_at, start_with, wait_for};
+use howl_proto::sample::Say;
 use howl_proto::{
     ChannelId, ClientMsg, CloseReason, Command, Denied, EXTENSION_LOGIN_WINDOW, EXTENSION_LOGINS,
     ExtAct, ExtEvent, ExtensionInfo, HISTORY, Invoke, Keypair, MAX_ABOUT_CHARS, Mention, PublicKey,
@@ -78,17 +79,10 @@ fn say(re: u32, channel: ChannelId, text: &str, mentions: Vec<Mention>) -> ExtAc
 }
 
 async fn member_says(who: &mut Session, text: &str, mentions: Vec<Mention>) {
-    who.send(ClientMsg::Say {
-        say_id: SayId::generate(),
-        text: text.into(),
+    who.send(ClientMsg::from(Say {
         mentions,
-        image: None,
-        file: None,
-        channel: None,
-        command: None,
-        reply: None,
-        sticker: None,
-    })
+        ..Say::new(SayId::generate(), text)
+    }))
     .await;
 }
 
@@ -240,21 +234,16 @@ async fn a_bot_hears_a_quote_only_with_chat_read() {
         };
         assert_eq!(heard(&mut log).await, (LOBBY, "between us".into()));
         s.ann
-            .send(ClientMsg::Say {
+            .send(ClientMsg::from(Say {
                 channel: Some(LOBBY),
-                say_id: SayId::generate(),
-                text: "@Dice roll".into(),
                 mentions: vec![Mention {
                     user: dice.id,
                     start: 0,
                     end: 5,
                 }],
-                image: None,
-                file: None,
-                command: None,
                 reply: Some(original),
-                sticker: None,
-            })
+                ..Say::new(SayId::generate(), "@Dice roll")
+            }))
             .await;
         let mut quotes = Vec::new();
         for bot in [&mut dice, &mut log] {
@@ -782,20 +771,13 @@ async fn a_bot_says_what_it_does_and_hears_its_commands() {
         assert_eq!(e.about, "骰".repeat(MAX_ABOUT_CHARS));
         assert_eq!(e.commands, [command("roll"), command("flip")]);
         s.ann
-            .send(ClientMsg::Say {
-                say_id: SayId::generate(),
-                text: "/roll 2d20".into(),
-                mentions: Vec::new(),
-                image: None,
-                file: None,
-                channel: None,
+            .send(ClientMsg::from(Say {
                 command: Some(Invoke {
                     bot: bot.id,
                     name: "roll".into(),
                 }),
-                reply: None,
-                sticker: None,
-            })
+                ..Say::new(SayId::generate(), "/roll 2d20")
+            }))
             .await;
         let invoked = loop {
             if let ExtEvent::Chat { chat, .. } = bot.next().await {

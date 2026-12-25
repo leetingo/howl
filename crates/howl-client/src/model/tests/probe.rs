@@ -26,7 +26,7 @@ fn an_added_address_is_saved_under_the_key_it_proved() {
     let out = t.step();
     assert_eq!(T::dialed(&out, c), t.link(c));
     let added = |t: &mut T| -> Vec<(u64, Result<ServerKey, Failure>)> {
-        (t.m.updates().into_iter())
+        (t.updates().into_iter())
             .filter_map(|u| match u {
                 Update::Added { request, server } => Some((request, server)),
                 _ => None,
@@ -95,7 +95,7 @@ fn trusting_again_keeps_the_server_until_the_address_answers() {
     let refused = Status::Refused(Refusal::KeyChanged);
     let addr = t.server(A).addr.clone();
     let added = |t: &mut T| -> Vec<(u64, Result<ServerKey, Failure>)> {
-        (t.m.updates().into_iter())
+        (t.updates().into_iter())
             .filter_map(|u| match u {
                 Update::Added { request, server } => Some((request, server)),
                 _ => None,

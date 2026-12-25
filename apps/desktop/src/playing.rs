@@ -4,8 +4,6 @@
 
 mod appinfo;
 
-use std::path::PathBuf;
-use std::sync::OnceLock;
 use std::time::Duration;
 
 use howl_ui::core::{Game, log};
@@ -13,43 +11,22 @@ use howl_ui::live::core;
 use howl_ui::task;
 use nsh_core::prelude::*;
 
+use crate::host::{Steam, host};
 use crate::state::State;
 use appinfo::AppInfo;
 
 const POLL: Duration = Duration::from_secs(5);
 
-/// What Steam says of itself on this device now.
-#[derive(Clone, Debug, Default)]
-pub struct Steam {
-    /// A Steam process lives. One that crashed leaves the rest as it was.
-    pub alive: bool,
-    /// The app Steam runs, or 0. The emulator of a cracked game writes it
-    /// too, and Steam sets the high bit for a shortcut the user added.
-    pub running_app: u32,
-    /// Steam's own mark on that app that it runs, which an emulator lacks.
-    pub app_flag: bool,
-    /// Where Steam is installed.
-    pub dir: PathBuf,
-}
-
-static STEAM: OnceLock<fn() -> Steam> = OnceLock::new();
-
-/// The platform entry calls it before the app runs where Steam tells which
-/// app it runs. `read` runs off the UI thread.
-pub fn use_steam(read: fn() -> Steam) {
-    let _ = STEAM.set(read);
-}
-
 /// Whether this device can tell which game runs, so the setting to share
 /// it means something here.
 pub fn reads_games() -> bool {
-    STEAM.get().is_some()
+    host().steam.is_some()
 }
 
 /// Tells the core of the game while the user shares it, and reads nothing
 /// of Steam while they do not. Call it once, from the app's root.
 pub fn watch(state: State) {
-    let Some(&read) = STEAM.get() else {
+    let Some(read) = host().steam else {
         return;
     };
     let shares = computed(move || state.live.share_game());

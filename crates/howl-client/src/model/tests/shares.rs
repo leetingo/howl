@@ -251,7 +251,6 @@ fn a_camera_share_pauses_in_the_background() {
         id: away.id,
         channel: LOBBY,
         kind: ShareKind::Camera,
-        started_ms: away.started,
         paused: true,
         full: false,
     };
@@ -756,7 +755,7 @@ fn stats_come_only_while_shown() {
     let stats = crate::view::ShareStats::default();
     t.event(A, link, plane(PlaneEvent::Stats(stats.clone())));
     let answers = |t: &mut T| {
-        (t.m.updates().into_iter())
+        (t.updates().into_iter())
             .filter(|u| matches!(u, Update::Stats { .. }))
             .count()
     };
@@ -1215,9 +1214,9 @@ fn a_share_or_watch_shows_at_once_and_one_share_goes_at_a_time() {
     let other = user(2, 1);
     sharing_and_watching(&mut t, &other);
     let told = |t: &mut T, action: Action| {
-        t.m.updates();
+        t.updates();
         t.act(action);
-        (t.m.updates().iter()).any(|u| matches!(u, Update::Servers(_)))
+        (t.updates().iter()).any(|u| matches!(u, Update::Servers(_)))
     };
     let stop_watch = Action::Watch {
         server: A,
@@ -1301,10 +1300,10 @@ fn a_share_problem_shows_for_3_s() {
     assert_eq!(t.room(A).share_problem, Some(ShareProblem::TooManyShares));
     t.pass(Duration::from_millis(2_999));
     assert_eq!(t.room(A).share_problem, Some(ShareProblem::TooManyShares));
-    t.m.updates();
+    t.updates();
     t.pass(Duration::from_millis(1));
     assert_eq!(t.room(A).share_problem, None);
-    assert!((t.m.updates().iter()).any(|u| matches!(u, Update::Servers(_))));
+    assert!((t.updates().iter()).any(|u| matches!(u, Update::Servers(_))));
 }
 
 /// While the link is down, the user may still stop the share and the

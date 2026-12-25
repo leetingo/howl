@@ -18,16 +18,12 @@ fn images_are_made_one_at_a_time_and_a_later_change_wins() {
     for blob in [p.full, p.thumb, q.full, q.thumb] {
         sent.extend(t.blob(A, link, BlobEvent::Stored(blob)));
     }
-    let say = |image| ClientMsg::Say {
-        channel: Some(LOBBY),
-        say_id: ANY,
-        text: "".into(),
-        mentions: Vec::new(),
-        image: Some(image),
-        file: None,
-        command: None,
-        reply: None,
-        sticker: None,
+    let say = |image| {
+        ClientMsg::from(Say {
+            channel: Some(LOBBY),
+            image: Some(image),
+            ..Say::new(ANY, "")
+        })
     };
     assert_eq!(masked(sent), [Out::Send(A, say(p)), Out::Send(A, say(q))]);
 
@@ -297,6 +293,26 @@ fn the_cache_lets_go_of_the_images_no_block_names() {
     assert_eq!(t.image(A, 0).thumb.state, ready(&t, 103));
 }
 
+/// The user is in Lobby and looks at Side: the thumbnails that stay are
+/// the ones on the screen.
+#[test]
+fn the_cache_keeps_the_thumbnails_of_the_channel_viewed() {
+    let mut t = T::new();
+    t.cache_mut().set_quota(250);
+    let link = t.online(A, vec![user(2, 1)]);
+    t.act(Action::ViewChat {
+        server: A,
+        channel: Some(SIDE),
+    });
+    for n in [2, 3] {
+        t.msg(A, link, theirs(n, 2));
+    }
+    for n in [102, 103] {
+        t.blob(A, link, fetched(n, 200));
+    }
+    assert_eq!(t.deleted(), []);
+}
+
 /// What waits to go or failed to, this server's own avatar and the
 /// picture open stay in the cache; a picture opened before goes as any
 /// other.
@@ -434,7 +450,7 @@ fn a_file_asked_for_is_answered_by_its_hash_after_a_move() {
     t.msg(A, link, their_file(2, 100));
     t.fetch_file(1);
     t.fetch_file(2);
-    t.m.updates();
+    t.updates();
     t.join(link, 2);
     t.blob(A, link, fetched(1, 100));
     let path = t.cache().path(hash(1));
@@ -457,7 +473,7 @@ fn a_file_the_disk_could_not_keep_waits_for_the_user_to_ask_again() {
     let mut t = T::new();
     let link = t.online(A, vec![user(2, 1)]);
     t.msg(A, link, their_file(1, 100));
-    t.m.updates();
+    t.updates();
     assert_eq!(t.fetch_file(1), [get(hash(1), Purpose::File)]);
     t.bad_files.insert(hash(1));
     t.blob(A, link, fetched(1, 100));
@@ -483,7 +499,7 @@ fn a_file_the_disk_takes_no_more_of_is_not_fetched_again_until_asked_for() {
     let mut t = T::new();
     let link = t.online(A, vec![user(2, 1)]);
     t.msg(A, link, their_file(1, 100));
-    t.m.updates();
+    t.updates();
     for _ in 0..3 {
         assert_eq!(t.fetch_file(1), [get(hash(1), Purpose::File)]);
         assert_eq!(t.blob(A, link, BlobEvent::Unwritten(hash(1))), []);

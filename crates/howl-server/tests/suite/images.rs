@@ -7,6 +7,7 @@ use std::path::Path;
 use crate::common::{
     Session, bind, blob_link, get, held, id, jpeg, put, put_as, run, serve, start_running,
 };
+use howl_proto::sample::Say;
 use howl_proto::{
     BLOBS_IN_FLIGHT, BlobRefusal, BlobReply, BlobReq, ChannelId, ChatFile, ClientMsg, CloseReason,
     Denied, Hash, IDLE_TIMEOUT, Keypair, Link, LinkError, MAX_FILE, MAX_PICTURE, Open, PART,
@@ -208,17 +209,10 @@ async fn a_picture_reaches_the_channel_and_stays_in_its_history() {
     let mut a = log_in(server, &ann, None, invites.pop()).await;
     let mut b = log_in(server, &bob, None, invites.pop()).await;
     let image = picture(server, &ann, 1).await;
-    a.send(ClientMsg::Say {
-        channel: None,
-        say_id: SayId::generate(),
-        text: String::new(),
-        mentions: Vec::new(),
+    a.send(ClientMsg::from(Say {
         image: Some(image),
-        file: None,
-        command: None,
-        reply: None,
-        sticker: None,
-    })
+        ..Say::new(SayId::generate(), "")
+    }))
     .await;
     let ServerMsg::Chat { chat, .. } = b.answer().await else {
         panic!("no Chat")
@@ -231,18 +225,8 @@ async fn a_picture_reaches_the_channel_and_stays_in_its_history() {
     let c = log_in(server, &cy, None, invites.pop()).await;
     assert_eq!(c.history, [chat]);
     // Text alone may not be empty.
-    a.send(ClientMsg::Say {
-        channel: None,
-        say_id: SayId::generate(),
-        text: String::new(),
-        mentions: Vec::new(),
-        image: None,
-        file: None,
-        command: None,
-        reply: None,
-        sticker: None,
-    })
-    .await;
+    a.send(ClientMsg::from(Say::new(SayId::generate(), "")))
+        .await;
     assert_eq!(a.closed().await, CloseReason::BadMessage);
 }
 
@@ -293,17 +277,10 @@ async fn a_picture_that_does_not_fit_is_not_said() {
     let mut a = log_in(server, &ann, None, None).await;
     for bad in [full_as_thumb, wrong_sides, unknown, not_jpeg, too_wide] {
         let say_id = SayId::generate();
-        a.send(ClientMsg::Say {
-            channel: None,
-            say_id,
-            text: "look".into(),
-            mentions: Vec::new(),
+        a.send(ClientMsg::from(Say {
             image: Some(bad),
-            file: None,
-            command: None,
-            reply: None,
-            sticker: None,
-        })
+            ..Say::new(say_id, "look")
+        }))
         .await;
         assert_eq!(a.answer().await, ServerMsg::NotSaid(say_id), "{bad:?}");
     }
@@ -336,17 +313,10 @@ async fn a_file_reaches_the_channel_and_anyone_fetches_it() {
     let mut b = log_in(server, &bob, None, invites.pop()).await;
     let bytes: Vec<u8> = (0..MAX_FILE).map(|i| (i % 251) as u8).collect();
     let sent = file(server, &ann, "日志 2026.zip", &bytes).await;
-    a.send(ClientMsg::Say {
-        channel: None,
-        say_id: SayId::generate(),
-        text: String::new(),
-        mentions: Vec::new(),
-        image: None,
+    a.send(ClientMsg::from(Say {
         file: Some(sent.clone()),
-        command: None,
-        reply: None,
-        sticker: None,
-    })
+        ..Say::new(SayId::generate(), "")
+    }))
     .await;
     let ServerMsg::Chat { chat, .. } = b.answer().await else {
         panic!("no Chat")
@@ -385,17 +355,10 @@ async fn a_file_that_does_not_fit_is_not_said() {
     let mut a = log_in(server, &ann, None, None).await;
     for bad in [unknown, other_size] {
         let say_id = SayId::generate();
-        a.send(ClientMsg::Say {
-            channel: None,
-            say_id,
-            text: String::new(),
-            mentions: Vec::new(),
-            image: None,
+        a.send(ClientMsg::from(Say {
             file: Some(bad.clone()),
-            command: None,
-            reply: None,
-            sticker: None,
-        })
+            ..Say::new(say_id, "")
+        }))
         .await;
         assert_eq!(a.answer().await, ServerMsg::NotSaid(say_id), "{bad:?}");
     }
@@ -404,17 +367,11 @@ async fn a_file_that_does_not_fit_is_not_said() {
         let bob = Keypair::generate();
         let mut watcher = log_in(server, &bob, None, invites.pop()).await;
         let mut a = log_in(server, &ann, None, None).await;
-        a.send(ClientMsg::Say {
-            channel: None,
-            say_id: SayId::generate(),
-            text: String::new(),
-            mentions: Vec::new(),
+        a.send(ClientMsg::from(Say {
             image,
             file: Some(bad.clone()),
-            command: None,
-            reply: None,
-            sticker: None,
-        })
+            ..Say::new(SayId::generate(), "")
+        }))
         .await;
         assert_eq!(a.closed().await, CloseReason::BadMessage, "{bad:?}");
         watcher.until(&ServerMsg::Left(id(&ann))).await;
@@ -599,17 +556,10 @@ async fn a_picture_said_outlasts_a_blob_stored_before_it_was_said() {
     let mut up = blob_link(server.0, &server.1, &bob).await;
     let blobs: Vec<_> = (1..=3).map(|n| jpeg(400, 300, 100_000, n)).collect();
     assert_eq!(put(&mut up, &blobs[0]).await, BlobReply::Stored);
-    a.send(ClientMsg::Say {
-        channel: None,
-        say_id: SayId::generate(),
-        text: String::new(),
-        mentions: Vec::new(),
+    a.send(ClientMsg::from(Say {
         image: Some(image),
-        file: None,
-        command: None,
-        reply: None,
-        sticker: None,
-    })
+        ..Say::new(SayId::generate(), "")
+    }))
     .await;
     a.answer().await;
     // Ann's last blobs stay only while she is online.
@@ -697,17 +647,10 @@ async fn a_picture_just_stored_outlasts_an_eviction_until_named() {
         None,
         "it went instead"
     );
-    a.send(ClientMsg::Say {
-        channel: None,
-        say_id: SayId::generate(),
-        text: "look".into(),
-        mentions: Vec::new(),
+    a.send(ClientMsg::from(Say {
         image: Some(image),
-        file: None,
-        command: None,
-        reply: None,
-        sticker: None,
-    })
+        ..Say::new(SayId::generate(), "look")
+    }))
     .await;
     let ServerMsg::Chat { chat, .. } = a.answer().await else {
         panic!("no echo")
@@ -872,17 +815,10 @@ fn named(bytes: &[u8]) -> ChatFile {
 }
 
 fn say(say_id: SayId, text: &str, file: Option<ChatFile>) -> ClientMsg {
-    ClientMsg::Say {
-        channel: None,
-        say_id,
-        text: text.into(),
-        mentions: Vec::new(),
-        image: None,
+    ClientMsg::from(Say {
         file,
-        command: None,
-        reply: None,
-        sticker: None,
-    }
+        ..Say::new(say_id, text)
+    })
 }
 
 /// Whether the server ends the link once it has the whole of a `Put`.

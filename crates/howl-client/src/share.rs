@@ -111,7 +111,7 @@ const PROBE: Duration = Duration::from_millis(1500);
 const KEEPALIVE: Duration = Duration::from_secs(2);
 /// A path with no answer for three keepalives is gone: the lane punches
 /// for a new one.
-const PATH_TIMEOUT: Duration = Duration::from_secs(6);
+const PATH_TIMEOUT: Duration = KEEPALIVE.saturating_mul(3);
 /// How often a sharer that punches for a better path tells the watcher to
 /// punch too: a port-restricted NAT lets a punch in only while its own
 /// host punches back.
@@ -195,6 +195,7 @@ const MAX_LANES: usize = MAX_WATCHERS + 1;
 /// The lowest budget a layer gets, however slow a watcher's path, unless
 /// a quarter of its ceiling is less: `floor`.
 pub const FLOOR: u32 = 1_500_000;
+const _: () = assert!(LEAST_BITRATE <= FLOOR);
 
 /// The lowest budget of a layer whose encoder is given at most `ceiling`:
 /// no encoder makes less than `LEAST_BITRATE`.
@@ -536,6 +537,17 @@ enum Relay {
     Asked(Instant),
     /// Through the server.
     Relayed,
+}
+
+impl Relay {
+    /// The sharer's lane `id` goes straight, or asks no more: it gives back
+    /// a relay it was granted, and may ask again.
+    fn leave(&mut self, id: LaneId, msgs: &mut Vec<ClientMsg>) {
+        if *self == Relay::Relayed {
+            msgs.push(ClientMsg::Unrelay(id));
+        }
+        *self = Relay::Direct;
+    }
 }
 
 enum End {
@@ -1686,9 +1698,8 @@ impl Plane {
                     if via == Via::Relay && was.is_some() {
                         (lane.probe_until, lane.upgrade_at, lane.retry_at) = (None, None, None);
                     }
-                    if via != Via::Relay && lane.relay == Relay::Relayed {
-                        self.msgs.push(ClientMsg::Unrelay(id));
-                        lane.relay = Relay::Direct;
+                    if via != Via::Relay {
+                        lane.relay.leave(id, &mut self.msgs);
                     }
                 }
             },
@@ -2080,12 +2091,7 @@ impl Plane {
                             self.msgs.push(ClientMsg::Relay(id));
                             lane.relay = Relay::Asked(now + RELAY_WAIT);
                         }
-                        Some(Act::Unask) => {
-                            if lane.relay == Relay::Relayed {
-                                self.msgs.push(ClientMsg::Unrelay(id));
-                            }
-                            lane.relay = Relay::Direct;
-                        }
+                        Some(Act::Unask) => lane.relay.leave(id, &mut self.msgs),
                         Some(Act::Keep(until)) => lane.retry_at = Some(until),
                         // The straight path gets its own time to carry
                         // the share.
@@ -2106,9 +2112,8 @@ impl Plane {
                         if let Some(path) = path {
                             self.wire.send(&mut lane.seal, Packet::TooSlow, path);
                         }
-                        if lane.relay == Relay::Relayed && !lane.through_relay() {
-                            self.msgs.push(ClientMsg::Unrelay(id));
-                            lane.relay = Relay::Direct;
+                        if !lane.through_relay() {
+                            lane.relay.leave(id, &mut self.msgs);
                         }
                     }
                 }

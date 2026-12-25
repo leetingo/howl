@@ -682,7 +682,7 @@ pub(crate) mod tests {
     use std::thread;
 
     use super::*;
-    use crate::Boundary;
+    use crate::{Boundary, Period};
 
     /// Units that exist, and the most that ever did at once.
     pub(crate) static LIVE: AtomicUsize = AtomicUsize::new(0);
@@ -834,9 +834,10 @@ pub(crate) mod tests {
 
     #[test]
     fn a_period_that_the_input_cannot_hold_plays_silence_and_does_not_count() {
-        let shared = Arc::new(Shared::new(Boundary::default(), |_, _, output, _| {
-            output.fill([1.0; 2])
-        }));
+        let shared = Arc::new(Shared::new(
+            Boundary::default(),
+            |Period { output, .. }| output.fill([1.0; 2]),
+        ));
         // CoreAudio refuses a null unit, so the microphone reads as silence.
         let unit = fake(&shared);
         thread::sleep(Duration::from_millis(1));
@@ -858,9 +859,10 @@ pub(crate) mod tests {
 
     #[test]
     fn a_unit_in_stereo_gets_both_sides_of_each_frame() {
-        let shared = Arc::new(Shared::new(Boundary::default(), |_, _, output, _| {
-            output.fill([1.0, 0.0])
-        }));
+        let shared = Arc::new(Shared::new(
+            Boundary::default(),
+            |Period { output, .. }| output.fill([1.0, 0.0]),
+        ));
         let echo = Some(Echo::Off { levels: false });
         let unit = Unit::over(ptr::null_mut(), FRAMES, echo, Channels::Stereo, &shared);
         let apart = [1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0];
@@ -869,7 +871,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_slow_start_counts_a_stall_from_when_the_start_returns() {
-        let shared = Arc::new(Shared::new(Boundary::default(), |_, _, _, _| {}));
+        let shared = Arc::new(Shared::new(Boundary::default(), |_| {}));
         let unit = silent_for(&shared, Duration::from_secs(2));
         unit.io().start(|| 0).unwrap();
         let heard = Duration::from_nanos(unit.io().heard.load(Relaxed));
@@ -885,7 +887,7 @@ pub(crate) mod tests {
     fn a_unit_that_will_not_go_keeps_its_io_and_leaves_the_callback() {
         let calls = Arc::new(AtomicUsize::new(0));
         let seen = Arc::clone(&calls);
-        let shared = Arc::new(Shared::new(Boundary::default(), move |_, _, _, _| {
+        let shared = Arc::new(Shared::new(Boundary::default(), move |_| {
             seen.fetch_add(1, SeqCst);
         }));
         let unit = fake(&shared);

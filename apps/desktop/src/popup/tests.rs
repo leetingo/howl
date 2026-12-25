@@ -258,7 +258,7 @@ fn Scrolled() -> impl IntoElement {
                     opened,
                     Trigger::Key(at),
                     close,
-                    None,
+                    "阿岚",
                     content(),
                 )
             },

@@ -6,7 +6,7 @@
 //! shows its notice.
 
 use crate::support::drive::{WAIT, named, place, start, start_speaking, until};
-use crate::support::members_only_server;
+use crate::support::{members_only_server, spawn};
 use howl_ui::theme;
 use nsh_core::prelude::{px, size};
 use nsh_core::{EventKind, EventPayload, PayloadValue};
@@ -260,30 +260,10 @@ fn server_with_channels(
     howl_client::ServerKey,
     howl_client::Token,
 ) {
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    std::mem::forget(stop);
-    let keys = howl_server::Keypair::generate();
-    let pubkey = howl_client::ServerKey(*keys.public());
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        runtime.block_on(async move {
-            let mut server =
-                howl_server::Server::bind("127.0.0.1:0", keys, channels, ":memory:".as_ref())
-                    .await
-                    .unwrap();
-            let admin = server.admin_invite(false).unwrap().unwrap();
-            tx.send((server.local_addr().unwrap(), admin)).unwrap();
-            server
-                .run(async {
-                    let _ = stopped.await;
-                })
-                .await
-                .unwrap();
-        });
-    });
-    let (addr, admin) = rx.recv().unwrap();
-    (addr, pubkey, admin)
+    let channels = channels.iter().map(String::as_str).collect::<Vec<_>>();
+    let setup = |server: &mut howl_server::Server| server.admin_invite(false);
+    let (addr, key, admin) = spawn("127.0.0.1:0", &channels, setup).forever();
+    (addr, howl_client::ServerKey(key), admin.unwrap())
 }
 
 #[test]

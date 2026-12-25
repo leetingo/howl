@@ -258,7 +258,6 @@ impl Welcome {
             .h(px(layout.field_height() - theme::SPACE_2))
             .text_size(px(layout.body()))
             .text_color(move || colors().text_primary)
-            .auto_correct(false)
             .role(AccessibilityRole::Textbox)
             .readonly(move || self.waiting())
             .element_ref(&at)

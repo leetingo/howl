@@ -368,7 +368,14 @@ pub async fn run(
 ) {
     while let Some(job) = jobs.recv().await {
         let dir = dir.clone();
-        if let Ok(Some(done)) = spawn_blocking(move || job.run(&dir)).await {
+        // What a job that panics answers.
+        let failed = match &job {
+            FileJob::Write(hash, _) => Some(FileDone::Saved(*hash, false)),
+            FileJob::Check(hash) => Some(FileDone::Checked(*hash, false)),
+            FileJob::Delete(_) => None,
+        };
+        let done = spawn_blocking(move || job.run(&dir)).await;
+        if let Some(done) = done.unwrap_or(failed) {
             tell(done);
         }
     }

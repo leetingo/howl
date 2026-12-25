@@ -1,5 +1,8 @@
 //! The Howl desktop app: NSH views over the shared client core.
 
+// It panics when the line cannot be written; `howl_ui::core::log` does not.
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
+
 mod app;
 mod awake;
 mod bot_card;
@@ -11,6 +14,7 @@ mod dock;
 mod drag;
 mod extensions;
 mod fullscreen;
+mod host;
 mod idle;
 mod inbox;
 mod invites;
@@ -37,12 +41,7 @@ mod viewer;
 mod volume;
 mod welcome;
 
-pub use app::{
-    App, AtLogin, Config, REWIND, app, configure, root, use_system_title_bar, window_size,
-};
-pub use awake::use_display_hold;
+pub use app::{App, AtLogin, Config, REWIND, app, configure, root, window_size};
+pub use host::{Host, Steam, Symbols};
 pub use howl_ui::invite::Invite;
-pub use idle::use_input_mark;
-pub use parts::{Symbols, use_login_mark, use_screens, use_symbols, use_system_backdrop};
-pub use playing::{Steam, reads_games, use_steam};
 pub use popup::{ActionMenu, Popover, ValueMenu};

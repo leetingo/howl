@@ -33,18 +33,42 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::drafts::{Answer, Drafts, Place, Sending};
 use crate::extensions::{ExtensionButton, ExtensionLinkAsk, ExtensionSheet, Scopes};
-pub use crate::grace::Held;
+pub use crate::grace::{Held, Linked};
 use crate::images::Target;
 use crate::invite::Named;
 pub use crate::invite::{FieldProblem, InviteInfo};
 use crate::language::Word;
-use crate::scene::{ChatPowers, Leave, MicButton, PersonAction, Phase};
+use crate::scene::{ChatPowers, Leave, MicButton, PersonAction, Phase, VoiceSettings};
 use crate::share::{Asked, ShareChoices};
-use crate::{grace, invite, scene, theme};
+use crate::{grace, invite, scene, strings, theme};
 
 /// The most characters a status text holds, as a name does: its field
 /// takes no more, so `Core::set_note` never drops one for its length.
 pub const STATUS_TEXT_CHARS: u32 = 32;
+
+/// A switch of the 语音 page and of the call's audio settings.
+#[derive(Clone, Copy)]
+pub struct VoiceSwitch {
+    pub name: Word,
+    pub id: &'static str,
+    pub on: fn(&VoiceSettings) -> bool,
+    pub set: fn(&Core, bool),
+}
+
+pub const VOICE_SWITCHES: [VoiceSwitch; 2] = [
+    VoiceSwitch {
+        name: strings::NOISE_SUPPRESSION,
+        id: "denoise",
+        on: |v| v.denoise,
+        set: Core::set_denoise,
+    },
+    VoiceSwitch {
+        name: strings::ECHO_CANCELLATION,
+        id: "echo",
+        on: |v| v.echo_cancel,
+        set: Core::set_echo_cancel,
+    },
+];
 
 /// Under the core's directory: the one file a phone handed to another app
 /// last, under its own name.
@@ -138,7 +162,7 @@ pub enum Event {
 }
 
 impl Updates {
-    /// The next event; `None` once the core has stopped.
+    /// The next event; `None` once the core has stopped or died.
     pub async fn next(&mut self) -> Option<Event> {
         std::future::poll_fn(|cx| self.poll(cx)).await
     }
@@ -494,14 +518,14 @@ impl Core {
     /// Opening a channel: this user goes into the voice of `channel` on
     /// `server`, from out of voice too, the call comes with them, and the
     /// chat shows it. Only while `server` is online.
-    pub fn join(&self, server: &Server, channel: ChannelId) {
+    pub fn join(&self, server: &Linked, channel: ChannelId) {
         self.run(plan::enter_channel(server, channel));
     }
 
     /// 加入语音: back into the voice of `server`, in the channel whose chat
     /// shows (`scene::viewed`); the call comes with this user. Only while
     /// `scene::can_join_voice`.
-    pub fn join_voice(&self, server: &Server) {
+    pub fn join_voice(&self, server: &Linked) {
         self.run(plan::join_voice(server));
     }
 
@@ -517,8 +541,8 @@ impl Core {
     /// already: in voice, the call comes to its server, and this user
     /// moves to the channel; out of voice, only its chat shows. Only while
     /// its server is online, as `notify::open` tells.
-    pub fn open_note(&self, servers: &[Server], place: &Place) {
-        self.run(plan::open_note(servers, place));
+    pub fn open_note(&self, server: &Linked, place: &Place) {
+        self.run(plan::open_note(server, place));
     }
 
     /// Sends the draft written at `at` to that place, and only there,
@@ -527,7 +551,7 @@ impl Core {
     /// the draft goes; or it says why not, and the draft stays. The core
     /// decides what of the text goes, as `drafts::sendable` tells, and a
     /// command the user picked goes to its bot.
-    pub fn send(&self, drafts: &mut Drafts, at: &Place) {
+    pub(crate) fn send(&self, drafts: &mut Drafts, at: &Place) {
         let Some(sent) = drafts.submit(at) else {
             return;
         };
@@ -678,10 +702,10 @@ impl Core {
     /// opened with. The core answers as it does a new message.
     pub fn resend(
         &self,
-        server: Option<&Server>,
+        server: &Linked,
         m: &Message,
     ) -> Option<impl Future<Output = Sent> + use<>> {
-        ChatPowers::of(server)
+        ChatPowers::of(Some(server))
             .resends(m)
             .then(|| self.client.resend(m.id))
     }
@@ -1118,10 +1142,7 @@ mod plan {
     }
 
     /// A note's conversation shows; in voice, as opening its channel does.
-    pub fn open_note(servers: &[Server], place: &Place) -> Vec<Action> {
-        let Some(server) = servers.iter().find(|s| s.key == place.server) else {
-            return Vec::new();
-        };
+    pub fn open_note(server: &Server, place: &Place) -> Vec<Action> {
         let Some(room) = server.room.as_ref() else {
             return Vec::new();
         };
@@ -1323,7 +1344,7 @@ mod tests {
 
     use super::plan;
     use super::*;
-    use crate::{fixture, strings};
+    use crate::fixture;
 
     const A: ServerKey = ServerKey([1; 32]);
     const B: ServerKey = ServerKey([2; 32]);
@@ -1458,7 +1479,7 @@ mod tests {
         };
         let online = [server(A, Status::Online, true)];
         assert_eq!(
-            plan::open_note(&online, &place(2)),
+            plan::open_note(&online[0], &place(2)),
             [
                 Action::SetActive(A),
                 Action::Join {
@@ -1468,7 +1489,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            plan::open_note(&online, &place(1)),
+            plan::open_note(&online[0], &place(1)),
             [Action::SetActive(A)],
             "already there"
         );
@@ -1480,16 +1501,15 @@ mod tests {
             channel: Some(ChannelId(channel)),
         };
         assert_eq!(
-            plan::open_note(&[reads], &place(2)),
+            plan::open_note(&reads, &place(2)),
             [Action::SetActive(A), view(2)]
         );
         let on_its_way = [server(A, Status::Connecting { attempt: 1 }, true)];
-        assert_eq!(plan::open_note(&on_its_way, &place(2)), []);
-        assert_eq!(plan::open_note(&[], &place(2)), []);
+        assert_eq!(plan::open_note(&on_its_way[0], &place(2)), []);
         // Out of voice the note's chat shows, and the call stays.
         let out = [out_of_voice(A)];
-        assert_eq!(plan::open_note(&out, &place(2)), [view(2)]);
-        assert_eq!(plan::open_note(&out, &place(1)), [], "it shows");
+        assert_eq!(plan::open_note(&out[0], &place(2)), [view(2)]);
+        assert_eq!(plan::open_note(&out[0], &place(1)), [], "it shows");
     }
 
     /// `server(.., true)` with this user out of voice.

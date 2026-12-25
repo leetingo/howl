@@ -9,7 +9,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use howl_ui::core::{Server, ServerKey};
+use howl_ui::core::{Server, ServerKey, VOICE_SWITCHES};
 use howl_ui::language::Word;
 use howl_ui::live::core;
 use howl_ui::motion::{self, Feedback, Presence};
@@ -26,19 +26,13 @@ use crate::controls::{device_button, switch};
 use crate::look::{self, floating};
 use crate::parts::{Typeset, fluent, icon, live_tag, spinner, tip};
 use crate::popup::{self, At, MenuItem, Popover, Trigger, ValueMenu, value_menu};
+use crate::settings::voice_switch;
 use crate::state::{Page, State};
 
 /// The bar and the strip over it, for the call; with no call, gone.
 pub fn bar(state: State) -> impl IntoElement {
     each(
-        move || {
-            state
-                .live
-                .call()
-                .map(|s| state.live.shown(s))
-                .into_iter()
-                .collect::<Vec<_>>()
-        },
+        move || state.live.call().into_iter().collect::<Vec<_>>(),
         |s| s.key,
         move |s, _| foot(state, s),
     )
@@ -51,7 +45,7 @@ pub fn bar(state: State) -> impl IntoElement {
 pub fn link_strip(state: State) -> impl IntoElement {
     each(
         move || {
-            let shown = state.live.server().map(|s| state.live.shown(s));
+            let shown = state.live.server();
             (shown.filter(|s| Down::of(s).is_some()).into_iter()).collect::<Vec<_>>()
         },
         |s| s.key,
@@ -662,6 +656,10 @@ fn live_popover(
     visible: Presence<LiveMenu>,
 ) -> impl IntoElement {
     let close = move || state.my_live.set(None);
+    let title = match sharing {
+        Some(_) => strings::MY_LIVE,
+        None => strings::SHARE_SCREEN,
+    };
     let watchers = move || {
         let names = state
             .live
@@ -712,13 +710,9 @@ fn live_popover(
                 .gap(px(theme::SPACE_4))
                 .child(sharing.map(|_| live_tag()))
                 .child(
-                    text(if sharing.is_some() {
-                        strings::MY_LIVE
-                    } else {
-                        strings::SHARE_SCREEN
-                    })
-                    .font(theme::FONT_PANE_TITLE)
-                    .role(AccessibilityRole::Header),
+                    text(title)
+                        .font(theme::FONT_PANE_TITLE)
+                        .role(AccessibilityRole::Header),
                 ),
         )
         .child(sharing.map(|_| {
@@ -808,7 +802,7 @@ fn live_popover(
         visible,
         Trigger::At(|(_, anchor)| anchor),
         close,
-        None,
+        title,
         card,
     )
 }
@@ -852,7 +846,7 @@ fn audio_key(state: State, audio_open: Signal<bool>) -> impl IntoElement {
                     visible,
                     Trigger::Within(at, at),
                     close,
-                    Some(strings::AUDIO_SETTINGS.into_reactive()),
+                    strings::AUDIO_SETTINGS,
                     audio(state, audio_open),
                 )
             },
@@ -866,23 +860,10 @@ fn audio(state: State, audio_open: Signal<bool>) -> View {
     view()
         .px(px(theme::SPACE_7))
         .py(px(theme::SPACE_3))
-        .child(
-            audio_row(strings::NOISE_SUPPRESSION).child(view().test_id("denoise").child(switch(
-                strings::NOISE_SUPPRESSION,
-                move || voice().denoise,
-                move |on| {
-                    core(|c| c.set_denoise(on));
-                },
-            ))),
-        )
-        .child(
-            audio_row(strings::ECHO_CANCELLATION).child(view().test_id("echo").child(switch(
-                strings::ECHO_CANCELLATION,
-                move || voice().echo_cancel,
-                move |on| {
-                    core(|c| c.set_echo_cancel(on));
-                },
-            ))),
+        .children(
+            VOICE_SWITCHES.map(|s| {
+                audio_row(s.name).child(view().test_id(s.id).child(voice_switch(state, s)))
+            }),
         )
         .child(rule())
         .child(device_row(state, true))

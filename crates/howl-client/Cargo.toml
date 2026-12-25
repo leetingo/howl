@@ -39,5 +39,6 @@ workspace = true
 # The tests run the command-line client and the measurement tools, and
 # build their stand-ins with what `testing` exports.
 howl-client = { path = ".", features = ["cli", "testing"] }
+howl-proto = { path = "../howl-proto", features = ["testing"] }
 howl-server = { path = "../howl-server", features = ["test-support"] }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time", "test-util"] }

@@ -94,7 +94,7 @@ impl Live {
     }
 
     pub fn tray(&self) -> Vec<Item> {
-        let call = self.call().map(|s| self.shown(s));
+        let call = self.call();
         let mut items = vec![
             Item::Status(self.tray_status()),
             Item::Mic(self.mic()),
@@ -138,7 +138,7 @@ impl Live {
     /// Online, the call's channel and server; on its way, its state, as
     /// the dock's voice line says it.
     fn tray_status(&self) -> String {
-        let Some(call) = self.call().map(|s| self.shown(s)) else {
+        let Some(call) = self.call() else {
             return strings::NOT_IN_CALL.get().to_owned();
         };
         let phase = Phase::of(Some(&call));

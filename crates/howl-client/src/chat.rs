@@ -55,15 +55,32 @@ pub struct Line {
 impl Line {
     /// Takes away all it says, as `Chat::recall`. It is no news then.
     pub fn recall(&mut self, by: RecalledBy) {
-        self.text.clear();
-        self.mentions.clear();
-        self.image = None;
-        self.file = None;
-        self.sticker = None;
-        self.command = None;
-        self.reply = None;
-        self.recalled = Some(by);
-        self.live = false;
+        // It names every field, so none is added without a choice here.
+        let Self {
+            id: _,
+            seq: _,
+            say_id: _,
+            author: _,
+            name: _,
+            color: _,
+            at: _,
+            delivery: _,
+            bot: _,
+            text,
+            mentions,
+            image,
+            file,
+            sticker,
+            command,
+            reply,
+            recalled,
+            live,
+        } = self;
+        text.clear();
+        mentions.clear();
+        (*image, *file, *sticker) = (None, None, None);
+        (*command, *reply) = (None, None);
+        (*recalled, *live) = (Some(by), false);
     }
 
     /// What a reply to it shows; `None` once recalled.
@@ -676,6 +693,46 @@ mod tests {
             live: false,
             sticker: None,
         }
+    }
+
+    /// A line that says all a line can keeps its place, its author and its
+    /// time through a recall, and nothing it said.
+    #[test]
+    fn a_recall_takes_all_a_line_says() {
+        let hash = Hash([1; 32]);
+        let mut line = Line {
+            mentions: vec![at(3, 0, 1)],
+            image: Some(Picture {
+                full: hash,
+                thumb: hash,
+                width: 1,
+                height: 1,
+            }),
+            file: Some(ChatFile {
+                hash,
+                name: "a.zip".into(),
+                size: 1,
+            }),
+            sticker: Some(Sticker {
+                hash,
+                width: 1,
+                height: 1,
+            }),
+            command: Some(Invoke {
+                bot: UserId([3; 32]),
+                name: "roll".into(),
+            }),
+            reply: Some(Quote { seq: 1, said: None }),
+            live: true,
+            ..numbered(2)
+        };
+        line.recall(RecalledBy::Admin);
+        let left = Line {
+            text: String::new(),
+            recalled: Some(RecalledBy::Admin),
+            ..numbered(2)
+        };
+        assert_eq!(line, left);
     }
 
     fn event(seq: u64) -> Presence {

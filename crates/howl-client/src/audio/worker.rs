@@ -1,6 +1,7 @@
 //! Off-loop worker that opens, switches, refreshes, and closes the platform's
 //! `Duplex` without blocking the `howl-client` thread.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
@@ -8,7 +9,7 @@ use std::time::Duration;
 
 use howl_audio::{
     Boundary, Choice, Device, DeviceError, DeviceEvent, Direction, Duplex, LoopbackStop,
-    Media as AudioMedia, Mic, Stereo, devices,
+    Media as AudioMedia, Period, Stereo, devices,
 };
 
 use crate::view::AudioEvent;
@@ -42,7 +43,7 @@ impl DeviceHandle for Duplex {
 }
 
 pub(super) type EventCb = Box<dyn FnMut(DeviceEvent) + Send>;
-pub(super) type AudioCb = Box<dyn FnMut(&[f32], Mic, &mut [Stereo], Option<&mut [f32]>) + Send>;
+pub(super) type AudioCb = Box<dyn FnMut(Period<'_>) + Send>;
 pub(super) type Opener = Box<
     dyn FnMut(Choice, Boundary, EventCb, AudioCb) -> Result<Box<dyn DeviceHandle>, DeviceError>
         + Send,
@@ -175,22 +176,22 @@ struct CallbackGuard {
 }
 
 impl CallbackGuard {
-    fn call(
-        &mut self,
-        input: &[f32],
-        mic: Mic,
-        output: &mut [Stereo],
-        mut own: Option<&mut [f32]>,
-    ) {
+    fn call(&mut self, mut period: Period<'_>) {
         let Some((media, tap)) = &mut self.state else {
             return;
         };
         if let Some(tap) = tap {
-            tap(input, output, &mut |i, o| {
-                media.process(i, mic, o, own.as_deref_mut())
+            tap(period.input, period.output, &mut |input, output| {
+                media.process(Period {
+                    input,
+                    output,
+                    own: period.own.as_deref_mut(),
+                    agc: period.agc.as_deref_mut(),
+                    ..period
+                })
             });
         } else {
-            media.process(input, mic, output, own);
+            media.process(period);
         }
     }
 }
@@ -260,6 +261,17 @@ pub(super) fn spawn_worker(control: Arc<WorkerControl>, init: WorkerInit) -> Dev
     }
 }
 
+/// What `work` gives. A panic counts as a device that failed, as it does
+/// on a Duplex's own thread, so the worker goes on: the user is told, and
+/// the next choice or refresh tries again.
+fn tried<T>(work: impl FnOnce() -> Result<T, DeviceError>) -> Result<T, DeviceError> {
+    let failed = DeviceError::Os {
+        step: "device worker",
+        status: -1,
+    };
+    catch_unwind(AssertUnwindSafe(work)).unwrap_or(Err(failed))
+}
+
 /// Each job may block in the system, so the worker reads the state anew
 /// after each one: a request made meanwhile is never lost or acted on late.
 fn run(control: &WorkerControl, init: WorkerInit) {
@@ -314,7 +326,7 @@ fn run(control: &WorkerControl, init: WorkerInit) {
         };
         match job {
             Job::List => {
-                let event = match list() {
+                let event = match tried(&mut list) {
                     Ok((inputs, outputs)) => AudioEvent::Devices { inputs, outputs },
                     Err(error) => AudioEvent::Failed(error),
                 };
@@ -363,9 +375,8 @@ fn run(control: &WorkerControl, init: WorkerInit) {
                     }
                     let _ = to.send((tag.load(Relaxed), event));
                 });
-                let callback: AudioCb =
-                    Box::new(move |input, mic, output, own| guard.call(input, mic, output, own));
-                match open(choice, boundary.clone(), on_event, callback) {
+                let callback: AudioCb = Box::new(move |period| guard.call(period));
+                match tried(|| open(choice, boundary.clone(), on_event, callback)) {
                     Ok(handle) => duplex = Some(handle),
                     Err(error) => {
                         let _ = events.send((device, AudioEvent::Failed(error)));

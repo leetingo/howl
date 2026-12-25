@@ -1,11 +1,14 @@
 //! A message this user has not read marks where it is, as on the phone:
 //! the rail marks its server while another server is in view, and the
 //! channel row marks this user's channel while the chat is out of sight,
-//! as under settings. Seeing the chat clears both.
+//! as under settings or a picture opened whole. Seeing the chat clears
+//! both.
 
 use std::time::Duration;
 
 use crate::support::drive::{named, nodes, open_chat, place, start, until};
+use crate::support::notes::asked;
+use crate::support::pictures::{picked, pictures, png};
 use crate::support::{Peer, named_server, server};
 use howl_desktop::Invite;
 use nsh_core::prelude::AccessibilityRole;
@@ -72,4 +75,36 @@ fn the_rail_and_the_channel_mark_a_message_not_read() {
         named(a, "杭州，服务器菜单").is_some() && !marked(a, "杭州") && !marked(a, "大厅")
     });
     assert_eq!(app.screen().count("id:unread").unwrap(), 0);
+}
+
+/// A picture opened whole covers the chat: a message that comes under it
+/// stays unread, and tells of itself, until the picture closes.
+#[test]
+fn a_message_under_a_picture_opened_whole_is_not_read() {
+    let (addr, key) = server();
+    let dirs = tempfile::tempdir().unwrap();
+    let peer = Peer::join(&dirs.path().join("lan"), addr, key, "阿岚", 0, false);
+    let mut app = start(crate::support::config(
+        dirs.path().join("me"),
+        addr,
+        key,
+        Some(crate::support::invite(addr)),
+    ));
+    app.set_environment("a platform that shows notifications", |e| {
+        e.notifications = true;
+    })
+    .unwrap();
+    app.answer_picks_myself();
+    open_chat(&mut app);
+    until(&mut app, "阿岚 there", |a| named(a, "阿岚").is_some());
+    app.press("id:attach").unwrap();
+    app.answer_pick(vec![picked(png(300, 200))]).unwrap();
+    until(&mut app, "the picture", |a| pictures(a) == 1);
+    app.press("id:thumbnail").unwrap();
+    app.wait_id("id:viewer");
+    peer.say("看到了吗");
+    until(&mut app, "大厅 marked", |a| marked(a, "大厅"));
+    until(&mut app, "a note asks", |a| asked(a).len() == 1);
+    app.press("id:close-viewer").unwrap();
+    until(&mut app, "read once seen", |a| !marked(a, "大厅"));
 }

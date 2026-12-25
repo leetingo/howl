@@ -25,6 +25,8 @@ pub struct Package {
     pub name: String,
     pub dir: PathBuf,
     pub deps: Vec<Dep>,
+    /// Each of its features, with what it turns on.
+    pub features: Vec<(String, Vec<String>)>,
     /// `(kind, src_path)` of each Cargo target.
     pub targets: Vec<(String, PathBuf)>,
 }
@@ -40,6 +42,7 @@ pub struct Dep {
     pub name: String,
     pub kind: Kind,
     pub path: Option<PathBuf>,
+    pub features: Vec<String>,
 }
 
 pub struct Module {
@@ -181,8 +184,10 @@ fn load() -> Workspace {
                         _ => Kind::Normal,
                     },
                     path: d.path.as_deref().map(rel),
+                    features: d.features.clone(),
                 })
                 .collect(),
+            features: p.features.clone().into_iter().collect(),
             targets: p
                 .targets
                 .iter()

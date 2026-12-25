@@ -2,7 +2,7 @@
 //! it, so the app runs against real state.
 
 use std::collections::{HashMap, VecDeque};
-use std::io::Write;
+use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,7 +15,8 @@ use howl_client::{
     Action, AudioDevice, AudioEvent, AudioPlayback, ChannelId, Choice, Client, Cue, Media,
     MicLevel, ServerKey, ShareSource, Token, UserId, Video,
 };
-use howl_server::Keypair;
+use howl_server::testing::{self, Spawned};
+use howl_server::{Keypair, PublicKey, Server};
 use howl_ui::media::Silent;
 use nsh_core::platform::Os;
 
@@ -128,74 +129,52 @@ pub fn admin_bot_server(granted: Granted) -> (String, ServerKey) {
 }
 
 fn admin_granting(granted: Option<Granted>) -> (String, ServerKey) {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        runtime.block_on(async move {
-            let channels = CHANNELS.iter().map(|c| c.to_string()).collect();
-            let mut server = howl_server::Server::bind(
-                "127.0.0.1:0",
-                Keypair::generate(),
-                channels,
-                ":memory:".as_ref(),
-            )
-            .await
-            .unwrap();
-            let admin = server.admin_invite(false).unwrap().unwrap();
-            if let Some((id, name, scopes)) = granted {
-                server.grant_extension(id, name, scopes).unwrap();
-            }
-            let key = ServerKey(server.public_key());
-            tx.send((server.local_addr().unwrap(), key, admin)).unwrap();
-            run_or_exit(server, std::future::pending()).await;
-        });
+    let server = spawn(&CHANNELS, move |server| {
+        if let Some((id, name, scopes)) = granted {
+            server.grant_extension(id, name, scopes)?;
+        }
+        Ok(server.admin_invite(false)?.unwrap())
     });
-    let (addr, key, admin): (SocketAddr, ServerKey, Token) = rx.recv().unwrap();
-    let link = howl_ui::invite::Invite {
+    let (addr, key, admin) = server.forever();
+    (link_to(addr, key, admin), ServerKey(key))
+}
+
+/// Runs a server of `channels`, once `setup` prepared it, until its `stop`
+/// is used or dropped.
+fn spawn<T: Send + 'static>(
+    channels: &[&str],
+    setup: impl FnOnce(&mut Server) -> io::Result<T> + Send + 'static,
+) -> Spawned<T> {
+    let any = SocketAddr::from(([127, 0, 0, 1], 0));
+    testing::spawn(
+        any,
+        Keypair::generate(),
+        channels,
+        ":memory:".as_ref(),
+        setup,
+    )
+}
+
+fn link_to(addr: SocketAddr, key: PublicKey, token: Token) -> String {
+    howl_ui::invite::Invite {
         addr: addr.to_string(),
-        key,
-        token: Some(admin),
+        key: ServerKey(key),
+        token: Some(token),
         channel: None,
     }
-    .link();
-    (link, key)
+    .link()
 }
 
 /// A server whose `admin` link makes the user who joins with it its one
 /// admin, with a member's link for each of `people`. No one named it.
 #[allow(dead_code)]
 pub fn staffed_server(people: usize) -> (String, Vec<String>) {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        runtime.block_on(async move {
-            let channels = CHANNELS.iter().map(|c| c.to_string()).collect();
-            let mut server = howl_server::Server::bind(
-                "127.0.0.1:0",
-                Keypair::generate(),
-                channels,
-                ":memory:".as_ref(),
-            )
-            .await
-            .unwrap();
-            let admin = server.admin_invite(false).unwrap().unwrap();
-            let members = server.member_invites(people).unwrap();
-            let key = ServerKey(server.public_key());
-            tx.send((server.local_addr().unwrap(), key, admin, members))
-                .unwrap();
-            run_or_exit(server, std::future::pending()).await;
-        });
+    let server = spawn(&CHANNELS, move |server| {
+        let admin = server.admin_invite(false)?.unwrap();
+        Ok((admin, server.member_invites(people)?))
     });
-    let (addr, key, admin, members) = rx.recv().unwrap();
-    let link = |token| {
-        howl_ui::invite::Invite {
-            addr: addr.to_string(),
-            key,
-            token: Some(token),
-            channel: None,
-        }
-        .link()
-    };
+    let (addr, key, (admin, members)) = server.forever();
+    let link = |token| link_to(addr, key, token);
     (link(admin), members.into_iter().map(link).collect())
 }
 
@@ -205,37 +184,14 @@ pub fn staffed_server(people: usize) -> (String, Vec<String>) {
 #[allow(dead_code)]
 pub fn extension_server(name: &str) -> String {
     let name = name.to_owned();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        runtime.block_on(async move {
-            let channels = CHANNELS.iter().map(|c| c.to_string()).collect();
-            let mut server = howl_server::Server::bind(
-                "127.0.0.1:0",
-                Keypair::generate(),
-                channels,
-                ":memory:".as_ref(),
-            )
-            .await
-            .unwrap();
-            let id = *Keypair::generate().public();
-            let scopes = howl_server::Scopes::PRESENCE | howl_server::Scopes::CHAT_MENTIONS;
-            server.grant_extension(id, &name, scopes).unwrap();
-            let member = server.member_invites(1).unwrap().remove(0);
-            let key = ServerKey(server.public_key());
-            tx.send((server.local_addr().unwrap(), key, member))
-                .unwrap();
-            run_or_exit(server, std::future::pending()).await;
-        });
+    let server = spawn(&CHANNELS, move |server| {
+        let id = *Keypair::generate().public();
+        let scopes = howl_server::Scopes::PRESENCE | howl_server::Scopes::CHAT_MENTIONS;
+        server.grant_extension(id, &name, scopes)?;
+        Ok(server.member_invites(1)?.remove(0))
     });
-    let (addr, key, member): (SocketAddr, ServerKey, Token) = rx.recv().unwrap();
-    howl_ui::invite::Invite {
-        addr: addr.to_string(),
-        key,
-        token: Some(member),
-        channel: None,
-    }
-    .link()
+    let (addr, key, member) = server.forever();
+    link_to(addr, key, member)
 }
 
 /// A server that lets anyone in by its address alone, on `addr`: a free
@@ -266,7 +222,7 @@ pub fn open_server(addr: &str) -> String {
             };
             server.set_open(true).unwrap();
             tx.send(server.local_addr().unwrap()).unwrap();
-            run_or_exit(server, std::future::pending()).await;
+            testing::run_or_exit(server, std::future::pending()).await;
         });
     });
     rx.recv().unwrap().to_string()
@@ -289,7 +245,7 @@ pub fn join_by_address(dir: &Path, addr: &str, name: &str) -> Client {
 
 /// An extension the server's operator registers before it starts: its
 /// key, its name and what it may do. Its link needs no extension link.
-pub type Granted = (howl_server::PublicKey, &'static str, howl_server::Scopes);
+pub type Granted = (PublicKey, &'static str, howl_server::Scopes);
 
 /// `server`, with each of `granted` registered, so its program comes in
 /// with `Extension::open` and no link.
@@ -321,53 +277,15 @@ fn serve_granting(
     granted: Vec<Granted>,
     channels: &[&str],
 ) -> (String, ServerKey, tokio::sync::oneshot::Sender<()>) {
-    let channels = channels.iter().map(|c| c.to_string()).collect();
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        runtime.block_on(async move {
-            let mut server = howl_server::Server::bind(
-                "127.0.0.1:0",
-                Keypair::generate(),
-                channels,
-                ":memory:".as_ref(),
-            )
-            .await
-            .unwrap();
-            let admin = server.admin_invite(true).unwrap().unwrap();
-            for (id, name, scopes) in granted {
-                server.grant_extension(id, name, scopes).unwrap();
-            }
-            let key = ServerKey(server.public_key());
-            tx.send((server.local_addr().unwrap(), key, admin)).unwrap();
-            run_or_exit(server, async {
-                let _ = stopped.await;
-            })
-            .await;
-        });
+    let s = spawn(channels, move |server| {
+        for (id, name, scopes) in granted {
+            server.grant_extension(id, name, scopes)?;
+        }
+        Ok(server.admin_invite(true)?.unwrap())
     });
-    let (addr, key, admin): (SocketAddr, ServerKey, Token) = rx.recv().unwrap();
-    set_up(addr, key, admin, name, invites);
-    let invite = howl_ui::invite::Invite {
-        addr: addr.to_string(),
-        key,
-        token: Some(invite(key)),
-        channel: None,
-    };
-    (invite.link(), key, stop)
-}
-
-/// Runs `server` and ends the test process when it fails: a failure on a
-/// task or thread of its own fails no test, and a test may pass on what a
-/// server that ended never sent. The test harness keeps `eprintln!` output
-/// until a test fails, which an exit skips, so this writes to stderr
-/// itself; 101 is the code of a failed test run.
-async fn run_or_exit(server: howl_server::Server, stop: impl Future<Output = ()>) {
-    if let Err(e) = server.run(stop).await {
-        let _ = writeln!(std::io::stderr(), "the test server failed: {e}");
-        std::process::exit(101);
-    }
+    let key = ServerKey(s.key);
+    set_up(s.addr, key, s.setup, name, invites);
+    (link_to(s.addr, s.key, invite(key)), key, s.stop)
 }
 
 /// Media that sends a packet every 20 ms frame, as a person who keeps
@@ -649,7 +567,7 @@ impl Peer {
 #[allow(dead_code)]
 pub struct Pipe {
     pub link: String,
-    inner: InnerPipe,
+    pub inner: InnerPipe,
 }
 
 #[allow(dead_code)]

@@ -19,7 +19,6 @@ pub struct UpdateArgs<'a> {
     pub pubkey: [u8; 32],
     pub allow_local_http: bool,
     pub exe_path: &'a Path,
-    pub verify_elf: bool,
     pub prepare_stage: fn(&Path) -> io::Result<()>,
 }
 
@@ -38,7 +37,6 @@ impl<'a> UpdateArgs<'a> {
             pubkey: update_public_key(),
             allow_local_http: false,
             exe_path,
-            verify_elf: true,
             prepare_stage,
         }
     }
@@ -92,7 +90,7 @@ pub fn run_update(args: UpdateArgs<'_>) -> io::Result<UpdateOutcome> {
         &avail.asset.url,
         &archive_path,
         &avail.asset.sha256,
-        Some(avail.asset.size),
+        avail.asset.size,
         None,
         args.allow_local_http,
         &mut |_, _| {},
@@ -103,9 +101,7 @@ pub fn run_update(args: UpdateArgs<'_>) -> io::Result<UpdateOutcome> {
     extract_tar_gz_file(&archive_path, "howl-server", staged.as_file_mut())
         .map_err(|e| io::Error::other(e.to_string()))?;
 
-    if args.verify_elf {
-        check_elf_magic(staged.as_file_mut())?;
-    }
+    check_elf_magic(staged.as_file_mut())?;
     staged.as_file().sync_all()?;
     (args.prepare_stage)(staged.path())?;
     staged.persist(&canonical).map_err(|e| e.error)?;

@@ -37,6 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProc
 use windows::core::{HRESULT, Interface, Ref, w};
 use windows_core::implement;
 
+use crate::quiet::Quiet;
 use crate::wgc_rules::hwnd_of;
 use crate::{Error, SOUND_RATE, Source};
 
@@ -55,9 +56,6 @@ const BUFFER: i64 = 1_000_000;
 const ACTIVATE_MS: u32 = 5000;
 /// How often the capture checks for a silence to fill.
 const TICK_MS: u32 = 20;
-/// A lag behind the clock that packets never reach while sound plays.
-const GAP_FRAMES: u64 = SOUND_RATE as u64 / 10;
-const MAX_FILL_FRAMES: u64 = SOUND_RATE as u64;
 
 fn failed(e: windows::core::Error) -> Error {
     Error::System(e.code().0)
@@ -247,25 +245,24 @@ impl Stream {
     }
 
     /// Gives each packet to `out`, and silence where none comes for a
-    /// while: one app's loopback sends nothing while the app plays
-    /// nothing, and a receiver's timeline must go on.
+    /// while, as a receiver's timeline must go on.
     fn pump(&self, stop: &Event, out: &mut impl FnMut(&[f32])) -> windows::core::Result<()> {
         let start = Instant::now();
-        let mut given = 0u64;
+        let mut quiet = Quiet::default();
         let mut zeros = Vec::new();
         loop {
             match wait(&[stop.0, self.packet.0], TICK_MS)? {
                 Some(0) => return Ok(()),
-                Some(_) => given += self.drain(out, &mut zeros)?,
+                Some(_) => {
+                    let frames = self.drain(out, &mut zeros)?;
+                    quiet.packet(start.elapsed(), frames);
+                }
                 None => {}
             }
-            let due = (start.elapsed().as_secs_f64() * f64::from(SOUND_RATE)) as u64;
-            let behind = due.saturating_sub(given);
-            if behind > GAP_FRAMES {
-                // A wake from sleep owes far more than any silence to send.
-                zeros.resize(behind.min(MAX_FILL_FRAMES) as usize * CHANNELS, 0.0);
+            let owed = quiet.owed(start.elapsed());
+            if owed > 0 {
+                zeros.resize(owed as usize * CHANNELS, 0.0);
                 out(&zeros);
-                given = due;
             }
         }
     }

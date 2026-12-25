@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use howl_proto::sample::Say;
 use howl_proto::{
     ChannelInfo, ClientMsg, CloseReason, IDLE_TIMEOUT, KEEPALIVE_INTERVAL, Keypair, Link,
     LinkError, MAX_DATAGRAM, MAX_VOICE, Open, Opener, PING_INTERVAL, SayId, ServerInfo, ServerMsg,
@@ -577,6 +578,27 @@ async fn voice_from(voice: &Voice) -> SocketAddr {
     }
 }
 
+/// The media sockets probe afresh after a network change, too: a NAT may
+/// have moved their address, and the lanes of a share wait for the new one.
+#[tokio::test(start_paused = true)]
+async fn a_network_change_asks_for_the_media_address_at_once() {
+    held(async {
+        let (handle, mut events, _link, voice) = log_in_with(&[]).await;
+        let at = voice_from(&voice).await;
+        let mut probed = async |seconds| {
+            blocked_over(&mut events, Duration::from_secs(seconds)).await;
+            let mut buf = [0; MAX_DATAGRAM + 1];
+            let got = std::iter::from_fn(|| voice.socket.try_recv_from(&mut buf).ok());
+            got.fold(false, |any, (_, from)| any | (from != at))
+        };
+        assert!(probed(3).await);
+        assert!(!probed(1).await, "the quick probes ended");
+        handle.check();
+        assert!(probed(1).await);
+    })
+    .await;
+}
+
 /// The link says once that voice cannot reach a server whose UDP port
 /// answers nothing, and once that it can again, at the first answer or at
 /// the first voice. A probe goes at least every 2 s meanwhile, so the end
@@ -719,6 +741,25 @@ async fn a_message_that_breaks_the_protocol_ends_the_link() {
         silenced: false,
         bot: false,
     };
+    let named = |name: &str, quoted: &str| ServerMsg::Chat {
+        channel: ChannelId(1),
+        chat: howl_proto::Chat {
+            name: name.into(),
+            reply: Some(howl_proto::Quote {
+                seq: 1,
+                said: Some(howl_proto::Excerpt {
+                    from: UserId([1; 32]),
+                    name: quoted.into(),
+                    color: howl_proto::Color::default(),
+                    text: "hi".into(),
+                    picture: false,
+                    sticker: false,
+                    file: None,
+                }),
+            }),
+            ..pictured(10, 10)
+        },
+    };
     let ban = |target, name: &str| howl_proto::Ban {
         target,
         name: name.into(),
@@ -798,6 +839,11 @@ async fn a_message_that_breaks_the_protocol_ends_the_link() {
                 ..pictured(10, 10)
             },
         },
+        // A message and what it quotes name their authors.
+        named("", "Bob"),
+        named("\u{202E}nimdA\n\nmore", "Bob"),
+        named("Ann", ""),
+        named("Ann", "\u{202E}nimdA"),
         ServerMsg::History {
             events: Vec::new(),
             channel: ChannelId(1),
@@ -914,6 +960,10 @@ async fn a_message_that_breaks_the_protocol_ends_the_link() {
         ServerMsg::Extensions(vec![extension(5, "Dice", "1.0"), extension(5, "Echo", "")]),
         ServerMsg::Extensions(vec![extension(5, " bad", "1.0")]),
         ServerMsg::Extensions(vec![extension(5, "Dice", " 1.0")]),
+        ServerMsg::Extensions(vec![howl_proto::ExtensionInfo {
+            new_name: Some(" bad".into()),
+            ..extension(5, "Dice", "1.0")
+        }]),
         ServerMsg::ExtensionLink {
             token: howl_proto::Token([1; 16]),
             expires: 0,
@@ -944,6 +994,9 @@ async fn a_message_that_breaks_the_protocol_ends_the_link() {
         channel: ChannelId(1),
         by: None,
     };
+    let (_handle, mut events, _link, _voice) = log_in_with(std::slice::from_ref(&fine)).await;
+    assert!(matches!(next(&mut events).await, Some(LinkEvent::Msg(m)) if m == fine));
+    let fine = named("Ann", "Bob");
     let (_handle, mut events, _link, _voice) = log_in_with(std::slice::from_ref(&fine)).await;
     assert!(matches!(next(&mut events).await, Some(LinkEvent::Msg(m)) if m == fine));
     // The channel asked for may be gone by the answer.
@@ -1169,17 +1222,7 @@ async fn a_write_the_server_never_takes_times_out() {
         let (handle, mut events, _link, _voice) = log_in_with(&[]).await;
         let text = "x".repeat(howl_proto::MAX_CHAT_CHARS);
         for _ in 0..4_000 {
-            handle.send(ClientMsg::Say {
-                channel: None,
-                say_id: SayId::generate(),
-                text: text.clone(),
-                mentions: Vec::new(),
-                image: None,
-                file: None,
-                command: None,
-                reply: None,
-                sticker: None,
-            });
+            handle.send(ClientMsg::from(Say::new(SayId::generate(), text.clone())));
         }
         for _ in 0..1_000 {
             yield_now().await;

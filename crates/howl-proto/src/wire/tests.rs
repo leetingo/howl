@@ -1073,6 +1073,38 @@ fn bytes_past_the_value_are_refused() {
     assert_eq!(from_slice::<ClientMsg>(&[], 1), Err(WireError::End));
 }
 
+/// A peer may send anything: each damaged message is refused, or read as a
+/// value that travels like any other.
+#[test]
+fn damaged_bytes_are_refused_or_read_as_a_value() {
+    let mut x = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut below = |n: usize| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x % n as u64) as usize
+    };
+    for (name, sample, _) in samples() {
+        let whole = sample.wire(WIRE_REV).unwrap();
+        for _ in 0..1000 {
+            let mut bytes = whole.clone();
+            for _ in 0..=below(3) {
+                let at = below(bytes.len());
+                match below(4) {
+                    0 => bytes[at] ^= 1 << below(8),
+                    1 => bytes[at] = [0, 1, 0x7f, 0x80, 0xff][below(5)],
+                    2 if bytes.len() > 1 => drop(bytes.remove(at)),
+                    _ => bytes.insert(at, below(256) as u8),
+                }
+            }
+            if let Ok(read) = sample.read(&bytes, WIRE_REV) {
+                let again = read.wire(WIRE_REV).unwrap();
+                reads_as(&read, &again, WIRE_REV, &name);
+            }
+        }
+    }
+}
+
 /// A root's name, its schema, and the first revision a link carries it.
 type Root = (&'static str, fn(&mut Schema) -> String, u16);
 
@@ -1539,6 +1571,78 @@ fn a_revision_2_value_does_not_encode_at_revision_1() {
         });
     }
     assert_eq!(to_vec(&nested, 1), refused("Kind", "Italic"));
+    assert!(nested.holds(2) && !nested.holds(1));
+}
+
+/// What the server sends a session is on the wire at its revision: it
+/// leaves out a message of a later one. A message of the session's own
+/// revision goes only for one of `ANSWERS`, which no request that the
+/// session can make waits for; any other gets an older value.
+#[test]
+fn a_server_message_an_old_peer_lacks_is_left_out() {
+    const ANSWERS: [ServerMsg; 4] = [
+        ServerMsg::Denied(Denied::NoScope),
+        ServerMsg::Denied(Denied::Busy),
+        ServerMsg::Denied(Denied::TooManyStickers),
+        ServerMsg::Closed(CloseReason::Disabled),
+    ];
+    for (name, sample, _) in samples() {
+        let Sample::Server(msg) = sample else {
+            continue;
+        };
+        for rev in MIN_PEER_REV..=WIRE_REV {
+            assert_eq!(msg.holds(rev), to_vec(&msg, rev).is_ok(), "{name} at {rev}");
+            if let Some(read) = msg.readable_at(rev) {
+                let sent = to_vec(&*read, rev);
+                assert!(sent.is_ok(), "{name} at {rev}: {msg:?}: {sent:?}");
+            } else if let Err(WireError::NotInRev { ty, .. }) = to_vec(&msg, rev) {
+                let known = ty == "ServerMsg" || ANSWERS.contains(&msg);
+                assert!(known, "{name} at {rev}: {msg:?} is left out");
+            }
+        }
+    }
+}
+
+/// The limits beyond which a released peer refuses what it is sent, and
+/// ends the link each time it comes. A peer keeps the numbers it was built
+/// with, so one of these rises only with a new revision, and the sender
+/// keeps to the old one with an older peer. So does the set of valid names,
+/// which grows with the Unicode tables.
+#[test]
+fn the_limits_released_peers_enforce_hold() {
+    use crate::*;
+    let lists = [
+        PAGE,
+        PRESENCE_LINES,
+        UNREAD_MENTIONS,
+        MAX_KEPT_CHANNELS,
+        MAX_ONLINE,
+        MAX_MEMBERS,
+        MAX_BANS,
+        MAX_INVITES,
+        MAX_STICKERS,
+        MAX_EXTENSIONS,
+        MAX_CANDIDATES,
+        KEPT_RECALLS,
+        MAX_MENTIONS,
+    ];
+    assert_eq!(
+        lists,
+        [24, 96, 16, 256, 256, 256, 256, 320, 200, 16, 8, 512, 8]
+    );
+    let texts = [
+        MAX_NAME_CHARS,
+        MAX_CHAT_CHARS,
+        EXCERPT_CHARS,
+        MAX_GAME_NAME_CHARS,
+        MAX_FILE_NAME,
+    ];
+    assert_eq!(texts, [32, 2000, 64, 64, 255]);
+    assert_eq!([MAX_SIDE, STICKER_SIDE, STILL_SIDE], [2048, 320, 480]);
+    assert_eq!([MAX_FILE, MAX_STILL], [100 << 20, 32 << 10]);
+    assert_eq!(RELAY_BITRATES, 2_000_000..=20_000_000);
+    assert_eq!(INVITE_DAYS, 1..=30);
+    assert_eq!(unicode_properties::UNICODE_VERSION, (18, 0, 0));
 }
 
 #[test]

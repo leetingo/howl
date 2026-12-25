@@ -26,7 +26,8 @@ use crate::recalls::{Recalls, recall};
 use crate::share::{self, Shares, To};
 use crate::stills::{Jpeg, Stills};
 use crate::store::{
-    self, MentionRead, PLAIN_REV, Put, PutEnd, RecallEnd, RecallWrite, Recalled, Saved, Writes,
+    self, Line, LineEnd, MentionRead, PLAIN_REV, Put, PutEnd, RecallEnd, RecallWrite, Recalled,
+    Saved, Writes,
 };
 use crate::voice::{Place, ToVoice};
 
@@ -272,6 +273,37 @@ struct Session {
     held: VecDeque<(u64, Held)>,
 }
 
+impl Session {
+    /// One that starts: shown, `Online`, with no note and no game.
+    fn new(
+        (name, color, avatar): (String, Color, Option<Hash>),
+        voice: VoiceId,
+        (conn, rev, ip): (u64, u16, IpAddr),
+        place: Place,
+        out: Out,
+    ) -> Self {
+        Self {
+            name,
+            color,
+            avatar,
+            voice,
+            conn,
+            rev,
+            ip,
+            out,
+            shown: true,
+            place,
+            availability: Availability::Online,
+            note: None,
+            playing: None,
+            candidates: Vec::new(),
+            blobs: watch::Sender::new(()),
+            stored: VecDeque::new(),
+            held: VecDeque::new(),
+        }
+    }
+}
+
 /// What a session gets only once the disk keeps the book it depends on.
 enum Held {
     /// Lets the link send its `Welcome`.
@@ -358,14 +390,9 @@ struct Hub {
     /// The say_id and seq of each extension's last `KEPT_SAYS` messages
     /// on the disk, oldest first, so one sent again is stored once.
     ext_said: HashMap<UserId, VecDeque<(SayId, u64)>>,
-    /// The chat messages queued for the disk, in seq order: each reaches
-    /// no one before the disk keeps it. With `unsaved_events` and
-    /// `unsaved_recalls`, at most `WRITES`.
-    unsaved: VecDeque<Unsaved>,
-    /// As `unsaved`, the presence lines.
-    unsaved_events: VecDeque<(ChannelId, Presence)>,
-    /// As `unsaved`, the recalls, by number.
-    unsaved_recalls: VecDeque<UnsavedRecall>,
+    /// The lines queued for the disk, by seq and in that order, at most
+    /// `WRITES`: each reaches no one before the disk keeps it.
+    unsaved: VecDeque<(u64, Unsaved)>,
     voice: mpsc::UnboundedSender<ToVoice>,
     writes: Writes,
     book: Book,
@@ -417,21 +444,21 @@ struct Dropped {
     due: Instant,
 }
 
-/// A chat message that waits for the disk.
-struct Unsaved {
+/// A line that waits for the disk, as `store::Line` has it there.
+#[expect(clippy::large_enum_variant, reason = "at most `WRITES` wait")]
+enum Unsaved {
+    Chat(UnsavedChat),
+    Presence(ChannelId, Presence),
+    /// A recall, and who asked for it.
+    Recall(UserId),
+}
+
+struct UnsavedChat {
     channel: ChannelId,
     chat: Chat,
     /// For an extension's: the link and `re` of the newest `Say` of it,
     /// which hears its answer.
     re: Option<(u64, u32)>,
-}
-
-/// A recall that waits for the disk.
-struct UnsavedRecall {
-    number: u64,
-    by: UserId,
-    /// What the disk made of it, once it did.
-    end: RecallEnd,
 }
 
 struct Parked {
@@ -524,8 +551,6 @@ impl Hub {
             ext_logins: HashMap::new(),
             ext_said: HashMap::new(),
             unsaved: VecDeque::new(),
-            unsaved_events: VecDeque::new(),
-            unsaved_recalls: VecDeque::new(),
             voice,
             writes,
             book,
@@ -635,7 +660,8 @@ impl Hub {
         // link's queue holds `OUTBOX`; a test may make one too small for a
         // split Welcome.
         let first = (WELCOME_PARTS + UNREAD_PARTS + 6).min(out.tx.max_capacity());
-        let Ok(first) = out.tx.try_reserve_many(first) else {
+        let tx = out.tx.clone();
+        let Ok(first) = tx.try_reserve_many(first) else {
             return;
         };
         let online_full = !self.online.contains_key(&id) && self.online.len() >= MAX_ONLINE;
@@ -650,16 +676,18 @@ impl Hub {
             let _ = out.close.send(reason);
             return;
         }
-        // A new member has read what came before them.
+        let members = &self.book.members;
+        self.last_ips.retain(|m, _| members.contains_key(m));
+        self.last_ips.insert(id, ip);
+        let kept = self.keep_place(id, new || self.book.is_admin(id) != was_admin);
+        // A new member has read what came before them. Queued after the book
+        // that has them: an older book on the disk drops the marks of anyone
+        // it lacks.
         if new {
             for (channel, last, _) in self.lasts(WIRE_REV) {
                 self.mark(id, channel, last);
             }
         }
-        let members = &self.book.members;
-        self.last_ips.retain(|m, _| members.contains_key(m));
-        self.last_ips.insert(id, ip);
-        let kept = self.keep_place(id, new || self.book.is_admin(id) != was_admin);
         // The session this login replaces, or one lost within the grace,
         // makes no presence line: the login makes one only when its whole
         // spot differs, as a login to the same channel may come in or out
@@ -682,21 +710,9 @@ impl Hub {
         let _ = self.voice.send(ToVoice::Add(voice.clone(), ip, place));
         let mut users = self.shown_users();
         let color = self.book.members[&id].color;
-        let me = User {
-            id,
-            name: name.clone(),
-            voice: voice.id,
-            channel: place.channel,
-            state: place.state,
-            avatar,
-            admin: self.book.is_admin(id),
-            color,
-            silenced: place.silenced,
-            bot: false,
-            availability: Availability::Online,
-            note: None,
-            playing: None,
-        };
+        let out = Out::Session(out, stills);
+        let session = Session::new((name, color, avatar), voice.id, (conn, rev, ip), place, out);
+        let me = self.user(id, &session);
         users.push(me.clone());
         let info = self.book.info.clone();
         let welcome = ServerMsg::welcome(users, info, voice.clone(), rev);
@@ -717,25 +733,6 @@ impl Hub {
         for (permit, msg) in first.zip(all) {
             permit.send(msg);
         }
-        let session = Session {
-            name,
-            color,
-            avatar,
-            voice: voice.id,
-            conn,
-            rev,
-            ip,
-            out: Out::Session(out, stills),
-            shown: true,
-            place,
-            availability: Availability::Online,
-            note: None,
-            playing: None,
-            candidates: Vec::new(),
-            blobs: watch::Sender::new(()),
-            stored: VecDeque::new(),
-            held: VecDeque::new(),
-        };
         self.online.insert(id, session);
         self.hold(id, kept, Held::Welcome(saved));
         let now = Instant::now();
@@ -904,7 +901,8 @@ impl Hub {
                 let plain = image.is_none() && file.is_none();
                 let command = command.filter(|c| plain && self.invokes(c, &text));
                 let chat = Chat {
-                    seq: self.next_seq,
+                    // `queue` gives it.
+                    seq: 0,
                     from: id,
                     say_id,
                     name,
@@ -930,23 +928,20 @@ impl Hub {
                 self.named(id, &named);
             }
             ClientMsg::Recall { channel, seq } => {
-                if self.waiting() >= WRITES {
-                    return self.send(To::User(id), ServerMsg::Denied(Denied::Busy));
+                let admin = self.book.is_admin(id);
+                let queued = self.queue(|number| {
+                    let recall = RecallWrite {
+                        number,
+                        channel,
+                        seq,
+                        by: id,
+                        admin,
+                    };
+                    (Line::Recall(recall), Unsaved::Recall(id))
+                });
+                if !queued {
+                    self.send(To::User(id), ServerMsg::Denied(Denied::Busy));
                 }
-                let number = self.next_seq;
-                self.next_seq += 1;
-                self.writes.send_recall(RecallWrite {
-                    number,
-                    channel,
-                    seq,
-                    by: id,
-                    admin: self.book.is_admin(id),
-                });
-                self.unsaved_recalls.push_back(UnsavedRecall {
-                    number,
-                    by: id,
-                    end: RecallEnd::Nothing,
-                });
             }
             ClientMsg::SetAvatar(avatar) => {
                 if avatar.is_some_and(|h| !self.index.fits(h, Purpose::Avatar)) {
@@ -1174,10 +1169,7 @@ impl Hub {
             ClientMsg::SetRelayBitrate(bitrate) => self.set_relay_bitrate(by, bitrate),
             ClientMsg::SetOpen(open) => self.set_info(by, |info| info.open = open),
             ClientMsg::Ban { id, ip } => self.ban(by, id, ip, now),
-            ClientMsg::Unban(target) => self.book.unban(by, target).map(|_| {
-                self.ip_bans.send_replace(self.book.ip_bans());
-                self.bans_to(by);
-            }),
+            ClientMsg::Unban(target) => self.book.unban(by, target).map(|_| self.bans_to(by)),
             ClientMsg::Bans => self
                 .book
                 .is_admin(by)
@@ -1271,7 +1263,27 @@ impl Hub {
                     self.tell_stickers();
                 }
             }),
-            _ => Ok(()),
+            // `act` has these, or the link does.
+            ClientMsg::Ping
+            | ClientMsg::Move(_)
+            | ClientMsg::SetState(_)
+            | ClientMsg::Say { .. }
+            | ClientMsg::Recall { .. }
+            | ClientMsg::Rename(_)
+            | ClientMsg::SetAvatar(_)
+            | ClientMsg::SetAvailability { .. }
+            | ClientMsg::SetPlaying(_)
+            | ClientMsg::Share { .. }
+            | ClientMsg::StopShare
+            | ClientMsg::Still { .. }
+            | ClientMsg::Watch { .. }
+            | ClientMsg::Unwatch
+            | ClientMsg::Relay(_)
+            | ClientMsg::Unrelay(_)
+            | ClientMsg::Read { .. }
+            | ClientMsg::Candidates(_)
+            | ClientMsg::Page { .. }
+            | ClientMsg::Bye => return debug_assert!(false, "no request about the server"),
         };
         if let Err(denied) = done {
             self.send(To::User(by), ServerMsg::Denied(denied));
@@ -1293,7 +1305,6 @@ impl Hub {
             _ => None,
         };
         self.book.ban(by, id, ip, from, now)?;
-        self.ip_bans.send_replace(self.book.ip_bans());
         self.last_ips.remove(&id);
         self.end(id, Ending::Closed(CloseReason::Banned));
         self.send(To::All, ServerMsg::Removed(id));
@@ -1350,6 +1361,8 @@ impl Hub {
             // Before the news, so voice a client sends at a new quality
             // after hearing it finds its budget.
             self.tell_voice();
+            // An icon that went, or whose channel did, is pinned no longer.
+            self.pins_dropped = true;
             self.send(To::All, ServerMsg::Server(self.book.info.clone()));
         }
     }
@@ -1652,8 +1665,9 @@ impl Hub {
         }
     }
 
-    /// Queues a copy of the book for the disk once it changed, and gives
-    /// the number the disk must reach to hold the book as it is now.
+    /// Queues a copy of the book for the disk once it changed, tells the
+    /// links to come whom it bans, and gives the number the disk must reach
+    /// to hold the book as it is now.
     fn keep_book(&mut self) -> u64 {
         if !self.book.take_changed() {
             return self.writes.last_book();
@@ -1662,6 +1676,7 @@ impl Hub {
         // channels gone, as the disk does when it keeps the book.
         let (members, info) = (&self.book.members, &self.book.info);
         (self.reads).retain(|u| members.contains_key(u), |c| info.channel(c).is_some());
+        self.ip_bans.send_replace(self.book.ip_bans());
         self.writes.send_book(self.book.clone())
     }
 
@@ -1719,55 +1734,42 @@ impl Hub {
     fn release(&mut self) {
         let saved = *self.saved.borrow_and_update();
         self.end_put();
-        let ends = self.writes.take_ends();
-        for (seq, quote) in ends.quotes {
-            if let Some(unsaved) = self.unsaved.iter_mut().find(|u| u.chat.seq == seq) {
-                unsaved.chat.reply = quote;
+        // In seq order, so each channel's lines come as they stand.
+        for (seq, end) in self.writes.take_ends() {
+            // The first, as both sides queue in seq order.
+            let at = self.unsaved.iter().position(|(of, _)| *of == seq);
+            if at != Some(0) {
+                log(format_args!("the disk is done with line {seq} out of turn"));
             }
-        }
-        for (number, end) in ends.recalls {
-            let mut waiting = self.unsaved_recalls.iter_mut();
-            if let Some(unsaved) = waiting.find(|u| u.number == number) {
-                unsaved.end = end;
-            }
-        }
-        for seq in ends.dropped {
-            // A presence line the disk refused tells no one.
-            self.unsaved_events.retain(|(_, e)| e.seq != seq);
-            let recall = self.unsaved_recalls.iter().position(|u| u.number == seq);
-            if let Some(recall) = recall.and_then(|at| self.unsaved_recalls.remove(at)) {
-                self.send(To::User(recall.by), ServerMsg::Denied(Denied::Busy));
-            }
-            let at = self.unsaved.iter().position(|u| u.chat.seq == seq);
-            if let Some(Unsaved { chat, re, .. }) = at.and_then(|at| self.unsaved.remove(at)) {
-                // As for a `Say` refused while the disk is behind: the
-                // author may say it again, under a new seq.
-                match re {
+            let Some((_, unsaved)) = at.and_then(|at| self.unsaved.remove(at)) else {
+                continue;
+            };
+            match (unsaved, end) {
+                (Unsaved::Chat(mut said), LineEnd::Kept(quote)) => {
+                    said.chat.reply = quote;
+                    self.publish(said);
+                }
+                // As for a `Say` refused while the disk is behind: the author
+                // may say it again, under a new seq.
+                (Unsaved::Chat(UnsavedChat { chat, re, .. }), LineEnd::Dropped) => match re {
                     Some((conn, re)) => {
                         self.answer(chat.from, conn, ExtEvent::Done { re, seq: None });
                     }
                     None => self.send(To::User(chat.from), ServerMsg::SayBusy(chat.say_id)),
+                },
+                (Unsaved::Presence(channel, presence), LineEnd::Kept(_)) => {
+                    self.publish_presence(channel, presence);
                 }
-            }
-        }
-        // In seq order, so each channel's lines come as they stand.
-        loop {
-            let chat = self.unsaved.front().map(|u| u.chat.seq);
-            let event = self.unsaved_events.front().map(|(_, e)| e.seq);
-            let recall = self.unsaved_recalls.front().map(|u| u.number);
-            let next = [chat, event, recall].into_iter().flatten().min();
-            let Some(next) = next.filter(|next| *next <= saved.chat) else {
-                break;
-            };
-            if chat == Some(next) {
-                let unsaved = self.unsaved.pop_front().unwrap();
-                self.publish(unsaved);
-            } else if event == Some(next) {
-                let (channel, presence) = self.unsaved_events.pop_front().unwrap();
-                self.publish_presence(channel, presence);
-            } else {
-                let unsaved = self.unsaved_recalls.pop_front().unwrap();
-                self.publish_recall(unsaved);
+                // It tells no one.
+                (Unsaved::Presence(..), LineEnd::Dropped) => {}
+                (Unsaved::Recall(by), LineEnd::Recall(end)) => self.publish_recall(seq, by, end),
+                (Unsaved::Recall(by), LineEnd::Dropped) => {
+                    self.send(To::User(by), ServerMsg::Denied(Denied::Busy));
+                }
+                (Unsaved::Chat(_) | Unsaved::Presence(..), LineEnd::Recall(_))
+                | (Unsaved::Recall(_), LineEnd::Kept(_)) => {
+                    log(format_args!("line {seq} ended as one of another kind"));
+                }
             }
         }
         self.unsaved_places.retain(|_, kept| *kept > saved.book);
@@ -1820,25 +1822,43 @@ impl Hub {
     /// Queues `chat`, which takes the next seq, for the disk, unless
     /// `WRITES` wait already. It reaches everyone once the disk keeps it.
     fn say(&mut self, channel: ChannelId, chat: Chat, re: Option<(u64, u32)>) -> bool {
-        if self.waiting() >= WRITES {
+        let queued = self.queue(|seq| {
+            let chat = Chat { seq, ..chat };
+            let line = Line::Chat(channel, chat.clone());
+            (line, Unsaved::Chat(UnsavedChat { channel, chat, re }))
+        });
+        if !queued {
             log("a chat message was not saved: the database is behind");
+        }
+        queued
+    }
+
+    /// Queues for the disk what `line` makes of the next seq, and holds its
+    /// news until the disk is done with it. Queues nothing, and returns
+    /// false, while `WRITES` wait.
+    fn queue(&mut self, line: impl FnOnce(u64) -> (Line, Unsaved)) -> bool {
+        if self.unsaved.len() >= WRITES {
             return false;
         }
-        debug_assert_eq!(chat.seq, self.next_seq);
+        let seq = self.next_seq;
         self.next_seq += 1;
-        self.writes.send_chat(channel, chat.clone());
-        self.unsaved.push_back(Unsaved { channel, chat, re });
+        let (line, unsaved) = line(seq);
+        self.writes.send(line);
+        self.unsaved.push_back((seq, unsaved));
         true
     }
 
-    /// How many writes wait for the disk, of those `WRITES` bounds.
-    fn waiting(&self) -> usize {
-        self.unsaved.len() + self.unsaved_events.len() + self.unsaved_recalls.len()
+    /// The chat messages that wait for the disk.
+    fn unsaved_chats(&mut self) -> impl Iterator<Item = &mut UnsavedChat> {
+        self.unsaved.iter_mut().filter_map(|(_, u)| match u {
+            Unsaved::Chat(said) => Some(said),
+            Unsaved::Presence(..) | Unsaved::Recall(_) => None,
+        })
     }
 
     /// The message `say_id` of `from` that waits for the disk.
-    fn unsaved_of(&mut self, from: UserId, say_id: SayId) -> Option<&mut Unsaved> {
-        (self.unsaved.iter_mut()).find(|u| u.chat.from == from && u.chat.say_id == say_id)
+    fn unsaved_of(&mut self, from: UserId, say_id: SayId) -> Option<&mut UnsavedChat> {
+        (self.unsaved_chats()).find(|u| u.chat.from == from && u.chat.say_id == say_id)
     }
 
     /// Tells everyone of a presence line the disk keeps.
@@ -1857,7 +1877,7 @@ impl Hub {
 
     /// Tells everyone of a chat message the disk keeps, and its extension
     /// that it is done.
-    fn publish(&mut self, Unsaved { channel, chat, re }: Unsaved) {
+    fn publish(&mut self, UnsavedChat { channel, chat, re }: UnsavedChat) {
         // Its channel went meanwhile, its chat with it: as for a `Say` to a
         // channel the server lacks.
         if self.book.info.channel(channel).is_none() {
@@ -1911,7 +1931,7 @@ impl Hub {
 
     /// Tells everyone of a recall the disk keeps, or `by` why it does not.
     /// The hub's own copies lose what the disk's lost.
-    fn publish_recall(&mut self, UnsavedRecall { number, by, end }: UnsavedRecall) {
+    fn publish_recall(&mut self, number: u64, by: UserId, end: RecallEnd) {
         let Recalled {
             posted,
             last,
@@ -1925,12 +1945,8 @@ impl Hub {
             RecallEnd::Nothing => return,
         };
         // A message queued since the disk looked may name one again.
-        let waits = |hash: &Hash| {
-            let mut queued = self.unsaved.iter().flat_map(|u| u.chat.blobs());
-            queued.any(|h| h == *hash)
-        };
-        let unnamed: Vec<_> = unnamed.into_iter().filter(|h| !waits(h)).collect();
-        self.unnamed.extend(unnamed);
+        let waiting: Vec<_> = self.unsaved_chats().flat_map(|u| u.chat.blobs()).collect();
+        (self.unnamed).extend(unnamed.into_iter().filter(|h| !waiting.contains(h)));
         for chat in self.recent.get_mut(&posted.channel).into_iter().flatten() {
             if chat.seq == posted.chat.seq {
                 chat.clone_from(&posted.chat);
@@ -2041,22 +2057,23 @@ impl Hub {
             // return from, a channel deleted since.
             channels.retain(|c| self.book.info.channel(*c).is_some());
             for channel in channels {
-                if self.waiting() >= WRITES {
+                let queued = self.queue(|seq| {
+                    let presence = Presence {
+                        seq,
+                        user: id,
+                        name: user.name.clone(),
+                        color: user.color,
+                        at,
+                        from,
+                        to,
+                    };
+                    let line = Line::Presence(channel, presence.clone());
+                    (line, Unsaved::Presence(channel, presence))
+                });
+                if !queued {
                     log("a presence line was not saved: the database is behind");
                     break;
                 }
-                let presence = Presence {
-                    seq: self.next_seq,
-                    user: id,
-                    name: user.name.clone(),
-                    color: user.color,
-                    at,
-                    from,
-                    to,
-                };
-                self.next_seq += 1;
-                self.writes.send_presence(channel, presence.clone());
-                self.unsaved_events.push_back((channel, presence));
             }
         }
         // A change of channel and of voice at once, as a login that
@@ -2338,7 +2355,8 @@ impl Hub {
         // As a session's: a link that ended before the hub took it changes
         // nothing.
         let first = WELCOME_PARTS.min(out.tx.max_capacity());
-        let Ok(first) = out.tx.try_reserve_many(first) else {
+        let tx = out.tx.clone();
+        let Ok(first) = tx.try_reserve_many(first) else {
             return;
         };
         let at = Instant::now();
@@ -2378,22 +2396,11 @@ impl Hub {
         let scopes = self.scopes(id);
         let mut users = self.shown_users();
         let color = Color::of(&id.0);
-        let me = User {
-            id,
-            name: name.clone(),
-            voice,
-            channel: place.channel,
-            state: place.state,
-            avatar,
-            admin: false,
-            color,
-            silenced: false,
-            bot: true,
-            availability: Availability::Online,
-            note: None,
-            playing: None,
-        };
+        let out = Out::Extension(out);
+        let mut session = Session::new((name, color, avatar), voice, (conn, rev, ip), place, out);
+        let me = self.user(id, &session);
         let present = scopes.contains(Scopes::PRESENCE);
+        session.shown = present;
         if present {
             users.push(me.clone());
         }
@@ -2403,25 +2410,6 @@ impl Hub {
         for (permit, event) in first.zip(welcome) {
             permit.send(event);
         }
-        let session = Session {
-            name,
-            color,
-            avatar,
-            voice,
-            conn,
-            rev,
-            ip,
-            out: Out::Extension(out),
-            shown: present,
-            place,
-            availability: Availability::Online,
-            note: None,
-            playing: None,
-            candidates: Vec::new(),
-            blobs: watch::Sender::new(()),
-            stored: VecDeque::new(),
-            held: VecDeque::new(),
-        };
         // Before its link is online: its welcome holds it as it lands.
         self.went(&me, was, present.then_some(spot(&place)), now_ms());
         self.online.insert(id, session);
@@ -2544,7 +2532,8 @@ impl Hub {
                     self.keep_known(&mut mentions);
                     let s = &self.online[&id];
                     let chat = Chat {
-                        seq: self.next_seq,
+                        // `queue` gives it.
+                        seq: 0,
                         from: id,
                         say_id,
                         name: s.name.clone(),
@@ -2672,6 +2661,7 @@ impl Hub {
 
 #[cfg(test)]
 mod tests {
+    use howl_proto::sample::Say;
     use howl_proto::{ChannelInfo, Codec};
 
     use howl_proto::{Format, Image, Mention, ShareKind, VoiceQuality};
@@ -2788,6 +2778,14 @@ mod tests {
         hub.release();
     }
 
+    /// As `land`, for a hub with a disk.
+    fn lands(hub: &mut Hub) {
+        while !hub.unsaved.is_empty() {
+            std::thread::sleep(Duration::from_millis(1));
+            hub.release();
+        }
+    }
+
     #[test]
     fn a_new_user_hears_of_a_session_dropped_by_its_join() {
         let (mut hub, _voice) = hub();
@@ -2805,6 +2803,46 @@ mod tests {
         assert_eq!(got[6..], [ServerMsg::Left(slow.id)]);
         assert_eq!(slow.closed.try_recv(), Ok(CloseReason::TooSlow));
         assert!(!hub.online.contains_key(&slow.id));
+    }
+
+    /// The writer may take its batch at any moment of a login, and a book
+    /// without the new member drops their marks on the disk. More channels
+    /// make the moment longer.
+    #[test]
+    fn a_new_members_marks_never_wait_without_the_book_that_has_them() {
+        let (mut hub, _voice) = hub();
+        hub.book.info.channels = (1..=MAX_CHANNELS as u32)
+            .map(|n| ChannelInfo::new(ChannelId(n), n.to_string()))
+            .collect();
+        let ann = join(&mut hub, [1; 32], 1, 1024);
+        for n in 1..=MAX_CHANNELS as u32 {
+            let say_id = SayId([n as u8; 6]);
+            hub.act(ann.id, 1, say_to(Some(ChannelId(n)), say_id));
+        }
+        land(&mut hub);
+        // Ann's own marks, of what she said.
+        hub.writes.land();
+        let disk = hub.writes.disk();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let done = &done;
+        std::thread::scope(|s| {
+            let writer = s.spawn(move || {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    assert!(disk.marks_have_members(), "marks before their book");
+                    // The lock is not fair: without a pause here the hub may
+                    // never get it.
+                    std::thread::yield_now();
+                }
+            });
+            for n in 2..=100 {
+                join(&mut hub, [n; 32], n.into(), 1024);
+                hub.leave(n.into(), Ending::HungUp);
+            }
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            writer.join().unwrap();
+        });
+        let last = hub.recent[&ChannelId(1)][0].seq;
+        assert_eq!(hub.reads.mark_of(UserId([100; 32]), ChannelId(1)), last);
     }
 
     #[test]
@@ -2877,12 +2915,107 @@ mod tests {
                 seq: 1,
             })
         };
-        while hub.waiting() < WRITES {
+        while hub.unsaved.len() < WRITES {
             hub.act(ann.id, 1, recall());
         }
         assert_eq!(ann.received(), []);
         hub.act(ann.id, 1, recall());
         assert_eq!(ann.received(), [ServerMsg::Denied(Denied::Busy)]);
+    }
+
+    /// The disk takes a batch of every kind and refuses some in its middle:
+    /// each line's news or refusal comes in the order they were asked, and
+    /// the disk has the others.
+    #[test]
+    fn a_disk_that_refuses_in_the_middle_of_a_batch_costs_only_those_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut hub, thread) = hub_on_disk(dir.path(), 100);
+        let mut ann = join(&mut hub, [1; 32], 1, 1024);
+        let mut bob = join(&mut hub, [2; 32], 2, 1024);
+        let channel = ChannelId(1);
+        let id = ann.id;
+        let say = |hub: &mut Hub, n| hub.act(id, 1, say_to(Some(channel), SayId([n; 6])));
+        say(&mut hub, 1);
+        say(&mut hub, 2);
+        lands(&mut hub);
+        let first: Vec<_> = chats(&bob.received()).iter().map(|c| c.1.seq).collect();
+        ann.received();
+        let side = rusqlite::Connection::open(dir.path().join("chat.db")).unwrap();
+        side.execute_batch(&format!(
+            "CREATE TRIGGER chats BEFORE INSERT ON chat WHEN NEW.say_id = X'040404040404'
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;
+             CREATE TRIGGER recalls BEFORE UPDATE ON chat WHEN NEW.id = {}
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;
+             CREATE TRIGGER lines BEFORE INSERT ON presence WHEN NEW.channel = 1
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;
+             BEGIN IMMEDIATE",
+            first[1]
+        ))
+        .unwrap();
+        // All of it waits in one queue until the lock goes.
+        say(&mut hub, 3);
+        say(&mut hub, 4);
+        hub.act(ann.id, 1, Act::Msg(ClientMsg::Move(ChannelId(2))));
+        for seq in [first[0], first[1]] {
+            hub.act(ann.id, 1, Act::Msg(ClientMsg::Recall { channel, seq }));
+        }
+        say(&mut hub, 5);
+        ann.received();
+        bob.received();
+        side.execute_batch("COMMIT").unwrap();
+        lands(&mut hub);
+
+        let named = |got: Vec<ServerMsg>| -> Vec<String> {
+            let name = |msg| match msg {
+                ServerMsg::Chat { chat, .. } => format!("chat {}", chat.say_id.0[0]),
+                ServerMsg::SayBusy(say_id) => format!("busy {}", say_id.0[0]),
+                ServerMsg::Presence { channel, .. } => format!("line in {}", channel.0),
+                ServerMsg::Recalled { recalls, .. } => {
+                    assert_eq!(recalls[0].seq, first[0]);
+                    "recalled".into()
+                }
+                other => format!("{other:?}"),
+            };
+            got.into_iter().map(name).collect()
+        };
+        let all = ["chat 3", "line in 2", "recalled", "chat 5"];
+        assert_eq!(named(bob.received()), all);
+        let denied = "Denied(Busy)";
+        let hers = [
+            "chat 3",
+            "busy 4",
+            "line in 2",
+            "recalled",
+            denied,
+            "chat 5",
+        ];
+        assert_eq!(named(ann.received()), hers);
+        drop(hub);
+        thread.join().unwrap();
+        let (kept, _) = store::older(&side, channel, u64::MAX, 9, WIRE_REV).unwrap();
+        let kept: Vec<_> = (kept.iter())
+            .map(|c| (c.say_id.0[0], c.recalled.is_some()))
+            .collect();
+        assert_eq!(kept, [(1, true), (2, false), (3, false), (5, false)]);
+    }
+
+    /// An end that pairs with no line that waits, which nothing should make,
+    /// costs no other line its own.
+    #[test]
+    fn an_end_of_a_line_the_hub_lacks_is_no_other_lines() {
+        let (mut hub, _voice) = hub();
+        let mut ann = join(&mut hub, [1; 32], 1, 64);
+        land(&mut hub);
+        for n in 1..=3 {
+            hub.act(ann.id, 1, say_to(None, SayId([n; 6])));
+        }
+        hub.unsaved.remove(1);
+        ann.received();
+        land(&mut hub);
+        let got = ann.received();
+        let heard: Vec<_> = chats(&got).iter().map(|c| c.1.say_id.0[0]).collect();
+        assert_eq!(heard, [1, 3]);
+        assert!(hub.unsaved.is_empty());
     }
 
     /// A login that waits for the disk hears of no mention recalled since:
@@ -2891,31 +3024,19 @@ mod tests {
     fn a_parked_login_hears_of_no_mention_recalled_since() {
         let dir = tempfile::tempdir().unwrap();
         let (mut hub, thread) = hub_on_disk(dir.path(), 100);
-        let lands = |hub: &mut Hub| {
-            while hub.waiting() > 0 {
-                std::thread::sleep(Duration::from_millis(1));
-                hub.release();
-            }
-        };
         let mut ann = join(&mut hub, [1; 32], 1, 1024);
         drop(join(&mut hub, [2; 32], 2, 64));
         hub.leave(2, Ending::HungUp);
         let mut say = |hub: &mut Hub, say_id| {
-            let said = Act::Msg(ClientMsg::Say {
+            let said = Act::Msg(ClientMsg::from(Say {
                 channel: Some(ChannelId(1)),
-                say_id: SayId([say_id; 6]),
-                text: "@u2 hi".into(),
                 mentions: vec![Mention {
                     user: UserId([2; 32]),
                     start: 0,
                     end: 3,
                 }],
-                image: None,
-                file: None,
-                command: None,
-                reply: None,
-                sticker: None,
-            });
+                ..Say::new(SayId([say_id; 6]), "@u2 hi")
+            }));
             hub.act(ann.id, 1, said);
             lands(hub);
             let mut got = ann.received().into_iter().rev();
@@ -2961,17 +3082,7 @@ mod tests {
             deafened: false,
         };
         hub.act(first.id, 2, Act::Msg(ClientMsg::SetState(muted)));
-        let late = Act::Msg(ClientMsg::Say {
-            channel: None,
-            say_id: SayId::generate(),
-            text: "late".into(),
-            mentions: Vec::new(),
-            image: None,
-            file: None,
-            command: None,
-            reply: None,
-            sticker: None,
-        });
+        let late = Act::Msg(ClientMsg::from(Say::new(SayId::generate(), "late")));
         hub.act(first.id, 2, late);
         hub.leave(2, Ending::Lost);
         assert!(watcher.received().is_empty());
@@ -2988,17 +3099,7 @@ mod tests {
         let mut author = join(&mut hub, [2; 32], 2, 64);
         reader.received();
         author.received();
-        let say = Act::Msg(ClientMsg::Say {
-            channel: None,
-            say_id: SayId::generate(),
-            text: "unsaved".into(),
-            mentions: Vec::new(),
-            image: None,
-            file: None,
-            command: None,
-            reply: None,
-            sticker: None,
-        });
+        let say = Act::Msg(ClientMsg::from(Say::new(SayId::generate(), "unsaved")));
         hub.act(author.id, 2, say);
         hub.settle();
         let heard = |got: Vec<ServerMsg>| got.iter().any(|m| matches!(m, ServerMsg::Chat { .. }));
@@ -3031,21 +3132,14 @@ mod tests {
         let (again, mut link) = login([2; 32], 3, 64, None);
         hub.park(again);
         ann.received();
-        let at_bob = Act::Msg(ClientMsg::Say {
-            channel: None,
-            say_id: SayId::generate(),
-            text: "@u2 hi".into(),
+        let at_bob = Act::Msg(ClientMsg::from(Say {
             mentions: vec![Mention {
                 user: bob,
                 start: 0,
                 end: 3,
             }],
-            image: None,
-            file: None,
-            command: None,
-            reply: None,
-            sticker: None,
-        });
+            ..Say::new(SayId::generate(), "@u2 hi")
+        }));
         hub.act(ann.id, 1, at_bob);
         hub.unpark(Vec::new());
         let got = link.received();
@@ -3066,21 +3160,14 @@ mod tests {
 
     /// A `Say` that mentions `user`, whose name is u2.
     fn at_u2(user: UserId) -> Act {
-        Act::Msg(ClientMsg::Say {
-            channel: None,
-            say_id: SayId::generate(),
-            text: "@u2 hi".into(),
+        Act::Msg(ClientMsg::from(Say {
             mentions: vec![Mention {
                 user,
                 start: 0,
                 end: 3,
             }],
-            image: None,
-            file: None,
-            command: None,
-            reply: None,
-            sticker: None,
-        })
+            ..Say::new(SayId::generate(), "@u2 hi")
+        }))
     }
 
     /// The mentions of the `Unread` messages in `got`, the chat of its
@@ -3117,7 +3204,8 @@ mod tests {
         hub.park(again);
         hub.act(ann.id, 1, at_u2(bob));
         // What the disk finds: the hub knows it as the message that waits.
-        let (channel, chat) = (hub.unsaved[0].channel, hub.unsaved[0].chat.clone());
+        let said = hub.unsaved_chats().next().unwrap();
+        let (channel, chat) = (said.channel, said.chat.clone());
         let posted = Posted { channel, chat };
         hub.writes.land();
         hub.unpark(vec![posted.clone()]);
@@ -3397,20 +3485,13 @@ mod tests {
     }
 
     fn command_say(text: &str, bot: [u8; 32], name: &str) -> Act {
-        Act::Msg(ClientMsg::Say {
-            say_id: SayId::generate(),
-            text: text.into(),
-            mentions: Vec::new(),
-            image: None,
-            file: None,
-            channel: None,
+        Act::Msg(ClientMsg::from(Say {
             command: Some(Invoke {
                 bot: UserId(bot),
                 name: name.into(),
             }),
-            reply: None,
-            sticker: None,
-        })
+            ..Say::new(SayId::generate(), text)
+        }))
     }
 
     fn heard(ext: &mut mpsc::Receiver<ExtEvent>) -> Vec<Chat> {
@@ -3611,19 +3692,7 @@ mod tests {
         let mut bot = join_bot(&mut hub, [9; 32], 9);
         ann.received();
         bob.received();
-        let say = |say_id, text: &str| {
-            Act::Msg(ClientMsg::Say {
-                channel: None,
-                say_id,
-                text: text.into(),
-                mentions: Vec::new(),
-                image: None,
-                file: None,
-                command: None,
-                reply: None,
-                sticker: None,
-            })
-        };
+        let say = |say_id, text: &str| Act::Msg(ClientMsg::from(Say::new(say_id, text)));
         let (lost, kept) = (SayId::generate(), SayId::generate());
         hub.act(ann.id, 1, say(lost, "lost"));
         hub.act(UserId([9; 32]), 9, bot_say(7, SayId::generate(), "lost"));
@@ -3662,19 +3731,7 @@ mod tests {
         let mut bob = join(&mut hub, [2; 32], 2, 64);
         ann.received();
         bob.received();
-        let say = |text: &str| {
-            Act::Msg(ClientMsg::Say {
-                channel: None,
-                say_id: SayId::generate(),
-                text: text.into(),
-                mentions: Vec::new(),
-                image: None,
-                file: None,
-                command: None,
-                reply: None,
-                sticker: None,
-            })
-        };
+        let say = |text: &str| Act::Msg(ClientMsg::from(Say::new(SayId::generate(), text)));
         // Its transaction holds no read mark, so it lands. Its post queues
         // Ann's read mark, which the disk refuses from then on.
         hub.act(ann.id, 1, say("first"));
@@ -4370,6 +4427,50 @@ mod tests {
         assert_eq!(disk, index);
     }
 
+    /// The links to come hear of a banned address, and of its unban.
+    #[test]
+    fn the_addresses_banned_follow_the_book() {
+        let (mut hub, _voice) = hub();
+        let ann = join(&mut hub, [1; 32], 1, 64);
+        hub.book.members.get_mut(&ann.id).unwrap().admin = true;
+        let (mut bob, _link) = login([2; 32], 2, 64, Some(hub.book.member_invite()));
+        bob.ip = [10, 0, 0, 2].into();
+        let (id, target) = (bob.id, BanTarget::ip(bob.ip));
+        hub.join(bob, Vec::new());
+        let mut asks = |msg| {
+            hub.act(ann.id, 1, Act::Msg(msg));
+            hub.settle();
+            hub.ip_bans.borrow().clone()
+        };
+        let banned = asks(ClientMsg::Ban { id, ip: true });
+        assert_eq!(banned, HashSet::from([target]));
+        assert!(asks(ClientMsg::Unban(target)).is_empty());
+    }
+
+    /// The icons, the avatars and the stickers may hold more than the quota,
+    /// so one that goes frees its room at once.
+    #[test]
+    fn an_icon_taken_away_frees_its_room_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut hub, thread) = hub_on_disk(dir.path(), 15);
+        let ann = join(&mut hub, [1; 32], 1, 64);
+        hub.book.members.get_mut(&ann.id).unwrap().admin = true;
+        let act = |hub: &mut Hub, msg| {
+            hub.act(ann.id, 1, Act::Msg(msg));
+            hub.settle();
+        };
+        let icon = store(&mut hub, ann.id, 1, 1, 10);
+        act(&mut hub, ClientMsg::SetServerIcon(Some(icon)));
+        let avatar = store(&mut hub, ann.id, 1, 2, 10);
+        act(&mut hub, ClientMsg::SetAvatar(Some(avatar)));
+        assert!(hub.index.get(icon).is_some() && hub.index.get(avatar).is_some());
+        act(&mut hub, ClientMsg::SetServerIcon(None));
+        assert!(hub.index.get(icon).is_none(), "20 of 15 bytes stay");
+        assert!(hub.index.get(avatar).is_some());
+        drop(hub);
+        thread.join().unwrap();
+    }
+
     /// The blobs the hub's index has, and those of the database in `dir`,
     /// of the seeds given.
     fn held(hub: &Hub, dir: &std::path::Path, seeds: &[u8]) -> (Vec<u8>, Vec<u8>) {
@@ -4383,6 +4484,53 @@ mod tests {
             of(&|h| hub.index.get(h).is_some()),
             of(&|h| disk.contains_key(&h)),
         )
+    }
+
+    /// A message that waits in one batch with a recall, after it, may name
+    /// the file the recalled one named: the file stays until it goes too.
+    #[test]
+    fn a_recall_keeps_a_file_that_a_line_after_it_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut hub, thread) = hub_on_disk(dir.path(), 100);
+        let mut ann = join(&mut hub, [1; 32], 1, 64);
+        let id = ann.id;
+        let hash = store(&mut hub, id, 1, 7, 10);
+        let say = |hub: &mut Hub, n| {
+            let mut say = say_to(None, SayId([n; 6]));
+            let Act::Msg(ClientMsg::Say { file, .. }) = &mut say else {
+                unreachable!()
+            };
+            *file = Some(ChatFile {
+                hash,
+                name: "a.txt".into(),
+                size: 10,
+            });
+            hub.act(id, 1, say);
+        };
+        let recall = |hub: &mut Hub, seq| {
+            let channel = ChannelId(1);
+            hub.act(id, 1, Act::Msg(ClientMsg::Recall { channel, seq }));
+        };
+        let mut seqs = |hub: &mut Hub| -> Vec<u64> {
+            lands(hub);
+            hub.settle();
+            let got = ann.received();
+            chats(&got).iter().map(|c| c.1.seq).collect()
+        };
+        say(&mut hub, 1);
+        let first = seqs(&mut hub);
+        let side = rusqlite::Connection::open(dir.path().join("chat.db")).unwrap();
+        side.execute_batch("BEGIN IMMEDIATE").unwrap();
+        recall(&mut hub, first[0]);
+        say(&mut hub, 2);
+        side.execute_batch("COMMIT").unwrap();
+        let second = seqs(&mut hub);
+        assert!(hub.index.get(hash).is_some(), "the second message lost it");
+        recall(&mut hub, second[0]);
+        seqs(&mut hub);
+        assert!(hub.index.get(hash).is_none());
+        drop(hub);
+        thread.join().unwrap();
     }
 
     /// Makes the database in `dir` refuse each blob of 20 bytes.
@@ -4474,17 +4622,10 @@ mod tests {
             width: 256,
             height: 256,
         };
-        let say = Act::Msg(ClientMsg::Say {
-            channel: None,
-            say_id: SayId::generate(),
-            text: String::new(),
-            mentions: Vec::new(),
+        let say = Act::Msg(ClientMsg::from(Say {
             image: Some(picture),
-            file: None,
-            command: None,
-            reply: None,
-            sticker: None,
-        });
+            ..Say::new(SayId::generate(), "")
+        }));
         hub.act(ann.id, 1, say);
         hub.settle();
         assert!(hub.index.get(full).is_none(), "used before the thumbnail");
@@ -4685,21 +4826,14 @@ mod tests {
         hub.act(
             ann.id,
             1,
-            Act::Msg(ClientMsg::Say {
-                channel: None,
-                say_id: SayId::generate(),
-                text: "@u2 hi".into(),
+            Act::Msg(ClientMsg::from(Say {
                 mentions: vec![Mention {
                     user: bob,
                     start: 0,
                     end: 3,
                 }],
-                image: None,
-                file: None,
-                command: None,
-                reply: None,
-                sticker: None,
-            }),
+                ..Say::new(SayId::generate(), "@u2 hi")
+            })),
         );
         land(&mut hub);
         let [ServerMsg::Chat { channel, chat }] = &ann.heard()[..] else {
@@ -4760,21 +4894,14 @@ mod tests {
         hub.act(
             ann.id,
             1,
-            Act::Msg(ClientMsg::Say {
-                channel: None,
-                say_id,
-                text: "dropped @u2".into(),
+            Act::Msg(ClientMsg::from(Say {
                 mentions: vec![Mention {
                     user: bob.id,
                     start: 8,
                     end: 11,
                 }],
-                image: None,
-                file: None,
-                command: None,
-                reply: None,
-                sticker: None,
-            }),
+                ..Say::new(say_id, "dropped @u2")
+            })),
         );
         assert_eq!(ann.received(), vec![ServerMsg::SayBusy(say_id)]);
         assert!(bob.received().is_empty());
@@ -5528,17 +5655,10 @@ mod tests {
     }
 
     fn say_to(channel: Option<ChannelId>, say_id: SayId) -> Act {
-        Act::Msg(ClientMsg::Say {
+        Act::Msg(ClientMsg::from(Say {
             channel,
-            say_id,
-            text: "hi".into(),
-            mentions: Vec::new(),
-            image: None,
-            file: None,
-            command: None,
-            reply: None,
-            sticker: None,
-        })
+            ..Say::new(say_id, "hi")
+        }))
     }
 
     fn chats(got: &[ServerMsg]) -> Vec<(ChannelId, &Chat)> {

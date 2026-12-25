@@ -418,7 +418,7 @@ fn apps_make_text_fields_with_theme_field() {
         .filter(|m| m.file.starts_with("apps"))
     {
         // A field made without `theme::field` keeps the platform's
-        // placeholder gray.
+        // placeholder gray, and the system corrects a name typed in it.
         let mut v = Calls("input", Vec::new());
         m.items.iter().for_each(|i| v.visit_item(i));
         for at in v.1 {
@@ -427,7 +427,7 @@ fn apps_make_text_fields_with_theme_field() {
     }
     report(
         "5c",
-        "UI fields: apps make every text field with howl_ui::theme::field, whose placeholder keeps 4.5:1",
+        "UI fields: apps make every text field with howl_ui::theme::field, whose placeholder keeps 4.5:1 and which corrects nothing unless asked",
         "Fix: call theme::field() in place of input().",
         found,
     );

@@ -312,11 +312,10 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::Stereo;
     use crate::callback::{Channels, Echo, Feed};
     use crate::duplex::{DROP_WAIT, Duplex};
     use crate::turn::TESTS;
-    use crate::{Boundary, Mic, lock};
+    use crate::{Boundary, Period, lock};
 
     /// How often the fake platform looks for what no change tells.
     const POLL: Duration = Duration::from_millis(50);
@@ -326,7 +325,7 @@ mod tests {
         choice: Choice,
         boundary: Boundary,
         on_event: impl FnMut(DeviceEvent) + Send + 'static,
-        callback: impl FnMut(&[f32], Mic, &mut [Stereo], Option<&mut [f32]>) + Send + 'static,
+        callback: impl FnMut(Period<'_>) + Send + 'static,
         start: impl FnOnce(&Arc<Control>) -> Result<FakePlatform, DeviceError> + Send + 'static,
     ) -> Result<Duplex, DeviceError> {
         Duplex::start(
@@ -599,7 +598,7 @@ mod tests {
             move |event| {
                 let _ = tx.send(event);
             },
-            |_, _, _, _| {},
+            |_| {},
             move |_| Ok(FakePlatform::new(look, open)),
         )
         .unwrap();
@@ -790,7 +789,7 @@ mod tests {
             move |event| {
                 let _ = tx.send(event);
             },
-            |_, _, output, _| output.fill([0.5; 2]),
+            |Period { output, .. }| output.fill([0.5; 2]),
             move |_| Ok(platform),
         )
         .unwrap();
@@ -961,7 +960,7 @@ mod tests {
             move |event| {
                 let _ = tx.send(event);
             },
-            |_, _, _, _| {},
+            |_| {},
             move |_| Ok(platform),
         )
         .unwrap();
@@ -1085,7 +1084,7 @@ mod tests {
                         }
                         let _ = tx.send(event);
                     },
-                    |_, _, _, _| {},
+                    |_| {},
                     move |_| {
                         let look = look.clone();
                         Ok(FakePlatform::new(
@@ -1246,7 +1245,7 @@ mod tests {
                         let _ = dropped_tx.send(took);
                     }
                 },
-                move |_, _, _, _| {
+                move |_| {
                     called_cb.fetch_add(1, SeqCst);
                 },
                 move |_| {
@@ -1336,7 +1335,7 @@ mod tests {
                     let _ = go.recv_timeout(Duration::from_secs(2));
                 }
             },
-            |_, _, _, _| {},
+            |_| {},
             move |_| {
                 Ok(FakePlatform::new(
                     || Ok(FakeLook::all()),
@@ -1368,7 +1367,7 @@ mod tests {
             Choice::default(),
             Boundary::default(),
             |_| {},
-            |_, _, _, _| {},
+            |_| {},
             |_| Err(DeviceError::NoVoiceProcessing),
         );
         assert_eq!(failed.err(), Some(DeviceError::NoVoiceProcessing));
@@ -1377,7 +1376,7 @@ mod tests {
             Choice::default(),
             Boundary::default(),
             |_| {},
-            |_, _, _, _| {},
+            |_| {},
             |_| panic!("platform start failed"),
         );
         assert_eq!(
@@ -1404,7 +1403,7 @@ mod tests {
                     panic!("on_event failed");
                 }
             },
-            move |_, _, _, _| {
+            move |_| {
                 called_cb.fetch_add(1, SeqCst);
             },
             move |_| {
@@ -1451,7 +1450,7 @@ mod tests {
             move |event| {
                 let _ = tx.send(event);
             },
-            |_, _, _, _| {},
+            |_| {},
             move |control| {
                 let control = Arc::clone(control);
                 let mut platform = FakePlatform::new(|| Ok(FakeLook::all()), plain);
@@ -1509,7 +1508,7 @@ mod tests {
                     }
                     let _ = tx.send(event);
                 },
-                |_, _, _, _| {},
+                |_| {},
                 move |_| {
                     Ok(FakePlatform::new(
                         move || Ok(lock(&look_f).clone()),

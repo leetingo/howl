@@ -1,8 +1,6 @@
 //! 正在玩, from Steam's files on this device to what another member sees:
 //! nothing while 显示正在玩的游戏 is off, as it starts, the game once the
-//! user turns it on, and none as the game ends or they turn it off. 个人资料
-//! has the switch only where the device can read the game, which holds for
-//! the whole process, so this binary holds this one test.
+//! user turns it on, and none as the game ends or they turn it off.
 
 mod support;
 
@@ -39,12 +37,6 @@ fn runs(app: u32, dir: PathBuf) {
 
 #[test]
 fn a_game_shows_to_others_only_while_shared() {
-    assert!(!howl_desktop::reads_games());
-    howl_desktop::use_steam(|| {
-        READS.fetch_add(1, Ordering::SeqCst);
-        STEAM.lock().unwrap().clone().unwrap()
-    });
-    assert!(howl_desktop::reads_games());
     let dirs = tempfile::tempdir().unwrap();
     let steam = dirs.path().join("steam");
     std::fs::create_dir_all(steam.join("appcache")).unwrap();
@@ -53,14 +45,19 @@ fn a_game_shows_to_others_only_while_shared() {
 
     let (addr, key) = server();
     let peer = Peer::join(&dirs.path().join("peer"), addr, key, "小周", 0, false);
-    let config = support::config(
+    let mut config = support::config(
         dirs.path().join("me"),
         addr,
         key,
         Some(support::invite(addr)),
     );
+    config.host.steam = Some(|| {
+        READS.fetch_add(1, Ordering::SeqCst);
+        STEAM.lock().unwrap().clone().unwrap()
+    });
     let mut app = start_on(Os::Windows, config);
     until(&mut app, "online", |_| peer.sees_name("林舟"));
+    app.wait_id("id:settings");
     app.press("id:settings").unwrap();
     app.wait_id("role:tab[个人资料]");
     app.press("role:tab[个人资料]").unwrap();

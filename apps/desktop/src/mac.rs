@@ -24,6 +24,7 @@ use std::process::Command;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use howl_desktop::{Host, Symbols};
 use howl_ui::media::{DeviceVideo, Screen, Shows, screen_view};
 use howl_ui::update::{
     InstallOutcome, PlatformUpdater, UpdateTarget, dir_writable, set_platform_updater,
@@ -56,14 +57,22 @@ pub fn run() -> std::process::ExitCode {
         proxy: system_proxy,
         install: Arc::new(install_dmg),
     });
-    let mut config = howl_desktop::Config::from_env();
+    set_components(register);
+    let mut config = howl_desktop::Config::from_env(Host {
+        title_bar: false,
+        backdrop: false,
+        screens: true,
+        symbols: Some(SYMBOLS),
+        // `login::listen` tells a launch at login.
+        login_mark: None,
+        hold_display: Some(awake::hold),
+        input_mark: Some(idle::input_mark),
+        // Steam's registry is Windows'.
+        steam: None,
+    });
     config.video = Some(Arc::new(video()));
     config.at_login = login::listen();
     howl_desktop::configure(config);
-    howl_desktop::use_display_hold(awake::hold);
-    howl_desktop::use_input_mark(idle::input_mark);
-    use_sf_symbols();
-    howl_desktop::use_screens();
     reopen::keep_host_hidden();
     run_app(
         AppSource::Rust(howl_desktop::root()),
@@ -96,13 +105,10 @@ fn video() -> DeviceVideo {
 }
 
 /// Icons the system has are SF Symbols; the AppKit test draws them so too.
-pub fn use_sf_symbols() {
-    set_components(register);
-    howl_desktop::use_symbols(howl_desktop::Symbols {
-        view: SYMBOL_VIEW,
-        exists,
-    });
-}
+pub const SYMBOLS: Symbols = Symbols {
+    view: SYMBOL_VIEW,
+    exists,
+};
 
 /// Whether macOS has the symbol, so the icon can fall back to its SVG.
 fn exists(symbol: &str) -> bool {
@@ -110,7 +116,7 @@ fn exists(symbol: &str) -> bool {
         .is_some()
 }
 
-fn register(components: &Components) {
+pub fn register(components: &Components) {
     for shows in Shows::ALL {
         components.register(
             screen_view(shows),

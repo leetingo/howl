@@ -9,9 +9,10 @@ use std::time::Duration;
 
 pub use howl_client::{AvailableUpdate, RELEASES_URL, UpdateTarget};
 use howl_client::{
-    MANIFEST_URL, UpdateError, VERSION, Version, download_verified, fetch_manifest,
+    MANIFEST_URL, UpdateError, VERSION, Version, download_verified, fetch_manifest, log,
     update_public_key,
 };
+use nsh_core::element::desktop::{quit, restart};
 use nsh_core::prelude::*;
 use tokio::sync::{mpsc, oneshot};
 
@@ -158,19 +159,114 @@ pub enum UpdateStatus {
     Downloading {
         version: Version,
         received: u64,
-        total: Option<u64>,
+        total: u64,
     },
     Installing {
         version: Version,
     },
     HandedOff {
         version: Version,
-        notes_url: String,
     },
     Failed {
         kind: UpdateFailure,
         notes_url: Option<String>,
     },
+}
+
+/// What 软件更新 shows, in the same words and test ids in both apps.
+pub struct UpdatePage {
+    /// A newer release is there, and the key installs it.
+    pub offers: bool,
+    pub now: Now,
+    /// How the last step went, and whether it failed.
+    pub note: Option<(SharedString, bool)>,
+    /// A page on the web about it.
+    pub link: Option<Link>,
+}
+
+pub enum Now {
+    /// A step runs.
+    Busy(SharedString),
+    /// The key that starts the next one, by `Updater::press`.
+    Key { label: Word, id: &'static str },
+}
+
+pub struct Link {
+    pub label: Word,
+    pub id: &'static str,
+    pub url: String,
+}
+
+impl UpdateStatus {
+    fn page(self) -> UpdatePage {
+        let offers = matches!(self, Self::Available(_));
+        let check = Now::Key {
+            label: strings::CHECK_UPDATE,
+            id: "check-update",
+        };
+        let (now, note, link) = match self {
+            Self::Idle => (check, None, None),
+            Self::Checking => (Now::Busy(strings::CHECKING_UPDATE.get().into()), None, None),
+            Self::UpToDate => (check, Some((strings::UP_TO_DATE.get().into(), false)), None),
+            Self::Available(u) => (
+                Now::Key {
+                    label: if can_self_install() {
+                        strings::UPDATE_NOW
+                    } else {
+                        strings::DOWNLOAD_UPDATE
+                    },
+                    id: "install-update",
+                },
+                Some((strings::update_available(u.version).into(), false)),
+                Some(Link {
+                    label: strings::RELEASE_NOTES,
+                    id: "update-notes",
+                    url: u.notes_url,
+                }),
+            ),
+            Self::Downloading {
+                received, total, ..
+            } => (
+                Now::Busy(strings::downloading_update(received, total).into()),
+                None,
+                None,
+            ),
+            Self::Installing { .. } => (
+                Now::Busy(strings::INSTALLING_UPDATE.get().into()),
+                None,
+                None,
+            ),
+            Self::HandedOff { .. } => (
+                check,
+                Some((strings::INSTALLER_OPENED.get().into(), false)),
+                None,
+            ),
+            Self::Failed { kind, notes_url } => (
+                check,
+                Some((kind.message().get().into(), true)),
+                notes_url.map(|url| Link {
+                    label: strings::OPEN_RELEASE_PAGE,
+                    id: "update-release-page",
+                    url,
+                }),
+            ),
+        };
+        UpdatePage {
+            offers,
+            now,
+            note,
+            link,
+        }
+    }
+}
+
+impl Link {
+    pub fn open(&self) {
+        let url = self.url.clone();
+        outlive(async move {
+            let _ = open_url(url).await;
+        });
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -181,7 +277,7 @@ pub struct Updater {
 }
 
 enum DownloadMsg {
-    Progress { received: u64, total: Option<u64> },
+    Progress { received: u64, total: u64 },
     Ready(PathBuf),
     Failed(UpdateFailure),
 }
@@ -274,27 +370,28 @@ impl Updater {
         });
     }
 
-    /// Installs the available update (or opens release notes when the platform
-    /// cannot self-install). `on_outcome` runs on the UI thread.
-    pub fn install(self, on_outcome: impl Fn(InstallOutcome) + 'static) {
-        let avail = match self.status.get_untracked() {
-            UpdateStatus::Available(u) => u,
-            _ => return,
-        };
-        let Some(platform) = platform_updater() else {
-            let url = avail.notes_url.clone();
-            outlive(async move {
-                let _ = open_url(&url).await;
-            });
-            return;
-        };
-        if !platform.can_install {
-            let url = avail.notes_url.clone();
-            outlive(async move {
-                let _ = open_url(&url).await;
-            });
-            return;
+    /// What 软件更新 shows now.
+    pub fn page(self) -> UpdatePage {
+        self.status.get().page()
+    }
+
+    /// Does what `Now::Key` says.
+    pub fn press(self) {
+        match self.status.get_untracked() {
+            UpdateStatus::Available(u) => self.install(u),
+            _ => self.check_now(),
         }
+    }
+
+    /// Installs the update, or opens its release notes where the platform
+    /// cannot install one itself.
+    fn install(self, avail: AvailableUpdate) {
+        let Some(platform) = platform_updater().filter(|p| p.can_install) else {
+            outlive(async move {
+                let _ = open_url(avail.notes_url).await;
+            });
+            return;
+        };
 
         let version = avail.version;
         let notes_url = avail.notes_url.clone();
@@ -303,7 +400,7 @@ impl Updater {
         self.status.set(UpdateStatus::Downloading {
             version,
             received: 0,
-            total: Some(avail.asset.size),
+            total: avail.asset.size,
         });
 
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -314,24 +411,25 @@ impl Updater {
                 &avail.asset.url,
                 &dest,
                 &avail.asset.sha256,
-                Some(avail.asset.size),
+                avail.asset.size,
                 proxy.as_deref(),
                 source.allow_local_http,
                 &mut |received, total| {
                     let _ = tx.send(DownloadMsg::Progress { received, total });
                 },
             );
-            match res {
-                Ok(()) => {
-                    let _ = tx.send(DownloadMsg::Ready(dest));
+            let _ = tx.send(match res {
+                Ok(()) => DownloadMsg::Ready(dest),
+                Err(e) => {
+                    log(format_args!("howl: the update did not download: {e}"));
+                    DownloadMsg::Failed(match e {
+                        UpdateError::ChecksumMismatch | UpdateError::InvalidSignature => {
+                            UpdateFailure::Verify
+                        }
+                        _ => UpdateFailure::Download,
+                    })
                 }
-                Err(UpdateError::ChecksumMismatch | UpdateError::InvalidSignature) => {
-                    let _ = tx.send(DownloadMsg::Failed(UpdateFailure::Verify));
-                }
-                Err(_) => {
-                    let _ = tx.send(DownloadMsg::Failed(UpdateFailure::Download));
-                }
-            }
+            });
         });
 
         outlive(async move {
@@ -371,27 +469,24 @@ impl Updater {
             std::thread::spawn(move || {
                 let _ = itx.send((platform.install)(path));
             });
-            match irx.await {
-                Ok(Ok(InstallOutcome::HandedOff)) => {
-                    self.status
-                        .set(UpdateStatus::HandedOff { version, notes_url });
-                }
-                Ok(Ok(outcome)) => {
-                    if matches!(outcome, InstallOutcome::OpenPath(_)) {
-                        self.status.set(UpdateStatus::HandedOff {
-                            version,
-                            notes_url: notes_url.clone(),
-                        });
-                    }
-                    on_outcome(outcome);
-                }
-                Ok(Err(_)) | Err(_) => {
-                    self.status.set(UpdateStatus::Failed {
+            let done = match irx.await {
+                Ok(Ok(InstallOutcome::OpenPath(path))) => open_path(path).await,
+                Ok(Ok(InstallOutcome::HandedOff)) => Ok(()),
+                Ok(Ok(InstallOutcome::Restart)) => return restart(),
+                Ok(Ok(InstallOutcome::Quit)) => return quit(),
+                Ok(Err(e)) => Err(e),
+                Err(_) => Err("the installer panicked".to_owned()),
+            };
+            self.status.set(match done {
+                Ok(()) => UpdateStatus::HandedOff { version },
+                Err(e) => {
+                    log(format_args!("howl: the update did not install: {e}"));
+                    UpdateStatus::Failed {
                         kind: UpdateFailure::Install,
                         notes_url: Some(notes_url),
-                    });
+                    }
                 }
-            }
+            });
         });
     }
 

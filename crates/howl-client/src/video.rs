@@ -534,6 +534,8 @@ fn learn_encoders() {
     });
 }
 
+// A method with a default counts too: left out, it does nothing, in silence.
+#[deny(clippy::missing_trait_methods)]
 impl Video for DeviceVideo {
     fn pick(&self, done: Picked) {
         learn_encoders();
@@ -725,6 +727,8 @@ fn problem(e: howl_video::Error, source: Option<&ShareSource>) -> ShareProblem {
     }
 }
 
+// A method with a default counts too: left out, it does nothing, in silence.
+#[deny(clippy::missing_trait_methods)]
 impl Encoding for howl_video::Encoder {
     fn keyframe(&self, layer: u8) {
         howl_video::Encoder::keyframe(self, layer);

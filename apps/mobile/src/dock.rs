@@ -78,7 +78,7 @@ pub fn room_foot(state: State) -> Option<Foot> {
 pub fn joins_voice(state: State) -> bool {
     state
         .chat_server()
-        .is_some_and(|s| scene::can_join_voice(&state.live.shown(s)))
+        .is_some_and(|s| scene::can_join_voice(&s))
 }
 
 /// Where a chat's composer ends: above the sticker picker or the keyboard
@@ -94,15 +94,18 @@ pub fn page_end(state: State) -> f32 {
     }
 }
 
+/// Where a chat's composer starts, from the screen's end: the gap under it,
+/// its row and the bar of a reply.
+pub fn composer_top(state: State) -> f32 {
+    page_end(state) + PHONE.bar_stack_gap + PHONE.touch + state.reply_height()
+}
+
 /// Where floating notes stand: over the bars, and on a page with a chat
 /// over its field and the reply's bar too, so a note never covers what the
 /// user types.
 pub fn notes_end(state: State) -> f32 {
-    let l = &PHONE;
     if state.route.get().shows_chat() {
-        // One gap under the composer, one over it.
-        let composer = l.hit + state.reply_height();
-        page_end(state) + composer + 2.0 * l.bar_stack_gap
+        composer_top(state) + PHONE.bar_stack_gap
     } else {
         room(state, state.top())
     }
@@ -130,7 +133,7 @@ impl Line {
 /// Why this user cannot talk, else the link's state, else where the call
 /// is.
 fn line(state: State) -> Option<Line> {
-    let call = state.live.call().map(|s| state.live.shown(s))?;
+    let call = state.live.call()?;
     if let Some(why) = state.live.voice_status().error {
         return Some(Line::Problem(why.get().to_owned()));
     }
@@ -153,7 +156,7 @@ pub fn dock(state: State) -> impl IntoElement {
     let face = move || images::my_face(state.live.settings.get().as_ref(), None, &name());
     let line = computed(move || line(state));
     let place = move || line.get().map(|l| l.text().to_owned());
-    let call = move || state.live.call().map(|s| state.live.shown(s));
+    let call = move || state.live.call();
     let link = move || call().map_or(scene::Signal::Off, |s| scene::Signal::of(&s));
     let unread = move || {
         state

@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use howl_proto::sample::Say;
 use howl_proto::{
     ChannelId, ClientMsg, Invite, Keypair, Open, PublicKey, SayId, ServerMsg, Token,
     load_or_create_keypair, parse_key,
@@ -72,17 +73,7 @@ fn open(token: Token) -> Open {
 }
 
 fn say(text: &str) -> ClientMsg {
-    ClientMsg::Say {
-        channel: None,
-        say_id: SayId::generate(),
-        text: text.into(),
-        mentions: Vec::new(),
-        image: None,
-        file: None,
-        command: None,
-        reply: None,
-        sticker: None,
-    }
+    ClientMsg::from(Say::new(SayId::generate(), text))
 }
 
 /// With its output lost, as on a full disk or with a pipe whose reader

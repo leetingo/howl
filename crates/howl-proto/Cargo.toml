@@ -12,12 +12,14 @@ cli = ["dep:lexopt"]
 update-http = ["dep:ureq"]
 # Streaming .tar.gz extraction for self-updating server tarballs.
 update-tar = ["dep:flate2"]
+# The `sample` module: for tests of the crates that use this one, never
+# for a product build.
+testing = []
 
 [dependencies]
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 bytes = "1.12.2"
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
-curve25519-dalek = "5.1.0"
 data-encoding = "2.11.1"
 flate2 = { version = "1", optional = true }
 lexopt = { version = "0.3.2", optional = true }
@@ -25,6 +27,7 @@ futures-util = { version = "0.3.34", default-features = false, features = ["sink
 getrandom = "0.4"
 howl-wire-derive = { path = "../howl-wire-derive" }
 percent-encoding = "2.3.2"
+ring = { version = "0.17.14", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 snow = { version = "0.10.3", default-features = false, features = ["std", "use-curve25519", "use-chacha20poly1305", "use-blake2", "use-getrandom"] }

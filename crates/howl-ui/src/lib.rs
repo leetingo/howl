@@ -1,14 +1,18 @@
 //! What every Howl app shows and does the same way, whatever its
 //! platform: the one door to the core (its state, with a drop repaired at
 //! once never shown, and the user's intents), the core's latest state as
-//! the apps hold it, the chat drafts, the mention list over the field,
-//! the way to a quoted message, the design tokens, the design's rules
+//! the apps hold it, the chat drafts, the message field and its lists, the
+//! way to a quoted message, the design tokens, the design's rules
 //! over the core's state, its images and its stickers, the cues and the
 //! notifications it makes, the screen sharing rules, the words in Chinese
 //! and English and the language the user picks, the icons, the network
 //! panel's chart, the invite link, and the voice and video media entry.
 
+// It panics when the line cannot be written; `howl_client::log` does not.
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
+
 pub mod bot_card;
+pub mod composer;
 pub mod core;
 mod cues;
 pub mod drafts;

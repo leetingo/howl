@@ -44,6 +44,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, IInspectable, Interface, PWSTR, Ref};
 
 use crate::found::Found;
+use crate::layers::{Compress, Make};
 use crate::mf::{Gpu, gpu, windows_build};
 use crate::mf_encode::{Compressor, Layers};
 use crate::resize::Made;
@@ -71,16 +72,8 @@ pub const LAYERS: usize = 3;
 /// The most pictures a second a share here captures and encodes.
 pub const MOST_FPS: u32 = 120;
 
-/// Captures a window or a screen and encodes it in its layers until
-/// dropped.
-pub struct Encoder {
-    // Stops the pictures before the compressors go.
-    _driver: Driver,
-    layers: Arc<Layers>,
-}
-
 /// Held for its drop, which stops the pictures.
-enum Driver {
+pub(crate) enum Driver {
     #[cfg(feature = "measure")]
     Synthetic {
         _ticker: crate::synthetic_win::Ticker,
@@ -90,97 +83,53 @@ enum Driver {
     },
 }
 
-impl Drop for Encoder {
-    fn drop(&mut self) {
-        // Before the capture stops, so that what it makes meanwhile
-        // reaches no one.
-        self.layers.close();
+/// Starts what `Encoder::start` says: the layers, and what feeds them.
+pub(crate) fn start(
+    source: &Source,
+    codec: Codec,
+    layout: &Layout,
+    mut out: impl FnMut(Result<Encoded, Error>) + Send + 'static,
+) -> Result<(Arc<Layers>, Driver), Error> {
+    if !encodes(codec) {
+        return Err(Error::Unsupported);
     }
-}
-
-impl Encoder {
-    /// Starts capturing `source` and encoding it with `codec` in the
-    /// layers of `layout`. Each frame goes to `out` on a thread of its
-    /// own, in order for each layer. An error goes there when the capture
-    /// stops by itself, such as when the window closes, and nothing
-    /// follows it; `Error::Turned` is one that a new start cures. Once the
-    /// encoder is dropped, `out` gets nothing.
-    pub fn start(
-        source: &Source,
-        codec: Codec,
-        layout: &Layout,
-        mut out: impl FnMut(Result<Encoded, Error>) + Send + 'static,
-    ) -> Result<Self, Error> {
-        if !encodes(codec) {
-            return Err(Error::Unsupported);
-        }
-        let gpu = gpu().ok_or(Error::Unsupported)?;
-        let out = move |made: Result<Encoded, Error>| out(made.map_err(|e| ended(e, gpu.lost())));
-        #[cfg(feature = "measure")]
-        if let Source::Synthetic { width, height, fps } = *source {
-            let fps = fps.min(layout.fps);
-            let layout = Layout {
-                fps,
-                ..layout.clone()
-            };
-            let layers = Layers::new((width, height), codec, &layout, out)?;
-            let ticker = crate::synthetic_win::Ticker::start(&layers, width, height, fps)?;
-            return Ok(Self {
-                _driver: Driver::Synthetic { _ticker: ticker },
-                layers,
-            });
-        }
-        let mut made = None;
-        let capture = Capture::start(source, layout.fps, |said| {
-            let share = Made {
-                source,
-                said: startable(said),
-                codec,
-                layout,
-            };
-            let layers = Layers::new(share.size(), codec, layout, out)?;
-            made = Some(layers.clone());
-            let turning = Arc::downgrade(&layers);
-            let resize = share.follow(move || {
-                if let Some(layers) = turning.upgrade() {
-                    layers.fail(Error::Turned);
-                }
-            });
-            let sink = move |shot: Result<Shot, Error>| match shot {
-                Ok(s) => layers.encode(&s.texture, s.width, s.height, s.time),
-                Err(e) => layers.fail(e),
-            };
-            Ok((sink, move |size| resize.shown(size)))
-        })?;
-        Ok(Self {
-            _driver: Driver::Capture { _capture: capture },
-            layers: made.ok_or(Error::Unsupported)?,
-        })
+    let gpu = gpu().ok_or(Error::Unsupported)?;
+    let out = move |made: Result<Encoded, Error>| out(made.map_err(|e| ended(e, gpu.lost())));
+    #[cfg(feature = "measure")]
+    if let Source::Synthetic { width, height, fps } = *source {
+        let fps = fps.min(layout.fps);
+        let layout = Layout {
+            fps,
+            ..layout.clone()
+        };
+        let layers = Layers::new((width, height), codec, &layout, out)?;
+        let ticker = crate::synthetic_win::Ticker::start(&layers, width, height, fps)?;
+        return Ok((layers, Driver::Synthetic { _ticker: ticker }));
     }
-
-    /// How many layers it runs: a lower layer that did not start is left
-    /// out, with those below it.
-    pub fn layers(&self) -> usize {
-        self.layers.len()
-    }
-
-    /// Makes the next frame of `layer` a keyframe.
-    pub fn keyframe(&self, layer: u8) {
-        self.layers.keyframe(layer);
-    }
-
-    /// Encodes the next frames of `layer` at `bps`, at most the rate its
-    /// picture is given.
-    pub fn bitrate(&self, layer: u8, bps: u32) {
-        self.layers.bitrate(layer, bps);
-    }
-
-    /// Whether `layer` encodes the pictures from now on: one no one
-    /// watches only keeps the newest, for the keyframe it makes when it
-    /// takes them again.
-    pub fn pause(&self, layer: u8, paused: bool) {
-        self.layers.pause(layer, paused);
-    }
+    let mut made = None;
+    let capture = Capture::start(source, layout.fps, |said| {
+        let share = Made {
+            source,
+            said: startable(said),
+            codec,
+            layout,
+        };
+        let layers = Layers::new(share.size(), codec, layout, out)?;
+        made = Some(layers.clone());
+        let turning = Arc::downgrade(&layers);
+        let resize = share.follow(move || {
+            if let Some(layers) = turning.upgrade() {
+                layers.fail(Error::Turned);
+            }
+        });
+        let sink = move |shot: Result<Shot, Error>| match shot {
+            Ok(s) => layers.encode(&s.texture, s.width, s.height, s.time),
+            Err(e) => layers.fail(e),
+        };
+        Ok((sink, move |size| resize.shown(size)))
+    })?;
+    let layers = made.ok_or(Error::Unsupported)?;
+    Ok((layers, Driver::Capture { _capture: capture }))
 }
 
 /// One captured picture. The pool reuses its texture once the sink's call
@@ -487,7 +436,7 @@ pub fn encodes(codec: Codec) -> bool {
     FOUND.get(codec, |codec| {
         windows_build() >= SHARE_BUILD
             && supported().is_ok()
-            && Compressor::new(codec, (640, 360), 30, 1_000_000, |_| {}).is_ok()
+            && Compressor::new(codec, Make::PROBE, Box::new(|_| {})).is_ok()
     })
 }
 

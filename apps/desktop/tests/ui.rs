@@ -2,6 +2,10 @@ mod support;
 
 #[path = "ui/close.rs"]
 mod close;
+#[path = "ui/core_died.rs"]
+mod core_died;
+#[path = "ui/dialogs.rs"]
+mod dialogs;
 #[path = "ui/flow.rs"]
 mod flow;
 #[path = "ui/language.rs"]
