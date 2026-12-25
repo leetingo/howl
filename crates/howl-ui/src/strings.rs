@@ -211,7 +211,7 @@ words! {
     GUIDE_CONTINUE: "下一步", "Continue";
     GUIDE_NEXT: "下一项", "Next";
     GUIDE_SETTINGS: "点齿轮，打开设置", "Click the gear";
-    GUIDE_ME: "点头像，打开设置", "Tap your picture";
+    GUIDE_GEAR: "点齿轮，打开设置", "Tap the gear";
     GUIDE_SETTINGS_ENTRY: "已经加入了！来看看语音和通知怎么调。", "You’re in! Let’s set up voice and notifications.";
     GUIDE_OPEN_VOICE: "先点「语音」", "Tap Voice";
     GUIDE_VOICE_ENTRY: "这里可以选发言方式，调整降噪。", "Choose how to talk and adjust noise suppression here.";

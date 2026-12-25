@@ -155,8 +155,8 @@ fn chat_key(state: State) -> impl IntoElement {
         .child(when(unread, move || {
             view()
                 .absolute()
-                .top(px(l.dock_badge_y))
-                .right(px(l.dock_badge_y))
+                .top(px(l.chat_dot))
+                .right(px(l.chat_dot))
                 .child(dot(l.unread_dot).test_id("chat-unread"))
         }))
 }
@@ -692,7 +692,7 @@ fn member(state: State, id: UserId, width: impl Fn() -> f32 + Copy + 'static) ->
         .test_id("card")
         .on_press(move || {
             if untracked(me) {
-                state.show_side(Side::Me(None));
+                state.show_side(Side::Me { profile: false });
             } else if let Some(server) = untracked(|| state.live.server()) {
                 state.sheet.set(Some(Sheet::Volume(server.key, id)));
             }

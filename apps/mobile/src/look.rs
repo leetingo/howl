@@ -67,6 +67,19 @@ pub fn floating(v: View) -> View {
     }
 }
 
+/// What a floating surface over the window's color looks like, for what is
+/// drawn on it as if cut into it.
+pub fn floating_color() -> Rgba {
+    let c = colors();
+    if !ios() {
+        c.surface_tonal
+    } else if liquid_glass() {
+        c.surface_dock
+    } else {
+        c.surface_window.blend(c.surface_glass)
+    }
+}
+
 /// A color of the theme as a native view's prop: RGBA, each part 0 to 1.
 pub fn color(pick: fn(&Palette) -> Rgba) -> impl Fn() -> JsonValue + Copy + 'static {
     move || {
@@ -104,17 +117,29 @@ fn with_symbol(
         .prop("tint", color(tint))
 }
 
-/// Set `PointerEvents::None` on the content so it cannot block the glass.
-pub fn glass_capsule(v: View) -> View {
-    let v = if ios() {
+/// The corners of a floating bar: a capsule on iOS, Material 3's on
+/// Android.
+pub fn capsule_shape(v: View) -> View {
+    if ios() {
         v.rounded_full()
     } else {
         v.rounded(px(PHONE.material_dock_radius))
-    };
+    }
+}
+
+/// The glyph of a bar's key on the bar itself, in the primary ink: on
+/// iOS 26 the SF Symbol the glass keys show, a little smaller, as no
+/// circle holds it.
+pub fn bare_icon(glyph: &'static str) -> View {
+    let l = &PHONE;
+    let v = view().pointer_events(PointerEvents::None);
     if liquid_glass() {
-        v.child(live_glass())
+        let bare = live_glass().prop("bare", JsonValue::from(true));
+        v.absolute()
+            .inset_0()
+            .child(with_symbol(bare, glyph, l.icon, |c| c.text_primary))
     } else {
-        floating(v.tile_feedback())
+        v.child(icon(glyph, l.icon_bar))
     }
 }
 

@@ -93,39 +93,43 @@ pub enum Panel {
     Open,
 }
 
-/// The pages the dock opens; 我 with the page of one of its settings
-/// over it, if one is open.
+/// The pages the dock opens, with the page one of them opened over it, if
+/// one is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Inbox,
-    Me(Option<Setting>),
+    /// 我, with 个人资料 over it while `profile`.
+    Me {
+        profile: bool,
+    },
+    Settings(Option<Setting>),
 }
 
 impl Side {
     /// The pages it stands for, bottom to top.
     fn pages(self) -> impl Iterator<Item = Page> {
-        let setting = match self {
-            Side::Me(setting) => setting.map(Page::Setting),
+        let over = match self {
             Side::Inbox => None,
+            Side::Me { profile } => profile.then_some(Page::Profile),
+            Side::Settings(setting) => setting.map(Page::Setting),
         };
-        std::iter::once(self.into()).chain(setting)
+        std::iter::once(self.into()).chain(over)
     }
 
-    /// What stays once `page`, one of its pages, went back: 我 under a
-    /// setting's page; nothing once 我 or 通知 went.
+    /// What stays once `page`, one of its pages, went back: the page under
+    /// the one that went, or nothing.
     fn back_from(self, page: Page) -> Option<Side> {
         match page {
-            Page::Setting(_) => Some(Side::Me(None)),
+            Page::Profile => Some(Side::Me { profile: false }),
+            Page::Setting(_) => Some(Side::Settings(None)),
             _ => None,
         }
     }
 }
 
-/// A page that 我 opens, a row each on it.
+/// A page that 设置 opens, a row each on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setting {
-    Status,
-    Identity,
     Voice,
     Notifications,
     Look,
@@ -175,6 +179,8 @@ pub enum Page {
     Preview,
     Inbox,
     Me,
+    Profile,
+    Settings,
     Setting(Setting),
 }
 
@@ -182,14 +188,16 @@ impl From<Side> for Page {
     fn from(side: Side) -> Page {
         match side {
             Side::Inbox => Page::Inbox,
-            Side::Me(_) => Page::Me,
+            Side::Me { .. } => Page::Me,
+            Side::Settings(_) => Page::Settings,
         }
     }
 }
 
-/// The one stack of pages over the root: the root alone or with 通知 or
-/// 我 over it, or a room page with at most one page over it; a setting's
-/// page may stand over 我. A chat or a watch stands only over its room.
+/// The one stack of pages over the root: the root alone or with one of the
+/// dock's pages over it, or a room page with at most one page over it;
+/// 个人资料 may stand over 我, and a setting's page over 设置. A chat or a
+/// watch stands only over its room.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
     Root(Option<Side>),
@@ -229,11 +237,8 @@ impl Route {
         }
     }
 
-    fn has_me(self) -> bool {
-        matches!(
-            self,
-            Route::Root(Some(Side::Me(_))) | Route::Room(_, Some(Over::Side(Side::Me(_))))
-        )
+    fn has_settings(self) -> bool {
+        self.pages().contains(&Page::Settings)
     }
 
     pub fn room(self) -> Option<Place> {
@@ -248,7 +253,8 @@ impl Route {
     /// on the screen: iOS reports the popped pages after the pop, bottom
     /// to top, so the report can name a page that is not on top. So a page
     /// that went takes along the pages that stand only on it, in any
-    /// report order, and 通知 or 我 over a room page stays on the root.
+    /// report order, and a page of the dock's over a room page stays on
+    /// the root.
     pub fn back_from(self, page: Page) -> Route {
         if !self.pages().contains(&page) {
             return self;
@@ -263,15 +269,13 @@ impl Route {
         }
     }
 
-    /// `setting`'s page over 我, while 我 is on top; else as it is.
-    pub fn with_setting(self, setting: Setting) -> Route {
-        let me = Side::Me(Some(setting));
-        match self {
-            Route::Root(Some(Side::Me(None))) => Route::Root(Some(me)),
-            Route::Room(room, Some(Over::Side(Side::Me(None)))) => {
-                Route::Room(room, Some(Over::Side(me)))
-            }
-            other => other,
+    /// `side` with the page over it, while its own page is on top; else as
+    /// it is.
+    pub fn deeper(self, side: Side) -> Route {
+        if self.top() == side.into() {
+            self.with_side(side)
+        } else {
+            self
         }
     }
 
@@ -301,7 +305,7 @@ impl Route {
         }
     }
 
-    /// The route without its room page: 通知 or 我 over it stays.
+    /// The route without its room page: a page of the dock's over it stays.
     pub fn without_room(self) -> Route {
         match self {
             Route::Room(_, Some(Over::Side(side))) => Route::Root(Some(side)),
@@ -459,7 +463,7 @@ impl State {
         let next = to(now);
         batch(|| {
             if next != now {
-                if now.has_me() && !next.has_me() {
+                if now.has_settings() && !next.has_settings() {
                     self.guide.leave_settings();
                 }
                 self.route.set(next);
@@ -475,7 +479,7 @@ impl State {
         self.reroute(|r| r.back_from(page));
     }
 
-    /// Shows 通知 or 我, as the dock opens them.
+    /// Shows a page of the dock's, as the dock opens it.
     pub fn show_side(&self, side: Side) {
         batch(|| {
             self.sheet.set(None);
@@ -483,9 +487,14 @@ impl State {
         });
     }
 
-    /// Opens `setting`'s page over 我.
+    /// Opens 个人资料 over 我.
+    pub fn open_profile(&self) {
+        self.reroute(|r| r.deeper(Side::Me { profile: true }));
+    }
+
+    /// Opens `setting`'s page over 设置.
     pub fn open_setting(&self, setting: Setting) {
-        self.reroute(|r| r.with_setting(setting));
+        self.reroute(|r| r.deeper(Side::Settings(Some(setting))));
     }
 
     /// Opens the card of the bot `id` on `server`, the server shown.
@@ -704,8 +713,8 @@ impl State {
         scene::viewed(&room) == Some(open) && scene::can_post(&room, open)
     }
 
-    /// Takes the room page and the pages over it away; 通知 or 我 over
-    /// it stays.
+    /// Takes the room page and the pages over it away; a page of the
+    /// dock's over it stays.
     pub fn close_room(&self) {
         self.reroute(Route::without_room);
     }
@@ -1345,7 +1354,7 @@ pub(crate) mod tests {
             for leave in [
                 (|s: &State| s.back_from(Page::Room)) as fn(&State),
                 |s| s.close_room(),
-                |s| s.show_side(Side::Me(None)),
+                |s| s.show_side(Side::Settings(None)),
             ] {
                 state.route.set(Route::Room(on(&a, 1), None));
                 state.panel.set(Panel::Open);
@@ -1360,59 +1369,67 @@ pub(crate) mod tests {
         });
     }
 
-    /// A setting's page opens over 我 alone. Back shows 我 again, the
-    /// dock's 我 goes back to 我 itself, and the room page under it may go
-    /// while it stays.
+    /// A setting's page opens over 设置 alone, and 个人资料 over 我 alone.
+    /// Back shows the page under it again, the dock goes back to that page
+    /// itself, and the room page under them may go while they stay.
     #[test]
-    fn a_setting_s_page_stands_over_me() {
+    fn a_page_opens_over_the_dock_s_page_that_leads_to_it() {
         let room = on(&mk_server(1, 2, Status::Online), 1);
-        let me = |s| Some(Side::Me(s));
-        let voice = Route::Root(me(None)).with_setting(Setting::Voice);
-        assert_eq!(voice, Route::Root(me(Some(Setting::Voice))));
-        assert_eq!(voice.pages(), [Page::Me, Page::Setting(Setting::Voice)]);
-        assert_eq!(
-            voice.back_from(Page::Setting(Setting::Voice)),
-            Route::Root(me(None))
-        );
-        assert_eq!(
-            voice.back_from(Page::Me),
-            Route::Root(None),
-            "the setting's page goes with 我"
-        );
-        assert_eq!(voice.with_side(Side::Me(None)), Route::Root(me(None)));
+        let voice = Side::Settings(Some(Setting::Voice));
+        let profile = Side::Me { profile: true };
+        for (side, under, pages) in [
+            (
+                voice,
+                Side::Settings(None),
+                [Page::Settings, Page::Setting(Setting::Voice)],
+            ),
+            (
+                profile,
+                Side::Me { profile: false },
+                [Page::Me, Page::Profile],
+            ),
+        ] {
+            let deep = Route::Root(Some(under)).deeper(side);
+            assert_eq!(deep.pages(), pages);
+            assert_eq!(deep.back_from(pages[1]), Route::Root(Some(under)));
+            assert_eq!(deep.back_from(pages[0]), Route::Root(None), "both go");
+            assert_eq!(deep.with_side(under), Route::Root(Some(under)));
 
-        let over_room = Route::Room(room, me(None).map(Over::Side)).with_setting(Setting::Look);
-        let look = me(Some(Setting::Look)).map(Over::Side);
-        assert_eq!(over_room, Route::Room(room, look));
-        assert_eq!(
-            over_room.without_room(),
-            Route::Root(me(Some(Setting::Look)))
-        );
-
+            let over_room = Route::Room(room, Some(Over::Side(under))).deeper(side);
+            assert_eq!(over_room, Route::Room(room, Some(Over::Side(side))));
+            assert_eq!(over_room.without_room(), Route::Root(Some(side)));
+        }
         for elsewhere in [
             Route::Root(None),
             Route::Root(Some(Side::Inbox)),
             Route::Room(room, Some(Over::Chat)),
         ] {
-            assert_eq!(elsewhere.with_setting(Setting::Voice), elsewhere);
+            assert_eq!(elsewhere.deeper(voice), elsewhere);
+            assert_eq!(elsewhere.deeper(profile), elsewhere);
         }
+        let me = Route::Root(Some(Side::Me { profile: false }));
+        assert_eq!(me.deeper(voice), me, "我 opens no setting");
     }
 
     /// A page the stack reports gone takes the pages over it along, on
-    /// top or not: 通知 or 我 over a room page stays on the root, a page
-    /// that stands only on it goes. A page not in the route changes
-    /// nothing.
+    /// top or not: a page of the dock's over a room page stays on the
+    /// root, a page that stands only on it goes. A page not in the route
+    /// changes nothing.
     #[test]
     fn a_page_that_went_back_takes_the_pages_over_it() {
         let room = on(&mk_server(1, 2, Status::Online), 1);
-        let me = |s| Some(Side::Me(s));
+        let settings = |s| Some(Side::Settings(s));
         let over_room = |side: Option<Side>| Route::Room(room, side.map(Over::Side));
         for (route, page, then) in [
-            (over_room(me(None)), Page::Room, Route::Root(me(None))),
             (
-                over_room(me(Some(Setting::Look))),
+                over_room(settings(None)),
                 Page::Room,
-                Route::Root(me(Some(Setting::Look))),
+                Route::Root(settings(None)),
+            ),
+            (
+                over_room(settings(Some(Setting::Look))),
+                Page::Room,
+                Route::Root(settings(Some(Setting::Look))),
             ),
             (
                 over_room(Some(Side::Inbox)),
@@ -1436,16 +1453,20 @@ pub(crate) mod tests {
                 Route::Root(None),
             ),
             (
-                over_room(me(Some(Setting::Look))),
-                Page::Me,
+                over_room(settings(Some(Setting::Look))),
+                Page::Settings,
                 Route::Room(room, None),
             ),
             (
-                Route::Root(me(Some(Setting::Voice))),
-                Page::Me,
+                Route::Root(settings(Some(Setting::Voice))),
+                Page::Settings,
                 Route::Root(None),
             ),
-            (Route::Root(me(None)), Page::Room, Route::Root(me(None))),
+            (
+                Route::Root(settings(None)),
+                Page::Room,
+                Route::Root(settings(None)),
+            ),
             (
                 Route::Room(room, Some(Over::Chat)),
                 Page::Watch,
@@ -1472,7 +1493,7 @@ pub(crate) mod tests {
 
             // Back pops the room page; before the pop ends, the user's own
             // row on the root opens 我.
-            state.show_side(Side::Me(None));
+            state.show_side(Side::Me { profile: false });
             state.back_from(Page::Room);
             assert_eq!(
                 state.route.get_untracked().pages(),

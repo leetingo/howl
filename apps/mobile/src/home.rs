@@ -203,7 +203,7 @@ fn update_banner(state: State, update: AvailableUpdate) -> View {
                 .flex_1()
                 .row_feedback()
                 .on_press(move || {
-                    state.show_side(Side::Me(Some(crate::state::Setting::Update)));
+                    state.show_side(Side::Settings(Some(crate::state::Setting::Update)));
                 })
                 .child(label(strings::update_available(update.version), l.body).truncate()),
         )
@@ -793,7 +793,7 @@ fn person(state: State, id: UserId) -> impl IntoElement {
         })
         .on_press(move || {
             if untracked(me) {
-                state.show_side(Side::Me(None));
+                state.show_side(Side::Me { profile: false });
             } else if let Some(server) = untracked(|| state.live.server()) {
                 if untracked(bot) {
                     state.open_bot(server.key, id);
