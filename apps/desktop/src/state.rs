@@ -57,7 +57,7 @@ pub struct State {
     /// watch it there or it ends.
     pub watch_asked: Signal<Option<(ServerKey, ShareId)>>,
     /// Whose popover is open, and what it is placed against.
-    pub volume: Signal<Option<(UserId, At)>>,
+    pub volume: Signal<Option<(ServerKey, UserId, At)>>,
     /// The bot whose card is open in the main window.
     pub bot: Signal<Option<BotCardAt>>,
     /// The server just added, which comes into view once the core lists
@@ -66,12 +66,13 @@ pub struct State {
     pub settings_open: Signal<bool>,
     /// The settings window's page; it opens on the one it showed last.
     pub settings_page: Signal<Page>,
-    pub server_settings_open: Signal<bool>,
+    /// The server whose settings window is open.
+    pub server_settings_open: Signal<Option<ServerKey>>,
     /// The extension whose page a bot card's 管理扩展 asked the server
     /// settings to open, until they open it.
     pub extension_asked: Signal<Option<UserId>>,
-    /// The window of the shown server's invite links still open.
-    pub invites_open: Signal<bool>,
+    /// The server whose invite links' window is open.
+    pub invites_open: Signal<Option<ServerKey>>,
     /// The main window has the keyboard focus, and not settings.
     pub main_focused: Signal<bool>,
     /// The main window is open. Closed, Howl runs on in the menu bar or
@@ -136,10 +137,7 @@ impl Shell for State {
     }
 
     fn landed(self) {
-        self.drop_gone_volume();
-        self.drop_gone_bot();
-        self.drop_gone_server_windows();
-        self.drop_gone_picking();
+        self.close_gone();
     }
 
     fn copied(self, server: ServerKey) {
@@ -198,9 +196,9 @@ impl State {
             joining: signal(None),
             settings_open: signal(false),
             settings_page: signal(Page::Voice),
-            server_settings_open: signal(false),
+            server_settings_open: signal(None),
             extension_asked: signal(None),
-            invites_open: signal(false),
+            invites_open: signal(None),
             main_focused: signal(false),
             window_open: signal(false),
             window: stored(None),
@@ -273,12 +271,6 @@ impl State {
     pub fn call_here(&self) -> bool {
         let call = self.live.call().map(|s| s.key);
         call.is_some() && call == self.live.server().map(|s| s.key)
-    }
-
-    /// The call as the window shows it. Out of voice there is none: the
-    /// column's 加入语音 brings it back.
-    pub fn voice_call(&self) -> Option<Server> {
-        self.live.call().map(|s| self.live.shown(s))
     }
 
     /// The stage's 加入 takes the call to the server in view, where this
@@ -504,55 +496,29 @@ impl State {
         self.card_edited();
         self.volume.set(None);
         self.bot.set(None);
-        self.server_settings_open.set(false);
-        self.invites_open.set(false);
+        self.server_settings_open.set(None);
+        self.invites_open.set(None);
     }
 
-    pub fn drop_gone_volume(&self) {
-        let Some((user, _)) = self.volume.get_untracked() else {
-            return;
-        };
-        let here =
-            untracked(|| self.live.room()).is_some_and(|r| r.members.iter().any(|m| m.id == user));
-        if !here {
-            self.volume.set(None);
-        }
-    }
-
-    /// Closes the bot's card once the server lists it neither among its
-    /// extensions nor in the room.
-    pub fn drop_gone_bot(&self) {
-        let Some((server, id, _)) = self.bot.get_untracked() else {
-            return;
-        };
-        if untracked(|| self.live.bot_card(server, id)).is_none() {
-            self.bot.set(None);
-        }
-    }
-
-    /// Closes server settings once they may show neither the settings nor
-    /// the member list on the shown server (for example after a removal or
-    /// a disconnect), and the invite links once the shown server is not
-    /// online, both as `Live::kept_open` reads it. A demoted admin keeps
-    /// the member list.
-    pub fn drop_gone_server_windows(&self) {
-        let menu = untracked(|| self.live.kept_open());
-        if self.server_settings_open.get_untracked() && !(menu.server_settings || menu.members) {
-            self.server_settings_open.set(false);
-        }
-        if self.invites_open.get_untracked() && !menu.invites {
-            self.invites_open.set(false);
-        }
-    }
-
-    /// Closes the app's picker once a pick there would share nothing.
-    pub fn drop_gone_picking(&self) {
-        let Some((asked, _)) = self.picking.get_untracked() else {
-            return;
-        };
-        if !untracked(|| self.live.keeps_picker(asked)) {
-            self.picking.set(None);
-        }
+    /// Closes what is open once it may not stay. All of it names its
+    /// server, so none goes on with the next one in view.
+    fn close_gone(&self) {
+        let live = self.live;
+        let shown = self.server_untracked().map(|s| s.key);
+        let here = |server: &ServerKey| Some(*server) == shown;
+        let menu = untracked(|| live.kept_open());
+        // A demoted admin keeps the member list.
+        let settings = menu.server_settings || menu.members;
+        keep(self.server_settings_open, |s| here(s) && settings);
+        keep(self.invites_open, |s| here(s) && menu.invites);
+        keep(self.volume, |(s, user, _)| {
+            let room = live.room();
+            here(s) && room.is_some_and(|r| r.members.iter().any(|m| m.id == *user))
+        });
+        // Listed neither among the extensions nor in the room, it has none.
+        keep(self.bot, |(s, id, _)| live.bot_card(*s, *id).is_some());
+        // A pick there would share nothing.
+        keep(self.picking, |(asked, _)| live.keeps_picker(*asked));
     }
 
     /// Watches the share a notification's 观看 asked for once the server
@@ -598,9 +564,18 @@ impl State {
 
     /// Opens the person's popover against `at`. This user has none.
     pub fn open_volume(&self, m: &Member, at: At) {
-        if self.live.room().is_some_and(|r| r.me != m.id) {
-            self.volume.set(Some((m.id, at)));
+        if let Some(s) = self.server_untracked()
+            && s.room.is_some_and(|r| r.me != m.id)
+        {
+            self.volume.set(Some((s.key, m.id, at)));
         }
+    }
+}
+
+/// Closes what `open` holds unless it `stays`.
+fn keep<T: Clone + 'static>(open: Signal<Option<T>>, stays: impl FnOnce(&T) -> bool) {
+    if open.with_untracked(|o| o.as_ref().is_some_and(|o| !untracked(|| stays(o)))) {
+        open.set(None);
     }
 }
 

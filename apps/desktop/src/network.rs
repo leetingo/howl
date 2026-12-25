@@ -25,7 +25,7 @@ const CHART_WIDTH: f32 = theme::NET_PANEL_WIDTH
 
 /// The panel of the call's server; it shows while there is a call.
 pub fn popover(state: State) -> View {
-    let server = computed(move || state.live.call().map(|s| state.live.shown(s)));
+    let server = computed(move || state.live.call());
     let span = signal(Span::TenMinutes);
     let trend = computed(move || {
         let (span, now) = (span.get(), state.live.now.get());

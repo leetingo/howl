@@ -730,7 +730,7 @@ fn sound(state: State) -> impl IntoElement {
 /// channel tree shows, where the server says 已离开.
 fn leave(state: State) -> impl IntoElement {
     let leave = move || {
-        let call = state.live.call().map(|s| state.live.shown(s));
+        let call = state.live.call();
         call.map_or(Leave::Server, |s| Leave::of(&s))
     };
     key(

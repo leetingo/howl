@@ -93,14 +93,6 @@ pub enum Panel {
     Open,
 }
 
-/// A room page: the channel it shows, on its server, whose chat it opens.
-/// What is typed there goes to that server only.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RoomPage {
-    pub server: ServerKey,
-    pub channel: ChannelId,
-}
-
 /// The pages the dock opens; 我 with the page of one of its settings
 /// over it, if one is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,7 +193,7 @@ impl From<Side> for Page {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
     Root(Option<Side>),
-    Room(RoomPage, Option<Over>),
+    Room(Place, Option<Over>),
 }
 
 impl Route {
@@ -244,7 +236,7 @@ impl Route {
         )
     }
 
-    pub fn room(self) -> Option<RoomPage> {
+    pub fn room(self) -> Option<Place> {
         match self {
             Route::Room(room, _) => Some(room),
             Route::Root(_) => None,
@@ -329,7 +321,7 @@ pub struct State {
     /// leaves its room.
     pub route: Signal<Route>,
     /// A room page whose chat page opens once this user is in its channel.
-    chat_asked: Signal<Option<RoomPage>>,
+    chat_asked: Signal<Option<Place>>,
     pub panel: Signal<Panel>,
     /// The conversation whose sticker picker stands in place of the
     /// keyboard, under the composer of its chat.
@@ -445,7 +437,7 @@ impl State {
     }
 
     /// The room page in the stack.
-    pub fn room_page(&self) -> Option<RoomPage> {
+    pub fn room_page(&self) -> Option<Place> {
         self.route.get().room()
     }
 
@@ -510,16 +502,12 @@ impl State {
         let Some(place) = shown.as_ref().and_then(Place::of) else {
             return;
         };
-        let page = RoomPage {
-            server,
-            channel: place.channel,
-        };
         self.live.fill_command(place, bot, name);
         batch(|| {
             self.sheet.set(None);
             self.reroute(|r| match r {
-                Route::Room(shown, _) if shown == page && r.shows_chat() => r,
-                _ => Route::Room(page, Some(Over::Chat)),
+                Route::Room(shown, _) if shown == place && r.shows_chat() => r,
+                _ => Route::Room(place, Some(Over::Chat)),
             });
         });
     }
@@ -650,7 +638,7 @@ impl State {
             scene::destination(room)
         });
         let channel = self.channel_of(place).or(mine);
-        let page = channel.map(|channel| RoomPage {
+        let page = channel.map(|channel| Place {
             server: place.server,
             channel,
         });
@@ -732,8 +720,8 @@ impl State {
             return;
         };
         let here = server.room.as_ref().and_then(scene::destination);
-        if Phase::of(Some(&server)).can_join_channel() {
-            core(|c| c.join(&server, channel));
+        if let Some(linked) = untracked(|| self.live.linked(server.clone())) {
+            core(|c| c.join(&linked, channel));
         } else if here != Some(channel) {
             return;
         }
@@ -748,7 +736,7 @@ impl State {
             return;
         };
         core(|c| c.view_chat(server.key, Some(channel)));
-        let page = RoomPage {
+        let page = Place {
             server: server.key,
             channel,
         };
@@ -758,7 +746,7 @@ impl State {
     /// Opens the page of `channel` on `server`, where a move asked for
     /// goes: the core then names it as `Room::going` until it lands.
     pub fn show_room(&self, server: ServerKey, channel: ChannelId) {
-        self.reroute(|_| Route::Room(RoomPage { server, channel }, None));
+        self.reroute(|_| Route::Room(Place { server, channel }, None));
     }
 
     /// 断开连接, or 离开 on a server that knows no voice apart from being
@@ -780,7 +768,8 @@ impl State {
     /// 加入语音 on the room page: back into the voice of its server, in its
     /// channel, with the call.
     pub fn join_voice(&self) {
-        if let Some(server) = untracked(|| self.chat_server()) {
+        let linked = untracked(|| self.live.linked(self.chat_server()?));
+        if let Some(server) = linked {
             core(|c| c.join_voice(&server));
         }
     }
@@ -1015,7 +1004,7 @@ fn follow_my_channel(state: State) {
         }
         if let Some((_, Some(channel))) = mine {
             state.reroute(|r| match r {
-                Route::Room(room, over) => Route::Room(RoomPage { channel, ..room }, over),
+                Route::Room(room, over) => Route::Room(Place { channel, ..room }, over),
                 root => root,
             });
         }
@@ -1039,7 +1028,7 @@ fn end_peek(state: State) {
         let Some(channel) = read else {
             return;
         };
-        let page = RoomPage {
+        let page = Place {
             server: server.key,
             channel,
         };
@@ -1128,7 +1117,7 @@ fn settle(state: State) {
         {
             state.reroute(|_| {
                 Route::Room(
-                    RoomPage {
+                    Place {
                         channel: mine,
                         ..page
                     },
@@ -1199,7 +1188,7 @@ fn settle(state: State) {
 #[cfg(test)]
 pub(crate) mod tests {
     use howl_ui::core::Settings;
-    use howl_ui::core::{Channel, ChannelId, Status, Update, VoiceQuality};
+    use howl_ui::core::{Channel, ChannelId, ShareProblem, Status, Update, VoiceQuality};
     use howl_ui::fixture::{self, member, room, server};
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
@@ -1272,7 +1261,7 @@ pub(crate) mod tests {
             state.live.picked.set(Some(a.key));
             state.sheet.set(Some(Sheet::Volume(a.key, peer)));
             state.route.set(Route::Room(
-                RoomPage {
+                Place {
                     server: a.key,
                     channel: ChannelId(1),
                 },
@@ -1316,8 +1305,30 @@ pub(crate) mod tests {
         });
     }
 
-    fn on(server: &Server, channel: u32) -> RoomPage {
-        RoomPage {
+    /// Why a share or a watch ended shows also while another server is in
+    /// view, as the desktop shows it.
+    #[test]
+    fn a_share_that_ends_out_of_view_says_why() {
+        #[component]
+        fn Page() -> impl IntoElement {
+            let state = State::new();
+            let mut a = mk_server(1, 2, Status::Online);
+            let b = mk_server(2, 2, Status::Online);
+            a.room.as_mut().unwrap().share_problem = Some(ShareProblem::Unreachable);
+            (state.live).apply(state, Update::Servers(vec![a, b.clone()]));
+            state.live.picked.set(Some(b.key));
+            nsh_core::element::desktop::window()
+                .id("main")
+                .content(move || view().flex_1().child(crate::home::notes(state)))
+        }
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Page>())).unwrap();
+        app.settle();
+        let texts = app.screen().texts();
+        assert_eq!(app.screen().count("id:note").unwrap(), 1, "{texts:?}");
+    }
+
+    fn on(server: &Server, channel: u32) -> Place {
+        Place {
             server: server.key,
             channel: ChannelId(channel),
         }

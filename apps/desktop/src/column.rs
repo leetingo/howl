@@ -368,9 +368,8 @@ fn header(state: State) -> impl IntoElement {
 /// shows, then the invite key while the server gives invites.
 fn server_title(state: State, s: ReadSignal<Server>) -> impl IntoElement {
     let title = move || scene::column_title(Some(&s.get()));
-    let shown = move || state.live.shown(s.get());
-    let invites = move || scene::server_menu(Some(&shown())).copy_invite;
-    let joins = move || scene::can_join_voice(&shown());
+    let invites = move || scene::server_menu(Some(&s.get())).copy_invite;
+    let joins = move || scene::can_join_voice(&s.get());
     view()
         .flex_1()
         .min_w(px(0.0))
@@ -411,7 +410,8 @@ fn server_title(state: State, s: ReadSignal<Server>) -> impl IntoElement {
             button(Button::Secondary, strings::JOIN_VOICE)
                 .test_id("join-voice")
                 .on_press(move || {
-                    core(|c| c.join_voice(&s.get_untracked()));
+                    let linked = untracked(|| state.live.linked(s.get()));
+                    linked.and_then(|s| core(|c| c.join_voice(&s)));
                 })
         }))
         .child(when(invites, move || {
@@ -450,7 +450,7 @@ fn channel(
         mine == Some(id) && state.call_here()
     });
     let in_call = move || in_call.get();
-    let can_join = computed(move || state.live.can_join_channel());
+    let can_join = computed(move || state.live.online());
     let can_join = move || can_join.get();
     let unread = computed(move || {
         let server = state.live.server();
@@ -517,10 +517,8 @@ fn channel(
                 ..AccessibilityState::default()
             })
             .on_press(move || {
-                let Some(server) = state.live.server() else {
-                    return;
-                };
-                core(|c| c.join(&server, id));
+                let linked = state.live.server().and_then(|s| state.live.linked(s));
+                linked.and_then(|s| core(|c| c.join(&s, id)));
             })
             .on_context_menu(move |e: &ContextMenuEvent| {
                 let at = At::Pointer(e.page_position);
@@ -657,7 +655,7 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
     let mine = move || mine.get();
     let open = move || {
         let id = m.with(|m| m.id);
-        state.volume.get().is_some_and(|(u, _)| u == id)
+        state.volume.get().is_some_and(|(_, u, _)| u == id)
             || state.bot.get().is_some_and(|(_, u, _)| u == id)
     };
     let label = move || scene::spoken_person(&m.get(), mine(), mark());

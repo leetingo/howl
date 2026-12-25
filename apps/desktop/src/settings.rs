@@ -22,7 +22,7 @@ use howl_ui::transfer::Transfer;
 use howl_ui::update::Now;
 use howl_ui::widgets::a11y_expanded;
 use nsh_base::SliderValue;
-use nsh_core::desktop::{WindowAttributes, WindowKind};
+use nsh_core::desktop::WindowKind;
 use nsh_core::element::desktop::{OpenChange, launch_at_login, set_launch_at_login, window};
 use nsh_core::prelude::*;
 use nsh_core::{AccessibilityValue, Checked, LiveRegion};
@@ -34,7 +34,7 @@ use crate::controls::{
 };
 use crate::host::host;
 use crate::look;
-use crate::parts::{self, Typeset, bad_image, icon, seen, sized_avatar, tip, width_of};
+use crate::parts::{self, Typeset, bad_image, icon, least_size, seen, sized_avatar, tip, width_of};
 use crate::playing::reads_games;
 use crate::popup::{ActionMenu, ValueMenu};
 use crate::state::{Page, State};
@@ -98,16 +98,6 @@ fn show(state: State, shown: Signal<Page>, page: Page) {
     shown.set(page);
 }
 
-/// Either settings window: no smaller than its widest page in either language.
-pub fn least_size() -> WindowAttributes {
-    let mut attributes = WindowAttributes::default();
-    attributes.min_size = Some(Some(size(
-        px(theme::SETTINGS_MIN_WIDTH),
-        px(theme::SETTINGS_MIN_HEIGHT),
-    )));
-    attributes
-}
-
 pub fn settings(state: State) -> impl IntoElement {
     let page = state.settings_page;
     window()
@@ -116,7 +106,10 @@ pub fn settings(state: State) -> impl IntoElement {
         .parent("main")
         .title(strings::SETTINGS)
         .default_size(size(px(theme::SETTINGS_WIDTH), px(theme::SETTINGS_HEIGHT)))
-        .attributes(least_size())
+        .attributes(least_size(
+            theme::SETTINGS_MIN_WIDTH,
+            theme::SETTINGS_MIN_HEIGHT,
+        ))
         .open(state.settings_open)
         .on_open_change(move |e: &OpenChange| {
             state.settings_open.set(e.open);

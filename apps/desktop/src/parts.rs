@@ -9,6 +9,7 @@ use howl_ui::scene::{self, Dot, Mark};
 use howl_ui::strings;
 use howl_ui::theme::{self, Font, box_shadow, colors, shadows};
 use howl_ui::{icons, images};
+use nsh_core::desktop::WindowAttributes;
 use nsh_core::element::desktop::current_window;
 use nsh_core::element::{ImageSrc, IntoReactive};
 use nsh_core::platform::{Lifecycle, Os};
@@ -40,6 +41,15 @@ impl<T: Styled> Typeset for T {}
 pub fn width_of(f: Font, words: &str) -> f32 {
     let font = format!("tabular-nums {} {}px system-ui", f.weight, f.size);
     measure_text(&font, words).0 + f.tracking * words.chars().count() as f32
+}
+
+/// A window of its own no smaller than `width` × `height`, where its
+/// widest page fits in either language. NSH gives only the main window
+/// a least size by itself.
+pub fn least_size(width: f32, height: f32) -> WindowAttributes {
+    let mut attributes = WindowAttributes::default();
+    attributes.min_size = Some(Some(size(px(width), px(height))));
+    attributes
 }
 
 /// The window this renders in is on the screen, and the app is not in

@@ -33,7 +33,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::drafts::{Answer, Drafts, Place, Sending};
 use crate::extensions::{ExtensionButton, ExtensionLinkAsk, ExtensionSheet, Scopes};
-pub use crate::grace::Held;
+pub use crate::grace::{Held, Linked};
 use crate::images::Target;
 use crate::invite::Named;
 pub use crate::invite::{FieldProblem, InviteInfo};
@@ -518,14 +518,14 @@ impl Core {
     /// Opening a channel: this user goes into the voice of `channel` on
     /// `server`, from out of voice too, the call comes with them, and the
     /// chat shows it. Only while `server` is online.
-    pub fn join(&self, server: &Server, channel: ChannelId) {
+    pub fn join(&self, server: &Linked, channel: ChannelId) {
         self.run(plan::enter_channel(server, channel));
     }
 
     /// 加入语音: back into the voice of `server`, in the channel whose chat
     /// shows (`scene::viewed`); the call comes with this user. Only while
     /// `scene::can_join_voice`.
-    pub fn join_voice(&self, server: &Server) {
+    pub fn join_voice(&self, server: &Linked) {
         self.run(plan::join_voice(server));
     }
 
@@ -541,8 +541,8 @@ impl Core {
     /// already: in voice, the call comes to its server, and this user
     /// moves to the channel; out of voice, only its chat shows. Only while
     /// its server is online, as `notify::open` tells.
-    pub fn open_note(&self, servers: &[Server], place: &Place) {
-        self.run(plan::open_note(servers, place));
+    pub fn open_note(&self, server: &Linked, place: &Place) {
+        self.run(plan::open_note(server, place));
     }
 
     /// Sends the draft written at `at` to that place, and only there,
@@ -702,10 +702,10 @@ impl Core {
     /// opened with. The core answers as it does a new message.
     pub fn resend(
         &self,
-        server: Option<&Server>,
+        server: &Linked,
         m: &Message,
     ) -> Option<impl Future<Output = Sent> + use<>> {
-        ChatPowers::of(server)
+        ChatPowers::of(Some(server))
             .resends(m)
             .then(|| self.client.resend(m.id))
     }
@@ -1142,10 +1142,7 @@ mod plan {
     }
 
     /// A note's conversation shows; in voice, as opening its channel does.
-    pub fn open_note(servers: &[Server], place: &Place) -> Vec<Action> {
-        let Some(server) = servers.iter().find(|s| s.key == place.server) else {
-            return Vec::new();
-        };
+    pub fn open_note(server: &Server, place: &Place) -> Vec<Action> {
         let Some(room) = server.room.as_ref() else {
             return Vec::new();
         };
@@ -1482,7 +1479,7 @@ mod tests {
         };
         let online = [server(A, Status::Online, true)];
         assert_eq!(
-            plan::open_note(&online, &place(2)),
+            plan::open_note(&online[0], &place(2)),
             [
                 Action::SetActive(A),
                 Action::Join {
@@ -1492,7 +1489,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            plan::open_note(&online, &place(1)),
+            plan::open_note(&online[0], &place(1)),
             [Action::SetActive(A)],
             "already there"
         );
@@ -1504,16 +1501,15 @@ mod tests {
             channel: Some(ChannelId(channel)),
         };
         assert_eq!(
-            plan::open_note(&[reads], &place(2)),
+            plan::open_note(&reads, &place(2)),
             [Action::SetActive(A), view(2)]
         );
         let on_its_way = [server(A, Status::Connecting { attempt: 1 }, true)];
-        assert_eq!(plan::open_note(&on_its_way, &place(2)), []);
-        assert_eq!(plan::open_note(&[], &place(2)), []);
+        assert_eq!(plan::open_note(&on_its_way[0], &place(2)), []);
         // Out of voice the note's chat shows, and the call stays.
         let out = [out_of_voice(A)];
-        assert_eq!(plan::open_note(&out, &place(2)), [view(2)]);
-        assert_eq!(plan::open_note(&out, &place(1)), [], "it shows");
+        assert_eq!(plan::open_note(&out[0], &place(2)), [view(2)]);
+        assert_eq!(plan::open_note(&out[0], &place(1)), [], "it shows");
     }
 
     /// `server(.., true)` with this user out of voice.

@@ -78,7 +78,7 @@ pub fn room_foot(state: State) -> Option<Foot> {
 pub fn joins_voice(state: State) -> bool {
     state
         .chat_server()
-        .is_some_and(|s| scene::can_join_voice(&state.live.shown(s)))
+        .is_some_and(|s| scene::can_join_voice(&s))
 }
 
 /// Where a chat's composer ends: above the sticker picker or the keyboard
@@ -133,7 +133,7 @@ impl Line {
 /// Why this user cannot talk, else the link's state, else where the call
 /// is.
 fn line(state: State) -> Option<Line> {
-    let call = state.live.call().map(|s| state.live.shown(s))?;
+    let call = state.live.call()?;
     if let Some(why) = state.live.voice_status().error {
         return Some(Line::Problem(why.get().to_owned()));
     }
@@ -156,7 +156,7 @@ pub fn dock(state: State) -> impl IntoElement {
     let face = move || images::my_face(state.live.settings.get().as_ref(), None, &name());
     let line = computed(move || line(state));
     let place = move || line.get().map(|l| l.text().to_owned());
-    let call = move || state.live.call().map(|s| state.live.shown(s));
+    let call = move || state.live.call();
     let link = move || call().map_or(scene::Signal::Off, |s| scene::Signal::of(&s));
     let unread = move || {
         state

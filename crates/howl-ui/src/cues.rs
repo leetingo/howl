@@ -12,7 +12,6 @@ use std::collections::HashSet;
 
 use howl_client::{ChannelId, Cue, Server, ServerKey, Settings, UserId};
 
-use crate::grace::Held;
 use crate::scene::{self, Phase};
 
 /// One server's call, as far as a cue tells it.
@@ -104,10 +103,9 @@ pub struct Heard {
 }
 
 impl Heard {
-    pub fn of(servers: &[Server], held: &Held, settings: Option<&Settings>) -> Heard {
-        let call = |s: &Server| Call::of(&held.shown(s.clone()));
+    pub fn of(servers: &[Server], settings: Option<&Settings>) -> Heard {
         Heard {
-            calls: servers.iter().map(|s| (s.key, call(s))).collect(),
+            calls: servers.iter().map(|s| (s.key, Call::of(s))).collect(),
             settings: settings.cloned(),
         }
     }
@@ -162,13 +160,10 @@ mod tests {
     }
 
     impl Cues {
-        fn hear(&mut self, blocks: &[Update], held: Option<&Held>) -> Option<Cue> {
+        fn hear(&mut self, blocks: &[Update]) -> Option<Cue> {
             let was = self.live.heard();
             for block in blocks {
                 self.live.apply(Bare(self.live), block.clone());
-            }
-            if let Some(held) = held {
-                self.live.held.set(held.clone());
             }
             cue(&was, &self.live.heard())
         }
@@ -207,14 +202,14 @@ mod tests {
     fn heard(lists: Vec<Vec<Server>>) -> Vec<Option<Cue>> {
         let mut cues = Cues::default();
         assert_eq!(
-            cues.hear(&[Update::Settings(settings(false, false, true))], None),
+            cues.hear(&[Update::Settings(settings(false, false, true))]),
             None
         );
         let lists: Vec<_> = lists.into_iter().map(Update::Servers).collect();
         assert!(!lists.is_empty());
         lists
             .iter()
-            .map(|l| cues.hear(std::slice::from_ref(l), None))
+            .map(|l| cues.hear(std::slice::from_ref(l)))
             .collect()
     }
 
@@ -382,30 +377,30 @@ mod tests {
         );
     }
 
-    /// A drop held through its grace shows online, so it plays nothing,
-    /// nor does a link back within the hold. A hold that ends with the
-    /// link down plays Drop, and the link back then plays Join.
+    /// `grace::run` passes a drop held through its grace as online, so it
+    /// plays nothing, nor does a link back within the hold. A hold that
+    /// ends with the link down plays Drop, and the link back then plays
+    /// Join.
     #[test]
     fn a_held_drop_plays_nothing_until_its_hold_ends() {
-        let held = Held([A].into());
-        let free = Held::default();
-        let online = server(A, Status::Online, 2, &[(2, 2)]);
-        let down = server(A, retrying(), 2, &[(2, 2)]);
+        let (core, from) = std::sync::mpsc::channel();
+        let (to, mut app) = tokio::sync::mpsc::unbounded_channel();
+        std::thread::spawn(move || crate::grace::run(&from, &to));
         let mut cues = Cues::default();
-        cues.hear(&[Update::Settings(settings(false, false, true))], None);
-        let mut hear = |server: Option<&Server>, held: Option<&Held>| {
-            let blocks: Vec<_> = (server.into_iter())
-                .map(|s| Update::Servers(vec![s.clone()]))
-                .collect();
-            cues.hear(&blocks, held)
+        cues.hear(&[Update::Settings(settings(false, false, true))]);
+        let mut hear = |status: Option<Status>| {
+            if let Some(status) = status {
+                let list = vec![server(A, status, 2, &[(2, 2)])];
+                core.send(vec![Update::Servers(list)]).unwrap();
+            }
+            cues.hear(&app.blocking_recv().unwrap().0)
         };
-        assert_eq!(hear(Some(&online), None), Some(Cue::Join));
-        assert_eq!(hear(Some(&down), Some(&held)), None, "held");
-        assert_eq!(hear(Some(&down), None), None, "still held");
-        assert_eq!(hear(Some(&online), Some(&free)), None, "back in time");
-        assert_eq!(hear(Some(&down), Some(&held)), None, "held again");
-        assert_eq!(hear(None, Some(&free)), Some(Cue::Drop), "the hold ends");
-        assert_eq!(hear(Some(&online), None), Some(Cue::Join));
+        assert_eq!(hear(Some(Status::Online)), Some(Cue::Join));
+        assert_eq!(hear(Some(retrying())), None, "held");
+        assert_eq!(hear(Some(Status::Online)), None, "back in time");
+        assert_eq!(hear(Some(retrying())), None, "held again");
+        assert_eq!(hear(None), Some(Cue::Drop), "the hold ends");
+        assert_eq!(hear(Some(Status::Online)), Some(Cue::Join));
     }
 
     #[test]
@@ -432,13 +427,10 @@ mod tests {
     fn switches_play_their_own_cue_and_sound_off_hides_the_rest() {
         let mut cues = Cues::default();
         let mut hear = |muted, sound_off, servers: Vec<Server>| {
-            cues.hear(
-                &[
-                    Update::Settings(settings(muted, sound_off, true)),
-                    Update::Servers(servers),
-                ],
-                None,
-            )
+            cues.hear(&[
+                Update::Settings(settings(muted, sound_off, true)),
+                Update::Servers(servers),
+            ])
         };
         let alone = || vec![server(A, Status::Online, 1, &[])];
         let with = |id| vec![server(A, Status::Online, 1, &[(id, 1)])];
@@ -457,11 +449,11 @@ mod tests {
         let mut cues = Cues::default();
         let off = |muted| Update::Settings(settings(muted, false, false));
         let online = Update::Servers(vec![server(A, Status::Online, 1, &[])]);
-        assert_eq!(cues.hear(&[off(false)], None), None);
-        assert_eq!(cues.hear(&[online], None), None);
-        assert_eq!(cues.hear(&[off(true)], None), None);
+        assert_eq!(cues.hear(&[off(false)]), None);
+        assert_eq!(cues.hear(&[online]), None);
+        assert_eq!(cues.hear(&[off(true)]), None);
         // Turned on, the next change plays.
         let on = Update::Settings(settings(false, false, true));
-        assert_eq!(cues.hear(&[on], None), Some(Cue::Unmute));
+        assert_eq!(cues.hear(&[on]), Some(Cue::Unmute));
     }
 }

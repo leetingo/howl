@@ -32,14 +32,7 @@ use crate::state::{Page, State};
 /// The bar and the strip over it, for the call; with no call, gone.
 pub fn bar(state: State) -> impl IntoElement {
     each(
-        move || {
-            state
-                .live
-                .call()
-                .map(|s| state.live.shown(s))
-                .into_iter()
-                .collect::<Vec<_>>()
-        },
+        move || state.live.call().into_iter().collect::<Vec<_>>(),
         |s| s.key,
         move |s, _| foot(state, s),
     )
@@ -52,7 +45,7 @@ pub fn bar(state: State) -> impl IntoElement {
 pub fn link_strip(state: State) -> impl IntoElement {
     each(
         move || {
-            let shown = state.live.server().map(|s| state.live.shown(s));
+            let shown = state.live.server();
             (shown.filter(|s| Down::of(s).is_some()).into_iter()).collect::<Vec<_>>()
         },
         |s| s.key,
@@ -663,6 +656,10 @@ fn live_popover(
     visible: Presence<LiveMenu>,
 ) -> impl IntoElement {
     let close = move || state.my_live.set(None);
+    let title = match sharing {
+        Some(_) => strings::MY_LIVE,
+        None => strings::SHARE_SCREEN,
+    };
     let watchers = move || {
         let names = state
             .live
@@ -713,13 +710,9 @@ fn live_popover(
                 .gap(px(theme::SPACE_4))
                 .child(sharing.map(|_| live_tag()))
                 .child(
-                    text(if sharing.is_some() {
-                        strings::MY_LIVE
-                    } else {
-                        strings::SHARE_SCREEN
-                    })
-                    .font(theme::FONT_PANE_TITLE)
-                    .role(AccessibilityRole::Header),
+                    text(title)
+                        .font(theme::FONT_PANE_TITLE)
+                        .role(AccessibilityRole::Header),
                 ),
         )
         .child(sharing.map(|_| {
@@ -809,7 +802,7 @@ fn live_popover(
         visible,
         Trigger::At(|(_, anchor)| anchor),
         close,
-        None,
+        title,
         card,
     )
 }
@@ -853,7 +846,7 @@ fn audio_key(state: State, audio_open: Signal<bool>) -> impl IntoElement {
                     visible,
                     Trigger::Within(at, at),
                     close,
-                    Some(strings::AUDIO_SETTINGS.into_reactive()),
+                    strings::AUDIO_SETTINGS,
                     audio(state, audio_open),
                 )
             },

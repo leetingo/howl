@@ -9,7 +9,7 @@ use nsh_core::prelude::*;
 
 use crate::core::{ChannelId, Chat, Older, ServerKey};
 use crate::live::Live;
-use crate::scene::{self, Phase};
+use crate::scene;
 use crate::task::owned;
 use crate::theme;
 
@@ -88,10 +88,7 @@ impl Jump {
                 return;
             };
             let key = server().filter(|k| *k == chat.0);
-            let online = (live.servers).with(|all| {
-                let server = all.iter().find(|s| Some(s.key) == key);
-                Phase::of(server) == Phase::Online
-            });
+            let online = key.is_some_and(|k| live.linked_on(k).is_some());
             let step = key.and_then(|key| {
                 live.chats.with(|all| {
                     let held = all.get(&key).filter(|c| c.channel == chat.1)?;

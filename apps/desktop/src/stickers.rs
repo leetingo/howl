@@ -126,8 +126,8 @@ fn place_key(state: State, place: Place) -> impl IntoElement {
                     visible,
                     Trigger::Key(at),
                     close,
-                    Some(strings::STICKERS.into_reactive()),
-                    picker(state, place.clone(), open),
+                    strings::STICKERS,
+                    picker(state, place, open),
                 )
             },
         ))

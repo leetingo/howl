@@ -26,6 +26,7 @@ Desktop and mobile both imported `howl_client::Status` and `howl_client::Action`
 `howl-ui` holds the intent functions that send the core its requests, so a rule such as when a server switch connects lives there once.
 `howl-ui` re-exports read-only core types that apps show.
 An app can still match on a re-exported enum such as `Status`, so a rule that branches on core state belongs in `howl-ui`, not in the app.
+A `Server` is as the apps show it: online while `grace.rs` holds it through a short drop. What needs the link itself, as a join, takes a `Linked`, which only a link that is up gives.
 Apps use `howl-client` and `howl-server` in `dev-dependencies` (for tests, examples, and benches).
 
 Apps and `howl-ui` never depend on `howl-proto`, `howl-audio` or `howl-video`.
