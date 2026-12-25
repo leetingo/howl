@@ -10,6 +10,7 @@ use std::time::Duration;
 use howl_proto::{Codecs, Feedback, Nack, RELAY_BURST, Sealer, TICK, lane_seq};
 use tokio::time::Instant;
 
+use super::PATH_TIMEOUT;
 use super::rate::{Rate, Report};
 use super::receive::FRAME_DEADLINE;
 
@@ -23,6 +24,10 @@ const SLACK: Duration = Duration::from_millis(2);
 /// are kept until the next frame's go: a still picture shows that frame
 /// until then, and only a keepalive, seconds later, may show its loss.
 const HISTORY: Duration = Duration::from_millis(500);
+/// How long when it went is kept, for the report of it. The queue of a full
+/// uplink may hold seconds, and only those late reports say that it is
+/// full: a sharer that forgot their datagrams would never slow down.
+const REPORTED: Duration = PATH_TIMEOUT;
 /// A frame is dropped rather than queued behind this much at the estimate:
 /// it would come too late to show.
 const MOST_QUEUED: Duration = Duration::from_millis(200);
@@ -52,6 +57,8 @@ pub struct Sending {
     history: VecDeque<Sent>,
     /// The number of the newest frame's first datagram.
     newest: Option<u64>,
+    /// The number of the newest keyframe's first datagram.
+    key: u64,
     rtt: Option<Duration>,
     /// The watcher's clock at its first report.
     clock: Option<u32>,
@@ -69,8 +76,9 @@ pub struct Sending {
 }
 
 enum Out {
-    /// A fragment, sealed as it goes, and whether it is its frame's first.
-    Fresh(Arc<[u8]>, bool),
+    /// A fragment, sealed as it goes, and, for its frame's first, whether
+    /// that is a keyframe.
+    Fresh(Arc<[u8]>, Option<bool>),
     /// A datagram sent before, which goes again as it was.
     Again(u64),
 }
@@ -78,6 +86,8 @@ enum Out {
 struct Sent {
     seq: u64,
     at: Instant,
+    size: usize,
+    /// Empty once it is too old to go again.
     datagram: Vec<u8>,
     resent: bool,
 }
@@ -101,6 +111,7 @@ impl Sending {
             next: now,
             history: VecDeque::new(),
             newest: None,
+            key: 0,
             rtt: None,
             clock: None,
             unreported: None,
@@ -192,7 +203,8 @@ impl Sending {
         }
         self.queued += bytes;
         let fresh = pieces.iter().enumerate();
-        (self.queue).extend(fresh.map(|(i, p)| Out::Fresh(p.clone(), i == 0)));
+        (self.queue)
+            .extend(fresh.map(|(i, p)| Out::Fresh(p.clone(), (i == 0).then_some(keyframe))));
         true
     }
 
@@ -229,15 +241,10 @@ impl Sending {
         out: &mut Vec<(SocketAddr, Vec<u8>)>,
     ) {
         if self.unreported.is_some_and(|at| now >= at + SILENCE) {
-            self.rate.halve(now);
+            self.rate.halve(self.sent(now), now);
             self.unreported = None;
         }
-        while let Some(first) = self.history.front()
-            && first.at + HISTORY < now
-            && self.newest.is_some_and(|n| first.seq < n)
-        {
-            self.history.pop_front();
-        }
+        self.forget(now);
         let bps = f64::from(self.target()) * PACE;
         while self.next <= now
             && let Some(item) = self.queue.pop_front()
@@ -249,19 +256,23 @@ impl Sending {
                     let mut datagram = Vec::new();
                     seal.seal_into(&plain, &mut datagram);
                     let seq = lane_seq(&datagram).expect("a sealed datagram has a number");
-                    if starts {
+                    if let Some(keyframe) = starts {
                         self.newest = Some(seq);
+                        if keyframe {
+                            self.key = seq;
+                        }
                     }
                     self.unreported.get_or_insert(now);
                     self.history.push_back(Sent {
                         seq,
                         at: now,
+                        size: datagram.len(),
                         datagram: datagram.clone(),
                         resent: false,
                     });
                     datagram
                 }
-                Out::Again(seq) => match self.find(seq) {
+                Out::Again(seq) => match self.kept(seq) {
                     Some(at) => {
                         self.history[at].resent = true;
                         self.history[at].datagram.clone()
@@ -292,7 +303,7 @@ impl Sending {
             }
             reports.push(Report {
                 sent: sent.at,
-                size: sent.datagram.len(),
+                size: sent.size,
                 came: ago.map(|ago| clock - ago.as_micros() as i64),
                 resent: sent.resent,
             });
@@ -302,20 +313,49 @@ impl Sending {
             let sample = now.duration_since(sent).saturating_sub(ago);
             self.rtt = Some(self.rtt.map_or(sample, |rtt| (rtt * 7 + sample) / 8));
         }
-        self.rate.report(&reports, self.rtt, now);
+        let sent = reports.last().map_or(0.0, |r| self.sent(r.sent));
+        self.rate.report(&reports, sent, self.rtt, now);
+    }
+
+    /// The bits per second of the fragments that went in the `SILENCE` up
+    /// to `at`.
+    fn sent(&self, at: Instant) -> f64 {
+        let until = self.history.partition_point(|s| s.at <= at);
+        let recent = self.history.range(..until).rev();
+        let recent = recent.take_while(|s| at < s.at + SILENCE);
+        let bytes: usize = recent.map(|s| s.size).sum();
+        bytes as f64 * 8.0 / SILENCE.as_secs_f64()
+    }
+
+    /// Forgets the bytes of what is too old to go again, and later when it
+    /// went.
+    fn forget(&mut self, now: Instant) {
+        let newest = self.newest.unwrap_or(0);
+        let older = |s: &Sent, age| s.seq < newest && s.at + age < now;
+        while self.history.front().is_some_and(|s| older(s, REPORTED)) {
+            self.history.pop_front();
+        }
+        let old = self.history.partition_point(|s| older(s, HISTORY));
+        for sent in self.history.range_mut(..old).rev() {
+            if sent.datagram.is_empty() {
+                break;
+            }
+            sent.datagram = Vec::new();
+        }
     }
 
     /// Takes the watcher's NACK: the fragments it names go again first, as
     /// the pacer allows. False when the round trip is so long that a
     /// resend comes after the watcher gave its frame up, so the watcher
-    /// needs a keyframe. It names every number that did not come, and a
-    /// lost punch or sound is part of no frame.
+    /// needs a keyframe, unless one went since. It names every number that
+    /// did not come, and a lost punch or sound is part of no frame.
     pub fn nack(&mut self, nack: &Nack, now: Instant) -> bool {
-        let mut lost = nack.seqs().filter(|seq| self.find(*seq).is_some());
         if self.rtt.is_some_and(|rtt| rtt >= FRAME_DEADLINE) {
-            return lost.next().is_none();
+            let mut since = nack.seqs().filter(|seq| *seq >= self.key);
+            return !since.any(|seq| self.find(seq).is_some());
         }
-        let again: Vec<u64> = lost
+        let again: Vec<u64> = (nack.seqs())
+            .filter(|seq| self.kept(*seq).is_some())
             .filter(|seq| {
                 !self
                     .queue
@@ -328,6 +368,12 @@ impl Sending {
             self.queue.push_front(Out::Again(seq));
         }
         true
+    }
+
+    /// The datagram `seq`, while it may go again.
+    fn kept(&self, seq: u64) -> Option<usize> {
+        self.find(seq)
+            .filter(|&at| !self.history[at].datagram.is_empty())
     }
 
     fn find(&self, seq: u64) -> Option<usize> {

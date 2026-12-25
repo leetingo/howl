@@ -7,6 +7,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use howl_video::LEAST_BITRATE;
 use tokio::time::Instant;
 
 /// Where every estimate starts: a 1080p60 share. A path that cannot carry
@@ -15,6 +16,9 @@ pub const START: f64 = 8_000_000.0;
 const LOWEST: f64 = 100_000.0;
 /// A decrease takes the estimate to this share of what came.
 const BETA: f64 = 0.85;
+/// A round trip this much over the path's shortest waits in a long queue. A
+/// long path alone, as by satellite, says nothing of one.
+const DEEP: Duration = Duration::from_millis(300);
 /// Datagrams sent within this of a group's first belong to the group.
 const GROUP: Duration = Duration::from_millis(5);
 /// The trend is the slope over this many group delays.
@@ -93,6 +97,11 @@ pub struct Rate {
     counted: u32,
     loss_holds: bool,
     loss_cut_at: Option<Instant>,
+    /// The estimate before it first halved for want of reports, until one
+    /// comes.
+    before: Option<f64>,
+    /// The shortest round trip so far.
+    least_rtt: Duration,
 }
 
 impl Rate {
@@ -121,6 +130,8 @@ impl Rate {
             counted: 0,
             loss_holds: false,
             loss_cut_at: None,
+            before: None,
+            least_rtt: Duration::MAX,
         }
     }
 
@@ -138,8 +149,17 @@ impl Rate {
         self.estimate = self.estimate.min(self.cap);
     }
 
-    /// Takes a report's datagrams, oldest first.
-    pub fn report(&mut self, reports: &[Report], rtt: Option<Duration>, now: Instant) {
+    /// Whether a share that sent this many bits per second is quiet, as
+    /// typing in a still window is: it sends under half of what any encoder
+    /// makes of a moving picture. How fast that comes, or that none does,
+    /// says nothing of what the path carries, but its loss still counts.
+    fn quiet(&self, sent: f64) -> bool {
+        sent < f64::from(LEAST_BITRATE.min(self.target())) / 2.0
+    }
+
+    /// Takes a report's datagrams, oldest first. As the newest of them went,
+    /// the share `sent` that many bits per second.
+    pub fn report(&mut self, reports: &[Report], sent: f64, rtt: Option<Duration>, now: Instant) {
         let deltas = self.deltas;
         for r in reports {
             self.counted += 1;
@@ -152,21 +172,29 @@ impl Rate {
                 self.delay(r.sent, came, now);
             }
         }
+        // The path is back. Of the halvings while it was silent, each a
+        // guess, one stands: a new path would start higher. It counts for
+        // what was lost meanwhile too.
+        if let Some(before) = self.before.take() {
+            self.estimate = self.estimate.max(before / 2.0);
+            (self.lost, self.counted) = (0, 0);
+        }
         if let Some(&(newest, _)) = self.came.iter().max_by_key(|(at, _)| *at) {
             self.came.retain(|(at, _)| *at > newest - RECEIVED);
         }
         let over = self.came.len().saturating_sub(MOST_CAME);
         self.came.drain(..over);
         let came = self.received();
+        self.least_rtt = rtt.map_or(self.least_rtt, |rtt| rtt.min(self.least_rtt));
         let rtt = rtt.unwrap_or(Duration::from_millis(100));
         self.by_loss(rtt, now);
         // The signal is what the delay said when it was last measured. A
         // report that measured none, as of keepalives while the picture
-        // stands still, holds the estimate.
-        let measured = self.deltas > deltas;
+        // stands still, holds the estimate, as does one of a quiet share.
+        let measured = self.deltas > deltas && !self.quiet(sent);
         match self.signal {
             _ if !measured => self.changed_at = Some(now),
-            Signal::Overusing => self.decrease(came, rtt, now),
+            Signal::Overusing => self.decrease(came, sent, rtt, now),
             Signal::Underusing => self.changed_at = Some(now),
             Signal::Normal if !self.loss_holds => self.increase(came, rtt, now),
             Signal::Normal => self.changed_at = Some(now),
@@ -174,8 +202,13 @@ impl Rate {
         self.estimate = self.estimate.clamp(LOWEST, self.cap);
     }
 
-    /// No report came of what went: the path may be gone or full.
-    pub fn halve(&mut self, now: Instant) {
+    /// No report came of what went, `sent` bits per second of it: the path
+    /// may be gone or full.
+    pub fn halve(&mut self, sent: f64, now: Instant) {
+        if self.quiet(sent) {
+            return;
+        }
+        self.before.get_or_insert(self.estimate);
         self.estimate = (self.estimate / 2.0).max(LOWEST);
         self.changed_at = Some(now);
     }
@@ -291,7 +324,7 @@ impl Rate {
         }
     }
 
-    fn decrease(&mut self, came: Option<f64>, rtt: Duration, now: Instant) {
+    fn decrease(&mut self, came: Option<f64>, sent: f64, rtt: Duration, now: Instant) {
         let wait = rtt.clamp(Duration::from_millis(10), Duration::from_millis(200));
         if self
             .decreased_at
@@ -300,9 +333,14 @@ impl Rate {
             return;
         }
         // What came says what the path carries only when the share filled
-        // the estimate; a still window sends far less.
+        // the estimate; a still window sends far less. Where less than half
+        // of the estimate comes, it falls in steps, as a dip may pass,
+        // unless the share filled a long queue: nothing shows until that
+        // has drained.
+        let deep = rtt.saturating_sub(self.least_rtt) >= DEEP;
+        let full = deep && sent >= self.estimate / 2.0;
         let base = came
-            .filter(|&c| c >= self.estimate / 2.0)
+            .filter(|&c| full || c >= self.estimate / 2.0)
             .unwrap_or(self.estimate);
         self.estimate = self.estimate.min(BETA * base);
         self.capacity = Some(base);
@@ -383,7 +421,7 @@ mod tests {
                     .drain(..)
                     .partition(|r| r.came.is_none_or(|c| c <= now_us));
                 pending = later;
-                rate.report(&ready, Some(40 * MS), *t);
+                rate.report(&ready, bps, Some(40 * MS), *t);
                 next_report = *t + 50 * MS;
             }
         }
@@ -418,6 +456,19 @@ mod tests {
         );
     }
 
+    /// Where a round trip takes 650 ms and an eighth of the estimate comes: on
+    /// a path that took 50 ms the share fills a long queue, and one that
+    /// always took 600 ms, as by satellite, had a short stall.
+    #[test]
+    fn only_a_long_queue_takes_the_estimate_to_what_comes_at_once() {
+        for (least, target) in [(50, 850_000), (600, 6_800_000)] {
+            let (now, mut rate) = (Instant::now(), Rate::new());
+            rate.report(&[], START, Some(least * MS), now);
+            rate.decrease(Some(1e6), START, 650 * MS, now);
+            assert_eq!(rate.target(), target, "{least} ms");
+        }
+    }
+
     /// The watcher's clock says what came of late. One that stands still,
     /// or a report that comes again and again, makes this end keep no more
     /// than the fastest share needs.
@@ -431,7 +482,7 @@ mod tests {
                 came: Some(0),
                 resent: false,
             });
-            rate.report(&again, None, now);
+            rate.report(&again, START, None, now);
         }
         assert!(rate.came.len() <= 10_000, "{}", rate.came.len());
     }
@@ -441,7 +492,7 @@ mod tests {
         let mut rate = Rate::new();
         rate.cap(2_000_000);
         assert_eq!(rate.target(), 2_000_000);
-        rate.halve(Instant::now());
+        rate.halve(START, Instant::now());
         assert_eq!(rate.target(), 1_000_000);
     }
 }
