@@ -88,6 +88,14 @@ First pick N: `WIRE_REV` if it is not released yet, else `WIRE_REV + 1`, which t
 
 At a release, its version PR adds its entry to `RELEASES`, with `WIRE_REV` as `scripts/package.sh` checks, and `scripts/compat-e2e.sh` runs it against each release in its window.
 
+## Server Database
+
+`create` and `STEPS` in `crates/howl-server/src/store.rs` make the database, and `crates/howl-server/schema.lock` holds each schema they made.
+A schema that a release in `RELEASES` may have written never changes: a change takes a new step and the next `VERSION`.
+After a new step, run `SCHEMA_LOCK=update cargo test -p howl-server --lib released_schema` and commit `schema.lock` with it.
+When a release came out before a new schema was merged, delete its section first: it names an older release, so the update leaves it alone.
+Make no schema between a release's entry in `RELEASES` and its tag: its section would name the release that ships it, and could change until the next one.
+
 ## Rules
 
 1. **Crate graph** (`deps.rs`): each crate depends only on the Howl crates its layer allows, and nothing depends on an app.

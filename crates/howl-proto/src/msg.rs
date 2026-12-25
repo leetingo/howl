@@ -1212,6 +1212,8 @@ pub enum Open {
     },
 }
 
+/// What a client asks in its session. Anyone but an admin who sends one that
+/// is for admins only gets `Denied(NotAdmin)`.
 #[derive(Clone, Debug, PartialEq, Eq, Wire)]
 #[expect(
     clippy::large_enum_variant,
@@ -1289,17 +1291,15 @@ pub enum ClientMsg {
     /// still open makes this member an admin and is spent; any other
     /// changes nothing. The answer is `Redeemed`.
     Redeem(Token),
-    // Only an admin may send the requests below; anyone else gets
-    // `Denied(NotAdmin)`.
-    /// Makes a member an admin, or no longer one.
+    /// Makes a member an admin, or no longer one. Admins only.
     SetAdmin {
         id: UserId,
         admin: bool,
     },
     /// Removes a member and the invites they made. Any other invite still
-    /// open lets them back in.
+    /// open lets them back in. Admins only.
     Remove(UserId),
-    /// `valid_name` must hold.
+    /// `valid_name` must hold. Admins only.
     SetServerName(String),
     /// Starts this user's share in their channel, or changes it.
     ///
@@ -1336,17 +1336,19 @@ pub enum ClientMsg {
     /// budget.
     SetAvatar(Option<Hash>),
     /// An icon must fit `Purpose::Avatar`, or the server answers
-    /// `Denied(NoImage)`.
+    /// `Denied(NoImage)`. Admins only.
     SetServerIcon(Option<Hash>),
+    /// As `SetServerIcon`, for a channel. Admins only.
     SetChannelIcon {
         channel: ChannelId,
         icon: Option<Hash>,
     },
+    /// Admins only.
     SetChannelQuality {
         channel: ChannelId,
         quality: VoiceQuality,
     },
-    /// Must be in `ServerInfo::relay_bitrates`.
+    /// Must be in `ServerInfo::relay_bitrates`. Admins only.
     SetRelayBitrate(u32),
     /// From the sharer of a lane on which no path opened, or whose straight
     /// path is too slow: the server relays the lane and tells both ends
@@ -1365,36 +1367,38 @@ pub enum ClientMsg {
     /// `Candidate` of the `Reach` its range has, and drops one no peer can
     /// punch. More close the link.
     Candidates(Vec<SocketAddr>),
-    /// Whether anyone who connects becomes a member.
+    /// Whether anyone who connects becomes a member. Admins only.
     SetOpen(bool),
     /// Bans a member's identity and ends their membership; with `ip`, also
     /// new links from the address of their latest link since the server
     /// started. An admin bans neither themselves, their own address, nor
-    /// the last admin. The answer is `Bans`.
+    /// the last admin. The answer is `Bans`. Admins only.
     Ban {
         id: UserId,
         ip: bool,
     },
-    /// The answer is `Bans`, also when no such ban was kept.
+    /// The answer is `Bans`, also when no such ban was kept. Admins only.
     Unban(BanTarget),
-    /// Asks for every ban; the answer is `Bans`.
+    /// Asks for every ban; the answer is `Bans`. Admins only.
     Bans,
-    /// Adds a channel after the others; `valid_name` must hold.
+    /// Adds a channel after the others; `valid_name` must hold. Admins only.
     CreateChannel(String),
     /// Deletes a channel and its chat. The people in it move to the
-    /// first channel left, as an admin's `MoveUser` moves them.
+    /// first channel left, as an admin's `MoveUser` moves them. Admins only.
     DeleteChannel(ChannelId),
-    /// `valid_name` must hold.
+    /// `valid_name` must hold. Admins only.
     RenameChannel {
         channel: ChannelId,
         name: String,
     },
     /// Puts the channel before `before`, or after the others for `None`.
+    /// Admins only.
     PlaceChannel {
         channel: ChannelId,
         before: Option<ChannelId>,
     },
-    /// Moves a user online to a channel, as their own `Move` would.
+    /// Moves a user online to a channel, as their own `Move` would. Admins
+    /// only.
     MoveUser {
         id: UserId,
         channel: ChannelId,
