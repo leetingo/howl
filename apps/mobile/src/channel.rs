@@ -155,8 +155,8 @@ fn chat_key(state: State) -> impl IntoElement {
         .child(when(unread, move || {
             view()
                 .absolute()
-                .top(px(l.dock_badge_y))
-                .right(px(l.dock_badge_y))
+                .top(px(l.chat_dot))
+                .right(px(l.chat_dot))
                 .child(dot(l.unread_dot).test_id("chat-unread"))
         }))
 }
