@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use howl_proto::sample::Say;
 use howl_proto::{
     ChannelInfo, ClientMsg, CloseReason, IDLE_TIMEOUT, KEEPALIVE_INTERVAL, Keypair, Link,
     LinkError, MAX_DATAGRAM, MAX_VOICE, Open, Opener, PING_INTERVAL, SayId, ServerInfo, ServerMsg,
@@ -1169,17 +1170,7 @@ async fn a_write_the_server_never_takes_times_out() {
         let (handle, mut events, _link, _voice) = log_in_with(&[]).await;
         let text = "x".repeat(howl_proto::MAX_CHAT_CHARS);
         for _ in 0..4_000 {
-            handle.send(ClientMsg::Say {
-                channel: None,
-                say_id: SayId::generate(),
-                text: text.clone(),
-                mentions: Vec::new(),
-                image: None,
-                file: None,
-                command: None,
-                reply: None,
-                sticker: None,
-            });
+            handle.send(ClientMsg::from(Say::new(SayId::generate(), text.clone())));
         }
         for _ in 0..1_000 {
             yield_now().await;

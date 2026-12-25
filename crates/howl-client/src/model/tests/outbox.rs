@@ -84,21 +84,13 @@ fn a_picture_goes_once_both_blobs_are_stored_and_text_goes_at_once() {
     assert_eq!((shown.width, shown.height), (1600, 1200));
     assert_eq!(shown.thumb.state, ready(&t, 101), "the core made it");
     let say = |text: &str, image| {
-        let text = text.into();
-        let file = None;
         Out::Send(
             A,
-            ClientMsg::Say {
+            ClientMsg::from(Say {
                 channel: Some(LOBBY),
-                say_id: ANY,
-                text,
-                mentions: Vec::new(),
                 image,
-                file,
-                command: None,
-                reply: None,
-                sticker: None,
-            },
+                ..Say::new(ANY, text)
+            }),
         )
     };
     let (kept, after) = t.say("after");
@@ -153,17 +145,11 @@ fn a_picture_whose_upload_failed_fails_and_lets_the_next_message_go() {
     t.blob(A, link, BlobEvent::Stored(q.full));
     t.blob(A, link, BlobEvent::Stored(q.thumb));
     let out = t.blob(A, link, BlobEvent::Unstored(p.full));
-    let next = ClientMsg::Say {
+    let next = ClientMsg::from(Say {
         channel: Some(LOBBY),
-        say_id: ANY,
-        text: String::new(),
-        mentions: Vec::new(),
         image: Some(q),
-        file: None,
-        command: None,
-        reply: None,
-        sticker: None,
-    };
+        ..Say::new(ANY, "")
+    });
     assert_eq!(masked(out), [Out::Send(A, next)]);
     assert_eq!(t.said(A)[0], s("", Delivery::Failed));
     // A resend tries the upload again.
@@ -194,17 +180,11 @@ fn a_picture_does_not_follow_the_user_to_another_channel() {
     t.resend(id);
     t.blob(A, link, BlobEvent::Stored(p.full));
     let out = t.blob(A, link, BlobEvent::Stored(p.thumb));
-    let say = ClientMsg::Say {
+    let say = ClientMsg::from(Say {
         channel: Some(LOBBY),
-        say_id: ANY,
-        text: String::new(),
-        mentions: Vec::new(),
         image: Some(p),
-        file: None,
-        command: None,
-        reply: None,
-        sticker: None,
-    };
+        ..Say::new(ANY, "")
+    });
     assert_eq!(masked(out), [Out::Send(A, say)]);
 }
 

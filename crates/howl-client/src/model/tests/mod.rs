@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use howl_proto::sample::Say;
 use howl_proto::{
     ChannelInfo, ChannelRead, ClientMsg, CloseReason, Denied, EXTENSIONS_REV, HISTORY,
     MAX_CHANNELS, Mention, Posted, SayId, ServerInfo, ServerMsg, ShareEnd, ShareId, ShareInfo,

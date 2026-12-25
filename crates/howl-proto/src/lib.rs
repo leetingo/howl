@@ -17,6 +17,8 @@ mod log;
 mod msg;
 pub mod probe;
 mod rev;
+#[cfg(feature = "testing")]
+pub mod sample;
 pub mod update;
 mod voice;
 pub mod wire;

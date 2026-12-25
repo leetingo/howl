@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+pub mod audio;
 pub mod drive;
 pub mod keys;
 pub mod notes;
@@ -13,7 +14,7 @@ pub mod tray;
 pub mod video;
 
 use std::collections::{HashMap, VecDeque};
-use std::io::Write;
+use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -24,7 +25,8 @@ use howl_client::harness::{Peer as InnerPeer, bootstrap_invites};
 pub use howl_client::harness::{Pipe, Talking};
 use howl_client::{Action, ChannelId, Media, ServerKey, ShareSource, Token, Video};
 use howl_desktop::{Config, Invite};
-use howl_server::Keypair;
+use howl_server::testing::{self, Spawned};
+use howl_server::{Keypair, Server};
 
 pub fn drives(flows: &[&str]) {
     assert!(!flows.is_empty(), "drives() requires at least one flow");
@@ -227,71 +229,50 @@ pub fn members_only_server_linking(
     granted: Vec<Granted>,
     links: usize,
 ) -> (SocketAddr, ServerKey, Token, Vec<Token>, Vec<Token>) {
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    std::mem::forget(stop);
-    let keys = Keypair::generate();
-    let pubkey = ServerKey(*keys.public());
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        runtime.block_on(async move {
-            let channels = CHANNELS.iter().map(|c| c.to_string()).collect();
-            let mut server =
-                howl_server::Server::bind("127.0.0.1:0", keys, channels, ":memory:".as_ref())
-                    .await
-                    .unwrap();
-            let admin = server.admin_invite(false).unwrap().unwrap();
-            let members = server.member_invites(invites).unwrap();
-            for (id, name, scopes) in granted {
-                server.grant_extension(id, name, scopes).unwrap();
-            }
-            let links = (0..links)
-                .map(|_| server.extension_link().unwrap())
-                .collect::<Vec<_>>();
-            tx.send((server.local_addr().unwrap(), admin, members, links))
-                .unwrap();
-            run_or_exit(server, async {
-                let _ = stopped.await;
-            })
-            .await;
-        });
+    let server = spawn(LOCAL, &CHANNELS, move |server| {
+        for (id, name, scopes) in granted {
+            server.grant_extension(id, name, scopes)?;
+        }
+        let links = (0..links).map(|_| server.extension_link());
+        let links = links.collect::<io::Result<_>>()?;
+        let admin = server.admin_invite(false)?.unwrap();
+        Ok((admin, server.member_invites(invites)?, links))
     });
-    let (addr, admin, members, links) = rx.recv().unwrap();
-    (addr, pubkey, admin, members, links)
+    let (addr, key, (admin, members, links)) = server.forever();
+    (addr, ServerKey(key), admin, members, links)
+}
+
+const LOCAL: &str = "127.0.0.1:0";
+
+/// Runs a server of `channels` at `addr`, once `setup` prepared it, until
+/// its `stop` is used or dropped.
+pub fn spawn<T: Send + 'static>(
+    addr: &str,
+    channels: &[&str],
+    setup: impl FnOnce(&mut Server) -> io::Result<T> + Send + 'static,
+) -> Spawned<T> {
+    let addr = addr.parse().unwrap();
+    testing::spawn(
+        addr,
+        Keypair::generate(),
+        channels,
+        ":memory:".as_ref(),
+        setup,
+    )
 }
 
 /// Starts an open server, one anyone with its address joins without an
 /// invite, on a free local port, and returns where it listens and its
 /// key. No admin names it, so it goes by its host.
 pub fn open_server() -> (SocketAddr, ServerKey) {
-    open_server_on("127.0.0.1:0")
+    open_server_on(LOCAL)
 }
 
 /// `open_server` on `addr`, with a key of its own: at the address of a
 /// server gone, another server.
 pub fn open_server_on(addr: &str) -> (SocketAddr, ServerKey) {
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    std::mem::forget(stop);
-    let keys = Keypair::generate();
-    let key = ServerKey(*keys.public());
-    let addr = addr.to_owned();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        runtime.block_on(async move {
-            let channels = CHANNELS.iter().map(|c| c.to_string()).collect();
-            let mut server = howl_server::Server::bind(&addr, keys, channels, ":memory:".as_ref())
-                .await
-                .unwrap();
-            server.set_open(true).unwrap();
-            tx.send(server.local_addr().unwrap()).unwrap();
-            run_or_exit(server, async {
-                let _ = stopped.await;
-            })
-            .await;
-        });
-    });
-    (rx.recv().unwrap(), key)
+    let (addr, key, ()) = spawn(addr, &CHANNELS, |server| server.set_open(true)).forever();
+    (addr, ServerKey(key))
 }
 
 /// A server named 杭州 on `addr` with `keys` and its chat in `db`, with
@@ -331,44 +312,26 @@ fn serve(
     tokio::sync::oneshot::Sender<()>,
     std::thread::JoinHandle<()>,
 ) {
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let (addr, kept, db) = (addr.to_owned(), keys.clone(), db.to_path_buf());
     let mint = name.is_some();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let thread = std::thread::spawn(move || {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        runtime.block_on(async move {
-            let channels = CHANNELS.iter().map(|c| c.to_string()).collect();
-            let mut server = howl_server::Server::bind(&addr, keys, channels, &db)
-                .await
-                .unwrap();
-            let admin = if mint {
-                server.admin_invite(true).unwrap()
+    let s = testing::spawn(
+        addr.parse().unwrap(),
+        keys.clone(),
+        &CHANNELS,
+        db,
+        move |server| {
+            if mint {
+                server.admin_invite(true)
             } else {
-                None
-            };
-            tx.send((server.local_addr().unwrap(), admin)).unwrap();
-            run_or_exit(server, async {
-                let _ = stopped.await;
-            })
-            .await;
-        });
-    });
-    let (bound, admin) = rx.recv().unwrap();
-    if let (Some(admin), Some(name)) = (admin, name) {
+                Ok(None)
+            }
+        },
+    );
+    if let (Some(admin), Some(name)) = (s.setup, name) {
         // Stay below RATE_BURST, the name, Ping and SetState included,
         // so EOF is read immediately on disconnect.
-        set_up(bound, ServerKey(*kept.public()), admin, name, 6);
+        set_up(s.addr, ServerKey(s.key), admin, name, 6);
     }
-    (bound, kept, stop, thread)
-}
-
-/// Runs `server` and ends the test process when it fails.
-async fn run_or_exit(server: howl_server::Server, stop: impl Future<Output = ()>) {
-    if let Err(e) = server.run(stop).await {
-        let _ = writeln!(std::io::stderr(), "the test server failed: {e}");
-        std::process::exit(101);
-    }
+    (s.addr, keys, s.stop, s.thread)
 }
 
 pub struct Peer(InnerPeer);

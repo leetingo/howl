@@ -7,7 +7,6 @@ pub mod gate;
 pub mod shaper;
 
 use std::collections::{HashMap, VecDeque};
-use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
@@ -182,7 +181,10 @@ impl TestServer {
             server.set_blob_quota(bytes);
         }
         self.admin = first(&mut server).unwrap().or(self.admin);
-        runtime.spawn(run_or_exit(server, std::future::pending()));
+        runtime.spawn(howl_server::testing::run_or_exit(
+            server,
+            std::future::pending(),
+        ));
         self.runtime = Some(runtime);
     }
 }
@@ -192,18 +194,6 @@ impl Drop for TestServer {
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_background();
         }
-    }
-}
-
-/// Runs `server` and ends the test process when it fails: a failure on a
-/// task or thread of its own fails no test, and a test may pass on what a
-/// server that ended never sent. The test harness keeps `eprintln!` output
-/// until a test fails, which an exit skips, so this writes to stderr
-/// itself; 101 is the code of a failed test run.
-async fn run_or_exit(server: howl_server::Server, stop: impl Future<Output = ()>) {
-    if let Err(e) = server.run(stop).await {
-        let _ = writeln!(std::io::stderr(), "the test server failed: {e}");
-        std::process::exit(101);
     }
 }
 

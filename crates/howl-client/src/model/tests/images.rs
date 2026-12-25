@@ -18,16 +18,12 @@ fn images_are_made_one_at_a_time_and_a_later_change_wins() {
     for blob in [p.full, p.thumb, q.full, q.thumb] {
         sent.extend(t.blob(A, link, BlobEvent::Stored(blob)));
     }
-    let say = |image| ClientMsg::Say {
-        channel: Some(LOBBY),
-        say_id: ANY,
-        text: "".into(),
-        mentions: Vec::new(),
-        image: Some(image),
-        file: None,
-        command: None,
-        reply: None,
-        sticker: None,
+    let say = |image| {
+        ClientMsg::from(Say {
+            channel: Some(LOBBY),
+            image: Some(image),
+            ..Say::new(ANY, "")
+        })
     };
     assert_eq!(masked(sent), [Out::Send(A, say(p)), Out::Send(A, say(q))]);
 

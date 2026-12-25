@@ -2672,6 +2672,7 @@ impl Hub {
 
 #[cfg(test)]
 mod tests {
+    use howl_proto::sample::Say;
     use howl_proto::{ChannelInfo, Codec};
 
     use howl_proto::{Format, Image, Mention, ShareKind, VoiceQuality};
@@ -2901,21 +2902,15 @@ mod tests {
         drop(join(&mut hub, [2; 32], 2, 64));
         hub.leave(2, Ending::HungUp);
         let mut say = |hub: &mut Hub, say_id| {
-            let said = Act::Msg(ClientMsg::Say {
+            let said = Act::Msg(ClientMsg::from(Say {
                 channel: Some(ChannelId(1)),
-                say_id: SayId([say_id; 6]),
-                text: "@u2 hi".into(),
                 mentions: vec![Mention {
                     user: UserId([2; 32]),
                     start: 0,
                     end: 3,
                 }],
-                image: None,
-                file: None,
-                command: None,
-                reply: None,
-                sticker: None,
-            });
+                ..Say::new(SayId([say_id; 6]), "@u2 hi")
+            }));
             hub.act(ann.id, 1, said);
             lands(hub);
             let mut got = ann.received().into_iter().rev();
@@ -2961,17 +2956,7 @@ mod tests {
             deafened: false,
         };
         hub.act(first.id, 2, Act::Msg(ClientMsg::SetState(muted)));
-        let late = Act::Msg(ClientMsg::Say {
-            channel: None,
-            say_id: SayId::generate(),
-            text: "late".into(),
-            mentions: Vec::new(),
-            image: None,
-            file: None,
-            command: None,
-            reply: None,
-            sticker: None,
-        });
+        let late = Act::Msg(ClientMsg::from(Say::new(SayId::generate(), "late")));
         hub.act(first.id, 2, late);
         hub.leave(2, Ending::Lost);
         assert!(watcher.received().is_empty());
@@ -2988,17 +2973,7 @@ mod tests {
         let mut author = join(&mut hub, [2; 32], 2, 64);
         reader.received();
         author.received();
-        let say = Act::Msg(ClientMsg::Say {
-            channel: None,
-            say_id: SayId::generate(),
-            text: "unsaved".into(),
-            mentions: Vec::new(),
-            image: None,
-            file: None,
-            command: None,
-            reply: None,
-            sticker: None,
-        });
+        let say = Act::Msg(ClientMsg::from(Say::new(SayId::generate(), "unsaved")));
         hub.act(author.id, 2, say);
         hub.settle();
         let heard = |got: Vec<ServerMsg>| got.iter().any(|m| matches!(m, ServerMsg::Chat { .. }));
@@ -3031,21 +3006,14 @@ mod tests {
         let (again, mut link) = login([2; 32], 3, 64, None);
         hub.park(again);
         ann.received();
-        let at_bob = Act::Msg(ClientMsg::Say {
-            channel: None,
-            say_id: SayId::generate(),
-            text: "@u2 hi".into(),
+        let at_bob = Act::Msg(ClientMsg::from(Say {
             mentions: vec![Mention {
                 user: bob,
                 start: 0,
                 end: 3,
             }],
-            image: None,
-            file: None,
-            command: None,
-            reply: None,
-            sticker: None,
-        });
+            ..Say::new(SayId::generate(), "@u2 hi")
+        }));
         hub.act(ann.id, 1, at_bob);
         hub.unpark(Vec::new());
         let got = link.received();
@@ -3066,21 +3034,14 @@ mod tests {
 
     /// A `Say` that mentions `user`, whose name is u2.
     fn at_u2(user: UserId) -> Act {
-        Act::Msg(ClientMsg::Say {
-            channel: None,
-            say_id: SayId::generate(),
-            text: "@u2 hi".into(),
+        Act::Msg(ClientMsg::from(Say {
             mentions: vec![Mention {
                 user,
                 start: 0,
                 end: 3,
             }],
-            image: None,
-            file: None,
-            command: None,
-            reply: None,
-            sticker: None,
-        })
+            ..Say::new(SayId::generate(), "@u2 hi")
+        }))
     }
 
     /// The mentions of the `Unread` messages in `got`, the chat of its
@@ -3397,20 +3358,13 @@ mod tests {
     }
 
     fn command_say(text: &str, bot: [u8; 32], name: &str) -> Act {
-        Act::Msg(ClientMsg::Say {
-            say_id: SayId::generate(),
-            text: text.into(),
-            mentions: Vec::new(),
-            image: None,
-            file: None,
-            channel: None,
+        Act::Msg(ClientMsg::from(Say {
             command: Some(Invoke {
                 bot: UserId(bot),
                 name: name.into(),
             }),
-            reply: None,
-            sticker: None,
-        })
+            ..Say::new(SayId::generate(), text)
+        }))
     }
 
     fn heard(ext: &mut mpsc::Receiver<ExtEvent>) -> Vec<Chat> {
@@ -3611,19 +3565,7 @@ mod tests {
         let mut bot = join_bot(&mut hub, [9; 32], 9);
         ann.received();
         bob.received();
-        let say = |say_id, text: &str| {
-            Act::Msg(ClientMsg::Say {
-                channel: None,
-                say_id,
-                text: text.into(),
-                mentions: Vec::new(),
-                image: None,
-                file: None,
-                command: None,
-                reply: None,
-                sticker: None,
-            })
-        };
+        let say = |say_id, text: &str| Act::Msg(ClientMsg::from(Say::new(say_id, text)));
         let (lost, kept) = (SayId::generate(), SayId::generate());
         hub.act(ann.id, 1, say(lost, "lost"));
         hub.act(UserId([9; 32]), 9, bot_say(7, SayId::generate(), "lost"));
@@ -3662,19 +3604,7 @@ mod tests {
         let mut bob = join(&mut hub, [2; 32], 2, 64);
         ann.received();
         bob.received();
-        let say = |text: &str| {
-            Act::Msg(ClientMsg::Say {
-                channel: None,
-                say_id: SayId::generate(),
-                text: text.into(),
-                mentions: Vec::new(),
-                image: None,
-                file: None,
-                command: None,
-                reply: None,
-                sticker: None,
-            })
-        };
+        let say = |text: &str| Act::Msg(ClientMsg::from(Say::new(SayId::generate(), text)));
         // Its transaction holds no read mark, so it lands. Its post queues
         // Ann's read mark, which the disk refuses from then on.
         hub.act(ann.id, 1, say("first"));
@@ -4474,17 +4404,10 @@ mod tests {
             width: 256,
             height: 256,
         };
-        let say = Act::Msg(ClientMsg::Say {
-            channel: None,
-            say_id: SayId::generate(),
-            text: String::new(),
-            mentions: Vec::new(),
+        let say = Act::Msg(ClientMsg::from(Say {
             image: Some(picture),
-            file: None,
-            command: None,
-            reply: None,
-            sticker: None,
-        });
+            ..Say::new(SayId::generate(), "")
+        }));
         hub.act(ann.id, 1, say);
         hub.settle();
         assert!(hub.index.get(full).is_none(), "used before the thumbnail");
@@ -4685,21 +4608,14 @@ mod tests {
         hub.act(
             ann.id,
             1,
-            Act::Msg(ClientMsg::Say {
-                channel: None,
-                say_id: SayId::generate(),
-                text: "@u2 hi".into(),
+            Act::Msg(ClientMsg::from(Say {
                 mentions: vec![Mention {
                     user: bob,
                     start: 0,
                     end: 3,
                 }],
-                image: None,
-                file: None,
-                command: None,
-                reply: None,
-                sticker: None,
-            }),
+                ..Say::new(SayId::generate(), "@u2 hi")
+            })),
         );
         land(&mut hub);
         let [ServerMsg::Chat { channel, chat }] = &ann.heard()[..] else {
@@ -4760,21 +4676,14 @@ mod tests {
         hub.act(
             ann.id,
             1,
-            Act::Msg(ClientMsg::Say {
-                channel: None,
-                say_id,
-                text: "dropped @u2".into(),
+            Act::Msg(ClientMsg::from(Say {
                 mentions: vec![Mention {
                     user: bob.id,
                     start: 8,
                     end: 11,
                 }],
-                image: None,
-                file: None,
-                command: None,
-                reply: None,
-                sticker: None,
-            }),
+                ..Say::new(say_id, "dropped @u2")
+            })),
         );
         assert_eq!(ann.received(), vec![ServerMsg::SayBusy(say_id)]);
         assert!(bob.received().is_empty());
@@ -5528,17 +5437,10 @@ mod tests {
     }
 
     fn say_to(channel: Option<ChannelId>, say_id: SayId) -> Act {
-        Act::Msg(ClientMsg::Say {
+        Act::Msg(ClientMsg::from(Say {
             channel,
-            say_id,
-            text: "hi".into(),
-            mentions: Vec::new(),
-            image: None,
-            file: None,
-            command: None,
-            reply: None,
-            sticker: None,
-        })
+            ..Say::new(say_id, "hi")
+        }))
     }
 
     fn chats(got: &[ServerMsg]) -> Vec<(ChannelId, &Chat)> {
