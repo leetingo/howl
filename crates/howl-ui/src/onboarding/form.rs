@@ -213,6 +213,7 @@ impl Welcome {
                             .accessibility_elements_hidden(true)
                             .focusable(false)
                             .row_feedback()
+                            .test_id("mute-label")
                             .on_press(move || self.set_muted(!self.muted()))
                             .child(motion::symbol(
                                 move || if self.muted() { "mic-off" } else { "mic" },

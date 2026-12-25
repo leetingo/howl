@@ -1,12 +1,21 @@
-//! The root page owns the dock, so navigation moves them together.
+//! The root page's dock: one capsule with this user's large face over its
+//! left end, the text beside it, then the bell and the gear. One region has
+//! one action, as on the desktop's dock. The face opens 我. In a call the
+//! text says where it is and goes to its room; out of one it says who and
+//! how this user is, and does what the face does. The bell opens 通知, the
+//! gear 设置. Nothing moves as a call starts or ends. The root page owns
+//! the dock, so navigation moves them together.
 
+use howl_ui::language::Word;
 use howl_ui::motion::{self, Feedback};
-use howl_ui::scene::{self, Phase};
+use howl_ui::scene::{self, CallCapsule, CallLine};
 use howl_ui::theme::{PHONE, SPACE_2, colors, half, ringed, weight};
 use howl_ui::{icons, images, strings};
 use nsh_core::prelude::*;
 
-use crate::look::{avatar_on, glass_capsule, glass_key, ios, label, styled};
+use crate::look::{
+    avatar_on, bare_icon, capsule_shape, floating, floating_color, ios, label, styled,
+};
 use crate::state::{Page, Side, State};
 
 fn face_size() -> f32 {
@@ -111,143 +120,26 @@ pub fn notes_end(state: State) -> f32 {
     }
 }
 
-/// The dock's voice line, in a call.
-#[derive(Clone, PartialEq)]
-enum Line {
-    /// The channel and the server.
-    Place(String),
-    /// The link waits to come back, with the time left.
-    Waiting(String),
-    /// Why this user cannot talk.
-    Problem(String),
-}
-
-impl Line {
-    fn text(&self) -> &str {
-        match self {
-            Line::Place(t) | Line::Waiting(t) | Line::Problem(t) => t,
-        }
-    }
-}
-
-/// Why this user cannot talk, else the link's state, else where the call
-/// is.
-fn line(state: State) -> Option<Line> {
-    let call = state.live.call()?;
-    if let Some(why) = state.live.voice_status().error {
-        return Some(Line::Problem(why.get().to_owned()));
-    }
-    let phase = Phase::of(Some(&call));
-    if phase != Phase::Online {
-        let word = phase.call_state().unwrap_or_default().get();
-        let left = phase
-            .notice(state.live.now.get())
-            .and_then(|n| n.retry_left);
-        let parts: Vec<&str> = std::iter::once(word).chain(left.as_deref()).collect();
-        return Some(Line::Waiting(strings::spoken(&parts)));
-    }
-    let channel = call.room.as_ref().and_then(scene::my_channel)?.to_owned();
-    Some(Line::Place(strings::bar_place(&channel, &call.label)))
-}
-
 pub fn dock(state: State) -> impl IntoElement {
     let l = &PHONE;
-    let name = move || state.live.global_name();
-    let face = move || images::my_face(state.live.settings.get().as_ref(), None, &name());
-    let line = computed(move || line(state));
-    let place = move || line.get().map(|l| l.text().to_owned());
-    let call = move || state.live.call();
-    let link = move || call().map_or(scene::Signal::Off, |s| scene::Signal::of(&s));
-    let unread = move || {
-        state
-            .live
-            .inbox
-            .with(|i| i.entries().iter().filter(|e| !e.read).count())
-    };
-    let me = move || state.show_side(Side::Me(None));
     // The face overhangs the iOS capsule and sits inside the Android bar.
     let high = height();
     let outer = ringed(face_size(), l.dock_avatar_ring);
     let face_at = half(high) - half(outer);
     let bar_at = half(high) - half(l.dock_bar);
+    let bar_left = styled(bar_at, 0.0);
+    let face = move || {
+        view()
+            .absolute()
+            .left(px(face_at))
+            .bottom(px(face_at))
+            .child(me(state))
+    };
     // It gives way to the keyboard. It stays under the pages over the
     // root, so the root brings it back as it slides in.
     when(
         move || keyboard_height().0 == 0.0,
         move || {
-            let bar = glass_capsule(
-                view()
-                    .absolute()
-                    .left(px(styled(bar_at, 0.0)))
-                    .right(px(l.dock_bar + l.dock_gap))
-                    .bottom(px(bar_at))
-                    .h(px(l.dock_bar))
-                    .pl(px(face_at + outer + l.dock_name_x - styled(bar_at, 0.0)))
-                    .pr(px(l.dock_name_x))
-                    .justify_center(),
-            )
-            .role(AccessibilityRole::Button)
-            .label(move || {
-                let mut parts = vec![name(), strings::ME.get().to_owned()];
-                parts.extend(place());
-                strings::spoken(&parts.iter().map(String::as_str).collect::<Vec<_>>())
-            })
-            .test_id("dock-line")
-            .on_press(me)
-            .child(
-                label(name, l.row_title)
-                    .font_weight(weight(styled(l.semibold, l.medium)))
-                    .text_color(move || colors().text_primary)
-                    .truncate()
-                    .pointer_events(PointerEvents::None)
-                    .accessibility_elements_hidden(true),
-            )
-            .child(when(
-                move || place().is_some(),
-                move || {
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(SPACE_2))
-                        .map(|t| motion::enter(t, SPACE_2, 1.0))
-                        .pointer_events(PointerEvents::None)
-                        .accessibility_elements_hidden(true)
-                        .child(icons::signal_glyph(
-                            link,
-                            move || colors().accent_text,
-                            l.icon_small_key,
-                        ))
-                        .child(
-                            label(move || place().unwrap_or_default(), l.caption)
-                                .tabular_nums()
-                                .text_color(move || match line.get() {
-                                    Some(Line::Place(_)) => colors().accent_text,
-                                    Some(Line::Problem(_)) => colors().danger,
-                                    _ => colors().text_secondary,
-                                })
-                                .truncate()
-                                .flex_1()
-                                .test_id("dock-place"),
-                        )
-                },
-            ));
-            let bell = glass_key("bell", l.dock_bar)
-                .absolute()
-                .right(px(0.0))
-                .bottom(px(bar_at))
-                .label(move || match unread() {
-                    0 => strings::NOTIFICATIONS.get().to_owned(),
-                    n => strings::spoken(&[
-                        strings::NOTIFICATIONS.get(),
-                        &strings::unread_n(&strings::count(n)),
-                    ]),
-                })
-                .test_id("dock-inbox")
-                .on_press(move || state.show_side(Side::Inbox))
-                .child(when(
-                    move || unread() > 0,
-                    move || badge(move || strings::count(unread())),
-                ));
             view()
                 .absolute()
                 .left(px(l.page))
@@ -259,59 +151,287 @@ pub fn dock(state: State) -> impl IntoElement {
                 .pointer_events(PointerEvents::BoxNone)
                 .test_id("dock")
                 .map(|v| motion::enter(v, l.dock_floor, 0.97))
-                .child(bar)
-                .child(bell)
                 .child(
-                    view()
+                    floating(capsule_shape(view()))
                         .absolute()
-                        .left(px(face_at))
-                        .bottom(px(face_at))
-                        .p(px(l.dock_avatar_ring))
-                        .rounded_full()
-                        .bg(|| styled(colors().surface_rail, colors().clear))
-                        .key_feedback()
-                        // The bar already announces the same action.
-                        .accessibility_elements_hidden(true)
-                        .test_id("dock-me")
-                        .map(state.guide.anchor(howl_ui::onboarding::Target::Dock))
-                        .on_press(me)
-                        .child(avatar_on(
-                            || styled(colors().surface_rail, colors().surface_tonal),
-                            face,
-                            face_size(),
-                            || false,
-                            move || state.live.me().as_ref().and_then(scene::status_dot),
-                        )),
+                        .left(px(bar_left))
+                        .right(px(0.0))
+                        .bottom(px(bar_at))
+                        .h(px(l.dock_bar))
+                        .pl(px(face_at + outer - bar_left))
+                        .pr(px(l.dock_keys_end))
+                        .flex_row()
+                        .test_id("dock-bar")
+                        // The bar's first child, so TalkBack reads it first.
+                        .when(!ios(), |v| v.child(face()))
+                        .child(words(state))
+                        .child(bell(state))
+                        .child(gear(state)),
                 )
+                .when(ios(), |v| v.child(face()))
         },
     )
 }
 
-/// The unread count at the bell's top right, ringed so it stands off the
-/// bar.
+/// This user's face, in a ring of the color under it.
+fn me(state: State) -> impl IntoElement {
+    let l = &PHONE;
+    view()
+        .p(px(l.dock_avatar_ring))
+        .rounded_full()
+        .bg(|| styled(colors().surface_rail, colors().clear))
+        .key_feedback()
+        .role(AccessibilityRole::Button)
+        .label(move || {
+            let name = state.live.global_name();
+            match status(state) {
+                Some(status) => strings::spoken(&[&name, status.get()]),
+                None => name,
+            }
+        })
+        .test_id("dock-me")
+        .on_press(move || open_me(state))
+        .child(avatar_on(
+            || styled(colors().surface_rail, colors().surface_tonal),
+            move || {
+                let name = state.live.global_name();
+                images::my_face(state.live.settings.get().as_ref(), None, &name)
+            },
+            face_size(),
+            || false,
+            move || state.live.me().as_ref().and_then(scene::status_dot),
+        ))
+}
+
+fn open_me(state: State) {
+    state.show_side(Side::Me { profile: false });
+}
+
+/// This user's status, where a server knows one.
+fn status(state: State) -> Option<Word> {
+    let me = state.live.me();
+    let word = (state.live.settings).with(|s| scene::status_word(me.as_ref(), s.as_ref()));
+    state.live.shows_status().then_some(word)
+}
+
+/// The text beside the face, one target as high as the bar.
+fn words(state: State) -> impl IntoElement {
+    let l = &PHONE;
+    let call = computed(move || {
+        let error = state.live.voice_status().error;
+        CallCapsule::of(&state.live.call()?, error, state.live.now.get())
+    });
+    let in_call = move || call.with(Option::is_some);
+    let here = computed(move || state.call_here());
+    let link = move || {
+        let call = state.live.call();
+        call.map_or(scene::Signal::Off, |s| scene::Signal::of(&s))
+    };
+    let said = move || {
+        let Some(CallCapsule { title, line }) = call.get() else {
+            return state.live.global_name();
+        };
+        let signal = link().spoken();
+        let mut parts = vec![title.as_str(), line.text()];
+        // While the link is on its way, the line says so already.
+        if !matches!(line, CallLine::Waiting(_)) {
+            parts.push(&signal);
+        }
+        strings::spoken(&parts)
+    };
+    view()
+        .flex_1()
+        .min_w(px(0.0))
+        .pl(px(l.dock_name_x))
+        .tile_feedback()
+        .role(AccessibilityRole::Button)
+        .label(said)
+        // The current item takes no touch, so it does not look pressed.
+        .pointer_events(move || {
+            if here.get() {
+                PointerEvents::None
+            } else {
+                PointerEvents::Auto
+            }
+        })
+        .hint(move || {
+            if here.get() {
+                ""
+            } else {
+                strings::BACK_TO_CALL.get()
+            }
+        })
+        .accessibility_state(move || AccessibilityState {
+            selected: here.get(),
+            ..AccessibilityState::default()
+        })
+        // Out of a call the face says and does the same.
+        .accessibility_elements_hidden(move || !in_call())
+        .focusable(in_call)
+        .test_id("dock-line")
+        .on_press(move || {
+            if untracked(in_call) {
+                state.open_call();
+            } else {
+                open_me(state);
+            }
+        })
+        .child(
+            motion::crossfade(
+                in_call,
+                move || {
+                    // It fades out with what it last said.
+                    let shown = signal(call.get_untracked());
+                    effect(move || {
+                        if let Some(now) = call.get() {
+                            shown.set(Some(now));
+                        }
+                    });
+                    let title = move || {
+                        shown.with(|c| c.as_ref().map(|c| c.title.clone()).unwrap_or_default())
+                    };
+                    let line = move || shown.with(|c| c.as_ref().map(|c| c.line.clone()));
+                    let says = move || line().map(|l| l.text().to_owned()).unwrap_or_default();
+                    let ink = move || match line() {
+                        Some(CallLine::Place(_)) => colors().accent_text,
+                        Some(CallLine::Problem(_)) => colors().danger,
+                        _ => colors().text_secondary,
+                    };
+                    let glyph = icons::signal_glyph(link, l.icon_small_key);
+                    lines(
+                        title,
+                        second_line()
+                            .test_id("dock-place")
+                            .child(glyph)
+                            .child(second(says, ink).flex_1()),
+                    )
+                },
+                move || {
+                    let says = move || status(state).unwrap_or_default().get();
+                    lines(
+                        move || state.live.global_name(),
+                        when(
+                            move || status(state).is_some(),
+                            move || second_line().child(second(says, || colors().text_secondary)),
+                        ),
+                    )
+                },
+            )
+            .items_stretch(),
+        )
+}
+
+/// The text's two lines, or the first alone, in the bar's middle.
+fn lines(first: impl Fn() -> String + 'static, second_line: impl IntoElement) -> impl IntoElement {
+    let l = &PHONE;
+    view()
+        .h(px(l.dock_bar))
+        .justify_center()
+        .pointer_events(PointerEvents::None)
+        .child(
+            label(first, l.row_title)
+                .line_height(px(l.dock_first_line))
+                .font_weight(weight(styled(l.bold, l.medium)))
+                .text_color(|| colors().text_primary)
+                .truncate(),
+        )
+        .child(second_line)
+}
+
+/// As high with the signal as without it, so the lines keep their place.
+fn second_line() -> View {
+    view()
+        .h(px(PHONE.dock_second_line))
+        .flex_row()
+        .items_center()
+        .gap(px(SPACE_2))
+}
+
+fn second(says: impl IntoReactive<SharedString>, ink: impl Fn() -> Rgba + 'static) -> Text {
+    label(says, PHONE.caption)
+        .tabular_nums()
+        .text_color(ink)
+        .truncate()
+}
+
+/// 通知, with how many are unread.
+fn bell(state: State) -> impl IntoElement {
+    let unread = move || {
+        state
+            .live
+            .inbox
+            .with(|i| i.entries().iter().filter(|e| !e.read).count())
+    };
+    key("bell")
+        .label(move || match unread() {
+            0 => strings::NOTIFICATIONS.get().to_owned(),
+            n => strings::spoken(&[
+                strings::NOTIFICATIONS.get(),
+                &strings::unread_n(&strings::count(n)),
+            ]),
+        })
+        .test_id("dock-inbox")
+        .on_press(move || state.show_side(Side::Inbox))
+        .child(when(
+            move || unread() > 0,
+            move || badge(move || strings::count(unread())),
+        ))
+}
+
+fn gear(state: State) -> impl IntoElement {
+    key("settings")
+        .label(strings::SETTINGS)
+        .test_id("dock-settings")
+        .map(state.guide.anchor(howl_ui::onboarding::Target::Dock))
+        .on_press(move || state.show_side(Side::Settings(None)))
+}
+
+/// A bare icon of the bar, as high as the bar. The caller names it and
+/// adds what a press does.
+fn key(glyph: &'static str) -> View {
+    let l = &PHONE;
+    capsule_shape(view())
+        .flex_none()
+        .w(px(l.dock_key))
+        .h(px(l.dock_bar))
+        .items_center()
+        .justify_center()
+        .text_color(|| colors().text_primary)
+        .role(AccessibilityRole::Button)
+        .key_feedback()
+        .child(bare_icon(glyph))
+}
+
+/// The unread count at the bell's top right, on a ring of the bar's color
+/// so it stands off the bell. A border would let the count's own color
+/// show at its outer edge.
 fn badge(text: impl Fn() -> String + Copy + 'static) -> impl IntoElement {
     let l = &PHONE;
     view()
         .absolute()
         .right(px(l.dock_badge_x))
-        .map(|v| motion::enter(v, 0.0, 0.66))
         .top(px(l.dock_badge_y))
-        .h(px(ringed(l.dock_badge, l.ring_gap)))
-        .min_w(px(ringed(l.dock_badge, l.ring_gap)))
-        .px(px(l.dock_badge_pad))
+        .p(px(l.ring_gap))
         .rounded_full()
-        .border(px(l.ring_gap))
-        .border_color(move || colors().surface_window)
-        .items_center()
-        .justify_center()
-        .bg(move || colors().badge_bg)
+        .bg(floating_color)
+        .map(|v| motion::enter(v, 0.0, 0.66))
         // The badge must let taps reach the bell.
         .pointer_events(PointerEvents::None)
         .accessibility_elements_hidden(true)
         .child(
-            label(text, l.tag)
-                .font_weight(weight(l.bold))
-                .tabular_nums()
-                .text_color(move || colors().badge_text),
+            view()
+                .h(px(l.dock_badge))
+                .min_w(px(l.dock_badge))
+                .px(px(l.dock_badge_pad))
+                .rounded_full()
+                .items_center()
+                .justify_center()
+                .bg(|| colors().badge_bg)
+                .child(
+                    label(text, l.tag)
+                        .font_weight(weight(l.bold))
+                        .tabular_nums()
+                        .text_color(|| colors().badge_text),
+                ),
         )
 }

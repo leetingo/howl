@@ -161,16 +161,13 @@ pub fn ring(size: f32) -> Painter {
         .stroke_svg("M12 3a9 9 0 1 0 9 9")
 }
 
-/// The signal's three bars, `size` across: lit in `ink` while online,
-/// in warning when poor, and unlit bars in the same ink, fainter. While
-/// it connects the bars light one after another; while it measures they
-/// breathe. With less motion they stand still.
-pub fn signal_glyph(
-    signal: impl Fn() -> Signal + 'static,
-    ink: impl Fn() -> Rgba + 'static,
-    size: f32,
-) -> CanvasView {
-    let shown = computed(move || bars(signal(), ink(), &colors()));
+/// The signal's three bars, `size` across, in [`signal_ink`], and unlit
+/// bars in the same ink, fainter. While it connects the bars light one
+/// after another; while it measures they breathe. With less motion they
+/// stand still. A screen reader never meets them: every control that
+/// shows them says the state in its own label.
+pub fn signal_glyph(signal: impl Fn() -> Signal + 'static, size: f32) -> CanvasView {
+    let shown = computed(move || bars(signal(), &colors()));
     let motion = computed(move || shown.with(|b| (b.pulse, b.rest)));
     let alpha = [(); 3].map(|()| animated_value(1.0));
     effect(move || {
@@ -203,6 +200,7 @@ pub fn signal_glyph(
     .w(px(size))
     .h(px(size))
     .flex_none()
+    .accessibility_elements_hidden(true)
 }
 
 /// A bar 3.2 wide with round ends, its top left at `x`, `y`.
@@ -214,11 +212,12 @@ fn capsule(x: f32, y: f32, h: f32) -> String {
     )
 }
 
-/// The bars' ink: `ink` while online, warning when poor or voice is
-/// blocked, else the secondary text's.
-pub(crate) fn signal_ink(signal: Signal, ink: Rgba, p: &Palette) -> Rgba {
+/// The color that says how the link is, on every screen: the accent while
+/// it is good or measured, warning when it is poor or voice is blocked,
+/// else the secondary text's.
+pub fn signal_ink(signal: Signal, p: &Palette) -> Rgba {
     match signal {
-        Signal::Good(_) | Signal::Measuring => ink,
+        Signal::Good(_) | Signal::Measuring => p.accent_text,
         Signal::Poor(..) | Signal::NoVoice => p.warning,
         _ => p.text_secondary,
     }
@@ -273,10 +272,10 @@ struct Bars {
     pulse: Pulse,
 }
 
-fn bars(signal: Signal, ink: Rgba, p: &Palette) -> Bars {
+fn bars(signal: Signal, p: &Palette) -> Bars {
     let lit = signal.bars();
     Bars {
-        ink: signal_ink(signal, ink, p),
+        ink: signal_ink(signal, p),
         rest: [0, 1, 2].map(|i| if i < lit { 1.0 } else { OPACITY_UNLIT }),
         pulse: match signal {
             Signal::Measuring => Pulse::Breathe,
@@ -304,8 +303,8 @@ mod tests {
     #[test]
     fn signal_bars_follow_the_scene_rule() {
         let p = Theme::Dark.palette();
-        let ink = p.accent;
-        let of = |s| bars(s, ink, &p);
+        let ink = p.accent_text;
+        let of = |s| bars(s, &p);
         let unlit = OPACITY_UNLIT;
         assert!(unlit > 0.0 && unlit < 1.0);
         let good = of(Signal::Good(24));

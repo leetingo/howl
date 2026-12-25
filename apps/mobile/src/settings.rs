@@ -1,10 +1,10 @@
-//! 我, pushed from the dock: this user's face and name with 更换头像,
-//! then a row per page of settings, as iOS Settings lists them. 状态:
-//! 在线, 暂离 or 请勿打扰 and the status text, where a server knows them.
-//! 个人资料: who they are on every server and on each. 语音: noise suppression,
-//! echo cancellation, input mode, audio status, and 激活阈值 in 语音激活.
-//! 通知: 消息通知 and 提示音. 外观, 语言 and 软件更新. The devices are in the
-//! audio panel that the room page's call bar pulls up.
+//! 我 and 设置, each pushed from its own part of the dock. 我: this user's
+//! face and name with 更换头像; 在线, 暂离 or 请勿打扰 and the status text,
+//! where a server knows them; and 个人资料, who they are on every server and
+//! on each. 设置: a row per page, as iOS Settings lists them. 语音: noise
+//! suppression, echo cancellation, input mode, audio status, and 激活阈值 in
+//! 语音激活. 通知: 消息通知 and 提示音. 外观, 语言 and 软件更新. The devices
+//! are in the audio panel that the room page's call bar pulls up.
 
 use nsh_base::SliderValue;
 use nsh_core::LiveRegion;
@@ -38,10 +38,8 @@ use crate::state::{Page, Setting, Side, State, seen};
 use crate::voice::voice_toggle;
 
 impl Setting {
-    /// In the order 我 lists them: 状态 and 个人资料, then the rest.
-    pub const ALL: [Setting; 7] = [
-        Setting::Status,
-        Setting::Identity,
+    /// In the order 设置 lists them.
+    pub const ALL: [Setting; 5] = [
         Setting::Voice,
         Setting::Notifications,
         Setting::Look,
@@ -51,8 +49,6 @@ impl Setting {
 
     fn title(self) -> Word {
         match self {
-            Setting::Status => strings::STATUS,
-            Setting::Identity => strings::PROFILE,
             Setting::Voice => strings::VOICE,
             Setting::Notifications => strings::NOTIFICATIONS,
             Setting::Look => strings::LOOK,
@@ -63,8 +59,6 @@ impl Setting {
 
     fn tile(self) -> Tile {
         let (glyph, fill): (_, fn(&theme::Palette) -> Rgba) = match self {
-            Setting::Status => ("clock", |c| c.icon_tile_purple),
-            Setting::Identity => ("user", |c| c.icon_tile_orange),
             Setting::Voice => ("mic", |c| c.icon_tile_green),
             Setting::Notifications => ("bell", |c| c.icon_tile_red),
             Setting::Look => ("contrast", |c| c.icon_tile_blue),
@@ -78,25 +72,17 @@ impl Setting {
     /// page's id.
     fn ids(self) -> (&'static str, &'static str) {
         match self {
-            Setting::Status => ("me-status", "page-me-status"),
-            Setting::Identity => ("me-identity", "page-me-identity"),
-            Setting::Voice => ("me-voice", "page-me-voice"),
-            Setting::Notifications => ("me-notifications", "page-me-notifications"),
-            Setting::Look => ("me-look", "page-me-look"),
-            Setting::Language => ("me-language", "page-me-language"),
-            Setting::Update => ("me-update", "page-me-update"),
+            Setting::Voice => ("settings-voice", "page-settings-voice"),
+            Setting::Notifications => ("settings-notifications", "page-settings-notifications"),
+            Setting::Look => ("settings-look", "page-settings-look"),
+            Setting::Language => ("settings-language", "page-settings-language"),
+            Setting::Update => ("settings-update", "page-settings-update"),
         }
     }
 
     /// What its row says is set now, where one choice of a few is.
     fn value(self, state: State) -> Option<SharedString> {
         match self {
-            Setting::Status => Some(
-                (state.live.settings)
-                    .with(|s| scene::status_value(s.as_ref()))
-                    .get()
-                    .into(),
-            ),
             Setting::Voice => state
                 .live
                 .settings
@@ -107,13 +93,51 @@ impl Setting {
                 Some(v) => strings::new_version_badge(v).into(),
                 None => strings::version_tag(VERSION).into(),
             }),
-            Setting::Identity | Setting::Notifications => None,
+            Setting::Notifications => None,
         }
     }
 }
 
-pub fn page(state: State) -> impl IntoElement {
+/// 我: this user's face and name, their status where a server knows it, and
+/// 个人资料.
+pub fn me_page(state: State) -> impl IntoElement {
     let name = move || state.live.global_name();
+    let tile = Tile {
+        glyph: "user",
+        fill: |c| c.icon_tile_orange,
+    };
+    let groups = view()
+        .child(profile(state, name))
+        .child(bad_image(state))
+        // A server before wire revision 3 shows everyone online: no status
+        // to set there.
+        .child(when(
+            move || state.live.shows_status(),
+            move || status(state),
+        ))
+        .child(card(
+            link(true, tile, strings::PROFILE, || None)
+                .test_id("me-identity")
+                .on_press(move || state.open_profile()),
+        ));
+    side_page(
+        state,
+        Side::Me { profile: false },
+        strings::ME,
+        form(state, Page::Me, groups),
+    )
+}
+
+/// 个人资料, pushed over 我.
+pub fn profile_page(state: State) -> impl IntoElement {
+    let groups = form(state, Page::Profile, view().child(identity(state)));
+    crate::parts::page("me-identity", strings::PROFILE, Surface::Form, groups)
+        .test_id("page-me-identity")
+        .on_dismiss(move || state.back_from(Page::Profile))
+}
+
+/// 设置: a row per page.
+pub fn page(state: State) -> impl IntoElement {
     let row = move |setting: Setting, first: bool| {
         link(first, setting.tile(), setting.title(), move || {
             setting.value(state)
@@ -122,39 +146,22 @@ pub fn page(state: State) -> impl IntoElement {
         .on_press(move || state.open_setting(setting))
         .when(
             setting == Setting::Voice,
-            state.guide.anchor(GuideTarget::MeVoice),
+            state.guide.anchor(GuideTarget::VoiceRow),
         )
     };
-    let [status, identity, rest @ ..] = Setting::ALL;
-    // A server before wire revision 3 shows everyone online: no status to
-    // set there.
-    let shows_status = computed(move || state.live.shows_status());
-    let groups = view()
-        .child(profile(state, name))
-        .child(bad_image(state))
-        .child(card(
-            view()
-                .child(when(move || shows_status.get(), move || row(status, true)))
-                .child(dynamic(move || {
-                    Some(row(identity, !shows_status.get()).into_element())
-                })),
-        ))
-        .child(card(view().children(
-            rest.iter().enumerate().map(|(i, &s)| row(s, i == 0)),
-        )));
+    let rows = Setting::ALL.into_iter().enumerate();
+    let groups = view().child(card(view().children(rows.map(|(i, s)| row(s, i == 0)))));
     side_page(
         state,
-        Side::Me(None),
-        strings::ME,
-        form(state, Page::Me, groups),
+        Side::Settings(None),
+        strings::SETTINGS,
+        form(state, Page::Settings, groups),
     )
 }
 
-/// The page of `setting`, pushed over 我.
+/// The page of `setting`, pushed over 设置.
 pub fn setting_page(state: State, setting: Setting) -> impl IntoElement {
     let content = match setting {
-        Setting::Status => status(state).into_element(),
-        Setting::Identity => identity(state).into_element(),
         Setting::Voice => voice(state).into_element(),
         Setting::Notifications => notifications(state).into_element(),
         Setting::Look => card(choice_group(
@@ -193,22 +200,21 @@ pub fn setting_page(state: State, setting: Setting) -> impl IntoElement {
 }
 
 /// The tour's pages in its order, each with what its step points at.
-const TOUR: [(Page, GuideTarget); 8] = [
+const TOUR: [(Page, GuideTarget); 7] = [
     (Page::Root, GuideTarget::Dock),
-    (Page::Me, GuideTarget::MeVoice),
+    (Page::Settings, GuideTarget::VoiceRow),
     (Page::Setting(Setting::Voice), GuideTarget::Voice),
     (
         Page::Setting(Setting::Notifications),
         GuideTarget::Notifications,
     ),
     (Page::Setting(Setting::Look), GuideTarget::Look),
-    (Page::Setting(Setting::Identity), GuideTarget::Identity),
     (Page::Setting(Setting::Language), GuideTarget::Language),
     (Page::Setting(Setting::Update), GuideTarget::Update),
 ];
 
-/// The page the tour may show a step on: the top one, unless something
-/// covers it.
+/// The page of the tour that may show its step: the top one, unless
+/// something covers it.
 fn toured(state: State) -> Option<Page> {
     if !seen() || state.sheet.get().is_some() || state.live.viewed().is_some() {
         return None;
@@ -217,7 +223,7 @@ fn toured(state: State) -> Option<Page> {
     if page == Page::Root && (!state.live.phase().connected() || keyboard_height().0 > 0.0) {
         return None;
     }
-    Some(page)
+    TOUR.iter().any(|(p, _)| *p == page).then_some(page)
 }
 
 pub fn tour(state: State) -> impl IntoElement {
@@ -226,10 +232,10 @@ pub fn tour(state: State) -> impl IntoElement {
         TOUR,
         move || toured(state),
         move |page| match page {
-            Some(Page::Setting(next)) => state.show_side(Side::Me(Some(next))),
+            Some(Page::Setting(next)) => state.show_side(Side::Settings(Some(next))),
             None => batch(|| {
                 state.back_from(state.top());
-                state.back_from(Page::Me);
+                state.back_from(Page::Settings);
             }),
             _ => {}
         },
@@ -278,24 +284,21 @@ fn identity(state: State) -> impl IntoElement {
     view()
         .gap(px(SPACE_10))
         .child(bad_image(state))
-        .child(
-            card(name_row(
-                true,
-                Some(strings::NAME.into_reactive()),
-                Field {
-                    label: strings::NAME.into_reactive(),
-                    placeholder: Word::default(),
-                    test_id: "name",
-                    error_id: None,
-                    max: None,
-                    corrects: false,
-                },
-                name,
-                |t| core(|c| c.set_name(t)),
-                None,
-            ))
-            .map(state.guide.anchor(GuideTarget::Identity)),
-        )
+        .child(card(name_row(
+            true,
+            Some(strings::NAME.into_reactive()),
+            Field {
+                label: strings::NAME.into_reactive(),
+                placeholder: Word::default(),
+                test_id: "name",
+                error_id: None,
+                max: None,
+                corrects: false,
+            },
+            name,
+            |t| core(|c| c.set_name(t)),
+            None,
+        )))
         .child(when(
             move || !state.live.servers.get().is_empty(),
             move || {

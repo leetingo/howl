@@ -182,7 +182,13 @@ fn on_a_screen(app: &Driver, selector: &str) {
 /// Opens the menu of `key`, runs `check` over the menu's and the key's
 /// sides, and closes it.
 fn with_menu(app: &mut Driver, key: &str, what: &str, check: impl Fn(&Driver, Sides, Sides)) {
-    app.press(key).unwrap_or_else(|e| panic!("{what}: {e}"));
+    // This user on the dock takes the pointer on its parts alone.
+    let part = if key == "id:me" {
+        "id:dock-avatar"
+    } else {
+        key
+    };
+    app.press(part).unwrap_or_else(|e| panic!("{what}: {e}"));
     until(app, what, |a| a.screen().count("id:menu").unwrap() == 1);
     app.settle();
     check(app, Sides::of(app, "id:menu"), Sides::of(app, key));
@@ -398,7 +404,7 @@ fn the_main_windows_popups_keep_the_rules() {
                     Popover::Person => person(case),
                     Popover::Bot => "id:tree >> role:button[/^Dice/]".into(),
                     Popover::Inbox => "id:bell".into(),
-                    Popover::Network => "id:signal".into(),
+                    Popover::Network => "id:stage-title".into(),
                     Popover::Live => "id:share".into(),
                     Popover::Audio => "id:audio".into(),
                     Popover::Stickers => "id:stickers".into(),
@@ -418,7 +424,7 @@ fn the_main_windows_popups_keep_the_rules() {
             }
             for (which, key) in [
                 (ActionMenu::Server, "id:server"),
-                (ActionMenu::Status, "id:dock-avatar"),
+                (ActionMenu::Status, "id:me"),
             ] {
                 check_action_menu(app, which, key, window);
             }
@@ -483,7 +489,7 @@ fn the_main_windows_popups_keep_the_rules() {
 fn a_press_beside_the_docks_popover_closes_it(app: &mut Driver) {
     for (key, opens) in [
         ("id:dock-avatar", "id:menu"),
-        ("id:own-name", "id:input-device"),
+        ("id:settings", "id:input-device"),
     ] {
         app.press("id:bell").unwrap();
         app.wait_id("id:inbox");

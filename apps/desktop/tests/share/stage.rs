@@ -308,7 +308,7 @@ fn the_card_the_dock_and_the_audio_settings_in_a_call() {
 
     // The stage: the channel's name, a card for each person in the
     // channel tree's order, and the call bar's keys.
-    assert!(shows(&app, "id:stage >> role:header[大厅]"));
+    assert!(shows(&app, "id:stage-title >> text:大厅"));
     let (_, first_y, _, _) = place(&app, "id:people >> text:林舟");
     let (_, other_y, _, _) = place(&app, "id:people >> text:阿岚");
     assert_eq!(first_y, other_y, "one row");
@@ -321,10 +321,12 @@ fn the_card_the_dock_and_the_audio_settings_in_a_call() {
         assert!(shows(&app, &at), "{key} on the bar");
     }
 
-    // The dock: the name, and where the call is in the accent.
-    assert!(shows(&app, "id:own >> text:林舟"));
-    assert!(named(&app, "已连接，大厅 / 杭州").is_some());
-    assert!(shows(&app, "id:voice-line >> text:大厅 · 杭州"));
+    // The dock: this user, and where the call is.
+    assert!(named(&app, "林舟，在线").is_some());
+    assert!(named(&app, "大厅，杭州").is_some());
+    for line in ["大厅", "杭州"] {
+        assert!(shows(&app, &format!("id:dock-call >> text:{line}")));
+    }
 
     // With no note, the notes offer no 全部已读.
     app.press("id:bell").unwrap();
@@ -375,8 +377,8 @@ fn the_card_the_dock_and_the_audio_settings_in_a_call() {
 
 /// A press on another server on the rail only shows it: the call stays,
 /// the stage previews this user's channel there with 加入, and the dock's
-/// voice line still says where the call is. ⇧⌘M mutes the call from any
-/// server in view. A press on the voice line goes back to the call; 加入
+/// call still says where the call is. ⇧⌘M mutes the call from any
+/// server in view. The dock's call goes back to it; 加入
 /// brings the call to the server in view, and so does opening a channel.
 #[test]
 fn the_rail_only_shows_a_server_and_the_call_moves_with_a_join() {
@@ -392,7 +394,7 @@ fn the_rail_only_shows_a_server_and_the_call_moves_with_a_join() {
         Some(crate::support::invite(hz)),
     ));
     until(&mut app, "the call in 杭州", |a| {
-        named(a, "已连接，大厅 / 杭州").is_some()
+        named(a, "大厅，杭州").is_some()
     });
     // 上海, added, takes the call: joining a server is 加入.
     app.press("id:add").unwrap();
@@ -405,9 +407,8 @@ fn the_rail_only_shows_a_server_and_the_call_moves_with_a_join() {
     };
     app.type_text("id:address", &invite.link()).unwrap();
     app.press("role:button[加入]").unwrap();
-    let call_in =
-        |place: &'static str| move |a: &Headless| named(a, &format!("已连接，{place}")).is_some();
-    until(&mut app, "the call in 上海", call_in("大厅 / 上海"));
+    let call_in = |place: &'static str| move |a: &Headless| named(a, place).is_some();
+    until(&mut app, "the call in 上海", call_in("大厅，上海"));
     let (hz_peer, sh_peer) = (&in_hz, &in_sh);
     let hears = |peer: &'static str, want: bool| {
         let p = if peer == "杭州" { hz_peer } else { sh_peer };
@@ -417,7 +418,7 @@ fn the_rail_only_shows_a_server_and_the_call_moves_with_a_join() {
     until(&mut app, "杭州 does not", hears("杭州", false));
 
     // 杭州 on the rail: its room, with 加入 and no call bar; the call and
-    // the voice line stay 上海's.
+    // the dock's call stay 上海's.
     let marker = track_layout_motion(&mut app, "id:marker");
     app.press("role:button[杭州]").unwrap();
     until(&mut app, "杭州's room in view", |a| {
@@ -425,7 +426,7 @@ fn the_rail_only_shows_a_server_and_the_call_moves_with_a_join() {
     });
     assert!(marker.swap(false, Ordering::Relaxed), "上海 to 杭州");
     assert!(!shows(&app, "id:call"), "no call bar here");
-    assert!(shows(&app, "id:voice-line >> text:大厅 · 上海"));
+    assert!(shows(&app, "id:dock-call >> text:上海"));
     app.wait(Duration::from_millis(300)).unwrap();
     assert_eq!(in_sh.sees_muted("林舟"), Some(false), "the call stays");
     assert_eq!(in_hz.sees_muted("林舟"), Some(true));
@@ -436,8 +437,8 @@ fn the_rail_only_shows_a_server_and_the_call_moves_with_a_join() {
     app.press_key("mod+shift+m").unwrap();
     until(&mut app, "unmuted in 上海", hears("上海", true));
 
-    // The voice line goes back to the call.
-    app.press("id:voice-line").unwrap();
+    // The dock's call goes back to it.
+    app.press("id:dock-call").unwrap();
     until(&mut app, "上海 in view with its call bar", |a| {
         shows(a, "id:call") && shows(a, "id:people >> text:Bob")
     });
@@ -448,7 +449,7 @@ fn the_rail_only_shows_a_server_and_the_call_moves_with_a_join() {
     app.press("role:button[杭州]").unwrap();
     app.wait_id("id:join");
     app.press("id:join").unwrap();
-    until(&mut app, "the call in 杭州", call_in("大厅 / 杭州"));
+    until(&mut app, "the call in 杭州", call_in("大厅，杭州"));
     until(&mut app, "杭州 hears this user", hears("杭州", true));
     until(&mut app, "上海 does not", hears("上海", false));
     app.wait_id("id:call");
@@ -461,7 +462,7 @@ fn the_rail_only_shows_a_server_and_the_call_moves_with_a_join() {
     until(
         &mut app,
         "the call in 上海's 游戏开黑",
-        call_in("游戏开黑 / 上海"),
+        call_in("游戏开黑，上海"),
     );
     until(&mut app, "上海 hears this user again", hears("上海", true));
     app.wait_id("id:call");

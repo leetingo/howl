@@ -967,8 +967,14 @@ pub fn status_choices(settings: Option<&Settings>) -> [StatusChoice; 3] {
     })
 }
 
-/// The value of the phone's 状态 row: the availability chosen.
-pub fn status_value(settings: Option<&Settings>) -> Word {
+/// The word by this user's name: what the dot on their avatar says, as
+/// 暂离 while the computer is idle, else the availability chosen.
+pub fn status_word(me: Option<&Member>, settings: Option<&Settings>) -> Word {
+    match me.and_then(status_dot) {
+        Some(Dot::Away) => return strings::AWAY,
+        Some(Dot::Busy) => return strings::BUSY,
+        _ => {}
+    }
     let chosen = status_choices(settings).into_iter().find(|c| c.chosen);
     chosen.map_or(strings::ONLINE, |c| c.label)
 }
@@ -1183,7 +1189,7 @@ pub enum PoorBy {
 
 impl PoorBy {
     /// Why a ping with this round trip and loss, where known, is poor;
-    /// `None` when it is good. The dock's signal and the panel's grade
+    /// `None` when it is good. The signal and the panel's grade
     /// follow it, at two pings in a row; the chart inks each half by its
     /// own line.
     pub fn of(rtt_ms: u32, loss: Option<Loss>) -> Option<PoorBy> {
@@ -1304,6 +1310,15 @@ impl Signal {
         }
         .get()
         .to_owned()
+    }
+
+    /// What a screen reader says by the glyph: its color alone tells that a
+    /// figure is poor.
+    pub fn spoken(self) -> String {
+        match self {
+            Signal::Poor(..) => strings::spoken(&[&self.label(), &self.grade()]),
+            _ => self.label(),
+        }
     }
 
     /// The network panel's word for the link: 良好 or 较差 while the label
@@ -1450,6 +1465,59 @@ impl Phase {
                 }),
             }),
         }
+    }
+}
+
+/// What the dock's call capsule says on both apps: the channel, and a line
+/// under it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallCapsule {
+    pub title: String,
+    pub line: CallLine,
+}
+
+/// The line under the capsule's title.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CallLine {
+    /// The server's name.
+    Place(String),
+    /// The link is on its way, with the time left before the next try.
+    Waiting(String),
+    /// Why this user cannot talk.
+    Problem(String),
+}
+
+impl CallLine {
+    pub fn text(&self) -> &str {
+        match self {
+            CallLine::Place(t) | CallLine::Waiting(t) | CallLine::Problem(t) => t,
+        }
+    }
+}
+
+impl CallCapsule {
+    /// Of the call's server, with why this user cannot talk (`error`),
+    /// which goes before the link's state, which goes before the place.
+    /// `None` while online in no channel. Before a room says the channel,
+    /// the server's name is the title.
+    pub fn of(call: &Server, error: Option<Word>, now_ms: u64) -> Option<CallCapsule> {
+        let phase = Phase::of(Some(call));
+        let channel = call.room.as_ref().and_then(my_channel);
+        let line = if let Some(why) = error {
+            CallLine::Problem(why.get().to_owned())
+        } else if phase != Phase::Online {
+            let word = phase.call_state().unwrap_or_default().get();
+            let left = phase.notice(now_ms).and_then(|n| n.retry_left);
+            let parts: Vec<&str> = std::iter::once(word).chain(left.as_deref()).collect();
+            CallLine::Waiting(strings::spoken(&parts))
+        } else {
+            channel?;
+            CallLine::Place(call.label.clone())
+        };
+        Some(CallCapsule {
+            title: channel.unwrap_or(&call.label).to_owned(),
+            line,
+        })
     }
 }
 
@@ -2667,8 +2735,14 @@ mod tests {
         let labels = choices.map(|c| c.label);
         assert_eq!(labels, [strings::ONLINE, strings::AWAY, strings::BUSY]);
         assert_eq!(choices[2].detail, Some(strings::BUSY_NOTE));
-        assert_eq!(status_value(Some(&busy)), strings::BUSY);
-        assert_eq!(status_value(None), strings::ONLINE);
+        assert_eq!(status_word(None, Some(&busy)), strings::BUSY);
+        assert_eq!(status_word(None, None), strings::ONLINE);
+        // An idle computer shows this user away, whatever they chose.
+        let idle = Member {
+            availability: Availability::Away,
+            ..member(1, 1)
+        };
+        assert_eq!(status_word(Some(&idle), None), strings::AWAY);
         assert!(!notifies(&busy));
         assert!(notifies(&fixture::settings()));
     }
@@ -2825,10 +2899,12 @@ mod tests {
         heard(&mut s, 33, 500, 116);
         assert_eq!(Signal::of(&s), Signal::Poor(33, PoorBy::Loss(232)));
         assert_eq!(Signal::of(&s).label(), "丢包 23.2%");
+        assert_eq!(Signal::of(&s).spoken(), "丢包 23.2%，较差");
         assert_eq!(Signal::of(&s).grade(), "较差");
         heard(&mut s, 33, 500, 25);
         assert_eq!(Signal::of(&s), Signal::Good(33), "5 % is good");
         assert_eq!(Signal::of(&s).label(), "延迟 33 ms");
+        assert_eq!(Signal::of(&s).spoken(), "延迟 33 ms");
         // Over 5 % by a hair is poor, though it rounds to 5.0 %.
         for (due, shown) in [(495, 51), (496, 50)] {
             heard(&mut s, 33, due, 25);
@@ -2868,6 +2944,35 @@ mod tests {
         let bars = [Signal::Measuring, Signal::Good(5), poor].map(Signal::bars);
         assert_eq!(bars, [3, 3, 2]);
         assert_eq!(Signal::Reconnecting.bars(), 0);
+    }
+
+    /// The capsule says the most pressing thing: why this user cannot talk,
+    /// then the link, then where the call is.
+    #[test]
+    fn the_call_capsule_says_what_matters_most() {
+        let of = |s: &Server, error| CallCapsule::of(s, error, 2_000).map(|c| (c.title, c.line));
+        let mut s = server(Status::Online, Some(room(1, vec![member(1, 1)])));
+        let channel = my_channel(s.room.as_ref().unwrap()).unwrap().to_owned();
+        let place = CallLine::Place(s.label.clone());
+        assert_eq!(of(&s, None), Some((channel.clone(), place)));
+        let silenced = CallLine::Problem(strings::SILENCED.get().into());
+        let said = Some((channel.clone(), silenced));
+        assert_eq!(of(&s, Some(strings::SILENCED)), said);
+
+        s.status = retrying(1, 5_000);
+        let waiting = CallLine::Waiting("正在重连，3 s".into());
+        assert_eq!(of(&s, None), Some((channel, waiting)));
+        assert_eq!(of(&s, Some(strings::SILENCED)), said);
+
+        s.room = None;
+        s.status = Status::Connecting { attempt: 0 };
+        let connecting = CallLine::Waiting("正在连接".into());
+        assert_eq!(of(&s, None), Some((s.label.clone(), connecting)));
+
+        let mut nowhere = room(1, vec![member(1, 1)]);
+        nowhere.channels.clear();
+        let nowhere = server(Status::Online, Some(nowhere));
+        assert_eq!(of(&nowhere, None), None);
     }
 
     /// With voice blocked, no round trip makes the link good, and the

@@ -1,8 +1,8 @@
 //! The root: the theme, the state, and the screens over them. One stack
 //! of pages: the root (the server rail and the channel card), the room
-//! page with its chat, watch or preview over it, and 通知 or 我, with a
-//! page of its settings over 我. The root page holds the dock and the
-//! floating window, which go and come with it.
+//! page with its chat, watch or preview over it, and 通知, 我 with
+//! 个人资料 over it, or 设置 with one of its pages over it. The root page
+//! holds the dock and the floating window, which go and come with it.
 
 use nsh_core::element::desktop::window;
 use nsh_core::prelude::*;
@@ -59,7 +59,11 @@ pub fn App() -> impl IntoElement {
                                     move || preview::page(state),
                                 ))
                                 .child(when(has(Page::Inbox), move || inbox::page(state)))
-                                .child(when(has(Page::Me), move || settings::page(state)))
+                                .child(when(has(Page::Me), move || settings::me_page(state)))
+                                .child(when(has(Page::Profile), move || {
+                                    settings::profile_page(state)
+                                }))
+                                .child(when(has(Page::Settings), move || settings::page(state)))
                                 .children(Setting::ALL.map(|s| {
                                     when(has(Page::Setting(s)), move || {
                                         settings::setting_page(state, s)

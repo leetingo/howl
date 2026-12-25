@@ -70,7 +70,7 @@ pub fn popover(state: State) -> View {
             },
         )))
         .child(crate::bot_card::popover(state, card, move || {
-            state.dock_popover.set(None)
+            state.inbox_open.set(false)
         }))
 }
 
@@ -119,7 +119,7 @@ fn read_all(state: State) -> impl IntoElement {
 /// this user to the channel.
 fn open(state: State, e: &Entry) {
     state.live.read_inbox(Some(e.id));
-    state.dock_popover.set(None);
+    state.inbox_open.set(false);
     let place = Place {
         server: e.server,
         channel: e.channel_id,

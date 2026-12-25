@@ -13,6 +13,9 @@ use nsh_core::prelude::*;
 use crate::look::{avatar, bot_tag, dot, icon, label, reach};
 use crate::state::State;
 
+/// The accessibility action of a bot's entry that opens its card.
+const CARD: &str = "card";
+
 pub fn page(state: State) -> impl IntoElement {
     let l = &PHONE;
     // Each day's heading, before its first entry.
@@ -129,6 +132,20 @@ fn entry(state: State, id: u64) -> impl IntoElement {
             e().map(|e| state.live.servers.with(|all| e.spoken(all)))
                 .unwrap_or_default()
         })
+        // One element to a screen reader: the bot's face is its action.
+        .accessibility_actions(move || {
+            (bot().then(|| nsh_core::AccessibilityActionDef {
+                name: CARD.into(),
+                label: Some(strings::OPEN_BOT_CARD.get().into()),
+            }))
+            .into_iter()
+            .collect::<Vec<_>>()
+        })
+        .on_accessibility_action(move |name: &str| {
+            if name == CARD {
+                open_card();
+            }
+        })
         .test_id("note-row")
         .on_press(move || {
             if let Some(e) = untracked(e) {
@@ -141,7 +158,7 @@ fn entry(state: State, id: u64) -> impl IntoElement {
                 .accessibility_elements_hidden(true)
                 .child(
                     when(bot, move || {
-                        view().on_press(open_card).child(avatar(
+                        view().test_id("note-bot").on_press(open_card).child(avatar(
                             face,
                             l.note_avatar,
                             || false,

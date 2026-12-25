@@ -9,7 +9,7 @@ use crate::support::{Pipe, invite, server};
 use nsh_core::prelude::AccessibilityRole;
 use nsh_testing::Headless;
 
-const ONLINE: &str = "已连接，大厅 / 杭州";
+const ONLINE: &str = "大厅，杭州";
 
 #[test]
 fn a_held_link_sends_resends_and_joins_nothing() {

@@ -16,7 +16,7 @@ use howl_ui::motion::{self, Feedback, Highlight};
 use howl_ui::scene::{self, Mark, Phase, PhaseAction, full_name, spoken_person};
 use howl_ui::theme::{PHONE, SPACE_4, colors, dimmed, weight};
 use howl_ui::update::AvailableUpdate;
-use howl_ui::{images, share, strings};
+use howl_ui::{icons, images, share, strings};
 use nsh_core::LiveRegion;
 use nsh_core::prelude::*;
 
@@ -203,7 +203,7 @@ fn update_banner(state: State, update: AvailableUpdate) -> View {
                 .flex_1()
                 .row_feedback()
                 .on_press(move || {
-                    state.show_side(Side::Me(Some(crate::state::Setting::Update)));
+                    state.show_side(Side::Settings(Some(crate::state::Setting::Update)));
                 })
                 .child(label(strings::update_available(update.version), l.body).truncate()),
         )
@@ -502,7 +502,7 @@ pub fn notice(state: State) -> impl IntoElement {
                     .justify_center()
                     .bg(move || colors().surface_window)
                     .text_color(move || colors().text_secondary)
-                    .child(crate::look::signal_icon(signal, l.icon_back))
+                    .child(icons::signal_glyph(signal, l.icon_back))
             },
         ))
         .child(when(reconnecting, move || {
@@ -793,7 +793,7 @@ fn person(state: State, id: UserId) -> impl IntoElement {
         })
         .on_press(move || {
             if untracked(me) {
-                state.show_side(Side::Me(None));
+                state.show_side(Side::Me { profile: false });
             } else if let Some(server) = untracked(|| state.live.server()) {
                 if untracked(bot) {
                     state.open_bot(server.key, id);

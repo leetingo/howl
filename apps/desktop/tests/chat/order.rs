@@ -54,5 +54,5 @@ fn people_show_by_name_before_and_after_a_reconnect() {
         assert!(shown(&app), "reordered {:?} after the cut", cut.elapsed());
     }
     assert!(pipe.accepted() > links, "the link came back");
-    assert!(named(&app, "已连接，大厅 / 杭州").is_some());
+    assert!(named(&app, "大厅，杭州").is_some());
 }

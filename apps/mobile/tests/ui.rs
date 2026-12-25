@@ -123,13 +123,13 @@ const PAGES: [&str; 12] = [
     "id:page-channel",
     "id:page-inbox",
     "id:page-me",
-    "id:page-me-status",
     "id:page-me-identity",
-    "id:page-me-voice",
-    "id:page-me-notifications",
-    "id:page-me-look",
-    "id:page-me-language",
-    "id:page-me-update",
+    "id:page-settings",
+    "id:page-settings-voice",
+    "id:page-settings-notifications",
+    "id:page-settings-look",
+    "id:page-settings-language",
+    "id:page-settings-update",
 ];
 
 /// Shows the root, the rail and the channel tree of the server shown:
@@ -156,13 +156,27 @@ fn to_servers(app: &mut Headless) {
 }
 
 /// Opens 我 from the dock.
-fn open_settings(app: &mut Headless) {
+fn open_me(app: &mut Headless) {
     to_channels(app);
     app.press("id:dock-me").unwrap();
     app.wait_for_within("id:page-me", WAIT).unwrap();
 }
 
-/// Opens the setting at `row` through 我.
+/// Opens 个人资料 through 我.
+fn open_profile(app: &mut Headless) {
+    open_me(app);
+    app.press("id:me-identity").unwrap();
+    app.wait_for_within("id:page-me-identity", WAIT).unwrap();
+}
+
+/// Opens 设置 from the dock's gear.
+fn open_settings(app: &mut Headless) {
+    to_channels(app);
+    app.press("id:dock-settings").unwrap();
+    app.wait_for_within("id:page-settings", WAIT).unwrap();
+}
+
+/// Opens the setting at `row` through 设置.
 fn open_setting(app: &mut Headless, row: &str) {
     open_settings(app);
     app.press(&format!("id:{row}")).unwrap();
@@ -1243,8 +1257,8 @@ fn flows(os: Os) -> Vec<&'static str> {
             - count(a, "id:float >> id:face-picture")
     };
     assert_eq!(faces(&app), 0, "{os:?}: no one has an avatar yet");
-    open_settings(&mut app);
-    until(&mut app, "the settings", |a| a.count("id:avatar") == 1);
+    open_me(&mut app);
+    until(&mut app, "the avatar's key", |a| a.count("id:avatar") == 1);
     // A file the core cannot read says so on the page.
     choose(&mut app, "id:avatar", "choose");
     until(&mut app, "the avatar picker", |a| {
@@ -1454,17 +1468,14 @@ fn flows(os: Os) -> Vec<&'static str> {
         back_in_hall,
     );
 
-    // 状态 on 我 says what this user chose; its page checks one of 在线,
-    // 暂离 and 请勿打扰, and takes a status text. The server shows the dot
-    // on this user's face; another's status shows on their row, their
-    // card and under their name in their sheet.
+    // 我 checks one of 在线, 暂离 and 请勿打扰, and takes a status text.
+    // The server shows the dot on this user's face; another's status shows
+    // on their row, their card and under their name in their sheet.
     covered.push(flows::STATUS);
-    open_settings(&mut app);
-    until(&mut app, "the status row", |a| {
-        named(a, "状态").is_some_and(|n| n.value.as_deref() == Some("在线"))
+    open_me(&mut app);
+    until(&mut app, "在线 checked", |a| {
+        named(a, "在线").and_then(|n| n.checked) == Some(Checked::True)
     });
-    app.tap("id:me-status");
-    app.wait_id("id:page-me-status");
     app.tap("role:radio[请勿打扰，不显示消息通知]");
     until(&mut app, "请勿打扰 checked", |a| {
         named(a, "请勿打扰，不显示消息通知").and_then(|n| n.checked) == Some(Checked::True)
@@ -1475,15 +1486,9 @@ fn flows(os: Os) -> Vec<&'static str> {
     until(&mut app, "the text kept", |a| {
         a.screen().input_text("id:status-text").unwrap() == Some("开会")
     });
-    app.back().unwrap();
-    until(
-        &mut app,
-        "the row says 请勿打扰, the server the dot",
-        |a| {
-            named(a, "状态").is_some_and(|n| n.value.as_deref() == Some("请勿打扰"))
-                && a.count("id:page-me >> id:status-dot") == 1
-        },
-    );
+    until(&mut app, "the server's dot", |a| {
+        a.count("id:page-me >> id:status-dot") == 1
+    });
     let lan = &_peers[0];
     lan.client
         .act(Action::SetAvailability(howl_client::Availability::Away));
@@ -1506,7 +1511,7 @@ fn flows(os: Os) -> Vec<&'static str> {
     lan.client
         .act(Action::SetAvailability(howl_client::Availability::Online));
     lan.client.act(Action::SetNote(None));
-    open_setting(&mut app, "me-status");
+    open_me(&mut app);
     app.tap("role:radio[在线]");
     app.clear("id:status-text").unwrap();
     app.submit("id:status-text").unwrap();
@@ -1589,7 +1594,7 @@ fn flows(os: Os) -> Vec<&'static str> {
     // foreground lets go.
     covered.push(flows::PUSH_TO_TALK);
     let mode = |app: &mut Headless, name: &str| {
-        open_setting(app, "me-voice");
+        open_setting(app, "settings-voice");
         app.press(&format!("role:radio[{name}]")).unwrap();
         until(app, "the mode", |a| {
             named(a, name).and_then(|n| n.checked) == Some(Checked::True)
@@ -1640,7 +1645,7 @@ fn flows(os: Os) -> Vec<&'static str> {
     // microphone's level; a move of the mark sets the threshold there and
     // turns 自动 off, and 自动 comes back from its switch.
     covered.push(flows::VOICE_THRESHOLD);
-    open_setting(&mut app, "me-voice");
+    open_setting(&mut app, "settings-voice");
     let auto = |a: &Headless| {
         let switch = |n: &Node| n.role == Some(AccessibilityRole::Switch);
         let mut all = nodes(a).into_iter();
@@ -2628,8 +2633,8 @@ fn sharing(app: &Headless) -> Option<Checked> {
     Some(if own { Checked::True } else { Checked::False })
 }
 
-/// What the dock says to a screen reader: this user's name, 我, then the
-/// voice line.
+/// What the dock's text says of the call to a screen reader: the channel,
+/// then the server or what is wrong, then the signal.
 fn call_line(app: &Headless) -> String {
     app.screen()
         .accessibility(Some("id:dock-line"))
@@ -3602,7 +3607,7 @@ fn the_threshold_meter_runs_only_while_it_shows() {
         let mut app = start_on(os, &dir.join("me"), system.media(os));
         welcome(&mut app, &link);
         assert!(!system.metering(), "{os:?}");
-        open_setting(&mut app, "me-voice");
+        open_setting(&mut app, "settings-voice");
         let width = |a: &Headless, id| {
             let at = a.screen().layout(id).ok().flatten();
             at.map_or(0.0, |l| l.bounds.size.width.0)
@@ -3701,7 +3706,7 @@ fn a_server_s_own_avatar_shows_there_until_removed() {
             let all = a.count("id:face-picture");
             all - a.count("id:float >> id:face-picture")
         };
-        open_setting(&mut app, "me-identity");
+        open_profile(&mut app);
         until(&mut app, "the server's avatar", |a| {
             a.count("id:server-avatar") == 1
         });
@@ -3769,7 +3774,7 @@ fn a_long_server_name_leaves_its_settings_row_usable() {
             let (link, _) = server(name);
             let dirs = tempfile::tempdir().unwrap();
             let mut app = enter(os, &dirs.path().join("me"), &link);
-            open_setting(&mut app, "me-identity");
+            open_profile(&mut app);
             until(&mut app, "the server's row", |a| {
                 a.count("id:server-name") == 1
             });
@@ -4821,7 +4826,7 @@ fn the_watch_page_s_mic_key_is_the_call_bar_s() {
             pressed(a, "闭麦") == Some(Checked::False)
         });
 
-        open_setting(&mut app, "me-voice");
+        open_setting(&mut app, "settings-voice");
         app.tap("role:radio[按键说话]");
         until(&mut app, "ptt selected", |a| {
             named(a, "按键说话").and_then(|n| n.checked) == Some(Checked::True)
@@ -5278,12 +5283,8 @@ fn the_microphone_moves_only_with_the_users_choice() {
     });
 }
 
-/// A first connection (attempt 0) reads 正在连接 while dialing. The
-/// dock's capsule stands for the call: before its room comes, it shows
-/// the call's server, not 我.
-#[test]
-fn first_connection_reads_connecting_while_dialing() {
-    let Some(_one) = own_app() else { return };
+/// A server that takes connections and never answers: its link and host.
+fn silent_server() -> (String, String) {
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = silent.local_addr().unwrap();
     std::thread::spawn(move || {
@@ -5297,6 +5298,48 @@ fn first_connection_reads_connecting_while_dialing() {
         channel: None,
     }
     .link();
+    (link, addr.ip().to_string())
+}
+
+/// Whether the dock's call is the current item.
+fn call_is_here(app: &Headless) -> bool {
+    let line = app.screen().accessibility(Some("id:dock-line")).unwrap();
+    line.unwrap().selected
+}
+
+/// The call on a server that has not answered, with another in view: the
+/// dock's text leads back to the call's server, and there is current.
+#[test]
+fn the_dock_leads_to_a_call_still_connecting() {
+    both_os(|os, dir| {
+        let (hangzhou, _) = server("杭州");
+        let mut app = enter(os, &dir.join("me"), &hangzhou);
+        to_channels(&mut app);
+        until(&mut app, "the call in 大厅", |a| {
+            call_line(a).starts_with("大厅，杭州")
+        });
+        assert!(!call_is_here(&app), "{os:?}: it opens the room");
+        let (link, host) = silent_server();
+        add_server(&mut app, &link);
+        until(&mut app, "the call connecting", |a| {
+            call_line(a) == format!("{host}，正在连接") && call_is_here(a)
+        });
+        pick_server(&mut app, "杭州");
+        until(&mut app, "the way back", |a| !call_is_here(a));
+        app.tap("id:dock-line");
+        until(&mut app, "the call's server in view", call_is_here);
+        assert_eq!(app.count("id:page-home"), 1, "{os:?}");
+    });
+}
+
+/// A first connection (attempt 0) reads 正在连接 while dialing. The
+/// dock's text stands for the call: before its room comes, it says the
+/// call's server, and with that server in view it is the current item.
+/// The face opens 我.
+#[test]
+fn first_connection_reads_connecting_while_dialing() {
+    let Some(_one) = own_app() else { return };
+    let (link, host) = silent_server();
     let dirs = tempfile::tempdir().unwrap();
     let mut app = start(Os::Ios, &dirs.path().join("me"));
     app.wait_id("role:button[加入]");
@@ -5306,17 +5349,18 @@ fn first_connection_reads_connecting_while_dialing() {
     until(&mut app, "link pasted", |a| shows_destination(a, &link));
     app.tap("role:button[加入]");
     // Before it answers, the server goes by its host.
-    let row = format!("{}，正在连接", addr.ip());
+    let row = format!("{host}，正在连接");
     until(&mut app, "connecting on attempt 0", |a| {
         a.screen().shows("正在连接")
     });
-    // The dock says the same and still opens 我, and the floating window
-    // waits for a room.
-    until(&mut app, "the dock connecting", |a| {
-        call_line(a) == "林舟，我，正在连接"
-    });
+    // The dock says the same, and the floating window waits for a room.
+    until(&mut app, "the dock connecting", |a| call_line(a) == row);
     assert_eq!(app.count("id:float"), 0, "no room yet");
+    assert!(call_is_here(&app), "the server's tree is in view");
     app.tap("id:dock-line");
+    app.settle();
+    assert_eq!(app.count("id:page-home"), 1, "nowhere else to go");
+    app.tap("id:dock-me");
     app.wait_id("id:page-me");
     to_servers(&mut app);
     until(&mut app, "the server's row connecting", |a| {
@@ -5581,7 +5625,7 @@ fn identity_file(os: Os) {
         *Keypair::from_private(private.try_into().unwrap()).public()
     };
     let mine = on_disk(&me);
-    open_setting(&mut app, "me-identity");
+    open_profile(&mut app);
     assert!(shows(&app, strings::ONE_DEVICE_ONLINE));
 
     let shared = JsonValue::from_iter([("action", JsonValue::from("shared"))]);
@@ -5678,7 +5722,7 @@ fn mic_test(os: Os) {
     let off =
         |a: &Headless, why| named(a, "试音").is_some_and(|n| n.disabled) && named(a, why).is_some();
     let on = |a: &Headless| named(a, "试音").is_some_and(|n| !n.disabled);
-    open_setting(&mut app, "me-voice");
+    open_setting(&mut app, "settings-voice");
     until(&mut app, "off in voice", |a| off(a, "语音中无法试音"));
     // 离开语音 keeps the server connected: 试音 needs no disconnect.
     open_my_channel(&mut app);
@@ -5688,7 +5732,7 @@ fn mic_test(os: Os) {
     });
 
     app.answer_dialogs_myself();
-    open_setting(&mut app, "me-voice");
+    open_setting(&mut app, "settings-voice");
     until(&mut app, "on out of voice", on);
     app.tap("role:button[试音]");
     until(&mut app, "the question", |a| a.pending_dialog().is_some());
@@ -5824,7 +5868,7 @@ fn chinese_shown(app: &Headless) -> Vec<String> {
 }
 
 /// Drives `flows::LANGUAGE`: on an English system 跟随系统 speaks English
-/// from the first launch on; 中文 in 我 turns every word shown to Chinese
+/// from the first launch on; 中文 in 设置 turns every word shown to Chinese
 /// at once and holds at the next start; 跟随系统 gives English back.
 fn language(os: Os) {
     let (link, _) = server("杭州");
@@ -5844,8 +5888,10 @@ fn language(os: Os) {
     app.tap("role:button[Join]");
     until(&mut app, "the room", |a| named(a, "大厅").is_some());
     assert_eq!(chinese_shown(&app), Vec::<String>::new(), "{os:?}: room");
-    open_settings(&mut app);
+    open_me(&mut app);
     assert_eq!(chinese_shown(&app), Vec::<String>::new(), "{os:?}: Me");
+    open_settings(&mut app);
+    assert_eq!(chinese_shown(&app), Vec::<String>::new(), "{os:?}: list");
     for row in ["Appearance", "Language"] {
         assert_eq!(
             named(&app, row).and_then(|n| n.value).as_deref(),
@@ -5854,23 +5900,23 @@ fn language(os: Os) {
         );
     }
 
-    app.tap("id:me-language");
-    app.wait_id("id:page-me-language");
+    app.tap("id:settings-language");
+    app.wait_id("id:page-settings-language");
     app.tap("id:language >> role:radio[中文]");
     until(&mut app, "Chinese at once", |a| {
         named(a, "语言").is_some() && named(a, "Language").is_none()
     });
     app.back().unwrap();
-    until(&mut app, "Chinese on 我", |a| {
+    until(&mut app, "Chinese on 设置", |a| {
         named(a, "外观").is_some()
             && named(a, "语言").and_then(|n| n.value).as_deref() == Some("中文")
     });
     drop(app);
     let mut app = boot(os, &dir, english());
     until(&mut app, "Chinese at the next start", |a| {
-        named(a, "大厅").is_some() && call_line(a).starts_with("林舟，我，")
+        named(a, "大厅").is_some() && call_line(a).starts_with("大厅，杭州")
     });
-    open_setting(&mut app, "me-language");
+    open_setting(&mut app, "settings-language");
     app.tap("id:language >> role:radio[跟随系统]");
     until(&mut app, "English again", |a| {
         named(a, "Language").is_some()
@@ -5914,24 +5960,23 @@ fn first_launch_tour_follows_the_real_settings_and_stops_after_done() {
         };
         let veil = (0.0, 0.0, screen.0, screen.1);
         assert_eq!(place(&app, "id:guide-veil"), veil);
-        points_to(&app, "id:dock-me");
+        points_to(&app, "id:dock-settings");
+        // 我 is no step of the tour, which goes on past a visit there.
         app.tap("id:dock-me");
-        app.wait_id("id:me-voice");
+        app.wait_id("id:page-me");
+        app.wait_gone("id:guide-veil");
+        app.back().unwrap();
+        app.wait_id("id:guide-veil");
+        app.tap("id:dock-settings");
+        app.wait_id("id:settings-voice");
         if os == Os::Ios {
-            under_ios_bar(&mut app, "id:page-me");
+            under_ios_bar(&mut app, "id:page-settings");
         }
         assert_eq!(app.count("id:guide-cursor"), 1);
-        points_to(&app, "id:me-voice");
-        app.tap("id:me-voice");
-        for page in [
-            "voice",
-            "notifications",
-            "look",
-            "identity",
-            "language",
-            "update",
-        ] {
-            let selector = format!("id:page-me-{page}");
+        points_to(&app, "id:settings-voice");
+        app.tap("id:settings-voice");
+        for page in ["voice", "notifications", "look", "language", "update"] {
+            let selector = format!("id:page-settings-{page}");
             app.wait_id(&selector);
             if os == Os::Ios {
                 under_ios_bar(&mut app, &selector);
@@ -5952,13 +5997,13 @@ fn first_launch_tour_follows_the_real_settings_and_stops_after_done() {
         }
         app.wait_gone("id:guide-veil");
         app.wait_gone("id:guide-cursor");
-        app.wait_gone("id:page-me-update");
-        app.wait_gone("id:page-me");
+        app.wait_gone("id:page-settings-update");
+        app.wait_gone("id:page-settings");
         app.wait_id("id:dock-me");
         drop(app);
         let mut returning = start(os, &dir);
         returning.wait_id("id:dock-me");
-        open_setting(&mut returning, "me-voice");
+        open_setting(&mut returning, "settings-voice");
         assert_eq!(returning.count("id:guide-cursor"), 0);
         assert_eq!(returning.count("id:guide-veil"), 0);
         assert_eq!(
@@ -5974,13 +6019,13 @@ fn first_launch_notification_leaves_the_settings_tour() {
         let (link, key) = server("杭州");
         let dir = dir.join("me");
         let mut app = enter(os, &dir, &link);
-        open_setting(&mut app, "me-voice");
+        open_setting(&mut app, "settings-voice");
         app.wait_id("id:guide-next");
         app.back().unwrap();
-        app.wait_id("id:page-me");
-        app.wait_gone("id:page-me-voice");
-        points_to(&app, "id:me-voice");
-        app.tap("id:me-notifications");
+        app.wait_id("id:page-settings");
+        app.wait_gone("id:page-settings-voice");
+        points_to(&app, "id:settings-voice");
+        app.tap("id:settings-notifications");
         app.wait_id("id:guide-next");
         press_note(&mut app, &note_id(key, support::id_of(0)));
         app.wait_id("id:message");
@@ -6195,19 +6240,12 @@ fn first_launch_tour_keeps_guide_buttons_clear_on_small_and_turned_phones() {
         };
         app.wait_id("id:guide-veil");
         check(&mut app, None);
-        app.tap("id:dock-me");
-        app.wait_id("id:me-voice");
-        check(&mut app, Some("id:me-voice"));
-        app.tap("id:me-voice");
-        for page in [
-            "voice",
-            "notifications",
-            "look",
-            "identity",
-            "language",
-            "update",
-        ] {
-            app.wait_id(&format!("id:page-me-{page}"));
+        app.tap("id:dock-settings");
+        app.wait_id("id:settings-voice");
+        check(&mut app, Some("id:settings-voice"));
+        app.tap("id:settings-voice");
+        for page in ["voice", "notifications", "look", "language", "update"] {
+            app.wait_id(&format!("id:page-settings-{page}"));
             check(&mut app, None);
             app.tap("id:guide-next");
         }
@@ -6352,11 +6390,11 @@ fn first_launch_takes_only_what_the_core_accepts() {
     });
 }
 
-/// A name typed on 我 is kept when the page closes without Enter.
+/// A name typed on 个人资料 is kept when the page closes without Enter.
 #[test]
 fn a_name_typed_in_settings_is_kept() {
     both_room(|os, mut app, _link, _dir| {
-        open_setting(&mut app, "me-identity");
+        open_profile(&mut app);
         app.wait_id("id:name");
         assert_eq!(
             input_role(&app, "id:name"),
@@ -6367,7 +6405,7 @@ fn a_name_typed_in_settings_is_kept() {
         app.type_text("id:name", "林小舟").unwrap();
         to_channels(&mut app);
         app.wait_gone("id:name");
-        open_setting(&mut app, "me-identity");
+        open_profile(&mut app);
         until(&mut app, "the new name", |a| {
             a.screen().input_text("id:name").unwrap() == Some("林小舟")
         });
@@ -6502,6 +6540,80 @@ fn a_network_that_blocks_udp_shows_that_voice_does_not_work() {
     });
 }
 
+/// The color each canvas fills with, by its view, from the drawings the
+/// app mounts after this call.
+type Fills = Arc<Mutex<std::collections::HashMap<nsh_core::NodeId, u32>>>;
+
+fn watch_fills(app: &mut Headless) -> Fills {
+    use nsh_core::canvas::{CanvasOp, Paint};
+    let fills = Fills::default();
+    let seen = fills.clone();
+    app.observe(move |_, batch| {
+        for item in &batch.items {
+            let nsh_core::MountItem::Canvas { id, drawing } = item else {
+                continue;
+            };
+            let fill = drawing.ops.iter().find_map(|op| match op {
+                CanvasOp::FillStyle(Paint::Color(c)) => Some(c.0),
+                _ => None,
+            });
+            if let Some(fill) = fill {
+                seen.lock().unwrap().insert(*id, fill);
+            }
+        }
+    });
+    fills
+}
+
+/// The color of the one canvas in the view `selector` names.
+fn fill_in(app: &Headless, fills: &Fills, selector: &str) -> u32 {
+    let within = app.screen().id(selector).unwrap();
+    let nodes = app.screen().layout_nodes();
+    let inside = |mut id| loop {
+        if id == within {
+            return true;
+        }
+        match nodes.iter().find(|n| n.id == id) {
+            Some(n) if n.parent != id => id = n.parent,
+            _ => return false,
+        }
+    };
+    let drawn: Vec<_> = (nodes.iter())
+        .filter(|n| n.kind == nsh_core::ViewKind::Canvas && inside(n.id))
+        .collect();
+    let [canvas] = drawn[..] else {
+        panic!("{} canvases in {selector}", drawn.len());
+    };
+    fills.lock().unwrap()[&canvas.id]
+}
+
+/// The signal's color says how the link is, in the room page's title as on
+/// the dock: the accent while it is good, the warning where no voice gets
+/// through.
+#[test]
+fn the_signal_s_color_says_how_the_link_is() {
+    both_os(|os, dir| {
+        let p = howl_ui::theme::Theme::Light.palette();
+        let (link, _) = server("杭州");
+        for (name, link, says, ink) in [
+            ("good", link.clone(), " ms", p.accent_text),
+            ("blocked", without_udp(&link), "语音不通", p.warning),
+        ] {
+            let mut app = start(os, &dir.join(name));
+            let fills = watch_fills(&mut app);
+            welcome(&mut app, &link);
+            app.tap("role:button[大厅]");
+            until(&mut app, "the title", |a| room_title(a).ends_with(says));
+            let title = fill_in(&app, &fills, "id:room-title");
+            assert_eq!(title, ink.to_packed().0, "{os:?}: the title, {name}");
+            app.back().unwrap();
+            until(&mut app, "the dock", |a| a.count("id:dock-place") == 1);
+            let dock = fill_in(&app, &fills, "id:dock-line");
+            assert_eq!(dock, ink.to_packed().0, "{os:?}: the dock, {name}");
+        }
+    });
+}
+
 fn in_channel(app: &Headless, channel: &str) -> bool {
     let all = nodes(app);
     let row = all
@@ -6561,7 +6673,7 @@ fn a_message_in_the_back_shows_a_note_that_opens_its_chat() {
             e.lifecycle = Lifecycle::Active;
         })
         .unwrap();
-        open_setting(&mut app, "me-notifications");
+        open_setting(&mut app, "settings-notifications");
         until(&mut app, "the check", |a| asked(a).len() == 3);
         assert!(
             matches!(
@@ -6604,7 +6716,7 @@ fn a_message_in_the_back_shows_a_note_that_opens_its_chat() {
         pick_server(&mut app, "杭州");
         app.tap("role:button[游戏开黑]");
         until(&mut app, "in 游戏开黑", |a| in_channel(a, "游戏开黑"));
-        open_setting(&mut app, "me-identity");
+        open_profile(&mut app);
         app.wait_id("id:name");
         let note = [notification.id.clone()];
         assert_eq!(notes_shown(&app), note, "{os:?}: not seen yet");
@@ -6790,6 +6902,42 @@ fn shows_whole(app: &Headless, id: &str) -> bool {
     !texts.is_empty() && texts.iter().all(|t| drawn_width(&t.text) <= room)
 }
 
+/// 我 holds what is this user's own and 设置 the app's settings; no row is
+/// on both.
+#[test]
+fn me_and_settings_hold_each_row_once() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let mut app = enter(os, &dir.join("me"), &link);
+        let mine = ["id:avatar", "id:status", "id:status-text", "id:me-identity"];
+        let settings = [
+            "id:settings-voice",
+            "id:settings-notifications",
+            "id:settings-look",
+            "id:settings-language",
+            "id:settings-update",
+        ];
+        for (page, here, elsewhere) in [
+            ("id:page-me", &mine[..], &settings[..]),
+            ("id:page-settings", &settings[..], &mine[..]),
+        ] {
+            match page {
+                "id:page-me" => open_me(&mut app),
+                _ => open_settings(&mut app),
+            }
+            let tops: Vec<_> = here.iter().map(|id| place(&app, id).1).collect();
+            assert!(tops.is_sorted(), "{os:?} {page}: {tops:?}");
+            for id in here {
+                let height = place(&app, id).3;
+                assert!(height >= 44.0, "{os:?} {id}: {height} high");
+            }
+            for id in elsewhere {
+                assert_eq!(app.count(id), 0, "{os:?} {page}: {id}");
+            }
+        }
+    });
+}
+
 /// On iOS too, 我 scrolls its last row clear of the home indicator: no
 /// dock stands over it.
 #[test]
@@ -6803,17 +6951,17 @@ fn ios_me_scrolls_its_last_row_clear_of_the_home_indicator() {
     };
     let mut app = boot(Os::Ios, &dirs.path().join("me"), device);
     welcome(&mut app, &link);
-    open_settings(&mut app);
+    open_me(&mut app);
     // A page that fits cannot scroll; one that does not ends here.
     let _ = app.scroll("id:page-me", px(4000.0));
     app.settle();
     assert_eq!(app.count("id:dock"), 0, "no dock on 我");
     let (_, page_top, _, page_height) = place(&app, "id:page-me");
     let indicator = page_top + page_height - 34.0;
-    let (_, top, _, height) = place(&app, "id:me-language");
+    let (_, top, _, height) = place(&app, "id:me-identity");
     assert!(
         top + height <= indicator + 0.5,
-        "语言 ends at {}, under the home indicator from {indicator}",
+        "个人资料 ends at {}, under the home indicator from {indicator}",
         top + height
     );
 }
@@ -7329,9 +7477,8 @@ fn an_avatar_s_rings_follow_the_shared_table_and_the_ground() {
         let (_, _, width, _) = place(&app, &ring);
         assert_eq!(width, size + 2.0 * (gap + line), "{os:?}");
 
-        open_setting(&mut app, "me-status");
+        open_me(&mut app);
         app.tap("role:radio[请勿打扰，不显示消息通知]");
-        app.back().unwrap();
         let ring_of = |a: &Headless, dot: &str| {
             let style = a.screen().view_style(dot).unwrap().unwrap();
             style.border_colors[0]
@@ -8518,8 +8665,8 @@ fn lobby_join_shows_reason_when_saved_name_is_invalid() {
             a.screen().shows("名字不可用") && named(a, "加入").is_none()
         });
 
-        // Fixing the name in Settings clears the reason and lets 加入 connect.
-        open_setting(&mut app, "me-identity");
+        // Fixing the name in 个人资料 clears the reason and lets 加入 connect.
+        open_profile(&mut app);
         app.wait_id("id:name");
         app.clear("id:name").unwrap();
         app.type_text("id:name", "林舟").unwrap();
@@ -8751,7 +8898,7 @@ fn settings_shows_refused_name_and_saves_on_blur() {
         let (link, _) = server("杭州");
         let peer = Peer::join(&dir.join("xu"), &link, "老许", 0, false);
         let mut app = enter(os, &dir.join("me"), &link);
-        open_setting(&mut app, "me-identity");
+        open_profile(&mut app);
         app.wait_id("id:name");
 
         app.clear("id:name").unwrap();
@@ -8795,7 +8942,7 @@ fn a_server_takes_its_own_name_in_settings() {
         let (link, _) = server("杭州");
         let peer = Peer::join(&dir.join("xu"), &link, "老许", 0, false);
         let mut app = enter(os, &dir.join("me"), &link);
-        open_setting(&mut app, "me-identity");
+        open_profile(&mut app);
         app.wait_for_within("role:textbox[杭州的名字]", WAIT)
             .unwrap();
         assert!(app.screen().shows("在各服务器显示为"), "{os:?}");
@@ -9138,7 +9285,8 @@ fn a_denied_microphone_shows_why_and_the_room_plays_on() {
         welcome(&mut app, &link);
         system.say(AudioEvent::Microphone { allowed: false });
         until(&mut app, "the reason in the dock", |a| {
-            call_line(a).ends_with("，未允许使用麦克风") && named(a, "阿岚，正在说话").is_some()
+            call_line(a).starts_with("大厅，未允许使用麦克风")
+                && named(a, "阿岚，正在说话").is_some()
         });
         open_my_channel(&mut app);
         until(&mut app, "the reason in the call bar", |a| {
@@ -9212,7 +9360,7 @@ fn voice_settings_offer_noise_suppression_echo_cancellation_and_no_device() {
         let system = System::default();
         let mut app = start_on(os, &dir.join("me"), system.media(os));
         welcome(&mut app, &link);
-        open_setting(&mut app, "me-voice");
+        open_setting(&mut app, "settings-voice");
         until(&mut app, "noise suppression on", |a| {
             named(a, "降噪").map(|n| (n.role, n.checked))
                 == Some((Some(AccessibilityRole::Switch), Some(Checked::True)))
@@ -9246,11 +9394,11 @@ fn an_interruption_keeps_the_call_and_says_why() {
         let mut app = start_on(os, &dir.join("me"), system.media(os));
         welcome(&mut app, &link);
         until(&mut app, "the call", |a| {
-            call_line(a).ends_with("大厅 · 杭州")
+            call_line(a).starts_with("大厅，杭州")
         });
         system.say(AudioEvent::Failed(AudioError::Interrupted));
         until(&mut app, "the reason in the dock", |a| {
-            call_line(a).ends_with("，系统正在使用音频")
+            call_line(a).starts_with("大厅，系统正在使用音频")
         });
         open_my_channel(&mut app);
         until(&mut app, "the reason", |a| {
@@ -9459,7 +9607,7 @@ fn the_cue_switch_silences_the_cues() {
         let mut app = start_on(os, &dir.join("me"), system.media(os));
         welcome(&mut app, &link);
         until(&mut app, "the join cue", |_| system.cues() == [Cue::Join]);
-        open_setting(&mut app, "me-notifications");
+        open_setting(&mut app, "settings-notifications");
         let checked = |a: &Headless| named(a, "提示音").and_then(|n| n.checked);
         until(&mut app, "提示音 on", |a| {
             checked(a) == Some(Checked::True)
@@ -9473,7 +9621,7 @@ fn the_cue_switch_silences_the_cues() {
         until(&mut app, "muted", |a| named(a, "取消闭麦").is_some());
         app.tick(200);
         assert_eq!(system.cues(), [Cue::Join], "{os:?}: a cue with 提示音 off");
-        open_setting(&mut app, "me-notifications");
+        open_setting(&mut app, "settings-notifications");
         app.tap("role:switch[提示音]");
         until(&mut app, "提示音 on again", |a| {
             checked(a) == Some(Checked::True)
@@ -9500,7 +9648,7 @@ fn an_audio_problem_replaces_hold_to_talk_until_cleared() {
         system.media(Os::Android),
     );
     welcome(&mut app, &link);
-    open_setting(&mut app, "me-voice");
+    open_setting(&mut app, "settings-voice");
     app.tap("role:radio[按键说话]");
     until(&mut app, "ptt selected", |a| {
         named(a, "按键说话").and_then(|n| n.checked) == Some(Checked::True)
@@ -9612,7 +9760,7 @@ fn a_hold_cut_short_by_the_back_never_talks() {
     let dirs = tempfile::tempdir().unwrap();
     let mut app = start(Os::Android, &dirs.path().join("me"));
     welcome(&mut app, &link);
-    open_setting(&mut app, "me-voice");
+    open_setting(&mut app, "settings-voice");
     app.tap("role:radio[按键说话]");
     until(&mut app, "ptt selected", |a| {
         named(a, "按键说话").and_then(|n| n.checked) == Some(Checked::True)
@@ -9641,7 +9789,7 @@ fn a_hold_cut_short_by_the_back_never_talks() {
 #[test]
 fn a_drift_of_the_finger_keeps_the_talk() {
     both_room(|os, mut app, _, _| {
-        open_setting(&mut app, "me-voice");
+        open_setting(&mut app, "settings-voice");
         app.tap("role:radio[按键说话]");
         until(&mut app, "ptt selected", |a| {
             named(a, "按键说话").and_then(|n| n.checked) == Some(Checked::True)
@@ -9687,7 +9835,7 @@ fn a_drift_of_the_finger_keeps_the_talk() {
             pressed(a, "按住说话") == Some(Checked::False)
         });
 
-        open_setting(&mut app, "me-voice");
+        open_setting(&mut app, "settings-voice");
         app.tap("role:radio[语音激活]");
         open_my_channel(&mut app);
         until(&mut app, "the mute key", |a| pressed(a, "闭麦").is_some());
@@ -9700,7 +9848,7 @@ fn a_drift_of_the_finger_keeps_the_talk() {
 
 /// The channel tree leads to the room page, with its cards and the call
 /// bar, and back; the dock and the floating window show only on the
-/// root, so 通知, 我 and its settings pages show neither. 断开连接 on the
+/// root, so 通知, 设置 and its pages show neither. 断开连接 on the
 /// rail ends the call with the link, and the server says 已离开.
 #[test]
 fn the_root_leads_to_the_room_and_back_and_leaving_shows_the_tree() {
@@ -9731,11 +9879,11 @@ fn the_root_leads_to_the_room_and_back_and_leaving_shows_the_tree() {
             count(a, "id:dock") == 0 && count(a, "id:float") == 0
         });
         open_settings(&mut app);
-        until(&mut app, "我 with no dock and no float", |a| {
+        until(&mut app, "设置 with no dock and no float", |a| {
             count(a, "id:dock") == 0 && count(a, "id:float") == 0
         });
-        app.tap("id:me-voice");
-        app.wait_id("id:page-me-voice");
+        app.tap("id:settings-voice");
+        app.wait_id("id:page-settings-voice");
         until(&mut app, "语音 with no dock and no float", |a| {
             count(a, "id:dock") == 0 && count(a, "id:float") == 0
         });
@@ -10232,7 +10380,11 @@ fn a_link_joined_from_a_page_shows_its_server() {
     let (link, _) = server("杭州");
     let dirs = tempfile::tempdir().unwrap();
     let mut app = enter(Os::Android, &dirs.path().join("me"), &link);
-    for (page, name) in [("me", "周末车队"), ("inbox", "深夜电台")] {
+    for (page, name) in [
+        ("me", "周末车队"),
+        ("inbox", "深夜电台"),
+        ("settings", "自习室"),
+    ] {
         let (other, _) = server(name);
         app.press(&format!("id:dock-{page}")).unwrap();
         app.wait_for_within(&format!("id:page-{page}"), WAIT)
@@ -10489,10 +10641,10 @@ fn every_page_s_last_row_scrolls_clear_of_the_bars() {
         screen - nav
     );
 
-    open_settings(&mut app);
+    open_me(&mut app);
     let _ = app.scroll("id:page-me", px(2000.0));
     app.settle();
-    let (_, top, _, height) = place(&app, "id:me-language");
+    let (_, top, _, height) = place(&app, "id:me-identity");
     assert!(
         top + height <= screen - nav + 0.5,
         "the last row ends at {}, under the bar from {}",
@@ -10612,8 +10764,8 @@ fn a_web_address_in_the_chat_is_a_link_that_opens() {
 }
 
 /// The root: the rail with a mark per saved server, the one in view
-/// selected and the call's marked; the dock with this user's name, where
-/// the call is, and the bell, which open 我 and 通知 and come back.
+/// selected and the call's marked; the dock, whose face, call and bell open
+/// 我, the call's room and 通知, which come back.
 #[test]
 fn the_root_holds_the_rail_and_the_dock() {
     both_os(|os, dir| {
@@ -10622,7 +10774,7 @@ fn the_root_holds_the_rail_and_the_dock() {
         let mut app = enter(os, &dir.join("me"), &hangzhou);
         to_channels(&mut app);
         until(&mut app, "the dock", |a| {
-            call_line(a) == "林舟，我，大厅 · 杭州"
+            call_line(a).starts_with("大厅，杭州")
         });
         assert_eq!(app.count("id:rail-server"), 1, "{os:?}");
         assert_eq!(server_row(&app, "杭州").as_deref(), Some("杭州，你在大厅"));
@@ -10641,23 +10793,23 @@ fn the_root_holds_the_rail_and_the_dock() {
             "{os:?}: the call's server carries the voice mark"
         );
         // Showing 杭州 leaves the call where it is: the dock and the
-        // floating window still tell it. In the call too, the dock's name
-        // line opens 我, and the window opens the call's room.
+        // floating window still tell it, and each opens the call's room.
         pick_server(&mut app, "杭州");
         app.tick(300);
-        assert_eq!(call_line(&app), "林舟，我，大厅 · 周末车队", "{os:?}");
+        assert!(call_line(&app).starts_with("大厅，周末车队"), "{os:?}");
         assert!(
             server_row(&app, "周末车队").is_some_and(|r| r.ends_with("你在大厅")),
             "{os:?}: the call stays on 周末车队"
         );
         assert_eq!(app.count("id:float"), 1, "{os:?}");
-        app.tap("id:dock-line");
-        app.wait_id("id:page-me");
-        to_channels(&mut app);
-        app.tap("id:float");
-        until(&mut app, "the call's room", |a| {
-            a.count("id:page-channel") == 1 && a.count("id:leave") == 1
-        });
+        for way in ["id:dock-line", "id:float"] {
+            pick_server(&mut app, "杭州");
+            app.tap(way);
+            until(&mut app, "the call's room", |a| {
+                a.count("id:page-channel") == 1 && a.count("id:leave") == 1
+            });
+            to_channels(&mut app);
+        }
         to_channels(&mut app);
         until(&mut app, "the call's server in view", |a| {
             nodes(a)
@@ -10680,6 +10832,55 @@ fn the_root_holds_the_rail_and_the_dock() {
         app.wait_gone("id:page-me");
         assert_eq!(app.count("id:page-home"), 1, "{os:?}");
         assert_eq!(app.count("id:float"), 1, "{os:?}");
+    });
+}
+
+/// Each part of the dock has one action and a finger's room of its own.
+/// In a call the text goes to the call's room; out of one it says who this
+/// user is and opens 我 as the face does, which a screen reader hears from
+/// the face alone. No part and no line moves as the call ends.
+#[test]
+fn the_dock_s_parts_have_one_action_each_and_keep_their_places() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let mut app = enter(os, &dir.join("me"), &link);
+        to_channels(&mut app);
+        let parts = ["me", "line", "inbox", "settings"].map(|p| format!("id:dock-{p}"));
+        let check = |app: &mut Headless, text: &str, opens: [&str; 4]| {
+            app.settle();
+            let at = parts.each_ref().map(|p| place(app, p));
+            for (part, (_, _, width, height)) in parts.iter().zip(at) {
+                assert!(
+                    width >= 44.0 && height >= 44.0,
+                    "{os:?} {part}: {width} x {height}"
+                );
+            }
+            for two in at.windows(2) {
+                assert!(two[0].0 + two[0].2 <= two[1].0, "{os:?}: {two:?} overlap");
+            }
+            for (part, page) in parts.iter().zip(opens) {
+                app.tap(part);
+                app.wait_id(page);
+                to_channels(app);
+                app.wait_id("id:dock");
+                app.settle();
+            }
+            let (_, top, _, height) = place(app, &format!("id:dock-line >> text:{text}"));
+            (at, top, height)
+        };
+        until(&mut app, "the call", |a| call_line(a).starts_with("大厅，"));
+        assert!(named(&app, "林舟，在线").is_some(), "{os:?}: the face");
+        let [me, inbox, settings] = ["id:page-me", "id:page-inbox", "id:page-settings"];
+        let in_call = check(&mut app, "大厅", [me, "id:page-channel", inbox, settings]);
+
+        open_my_channel(&mut app);
+        app.tap("role:button[离开语音]");
+        app.wait_gone("id:call");
+        to_channels(&mut app);
+        until(&mut app, "no call", |a| a.count("id:dock-place") == 0);
+        assert_eq!(call_line(&app), "", "{os:?}: the face alone says it");
+        let out = check(&mut app, "林舟", [me, me, inbox, settings]);
+        assert_eq!(out, in_call, "{os:?}: something moved");
     });
 }
 
@@ -11046,23 +11247,23 @@ fn a_pushed_page_runs_its_fill_under_the_ios_bar() {
         app.back().unwrap();
         app.wait_gone("id:page-inbox");
 
-        open_setting(&mut app, "me-language");
-        check(&mut app, "id:page-me-language");
+        open_setting(&mut app, "settings-language");
+        check(&mut app, "id:page-settings-language");
         app.back().unwrap();
-        app.wait_gone("id:page-me-language");
-        check(&mut app, "id:page-me");
+        app.wait_gone("id:page-settings-language");
+        check(&mut app, "id:page-settings");
         // The last row still scrolls clear of the home indicator.
-        let _ = app.scroll("id:page-me", px(4000.0));
+        let _ = app.scroll("id:page-settings", px(4000.0));
         app.settle();
-        let (_, page_top, _, page_height) = place(&app, "id:page-me");
-        let (_, top, _, height) = place(&app, "id:me-language");
+        let (_, page_top, _, page_height) = place(&app, "id:page-settings");
+        let (_, top, _, height) = place(&app, "id:settings-language");
         assert!(
             top + height <= page_top + page_height - 34.0 + 0.5,
             "{os:?}: 语言 ends at {}",
             top + height
         );
         app.back().unwrap();
-        app.wait_gone("id:page-me");
+        app.wait_gone("id:page-settings");
 
         press_add(&mut app);
         app.wait_id("id:invite");
@@ -11157,8 +11358,8 @@ fn check_update(os: Os) {
     let mut app = boot(os, &dirs.path().join("me"), Device::default());
     welcome(&mut app, &link);
 
-    open_setting(&mut app, "me-update");
-    app.wait_id("id:page-me-update");
+    open_setting(&mut app, "settings-update");
+    app.wait_id("id:page-settings-update");
     app.wait_id("id:check-update");
     app.tap("id:check-update");
 

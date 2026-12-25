@@ -24,7 +24,7 @@ fn an_address_alone_joins_an_open_server_and_a_dead_one_says_so() {
         Some(crate::support::invite(hz)),
     ));
     until(&mut app, "the call in 杭州", |a| {
-        named(a, "已连接，大厅 / 杭州").is_some()
+        named(a, "大厅，杭州").is_some()
     });
 
     // Nothing listens at this address.
@@ -38,10 +38,7 @@ fn an_address_alone_joins_an_open_server_and_a_dead_one_says_so() {
     until(&mut app, "why it failed", |a| {
         a.screen().texts().contains(&"无法连接到此地址")
     });
-    assert!(
-        named(&app, "已连接，大厅 / 杭州").is_some(),
-        "the call stays"
-    );
+    assert!(named(&app, "大厅，杭州").is_some(), "the call stays");
     // An edit clears the line.
     app.clear("id:address").unwrap();
     until(&mut app, "the line gone", |a| {
@@ -52,7 +49,7 @@ fn an_address_alone_joins_an_open_server_and_a_dead_one_says_so() {
     // the call there.
     app.type_text("id:address", &open.to_string()).unwrap();
     app.press("role:button[加入]").unwrap();
-    let place = format!("已连接，大厅 / {}", open.ip());
+    let place = format!("大厅，{}", open.ip());
     until(&mut app, "the open server in view, with the call", |a| {
         named(a, &place).is_some() && named(a, "离开语音").is_some()
     });

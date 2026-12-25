@@ -195,6 +195,9 @@ pub fn App() -> impl IntoElement {
             }
         });
         tray::tray(state);
+        if os() == Os::MacOs {
+            dock::app_menu(state);
+        }
         crate::idle::watch();
         crate::playing::watch(state);
     }
@@ -293,6 +296,7 @@ fn main(state: State) -> View {
     });
     effect(move || state.watch_when_asked());
     crate::call::mute_key(state);
+    dock::settings_key(state);
     crate::share::media(state);
     view()
         .flex_1()

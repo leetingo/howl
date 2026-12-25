@@ -6,6 +6,8 @@ mod close;
 mod core_died;
 #[path = "ui/dialogs.rs"]
 mod dialogs;
+#[path = "ui/dock.rs"]
+mod dock;
 #[path = "ui/flow.rs"]
 mod flow;
 #[path = "ui/language.rs"]

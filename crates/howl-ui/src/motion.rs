@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
+use nsh_core::element::StyleRefinement;
 use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, Ripple};
@@ -18,14 +19,22 @@ pub fn scale(factor: f32) -> f32 {
     if reduce_motion() { 1.0 } else { factor }
 }
 
+fn ring(s: StyleRefinement) -> StyleRefinement {
+    s.outline(px(theme::BORDER_STRONG))
+        .outline_offset(px(theme::SPACE_HAIRLINE))
+        .outline_color(|| colors().action)
+}
+
 /// Visual feedback leaves press handling and gesture cancellation to the host.
 pub trait Feedback: Interactive + Styled {
     fn focus_ring(self) -> Self {
-        self.focus_visible(|s| {
-            s.outline(px(theme::BORDER_STRONG))
-                .outline_offset(px(theme::SPACE_HAIRLINE))
-                .outline_color(|| colors().action)
-        })
+        self.focus_visible(ring)
+    }
+
+    /// The ring around the part of a control that stands for it, while the
+    /// nearest [`Styled::group`] around it has the focus.
+    fn group_focus_ring(self) -> Self {
+        self.group_focus_visible(ring)
     }
 
     fn key_feedback(self) -> Self {

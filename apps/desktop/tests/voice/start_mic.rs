@@ -34,7 +34,7 @@ fn a_start_picks_no_server_for_the_microphone() {
     app.wait(std::time::Duration::from_millis(300)).unwrap();
     assert!(named(&app, "林舟（你），已闭麦").is_some(), "still nowhere");
     assert!(named(&app, "离开语音").is_none(), "no call");
-    assert!(app.screen().layout("id:voice-line").unwrap().is_none());
+    assert!(app.screen().layout("id:dock-call").unwrap().is_none());
 
     app.press("id:join").unwrap();
     until(&mut app, "the call in 杭州", |a| {

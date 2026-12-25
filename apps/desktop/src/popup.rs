@@ -75,7 +75,7 @@ table! {
     ActionMenu {
         /// The server's name over its channels.
         Server,
-        /// The user's own avatar on the dock.
+        /// This user on the dock.
         Status,
         /// The user's picture on one server, on 个人资料.
         Avatar,
@@ -188,7 +188,8 @@ impl Popover {
     fn spot(self) -> Spot {
         match self {
             Self::Person | Self::Bot => Spot::new(Placement::Bottom, Align::Center, 0.0),
-            Self::Inbox | Self::Network => Spot::new(Placement::Top, Align::Start, theme::SPACE_6),
+            Self::Inbox => Spot::new(Placement::Top, Align::Start, theme::SPACE_6),
+            Self::Network => Spot::new(Placement::Bottom, Align::Start, theme::SPACE_3),
             Self::WelcomeInbox => Spot::new(Placement::Bottom, Align::End, theme::SPACE_6),
             Self::Live => Spot::new(Placement::Top, Align::Center, theme::SPACE_6),
             Self::Stickers => Spot::new(Placement::Top, Align::End, theme::SPACE_6),
@@ -197,9 +198,12 @@ impl Popover {
         }
     }
 
-    /// Drawn as the dock and the call bar under it are.
+    /// Drawn as the floating piece it opens from is.
     fn glass(self) -> bool {
-        !matches!(self, Self::Person | Self::Bot | Self::Stickers)
+        !matches!(
+            self,
+            Self::Person | Self::Bot | Self::Network | Self::Stickers
+        )
     }
 
     /// Its content has a list of its own that scrolls under a fixed head.
@@ -689,14 +693,24 @@ pub fn action_menu(
     key: View,
     items: impl Fn() -> Vec<MenuItem> + 'static,
 ) -> View {
-    let menu = Menu::new(open, items);
-    let width = move || menu.rows.with(|rows| natural(rows));
-    let cut = EllipsizeMode::Tail;
-    let spot = Spot::menu(which.place(), None);
     // The press is on this and not on the key itself, so the focus stays in
     // the field that has it.
     let cover = view().absolute().inset_0().focusable(false);
-    with_menu(key.child(cover), menu, spot, cut, width)
+    parted_menu(which, open, key.child(cover), items)
+}
+
+/// [`action_menu`] for a key that takes the pointer on its parts alone, each
+/// of them `focusable(false)`, for the same reason as the cover there.
+pub fn parted_menu(
+    which: ActionMenu,
+    open: Signal<bool>,
+    key: View,
+    items: impl Fn() -> Vec<MenuItem> + 'static,
+) -> View {
+    let menu = Menu::new(open, items);
+    let width = move || menu.rows.with(|rows| natural(rows));
+    let spot = Spot::menu(which.place(), None);
+    with_menu(key, menu, spot, EllipsizeMode::Tail, width)
 }
 
 /// What a value's button takes beside the value: its sides and the chevron.

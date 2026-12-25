@@ -1,6 +1,7 @@
 //! The stage, the card's middle: the room of this user's channel on the
 //! server in view; out of voice, of the channel whose chat shows. Its
-//! header holds the channel's name and the chat panel's toggle. Under it
+//! header holds the channel's name with the link's signal, which open 网络,
+//! and the chat panel's toggle. Under it
 //! the live pictures, then a card for each person in the channel's voice.
 //! The call bar floats at its foot while the call is here and this user
 //! in its voice; on another server's call 加入 takes its place, and the
@@ -12,8 +13,9 @@ mod grid;
 use std::cell::Cell;
 
 use howl_ui::core::Member;
+use howl_ui::icons;
 use howl_ui::live::{Shell, core};
-use howl_ui::motion::{self, Feedback};
+use howl_ui::motion::{self, Feedback, Presence};
 use howl_ui::scene::{self, Mark};
 use howl_ui::strings;
 use howl_ui::task::owned;
@@ -22,11 +24,11 @@ use nsh_core::prelude::*;
 
 use crate::look::{self, header_key};
 use crate::parts::{
-    Typeset, bot_badge, face_of, fluent, mark_slot, name_line, sized_avatar, stage_you_tag,
+    Typeset, bot_badge, face_of, fluent, mark_slot, name_line, sized_avatar, stage_you_tag, tip,
 };
-use crate::popup::At;
+use crate::popup::{self, At, Popover, Trigger};
 use crate::state::State;
-use crate::{call, chat, drag, lobby, share, volume};
+use crate::{call, chat, drag, lobby, network, share, volume};
 
 pub fn stage(state: State) -> impl IntoElement {
     let joins = move || state.live.phase().asks_to_join();
@@ -50,11 +52,31 @@ pub fn stage(state: State) -> impl IntoElement {
         .child(chat::toast(state))
 }
 
-/// The header: the channel's name, and the chat toggle over a room; the
-/// window drags by it.
+/// The header: the title, and the chat toggle over a room; the window
+/// drags by it.
 fn header(state: State) -> impl IntoElement {
     let room = move || state.live.room().is_some();
-    let title = move || {
+    view()
+        .h(px(theme::CARD_HEADER))
+        .flex_none()
+        // The title's own side puts its text where the header's starts.
+        .pl(px(theme::SPACE_10 - theme::SPACE_4))
+        .pr(px(theme::SPACE_6))
+        .flex_row()
+        .items_center()
+        .gap(px(theme::SPACE_4))
+        .window_drag(true)
+        .child(title(state))
+        .child(view().flex_1())
+        // No chat before a room comes, nor a toggle for one.
+        .child(when(room, move || chat_toggle(state)))
+}
+
+/// The channel's name and the link's signal, one button that opens 网络 of
+/// the server in view, as the phone's room title does. The signal's word,
+/// as the latency, is in its spoken name.
+fn title(state: State) -> impl IntoElement {
+    let name = move || {
         let channel = state.channel_name();
         if channel.is_empty() {
             state.live.server().map(|s| s.label).unwrap_or_default()
@@ -62,27 +84,70 @@ fn header(state: State) -> impl IntoElement {
             channel
         }
     };
+    let link = move || {
+        let server = state.live.server();
+        server.map_or(scene::Signal::Off, |s| scene::Signal::of(&s))
+    };
+    let at = element_ref();
+    let open = move || state.network_open.with(Option::is_some);
+    let visible = Presence::new(move || state.network_open.get());
     view()
-        .h(px(theme::CARD_HEADER))
-        .flex_none()
-        .pl(px(theme::SPACE_10))
-        .pr(px(theme::SPACE_6))
+        .h(px(theme::HEADER_KEY))
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .px(px(theme::SPACE_4))
         .flex_row()
         .items_center()
-        .gap(px(theme::SPACE_4))
-        .window_drag(true)
+        .gap(px(theme::SPACE_3))
+        .rounded(px(look::radius_row()))
+        .bg(move || {
+            if open() {
+                colors().fill_track
+            } else {
+                colors().clear
+            }
+        })
+        .row_feedback()
+        .role(AccessibilityRole::Button)
+        .label(move || strings::spoken(&[&name(), &link().spoken()]))
+        .hint(strings::NETWORK_DETAILS)
+        .accessibility_state(move || AccessibilityState {
+            expanded: Some(open()),
+            ..AccessibilityState::default()
+        })
+        .tooltip(tip(move || link().label()))
+        .element_ref(&at)
+        .test_id("stage-title")
+        .on_press(move || {
+            let server = untracked(|| state.live.server().map(|s| s.key));
+            // A key press closes no other panel, as a click outside it does.
+            state.inbox_open.set(false);
+            state
+                .network_open
+                .update(|open| *open = if *open == server { None } else { server });
+        })
         .child(
-            text(title)
+            text(name)
                 .font(theme::FONT_TITLE2)
                 .font_weight(look::title_weight())
                 .text_color(move || colors().text_primary)
                 .one_line()
-                .role(AccessibilityRole::Header)
-                .test_id("stage-title"),
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .accessibility_elements_hidden(true),
         )
-        .child(view().flex_1())
-        // No chat before a room comes, nor a toggle for one.
-        .child(when(room, move || chat_toggle(state)))
+        .child(icons::signal_glyph(link, theme::NET_GLYPH))
+        .child(dynamic(move || {
+            let server = visible.get()?;
+            Some(popup::popover(
+                Popover::Network,
+                visible,
+                Trigger::Key(at),
+                move || state.network_open.set(None),
+                strings::NETWORK,
+                network::popover(state, server),
+            ))
+        }))
 }
 
 fn chat_toggle(state: State) -> impl IntoElement {

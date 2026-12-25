@@ -9,16 +9,13 @@ use howl_ui::images::Face;
 use howl_ui::media::Shows;
 use howl_ui::motion::{self, Feedback};
 use howl_ui::scene::{self, Mark, Phase, full_name, spoken_person};
-use howl_ui::share;
-use howl_ui::strings;
 use howl_ui::theme::{PHONE, colors, dimmed, half, weight};
+use howl_ui::{icons, share, strings};
 use nsh_core::prelude::*;
 
 use nsh_core::element::{HeaderTitleAlign, ImageSrc};
 
-use crate::look::{
-    admin_tag, avatar, avatar_on, dot, icon, label, signal_icon, styled, voice_mark, you_tag,
-};
+use crate::look::{admin_tag, avatar, avatar_on, dot, icon, label, styled, voice_mark, you_tag};
 use crate::state::{Page, Sheet, Side, State};
 
 fn channel(state: State) -> Option<(ChannelId, String)> {
@@ -111,7 +108,7 @@ pub fn title(state: State) -> impl IntoElement {
         .min_h(px(l.hit))
         .gap(px(l.title_gap))
         .role(AccessibilityRole::Button)
-        .label(move || strings::spoken(&[&name(), &signal().label()]))
+        .label(move || strings::spoken(&[&name(), &signal().spoken()]))
         .hint(strings::NETWORK_DETAILS)
         .key_feedback()
         .test_id("room-title")
@@ -126,7 +123,7 @@ pub fn title(state: State) -> impl IntoElement {
                 .truncate()
                 .accessibility_elements_hidden(true),
         )
-        .child(signal_icon(signal, l.icon_row))
+        .child(icons::signal_glyph(signal, l.icon_row))
 }
 
 /// 聊天: opens the chat page, with a dot while it holds what this user has
@@ -158,8 +155,8 @@ fn chat_key(state: State) -> impl IntoElement {
         .child(when(unread, move || {
             view()
                 .absolute()
-                .top(px(l.dock_badge_y))
-                .right(px(l.dock_badge_y))
+                .top(px(l.chat_dot))
+                .right(px(l.chat_dot))
                 .child(dot(l.unread_dot).test_id("chat-unread"))
         }))
 }
@@ -695,7 +692,7 @@ fn member(state: State, id: UserId, width: impl Fn() -> f32 + Copy + 'static) ->
         .test_id("card")
         .on_press(move || {
             if untracked(me) {
-                state.show_side(Side::Me(None));
+                state.show_side(Side::Me { profile: false });
             } else if let Some(server) = untracked(|| state.live.server()) {
                 state.sheet.set(Some(Sheet::Volume(server.key, id)));
             }
