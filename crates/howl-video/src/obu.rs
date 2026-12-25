@@ -59,35 +59,31 @@ pub fn to_sample(data: &[u8]) -> Option<(Vec<&[u8]>, Vec<u8>)> {
 
 /// A keyframe's temporal unit that decodes with nothing before it: one
 /// with no sequence header of its own gets the one in `header`, OBUs or an
-/// `av1C` atom's body, after its temporal delimiter. `None` for a unit
-/// that does not parse.
-pub fn with_sequence_header(
-    unit: Vec<u8>,
-    header: impl FnOnce() -> Option<Vec<u8>>,
-) -> Option<Vec<u8>> {
-    let all = obus(&unit)?;
-    if all.iter().any(|o| o.kind == SEQUENCE_HEADER) {
-        return Some(unit);
-    }
-    let Some(header) = header() else {
-        return Some(unit);
+/// `av1C` atom's body, after its temporal delimiter. A unit that does not
+/// parse stays as it is, as does one with a header that does not.
+pub fn with_sequence_header(unit: Vec<u8>, header: impl FnOnce() -> Option<Vec<u8>>) -> Vec<u8> {
+    let whole = || {
+        let all = obus(&unit)?;
+        if all.iter().any(|o| o.kind == SEQUENCE_HEADER) {
+            return None;
+        }
+        let header = header()?;
+        // An av1C body: its marker and version, then 3 bytes, then its OBUs.
+        let config = match header.first() {
+            Some(0x81) => header.get(4..)?,
+            _ => &header[..],
+        };
+        let found = obus(config)?;
+        let seq = found.iter().find(|o| o.kind == SEQUENCE_HEADER)?;
+        let lead = (all.iter())
+            .take_while(|o| o.kind == TEMPORAL_DELIMITER)
+            .count();
+        let parts = (all[..lead].iter().map(|o| o.bytes))
+            .chain([seq.bytes])
+            .chain(all[lead..].iter().map(|o| o.bytes));
+        Some(parts.flatten().copied().collect())
     };
-    // An av1C body: its marker and version, then 3 bytes, then its OBUs.
-    let config = match header.first() {
-        Some(0x81) => header.get(4..)?,
-        _ => &header[..],
-    };
-    let found = obus(config)?;
-    let Some(seq) = found.iter().find(|o| o.kind == SEQUENCE_HEADER) else {
-        return Some(unit);
-    };
-    let lead = (all.iter())
-        .take_while(|o| o.kind == TEMPORAL_DELIMITER)
-        .count();
-    let parts = (all[..lead].iter().map(|o| o.bytes))
-        .chain([seq.bytes])
-        .chain(all[lead..].iter().map(|o| o.bytes));
-    Some(parts.flatten().copied().collect())
+    whole().unwrap_or(unit)
 }
 
 /// What the `av1C` atom and the format take from a sequence header.
@@ -391,12 +387,15 @@ mod tests {
         let whole = [td.clone(), seq.clone(), frame.clone()].concat();
         let bare = [td, frame].concat();
         let from_obus = with_sequence_header(bare.clone(), || Some(seq.clone()));
-        assert_eq!(from_obus.unwrap(), whole);
+        assert_eq!(from_obus, whole);
         let av1c = [&[0x81, 0, 0x0c, 0][..], &seq].concat();
         let from_av1c = with_sequence_header(bare, || Some(av1c));
-        assert_eq!(from_av1c.unwrap(), whole);
+        assert_eq!(from_av1c, whole);
         let kept = with_sequence_header(whole.clone(), || panic!("not asked"));
-        assert_eq!(kept.unwrap(), whole);
+        assert_eq!(kept, whole);
+        let cut = whole[..whole.len() - 1].to_vec();
+        let kept = with_sequence_header(cut.clone(), || Some(seq));
+        assert_eq!(kept, cut, "one that does not parse");
     }
 
     #[test]

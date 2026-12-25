@@ -1,14 +1,14 @@
-//! What an Android encoder's output buffers make: frames whose keyframes
-//! carry their parameter sets, which a watcher who joins at a keyframe
-//! decodes with nothing before it. MediaCodec gives the parameters once,
-//! in a codec config buffer of their own.
+//! What the output of Android's and Windows' encoders makes: frames whose
+//! keyframes carry their parameter sets, which a watcher who joins at a
+//! keyframe decodes with nothing before it. MediaCodec gives the parameters
+//! once, in a codec config buffer of their own; Windows keeps them in the
+//! output's type.
 
 use crate::{Codec, Frame, annexb, obu};
 
 pub(crate) struct Framer {
     codec: Codec,
-    /// H.264 and H.265: the parameter sets as Annex B. AV1: the sequence
-    /// header OBUs.
+    /// The codec config buffer as MediaCodec gave it.
     config: Vec<u8>,
 }
 
@@ -24,66 +24,34 @@ impl Framer {
     /// make no frame, else a frame.
     pub(crate) fn take(&mut self, data: &[u8], config: bool, keyframe: bool) -> Option<Frame> {
         if config {
-            self.config = match self.codec {
-                Codec::Av1 => sequence_headers(data),
-                _ => data.to_vec(),
-            };
+            self.config = data.to_vec();
             return None;
         }
-        let data = if keyframe {
-            self.with_config(data)
-        } else {
-            data.to_vec()
-        };
-        Some(Frame {
-            codec: self.codec,
-            keyframe,
-            data,
-        })
-    }
-
-    /// A keyframe as it is when it carries its parameters, else with the
-    /// codec's in front: after the temporal delimiter for AV1, as a
-    /// temporal unit starts with one.
-    fn with_config(&self, data: &[u8]) -> Vec<u8> {
-        match self.codec {
-            Codec::Av1 => {
-                let Some(obus) = obu::obus(data) else {
-                    return data.to_vec();
-                };
-                if obus.iter().any(|o| o.kind == obu::SEQUENCE_HEADER) {
-                    return data.to_vec();
-                }
-                let at = (obus.first())
-                    .filter(|o| o.kind == obu::TEMPORAL_DELIMITER)
-                    .map_or(0, |o| o.bytes.len());
-                [&data[..at], &self.config, &data[at..]].concat()
-            }
-            codec => {
-                let units = annexb::units(data);
-                if units.iter().any(|u| annexb::is_parameter_set(codec, u)) {
-                    data.to_vec()
-                } else {
-                    [&self.config, data].concat()
-                }
-            }
-        }
+        Some(seal(self.codec, keyframe, data.to_vec(), || {
+            Some(self.config.clone())
+        }))
     }
 }
 
-/// The sequence header OBUs of an AV1 encoder's config: OBUs, or an `av1C`
-/// record (AV1-ISOBMFF 2.3) whose config OBUs follow its 4 bytes.
-fn sequence_headers(config: &[u8]) -> Vec<u8> {
-    // The record's first byte: marker 1, version 1.
-    let obus = match config.first() {
-        Some(0x81) => &config[4.min(config.len())..],
-        _ => config,
+/// The frame an encoder's output makes: without its filler, a keyframe with
+/// the parameter sets or sequence header of `header` when it has none.
+pub(crate) fn seal(
+    codec: Codec,
+    keyframe: bool,
+    data: Vec<u8>,
+    header: impl FnOnce() -> Option<Vec<u8>>,
+) -> Frame {
+    let data = annexb::without_filler(codec, data);
+    let data = match (keyframe, codec) {
+        (false, _) => data,
+        (true, Codec::Av1) => obu::with_sequence_header(data, header),
+        (true, _) => annexb::with_parameter_sets(codec, data, header),
     };
-    (obu::obus(obus).unwrap_or_default().iter())
-        .filter(|o| o.kind == obu::SEQUENCE_HEADER)
-        .flat_map(|o| o.bytes)
-        .copied()
-        .collect()
+    Frame {
+        codec,
+        keyframe,
+        data,
+    }
 }
 
 #[cfg(test)]
@@ -158,5 +126,17 @@ mod tests {
         f.take(&sequence, true, false);
         let whole = [&sequence[..], &obu(6, &[1])].concat();
         assert_eq!(f.take(&whole, false, true).unwrap().data, whole);
+    }
+
+    #[test]
+    fn a_frame_loses_its_filler_and_a_delimiter_stays_first() {
+        let mut f = Framer::new(Codec::H264);
+        f.take(CONFIG, true, false);
+        let filler: &[u8] = &[0, 0, 0, 1, 0x0c, 0xff, 0xff, 0x80];
+        let padded = f.take(&[P, filler].concat(), false, false);
+        assert_eq!(padded.unwrap().data, P);
+        let aud: &[u8] = &[0, 0, 0, 1, 0x09, 0xf0];
+        let key = f.take(&[aud, IDR].concat(), false, true);
+        assert_eq!(key.unwrap().data, [aud, CONFIG, IDR].concat());
     }
 }
