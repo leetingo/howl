@@ -649,13 +649,12 @@ fn members(state: State) -> impl IntoElement {
 /// volume, or 我 for this user; a long press, an admin's menu.
 fn member(state: State, id: UserId, width: impl Fn() -> f32 + Copy + 'static) -> impl IntoElement {
     let l = &PHONE;
-    let person = move || state.member(id);
-    let mark = move || match (state.live.server(), person()) {
-        (Some(server), Some(m)) => state.live.mark(&server, &m),
-        _ => Mark::None,
-    };
+    let shown = state.person(id);
+    let person = move || shown.get().map(|p| p.member);
+    let mark = move || shown.with(|p| p.as_ref().map_or(Mark::None, |p| p.mark));
+    let me = move || shown.with(|p| p.as_ref().is_some_and(|p| p.me));
+    let face = move || shown.get().map(|p| p.face).unwrap_or_default();
     let speaking = move || mark() == Mark::Speaking;
-    let me = move || state.live.room().is_some_and(|r| r.me == id);
     let admin = move || person().is_some_and(|m| m.admin);
     let name = move || {
         person()
@@ -682,7 +681,7 @@ fn member(state: State, id: UserId, width: impl Fn() -> f32 + Copy + 'static) ->
         .justify_center()
         .bg(|| colors().surface_stage)
         .bg_radial()
-        .gradient_from(move || colors().avatar_ground(state.face(id).color))
+        .gradient_from(move || colors().avatar_ground(face().color))
         .gradient_to(|| colors().surface_stage)
         .tile_feedback()
         .role(AccessibilityRole::Button)
@@ -703,7 +702,7 @@ fn member(state: State, id: UserId, width: impl Fn() -> f32 + Copy + 'static) ->
         })
         .child(avatar_on(
             || colors().surface_stage,
-            move || state.face(id),
+            face,
             l.member_avatar,
             || false,
             move || person().as_ref().and_then(scene::status_dot),

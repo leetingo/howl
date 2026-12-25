@@ -31,6 +31,7 @@ use std::process::Command;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
+use howl_desktop::Host;
 use howl_ui::media::{DeviceVideo, Mount, Place, Screen, Shows, screen_view};
 use howl_ui::update::{
     InstallOutcome, PlatformUpdater, UpdateTarget, dir_writable, replaceable, set_platform_updater,
@@ -62,20 +63,20 @@ pub fn run() -> std::process::ExitCode {
         proxy: login::system_proxy,
         install: Arc::new(install_exe),
     });
-    let mut config = howl_desktop::Config::from_env();
+    let mut config = howl_desktop::Config::from_env(Host {
+        title_bar: true,
+        backdrop: os::draws_backdrop(),
+        screens: true,
+        symbols: None,
+        login_mark: Some(|| login::mark(APP_ID)),
+        hold_display: Some(awake::hold),
+        input_mark: Some(idle::input_mark),
+        steam: Some(steam::read),
+    });
     config.video = Some(Arc::new(video()));
     config.at_login = Box::pin(std::future::ready(login::at_login()));
     howl_desktop::configure(config);
-    howl_desktop::use_login_mark(|| login::mark(APP_ID));
-    howl_desktop::use_display_hold(awake::hold);
-    howl_desktop::use_input_mark(idle::input_mark);
-    howl_desktop::use_steam(steam::read);
     set_components(register);
-    howl_desktop::use_screens();
-    howl_desktop::use_system_title_bar();
-    if os::draws_backdrop() {
-        howl_desktop::use_system_backdrop();
-    }
     let root = howl_desktop::root();
     // Windows has no Info.plist: the runner registers these schemes for
     // the user and passes on a link from the command line, at launch or

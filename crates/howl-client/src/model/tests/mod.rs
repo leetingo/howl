@@ -691,7 +691,6 @@ fn shown(info: ShareInfo) -> Sharing {
         id: info.id,
         channel: info.channel,
         kind: info.kind,
-        started_ms: info.started,
         paused: info.paused,
         full: info.full,
     }

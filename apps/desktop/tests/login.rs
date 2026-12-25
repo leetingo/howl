@@ -49,7 +49,10 @@ impl LoginItemBackend for Fake {
     }
 }
 
-fn open(os: Os, config: Config, item: Option<Arc<Fake>>) -> Driver {
+fn open(os: Os, mut config: Config, item: Option<Arc<Fake>>) -> Driver {
+    config.host.login_mark = Some(|| {
+        MARKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    });
     let mut engine = engine(os, config);
     engine.login_item = item.map(|i| i as Arc<dyn LoginItemBackend>);
     Driver::launch(engine)
@@ -116,9 +119,6 @@ fn marked() -> usize {
 #[test]
 fn a_login_item_waiting_for_approval_opens_the_system_settings() {
     let _one = TURNING_ON.lock().unwrap_or_else(|e| e.into_inner());
-    howl_desktop::use_login_mark(|| {
-        MARKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    });
     for (os, url) in [
         (
             Os::MacOs,

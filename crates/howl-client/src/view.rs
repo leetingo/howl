@@ -424,8 +424,6 @@ pub struct Sharing {
     /// Where it runs: its sharer's channel. A move ends it.
     pub channel: ChannelId,
     pub kind: ShareKind,
-    /// Milliseconds since the Unix epoch, by the server's clock.
-    pub started_ms: u64,
     /// Sends no pictures for now; its watchers keep watching.
     pub paused: bool,
     /// It has as many watchers as it may: the server refuses another.

@@ -2,31 +2,22 @@
 //! reads a mark of the system's last input, and tells the core once the
 //! mark has not changed for `AWAY_AFTER`, and again as it changes.
 
-use std::sync::OnceLock;
 use std::time::Duration;
 
 use howl_ui::live::core;
 use howl_ui::task;
 use nsh_core::prelude::*;
 
+use crate::host::host;
+
 /// How long without input makes 在线 show as 暂离.
 const AWAY_AFTER: Duration = Duration::from_secs(10 * 60);
 /// How often the mark is read: input brings 在线 back within it.
 const POLL: Duration = Duration::from_secs(30);
 
-static INPUT: OnceLock<fn() -> Option<u32>> = OnceLock::new();
-
-/// The platform entry calls it before the app runs where the system tells
-/// of input: `mark` changes with each key or pointer input and stays the
-/// same while none comes; `None` where the system cannot tell now.
-/// Without it the device never shows as idle.
-pub fn use_input_mark(mark: fn() -> Option<u32>) {
-    let _ = INPUT.set(mark);
-}
-
 /// Reads the mark while the app runs. Call it once, from the app's root.
 pub fn watch() {
-    let Some(&read) = INPUT.get() else {
+    let Some(read) = host().input_mark else {
         return;
     };
     let mut quiet = Quiet::default();

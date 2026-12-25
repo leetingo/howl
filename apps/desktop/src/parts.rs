@@ -15,6 +15,8 @@ use nsh_core::platform::{Lifecycle, Os};
 use nsh_core::prelude::*;
 use nsh_core::{JsonValue, LiveRegion};
 
+use crate::host::host;
+
 pub trait Typeset: Styled + Sized {
     fn font(self, f: Font) -> Self {
         self.text_size(px(f.size))
@@ -55,19 +57,11 @@ pub fn fluent() -> bool {
     os() == Os::Windows
 }
 
-static SYSTEM_BACKDROP: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-
-/// The platform entry calls it before the app runs where the system draws
-/// Mica behind a window that asks for it.
-pub fn use_system_backdrop() {
-    let _ = SYSTEM_BACKDROP.set(());
-}
-
 /// The main window's base shows the system's Mica, as WinUI's base layer
 /// does, under every pick but 暖纸: the wallpaper's tint would replace its
 /// paper color.
 pub fn mica() -> bool {
-    SYSTEM_BACKDROP.get().is_some() && theme::picked() != theme::Appearance::Warm
+    host().backdrop && theme::picked() != theme::Appearance::Warm
 }
 
 /// The main window's base layer: clear over Mica, else the rail's color.
@@ -171,54 +165,13 @@ pub fn dot(
         .accessibility_elements_hidden(true)
 }
 
-/// Draws the native symbol a name gives, at a point size, in a color;
-/// the platform entry sets it where the system has symbols.
-pub struct Symbols {
-    /// The native component that draws one, by its registered name.
-    pub view: &'static str,
-    pub exists: fn(&str) -> bool,
-}
-
-static SYMBOLS: std::sync::OnceLock<Symbols> = std::sync::OnceLock::new();
-
-/// The platform entry calls it before the app runs; without it every
-/// icon is the design's SVG.
-pub fn use_symbols(symbols: Symbols) {
-    let _ = SYMBOLS.set(symbols);
-}
-
-static LOGIN_MARK: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
-
-/// The platform entry calls it before the app runs where its login item
-/// needs a mark that tells a launch at login: `mark` runs each time the
-/// user turned 开机时启动 on and the system wrote the item, also one that
-/// waits for the user's approval.
-pub fn use_login_mark(mark: fn()) {
-    let _ = LOGIN_MARK.set(mark);
-}
-
-pub fn mark_login_item() {
-    if let Some(mark) = LOGIN_MARK.get() {
-        mark();
-    }
-}
-
-static SCREENS: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-
-/// The platform entry calls it before the app runs where the device
-/// shows a watched share and the preview each in a native view,
-/// registered as `howl_ui::media::screen_view` names it; without it,
-/// their places stay empty.
-pub fn use_screens() {
-    let _ = SCREENS.set(());
-}
-
 /// Where the picture of `shows` shows: the watched share's, or the
 /// preview of this user's own share.
 pub fn screen(shows: Shows) -> AnyElement {
-    match SCREENS.get() {
-        Some(()) => native(screen_view(shows)).size_full().into_element(),
-        None => view().size_full().into_element(),
+    if host().screens {
+        native(screen_view(shows)).size_full().into_element()
+    } else {
+        view().size_full().into_element()
     }
 }
 
@@ -229,8 +182,8 @@ pub fn icon(
     size: f32,
     color: impl Fn() -> Rgba + Copy + 'static,
 ) -> AnyElement {
-    let symbolic = SYMBOLS
-        .get()
+    let symbolic = host()
+        .symbols
         .zip(howl_ui::icons::sf_symbol(name))
         .filter(|(s, sym)| (s.exists)(sym));
     if let Some((symbols, sym)) = symbolic {

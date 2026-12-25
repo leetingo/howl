@@ -9,7 +9,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use howl_ui::core::{Server, ServerKey};
+use howl_ui::core::{Server, ServerKey, VOICE_SWITCHES};
 use howl_ui::language::Word;
 use howl_ui::live::core;
 use howl_ui::motion::{self, Feedback, Presence};
@@ -26,6 +26,7 @@ use crate::controls::{device_button, switch};
 use crate::look::{self, floating};
 use crate::parts::{Typeset, fluent, icon, live_tag, spinner, tip};
 use crate::popup::{self, At, MenuItem, Popover, Trigger, ValueMenu, value_menu};
+use crate::settings::voice_switch;
 use crate::state::{Page, State};
 
 /// The bar and the strip over it, for the call; with no call, gone.
@@ -866,23 +867,10 @@ fn audio(state: State, audio_open: Signal<bool>) -> View {
     view()
         .px(px(theme::SPACE_7))
         .py(px(theme::SPACE_3))
-        .child(
-            audio_row(strings::NOISE_SUPPRESSION).child(view().test_id("denoise").child(switch(
-                strings::NOISE_SUPPRESSION,
-                move || voice().denoise,
-                move |on| {
-                    core(|c| c.set_denoise(on));
-                },
-            ))),
-        )
-        .child(
-            audio_row(strings::ECHO_CANCELLATION).child(view().test_id("echo").child(switch(
-                strings::ECHO_CANCELLATION,
-                move || voice().echo_cancel,
-                move |on| {
-                    core(|c| c.set_echo_cancel(on));
-                },
-            ))),
+        .children(
+            VOICE_SWITCHES.map(|s| {
+                audio_row(s.name).child(view().test_id(s.id).child(voice_switch(state, s)))
+            }),
         )
         .child(rule())
         .child(device_row(state, true))

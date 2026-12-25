@@ -44,7 +44,6 @@ pub fn sharing(n: u8, channel: u32) -> Sharing {
         id: ShareId(n.into()),
         channel: ChannelId(channel),
         kind: ShareKind::Screen,
-        started_ms: 1_765_000_000_000,
         paused: false,
         full: false,
     }

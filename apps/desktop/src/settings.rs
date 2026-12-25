@@ -3,6 +3,7 @@
 
 use howl_ui::core::{
     FieldProblem, Hotkey, LEVEL_FLOOR, STATUS_TEXT_CHARS, Server, ServerKey, Threshold, VERSION,
+    VOICE_SWITCHES, VoiceSwitch,
 };
 use howl_ui::edit::Edit;
 use howl_ui::feeds::Feed;
@@ -18,13 +19,11 @@ use howl_ui::task;
 use howl_ui::theme::{self, colors};
 use howl_ui::theme::{Appearance, Theme};
 use howl_ui::transfer::Transfer;
-use howl_ui::update::{InstallOutcome, UpdateStatus, can_self_install};
+use howl_ui::update::Now;
 use howl_ui::widgets::a11y_expanded;
 use nsh_base::SliderValue;
 use nsh_core::desktop::{WindowAttributes, WindowKind};
-use nsh_core::element::desktop::{
-    OpenChange, launch_at_login, quit, restart, set_launch_at_login, window,
-};
+use nsh_core::element::desktop::{OpenChange, launch_at_login, set_launch_at_login, window};
 use nsh_core::prelude::*;
 use nsh_core::{AccessibilityValue, Checked, LiveRegion};
 
@@ -33,6 +32,7 @@ use crate::controls::{
     form_row, group, image_menu, kept_in_view, note, noted, pane_body, pane_header, pane_title,
     segmented, separator, switch,
 };
+use crate::host::host;
 use crate::look;
 use crate::parts::{self, Typeset, bad_image, icon, seen, sized_avatar, tip, width_of};
 use crate::playing::reads_games;
@@ -242,8 +242,11 @@ fn general(state: State) -> impl IntoElement {
             let done = set_launch_at_login(on).await;
             // The system wrote the item, also one that waits for the
             // user's approval: once approved, it starts with the mark.
-            if done.is_ok() && on {
-                crate::parts::mark_login_item();
+            if done.is_ok()
+                && on
+                && let Some(mark) = host().login_mark
+            {
+                mark();
             }
             let now = launch_at_login().await;
             login.set(now);
@@ -314,21 +317,6 @@ fn general(state: State) -> impl IntoElement {
         )
 }
 
-/// Installs the update currently offered, running the platform outcome on
-/// the UI thread.
-pub fn install_update(state: State) {
-    state.updater.install(|outcome| match outcome {
-        InstallOutcome::Restart => restart(),
-        InstallOutcome::Quit => quit(),
-        InstallOutcome::OpenPath(path) => {
-            task::outlive(async move {
-                let _ = open_path(path).await;
-            });
-        }
-        InstallOutcome::HandedOff => {}
-    });
-}
-
 fn update_controls(state: State) -> impl IntoElement {
     view()
         .flex_row()
@@ -339,85 +327,35 @@ fn update_controls(state: State) -> impl IntoElement {
                 .font(theme::FONT_BODY)
                 .text_color(move || colors().text_secondary),
         )
-        .child(dynamic(move || match state.updater.status.get() {
-            UpdateStatus::Checking => text(strings::CHECKING_UPDATE)
-                .font(theme::FONT_BODY)
-                .text_color(move || colors().text_secondary)
-                .into_element(),
-            UpdateStatus::Available(_) => {
-                let label = if can_self_install() {
-                    strings::UPDATE_NOW
-                } else {
-                    strings::DOWNLOAD_UPDATE
-                };
-                button(Button::Primary, label)
-                    .test_id("install-update")
-                    .on_press(move || install_update(state))
-                    .into_element()
+        .child(dynamic(move || {
+            let page = state.updater.page();
+            let kind = if page.offers {
+                Button::Primary
+            } else {
+                Button::Secondary
+            };
+            match page.now {
+                Now::Busy(line) => text(line)
+                    .font(theme::FONT_BODY)
+                    .text_color(move || colors().text_secondary)
+                    .into_element(),
+                Now::Key { label, id } => button(kind, label)
+                    .test_id(id)
+                    .on_press(move || state.updater.press())
+                    .into_element(),
             }
-            UpdateStatus::Downloading {
-                received, total, ..
-            } => text(SharedString::from(strings::downloading_update(
-                received, total,
-            )))
-            .font(theme::FONT_BODY)
-            .text_color(move || colors().text_secondary)
-            .into_element(),
-            UpdateStatus::Installing { .. } => text(strings::INSTALLING_UPDATE)
-                .font(theme::FONT_BODY)
-                .text_color(move || colors().text_secondary)
-                .into_element(),
-            UpdateStatus::Idle
-            | UpdateStatus::UpToDate
-            | UpdateStatus::HandedOff { .. }
-            | UpdateStatus::Failed { .. } => button(Button::Secondary, strings::CHECK_UPDATE)
-                .test_id("check-update")
-                .on_press(move || state.updater.check_now())
-                .into_element(),
         }))
 }
 
 fn update_note(state: State) -> Option<View> {
-    match state.updater.status.get() {
-        UpdateStatus::UpToDate => Some(under_box(banner(strings::UP_TO_DATE, false))),
-        UpdateStatus::Available(u) => Some(
-            under_box(banner(
-                SharedString::from(strings::update_available(u.version)),
-                false,
-            ))
-            .child(
-                button(Button::Secondary, strings::RELEASE_NOTES)
-                    .test_id("update-notes")
-                    .on_press(move || {
-                        let url = u.notes_url.clone();
-                        task::owned(async move {
-                            let _ = open_url(&url).await;
-                        });
-                    }),
-            ),
-        ),
-        UpdateStatus::HandedOff { .. } => Some(under_box(banner(strings::INSTALLER_OPENED, false))),
-        UpdateStatus::Failed { kind, notes_url } => {
-            let mut row = under_box(banner(kind.message(), true));
-            if let Some(url) = notes_url {
-                row = row.child(
-                    button(Button::Secondary, strings::OPEN_RELEASE_PAGE)
-                        .test_id("update-release-page")
-                        .on_press(move || {
-                            let url = url.clone();
-                            task::owned(async move {
-                                let _ = open_url(&url).await;
-                            });
-                        }),
-                );
-            }
-            Some(row)
-        }
-        UpdateStatus::Idle
-        | UpdateStatus::Checking
-        | UpdateStatus::Downloading { .. }
-        | UpdateStatus::Installing { .. } => None,
-    }
+    let page = state.updater.page();
+    let (line, failed) = page.note?;
+    let link = page.link.map(|link| {
+        button(Button::Secondary, link.label)
+            .test_id(link.id)
+            .on_press(move || link.open())
+    });
+    Some(under_box(banner(line, failed)).children(link))
 }
 
 /// Where the system lists the apps that open at login: macOS's Login
@@ -532,29 +470,24 @@ fn voice(state: State) -> impl IntoElement {
                 .child(key_row(state, Hotkey::Deafen)),
         )
         .child(
-            group()
-                .child(form_row(
-                    text(strings::NOISE_SUPPRESSION).font(theme::FONT_BODY),
-                    switch(
-                        strings::NOISE_SUPPRESSION,
-                        move || state.live.voice_settings().denoise,
-                        move |on| {
-                            core(|c| c.set_denoise(on));
-                        },
-                    ),
+            group().children(VOICE_SWITCHES.into_iter().enumerate().map(|(at, s)| {
+                view().children((at > 0).then(separator)).child(form_row(
+                    text(s.name).font(theme::FONT_BODY),
+                    voice_switch(state, s),
                 ))
-                .child(separator())
-                .child(form_row(
-                    text(strings::ECHO_CANCELLATION).font(theme::FONT_BODY),
-                    switch(
-                        strings::ECHO_CANCELLATION,
-                        move || state.live.voice_settings().echo_cancel,
-                        move |on| {
-                            core(|c| c.set_echo_cancel(on));
-                        },
-                    ),
-                )),
+            })),
         )
+}
+
+/// The switch of `s`, here and in the call's audio settings.
+pub fn voice_switch(state: State, s: VoiceSwitch) -> View {
+    switch(
+        s.name,
+        move || (s.on)(&state.live.voice_settings()),
+        move |on| {
+            core(|c| (s.set)(c, on));
+        },
+    )
 }
 
 /// A side's device as the core has it.

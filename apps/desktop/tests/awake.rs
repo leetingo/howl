@@ -1,6 +1,5 @@
 //! The display stays on while a watch plays in a window the user can see,
-//! and at no other time. The hold is the whole process's, so this binary
-//! holds this one test.
+//! and at no other time.
 
 mod support;
 
@@ -39,7 +38,6 @@ fn count(app: &Headless, id: &str) -> usize {
 
 #[test]
 fn the_display_stays_on_only_while_a_watch_plays_in_sight() {
-    howl_desktop::use_display_hold(hold);
     let (addr, key) = server();
     let dirs = tempfile::tempdir().unwrap();
     let xu = Peer::sharing(
@@ -52,7 +50,9 @@ fn the_display_stays_on_only_while_a_watch_plays_in_sight() {
         ShareSource::Window(7),
     );
     let video = FakeVideo::default();
-    let mut app = start(config(dirs.path(), addr, key, &video));
+    let mut config = config(dirs.path(), addr, key, &video);
+    config.host.hold_display = Some(hold);
+    let mut app = start(config);
     until(&mut app, "老许's badge", |a| {
         named(a, "观看老许的窗口").is_some()
     });

@@ -195,3 +195,79 @@ fn a_silent_check_comes_again() {
         banner(a)
     });
 }
+
+/// The app at 软件更新 with an update offered, whose installer answers
+/// `installs`.
+fn offered(
+    dirs: &std::path::Path,
+    installs: fn(PathBuf) -> Result<InstallOutcome, String>,
+) -> Driver {
+    let target = UpdateTarget::MacosArm64;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (manifest, pubkey) = signed_manifest_bytes(&[0x17; 32], "9.9.9", target, &base, b"x", true);
+    serve(listener, move |path| match path {
+        "/latest.json" => Some(manifest.clone()),
+        _ => Some(b"x".to_vec()),
+    });
+    set_test_source(Some(TestSource {
+        url: format!("{base}/latest.json"),
+        pubkey,
+        allow_local_http: true,
+    }));
+    set_platform_updater(PlatformUpdater {
+        target: Some(target),
+        can_install: true,
+        proxy: || None,
+        install: Arc::new(installs),
+    });
+    let (addr, key) = server();
+    let mut app = start(config(dirs.join("me"), addr, key, Some(invite(addr))));
+    app.wait_id("id:settings");
+    app.press("id:settings").unwrap();
+    app.wait_id("role:tab[通用]");
+    app.press("role:tab[通用]").unwrap();
+    app.wait_id("id:check-update");
+    app.press("id:check-update").unwrap();
+    app.wait_id("id:install-update");
+    app
+}
+
+/// An installer that fails says so, and leads to the release page.
+#[test]
+fn a_failed_install_says_so_and_leads_to_the_release_page() {
+    let _guard = Guard::new();
+    let dirs = tempfile::tempdir().unwrap();
+    let mut app = offered(dirs.path(), |_| Err("the disk is full".into()));
+    app.press("id:install-update").unwrap();
+    until(&mut app, "the failure", |a| {
+        a.screen()
+            .count("text:安装更新失败，请前往发布页手动下载")
+            .unwrap()
+            == 1
+            && a.screen().count("id:update-release-page").unwrap() == 1
+            && a.screen().count("id:check-update").unwrap() == 1
+    });
+}
+
+/// A package that no installer opens has not opened one.
+#[test]
+fn a_package_that_did_not_open_is_a_failure() {
+    let _guard = Guard::new();
+    let dirs = tempfile::tempdir().unwrap();
+    let mut app = offered(dirs.path(), |path| Ok(InstallOutcome::OpenPath(path)));
+    app.press("id:install-update").unwrap();
+    until(&mut app, "the failure", |a| {
+        assert_eq!(
+            a.screen()
+                .count("text:已打开安装程序，请按提示完成更新")
+                .unwrap(),
+            0,
+            "nothing opened"
+        );
+        a.screen()
+            .count("text:安装更新失败，请前往发布页手动下载")
+            .unwrap()
+            == 1
+    });
+}

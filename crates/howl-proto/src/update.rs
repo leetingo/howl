@@ -518,10 +518,10 @@ mod http {
         url: &str,
         dest: &Path,
         expected_sha256: &str,
-        expected_size: Option<u64>,
+        expected_size: u64,
         proxy: Option<&str>,
         allow_local_http: bool,
-        on_progress: &mut dyn FnMut(u64, Option<u64>),
+        on_progress: &mut dyn FnMut(u64, u64),
     ) -> Result<(), UpdateError> {
         let want_hash = parse_hex_32(expected_sha256).ok_or_else(|| {
             UpdateError::InvalidManifest(format!("invalid sha256 {expected_sha256:?}"))
@@ -549,8 +549,8 @@ mod http {
                 Duration::from_secs(30),
                 None,
             )?;
-            let total = resp.body().content_length().or(expected_size);
-            if total.is_some_and(|n| n > MAX_PACKAGE_BYTES) {
+            let total = resp.body().content_length().unwrap_or(expected_size);
+            if total > MAX_PACKAGE_BYTES {
                 return Err(UpdateError::TooLarge);
             }
             let mut file = File::create(&part)?;
@@ -583,9 +583,7 @@ mod http {
             file.flush()?;
             drop(file);
             on_progress(received, total);
-            if let Some(exp) = expected_size
-                && received != exp
-            {
+            if received != expected_size {
                 return Err(UpdateError::ChecksumMismatch);
             }
             let actual: [u8; 32] = hasher.finalize().into();

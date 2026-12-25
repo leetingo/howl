@@ -251,7 +251,6 @@ fn a_camera_share_pauses_in_the_background() {
         id: away.id,
         channel: LOBBY,
         kind: ShareKind::Camera,
-        started_ms: away.started,
         paused: true,
         full: false,
     };

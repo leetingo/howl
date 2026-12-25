@@ -1130,20 +1130,12 @@ pub fn version_tag(version: impl std::fmt::Display) -> String {
 }
 
 /// Download progress label.
-pub fn downloading_update(received: u64, total: Option<u64>) -> String {
-    if let Some(total) = total.filter(|&n| n > 0) {
-        let pct = ((received.saturating_mul(100)) / total).min(100);
-        by(
-            || format!("正在下载 {pct}%"),
-            || format!("Downloading {pct}%"),
-        )
-    } else {
-        let size = file_size(received);
-        by(
-            || format!("正在下载 {size}"),
-            || format!("Downloading {size}"),
-        )
-    }
+pub fn downloading_update(received: u64, total: u64) -> String {
+    let pct = (received.saturating_mul(100) / total.max(1)).min(100);
+    by(
+        || format!("正在下载 {pct}%"),
+        || format!("Downloading {pct}%"),
+    )
 }
 
 /// What the phone's address field shows while empty: an address in the
@@ -1497,7 +1489,7 @@ mod tests {
             ("version_tag", version_tag("0.3.0")),
             (
                 "downloading_update",
-                downloading_update(512 * 1024, Some(1024 * 1024)),
+                downloading_update(512 * 1024, 1024 * 1024),
             ),
         ]
     }

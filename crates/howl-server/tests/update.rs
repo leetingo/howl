@@ -124,7 +124,6 @@ fn server_update_checks_verifies_and_replaces_atomically() {
         pubkey: wrong_key,
         allow_local_http: true,
         exe_path: &exe,
-        verify_elf: true,
         prepare_stage: mark_prepared,
     })
     .unwrap_err();
@@ -139,7 +138,6 @@ fn server_update_checks_verifies_and_replaces_atomically() {
         pubkey,
         allow_local_http: true,
         exe_path: &exe,
-        verify_elf: true,
         prepare_stage: mark_prepared,
     })
     .unwrap();
@@ -171,7 +169,6 @@ fn server_update_checks_verifies_and_replaces_atomically() {
         pubkey,
         allow_local_http: true,
         exe_path: &exe,
-        verify_elf: true,
         prepare_stage: mark_prepared,
     })
     .unwrap_err();
@@ -190,7 +187,6 @@ fn server_update_checks_verifies_and_replaces_atomically() {
         pubkey,
         allow_local_http: true,
         exe_path: &exe,
-        verify_elf: true,
         prepare_stage: mark_prepared,
     })
     .unwrap();

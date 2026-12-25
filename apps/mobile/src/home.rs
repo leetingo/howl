@@ -755,11 +755,11 @@ fn channel(state: State, id: ChannelId, current: Highlight<ChannelId>) -> impl I
 }
 
 fn person(state: State, id: UserId) -> impl IntoElement {
-    let member = move || state.member(id);
-    let mark = move || match (state.live.server(), member()) {
-        (Some(server), Some(m)) => state.live.mark(&server, &m),
-        _ => Mark::None,
-    };
+    let shown = state.person(id);
+    let member = move || shown.get().map(|p| p.member);
+    let mark = move || shown.with(|p| p.as_ref().map_or(Mark::None, |p| p.mark));
+    let me = move || shown.with(|p| p.as_ref().is_some_and(|p| p.me));
+    let face = move || shown.get().map(|p| p.face).unwrap_or_default();
     let speaking = move || mark() == Mark::Speaking;
     let name = move || {
         member()
@@ -768,7 +768,6 @@ fn person(state: State, id: UserId) -> impl IntoElement {
     };
     let admin = move || member().is_some_and(|m| m.admin);
     let bot = move || member().is_some_and(|m| m.bot);
-    let me = move || state.live.room().is_some_and(|r| r.me == id);
     let status = move || member().as_ref().and_then(scene::status_dot);
     let game = move || {
         let playing = member()?.playing?;
@@ -808,12 +807,7 @@ fn person(state: State, id: UserId) -> impl IntoElement {
             }
         })
         .child(guide())
-        .child(avatar(
-            move || state.face(id),
-            l.avatar_tree,
-            speaking,
-            status,
-        ))
+        .child(avatar(face, l.avatar_tree, speaking, status))
         .child(
             view()
                 .flex_1()
