@@ -210,7 +210,7 @@ words! {
     SKIP: "跳过", "Skip";
     GUIDE_CONTINUE: "下一步", "Continue";
     GUIDE_NEXT: "下一项", "Next";
-    GUIDE_SETTINGS: "点名字，打开设置", "Click your name";
+    GUIDE_SETTINGS: "点齿轮，打开设置", "Click the gear";
     GUIDE_ME: "点头像，打开设置", "Tap your picture";
     GUIDE_SETTINGS_ENTRY: "已经加入了！来看看语音和通知怎么调。", "You’re in! Let’s set up voice and notifications.";
     GUIDE_OPEN_VOICE: "先点「语音」", "Tap Voice";
@@ -716,7 +716,7 @@ words! {
     ME: "我", "Me";
     ATTACH_PHOTOS: "照片", "Photos";
     ATTACH_FILE: "文件", "File";
-    /// The dock's voice line, pressed: the window shows the call's server.
+    /// The dock's call, pressed: the window shows the call's server.
     BACK_TO_CALL: "回到通话", "Back to call";
 
     // Push to talk: the two modes, the hotkey rows, and why a key does not
@@ -872,9 +872,9 @@ words! {
     COMMANDS: "命令", "Commands";
     /// Opens the admin's page of the bot's extension.
     MANAGE_EXTENSION: "管理扩展", "Manage extension";
-    // The network panel: the voice link of the call's server.
+    // The network panel: the link to one server.
     NETWORK: "网络", "Network";
-    /// The dock's signal button, which opens the network panel.
+    /// The title with the signal, which opens the network panel.
     NETWORK_DETAILS: "网络详情", "Network details";
     LATENCY: "延迟", "Latency";
     /// The chart's span choices and their group.

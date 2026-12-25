@@ -136,7 +136,7 @@ impl Live {
     }
 
     /// Online, the call's channel and server; on its way, its state, as
-    /// the dock's voice line says it.
+    /// the dock says it.
     fn tray_status(&self) -> String {
         let Some(call) = self.call() else {
             return strings::NOT_IN_CALL.get().to_owned();

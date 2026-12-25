@@ -3,8 +3,8 @@
 //! and leaving. Everything is found the way assistive technology finds it.
 
 use crate::support::drive::{
-    Inks, WAIT, WIDTH, ink_of_text, named, nodes, open_chat, packed, palette, place, pressed,
-    stage_middle, start, until,
+    Driver, Inks, WAIT, WIDTH, ink_of_text, named, nodes, open_chat, packed, palette, place,
+    pressed, stage_middle, start, until,
 };
 use crate::support::{Peer, server};
 use howl_client::Action;
@@ -84,7 +84,7 @@ fn join_mute_sound_off_chat_volume_and_leave() {
     let (x, y, w, _) = place(&app, "id:settings");
     assert!(x + w <= theme::SIDEBAR_WIDTH, "the dock under the column");
     assert!(y > stage_y + stage_h / 2.0, "the dock at the bottom");
-    assert!(named(&app, "已连接，大厅 / 杭州").is_some());
+    assert!(named(&app, "大厅，杭州").is_some());
     let p = palette();
     let fill = |a: &nsh_testing::Headless, id: &str| {
         let style = a.screen().view_style(&format!("id:{id}")).unwrap();
@@ -110,8 +110,10 @@ fn join_mute_sound_off_chat_volume_and_leave() {
         .and_then(|n| n.value)
         .unwrap_or_default();
     assert!(!rail_value.contains("正在说话"), "{rail_value}");
-    // This user's name keeps its place in a call or out of it.
-    let own_name = place(&app, "id:own >> text:林舟");
+    // This user and the dock's keys keep their places in a call or out of
+    // it.
+    let dock = |a: &Driver| ["id:dock-avatar", "id:bell", "id:settings"].map(|part| place(a, part));
+    let in_call = dock(&app);
 
     // The mic: the button says what pressing does, and its state is on.
     assert_eq!(pressed(&app, "闭麦"), Some(Checked::False));
@@ -233,13 +235,13 @@ fn join_mute_sound_off_chat_volume_and_leave() {
     until(&mut app, "the join", |a| {
         nodes(a)
             .iter()
-            .any(|n| n.role == Some(AccessibilityRole::Header) && n.name == "游戏开黑")
+            .any(|n| n.expanded.is_some() && n.name.starts_with("游戏开黑，"))
     });
     assert!(nodes(&app).iter().any(|n| {
         n.role == Some(AccessibilityRole::Button) && n.name == "游戏开黑" && n.selected
     }));
     until(&mut app, "the dock in 游戏开黑", |a| {
-        named(a, "已连接，游戏开黑 / 杭州").is_some()
+        named(a, "游戏开黑，杭州").is_some()
     });
 
     // Another person's row is a button, in the tree and on the stage;
@@ -322,7 +324,7 @@ fn join_mute_sound_off_chat_volume_and_leave() {
         }
     );
     assert!(app.screen().layout("id:call").unwrap().is_none());
-    assert_eq!(place(&app, "id:own >> text:林舟"), own_name);
+    assert_eq!(dock(&app), in_call);
     let (x, _, w, _) = place(&app, "id:name");
     assert_eq!(x + w / 2.0, stage_middle(&app));
     assert_eq!(app.screen().input_text("id:name").unwrap(), Some("林舟"));

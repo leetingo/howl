@@ -71,7 +71,7 @@ fn why_the_list_failed_goes_after_its_while_across_a_rejoin() {
     app.wait_id("role:button[加入]");
     app.press("role:button[加入]").unwrap();
     until(&mut app, "the call again", |a| {
-        named(a, "已连接，大厅 / 杭州").is_some()
+        named(a, "大厅，杭州").is_some()
     });
     until(&mut app, "the problem gone", |a| {
         named(a, "没有屏幕录制权限").is_none()
@@ -118,7 +118,7 @@ fn a_pick_shares_until_stopped_within_the_channels_limit() {
     until(&mut app, "the picker", |_| video.picking());
     app.press("role:button[游戏开黑]").unwrap();
     until(&mut app, "the move", |a| {
-        named(a, "已连接，游戏开黑 / 杭州").is_some()
+        named(a, "游戏开黑，杭州").is_some()
     });
     video.answer(Ok(Some(ShareSource::Screen(1))));
     pick(&mut app, &video, Ok(Some(ShareSource::Window(8))));
@@ -137,13 +137,11 @@ fn a_pick_shares_until_stopped_within_the_channels_limit() {
     video.answer(Ok(Some(ShareSource::Screen(1))));
     app.press("id:join-voice").unwrap();
     until(&mut app, "the call again", |a| {
-        named(a, "已连接，游戏开黑 / 杭州").is_some()
+        named(a, "游戏开黑，杭州").is_some()
     });
     assert!(start_button(&app), "{:?}", share_button(&app));
     app.press("id:tree >> role:button[大厅]").unwrap();
-    until(&mut app, "大厅", |a| {
-        named(a, "已连接，大厅 / 杭州").is_some()
-    });
+    until(&mut app, "大厅", |a| named(a, "大厅，杭州").is_some());
 
     // The popover open as the channel fills closes for good: it never
     // opens again by itself as a place frees.

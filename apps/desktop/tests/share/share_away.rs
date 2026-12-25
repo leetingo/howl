@@ -69,7 +69,7 @@ fn the_voice_panel_stops_a_share_and_names_a_watch_on_another_server() {
     app.type_text("id:address", &invite.link()).unwrap();
     app.press("role:button[加入]").unwrap();
     until(&mut app, "the call in 上海", |a| {
-        named(a, "已连接，大厅 / 上海").is_some() && named(a, "正在观看 老许").is_some()
+        named(a, "大厅，上海").is_some() && named(a, "正在观看 老许").is_some()
     });
     assert_eq!(share_view(&app), 0);
     assert!(stop_button(&app), "{:?}", share_button(&app));
@@ -77,7 +77,7 @@ fn the_voice_panel_stops_a_share_and_names_a_watch_on_another_server() {
     // Back to the watch only shows 杭州: the call stays in 上海.
     app.press("role:button[正在观看 老许]").unwrap();
     until(&mut app, "back to the watch", |a| {
-        share_view(a) == 1 && named(a, "已连接，大厅 / 上海").is_some()
+        share_view(a) == 1 && named(a, "大厅，上海").is_some()
     });
     assert!(named(&app, "正在观看 老许").is_none(), "the share in view");
 

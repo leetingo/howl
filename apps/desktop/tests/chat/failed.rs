@@ -51,7 +51,7 @@ fn a_message_the_server_never_confirmed_can_be_sent_again_or_dropped() {
         until(app, "the room again", |a| {
             pipe.accepted() > links
                 && cut.elapsed() > Duration::from_millis(1200)
-                && named(a, "已连接，大厅 / 杭州").is_some()
+                && named(a, "大厅，杭州").is_some()
         });
         let row = format!("label:{} >> id:body", rows(app, text).remove(0));
         assert!(sending < opacity(app, &row), "faded while on its way");
@@ -104,7 +104,7 @@ fn a_message_the_server_never_confirmed_can_be_sent_again_or_dropped() {
     until(&mut app, "the room again", |a| {
         pipe.accepted() > links
             && cut.elapsed() > Duration::from_millis(1200)
-            && named(a, "已连接，大厅 / 杭州").is_some()
+            && named(a, "大厅，杭州").is_some()
     });
     assert!(
         named(&app, strings::IMAGE_EXPIRED.get()).is_none(),

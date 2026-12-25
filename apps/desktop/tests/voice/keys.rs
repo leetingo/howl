@@ -1,8 +1,8 @@
 //! The keyboard: Tab goes from the server rail through the channel
-//! column, the stage and its call bar, and the chat to the dock's name,
-//! voice line, bell and avatar. Only
-//! what acts on a press is a stop: no plain message, nor this user's own
-//! row or card, nor 共享屏幕 on a device that cannot share.
+//! column, the stage and its call bar, and the chat to the dock: this user,
+//! the call, the bell and the gear. Only what acts on a press is a
+//! stop: no plain message, nor this user's own row or card, nor 共享屏幕 on
+//! a device that cannot share.
 
 use crate::support::drive::{WAIT, named, open_chat, pressed, start, until};
 use crate::support::{Peer, server};
@@ -81,19 +81,24 @@ fn tab_goes_from_the_rail_to_the_dock() {
     press_from_field(&mut app, -6);
     app.wait_for_gone("id:chat-panel", WAIT).unwrap();
     open_chat(&mut app);
+    // The stage's title, which opens 网络.
+    press_from_field(&mut app, -7);
+    until(&mut app, "the network", |a| shows(a, "id:network"));
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("id:network", WAIT).unwrap();
     // The column, back past the channels after 大厅 (游戏开黑, 自习室,
     // 闲聊): 阿岚's row, after which this user's own row is no stop; then
     // 大厅, the invite key, the server's menu and the rail's +.
-    press_from_field(&mut app, -10);
+    press_from_field(&mut app, -11);
     until(&mut app, "阿岚's popover from the column", |a| {
         shows(a, "id:popover")
     });
     app.press_key("escape").unwrap();
     app.wait_for_gone("id:popover", WAIT).unwrap();
-    press_from_field(&mut app, -13);
+    press_from_field(&mut app, -14);
     assert!(app.menu().is_some(), "the server's menu");
     app.close_menu().unwrap();
-    press_from_field(&mut app, -14);
+    press_from_field(&mut app, -15);
     app.wait_id("role:button[加入]");
     app.press("role:button[杭州]").unwrap();
     until(&mut app, "the room again", |a| {
@@ -101,25 +106,20 @@ fn tab_goes_from_the_rail_to_the_dock() {
     });
     open_chat(&mut app);
 
-    // On from the field: past its keys, the dock's name, which opens the
-    // settings, then its signal, which opens 网络, then its voice line,
-    // then the bell, then the avatar's status menu, then around to the
-    // rail: 杭州, then +.
+    // On from the field: past its keys, this user on the dock, whose menu
+    // sets the status, then the call, in view already, then the bell and the
+    // gear, then around to the rail: 杭州, then +.
     press_from_field(&mut app, 4);
-    app.wait_id("role:tab[语音]");
-    app.press_window_close("settings").unwrap();
-    press_from_field(&mut app, 5);
-    until(&mut app, "the network", |a| shows(a, "id:network"));
-    app.press_key("escape").unwrap();
-    app.wait_for_gone("id:network", WAIT).unwrap();
-    press_from_field(&mut app, 7);
+    assert!(app.menu().is_some(), "the status menu");
+    app.close_menu().unwrap();
+    press_from_field(&mut app, 6);
     until(&mut app, "the notifications", |a| shows(a, "id:inbox"));
     app.press_key("escape").unwrap();
     app.wait_for_gone("id:inbox", WAIT).unwrap();
-    press_from_field(&mut app, 8);
-    assert!(app.menu().is_some(), "the status menu");
-    app.close_menu().unwrap();
-    press_from_field(&mut app, 10);
+    press_from_field(&mut app, 7);
+    app.wait_id("role:tab[语音]");
+    app.press_window_close("settings").unwrap();
+    press_from_field(&mut app, 9);
     app.wait_id("role:button[加入]");
     app.press("role:button[杭州]").unwrap();
     until(&mut app, "the room once more", |a| {

@@ -36,9 +36,9 @@ fn the_microphone_moves_only_with_the_users_choice() {
     let peer = &peer;
     let muted = |want: bool| move |_: &nsh_testing::Headless| peer.sees_muted("林舟") == Some(want);
     until(&mut app, "the microphone in 杭州", muted(false));
-    // The dock's voice line follows the microphone, not the server in
+    // The dock's call follows the microphone, not the server in
     // view.
-    let in_call = |a: &nsh_testing::Headless| named(a, "已连接，大厅 / 杭州").is_some();
+    let in_call = |a: &nsh_testing::Headless| named(a, "大厅，杭州").is_some();
     until(&mut app, "the call in 杭州", in_call);
 
     // A server added takes it at once, though it cannot be reached. While

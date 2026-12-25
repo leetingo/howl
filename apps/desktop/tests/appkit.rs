@@ -7,16 +7,17 @@
 //! to record it. `HOWL_APPEARANCE=light|dark|warm` picks the appearance.
 //! AppKit runs one app per process, so each flow runs in a process of its
 //! own: the first launch, a call, the settings window's pages, the
-//! network, an admin dragging a person onto another channel with the
+//! network, the dock, an admin dragging a person onto another channel with the
 //! mouse, voice and status, the server's extensions, the popups, replies
 //! and recalls, then stickers (`HOWL_APPKIT_FLOW` runs one).
-//! The states saved: first, first-muted, inbox-empty (no note yet), room (the chat
+//! The states saved: first, first-muted, inbox-empty (no note yet), welcome (no guide over it), room (the chat
 //! closed), chat (presence rows, folded, over the peers' messages),
 //! chat-fold (the fold open), watch, watch-full and
 //! watch-full-chat (全屏, without and with the chat), watch-chat, on-top (the
 //! share's own window, 总在最前 pressed), live (我的直播 open), notice, audio, inbox, away
-//! (another server joined in view, the call still 杭州's), back (the voice
-//! line pressed), tooltip (the pointer resting on the voice line), off (a
+//! (another server joined in view, the call still 杭州's), back (the dock's
+//! call pressed), title and tooltip (the pointer resting on the stage's
+//! title, then on the dock's call), away-hover (there on the way back), off (a
 //! server never joined in view), retry, lobby, settings-<page>,
 //! settings-device-menu (输入设备's menu, with the screen whole),
 //! settings-voice-talk (按键说话), settings-voice-lost (the chosen
@@ -34,16 +35,22 @@
 //! question). The popups flow saves popup-large-<what> and
 //! popup-small-<what>, the menus over the main window and the settings
 //! windows, with a long device name, at the opening size and at the least.
-//! The reply flow saves reply (quotes, recalled messages and the keys over
-//! a message), reply-menu (a message's menu, with the screen whole) and
+//! The dock flow saves the dock in each of its states: dock-call and
+//! dock-here (the pointer on the call in view, which does not light),
+//! dock-away and dock-away-lit (the card that adds a server in view),
+//! dock-long (a long channel and server), dock-problem (no microphone),
+//! dock-down (the link retries), dock-out, dock-out-lit and dock-menu (out
+//! of the call), then dock-alone (no server knows a status).
+//! The reply flow saves guide (the tour at the gear), reply (quotes,
+//! recalled messages and the keys over a message), reply-menu (a message's menu, with the screen whole) and
 //! reply-bar (a reply being written). The sticker flow saves
 //! sticker-chat (one still, one moving, one small, and a reply to one),
 //! sticker-server and sticker-mine (the picker's tabs, with stickers),
 //! sticker-mine-empty, then sticker-set and sticker-adding (the server
 //! settings page, at rest and while images join).
 //! The network flow bends the path to its server, a ping each 10 s, for about
-//! three minutes: net-good, net-poor and net-reconnecting (the dock's
-//! signal), then 网络 over the dock as net-10m, net-tip (two more poor
+//! three minutes: net-good, net-poor and net-reconnecting (the
+//! signals), then 网络 under the title as net-10m, net-tip (two more poor
 //! pings, the pointer on one), net-1h and net-slow (one ping of 3 s).
 
 #[cfg(target_os = "macos")]
@@ -70,6 +77,7 @@ fn main() -> std::process::ExitCode {
         "call",
         "settings",
         "network",
+        "dock",
         "drag",
         "presence",
         "extensions",
@@ -646,11 +654,7 @@ mod macos {
         for _ in 0..20 {
             let (own, t) = on_main(|| (screen_frame("own"), tree())).await;
             let name = (t.iter())
-                .find(|e| {
-                    e.role == "AXButton"
-                        && e.label.starts_with("林舟，")
-                        && e.label.ends_with("设置")
-                })
+                .find(|e| e.role == "AXButton" && e.label == "林舟，在线")
                 .map(|e| e.frame);
             frames = own.zip(name);
             if frames.is_some_and(|(o, n)| inside(o, n)) {
@@ -823,43 +827,32 @@ mod macos {
         .await;
 
         // The window shows 上海, joined: its room with 加入, and no call
-        // bar; the call and the dock's voice line stay 杭州's.
+        // bar; the call and the dock's own stay 杭州's.
         assert!(on_main(|| press("上海")).await, "AXPress on 上海");
         until("上海's room beside 杭州's call", |t| {
             has(t, "AXButton", "加入")
                 && !t.iter().any(|e| e.id == "call")
                 && t.iter().any(|e| e.label.starts_with("Mia"))
                 && t.iter()
-                    .any(|e| e.id == "voice-line" && e.label == "已连接，大厅 / 杭州")
+                    .any(|e| e.id == "dock-call" && e.label == "大厅，杭州")
         })
         .await;
         shot("away").await;
-        // The voice line goes back to the call.
-        assert!(
-            on_main(|| press("voice-line")).await,
-            "AXPress on the voice line"
-        );
+        if std::env::var("HOWL_SHOTS").is_ok() {
+            rest_on("dock-call", "away-hover").await;
+        }
+        // The dock's call goes back to it.
+        assert!(on_main(|| click("dock-call")).await, "a click on the call");
         until("杭州's call again", |t| {
             has(t, "AXButton", "离开语音") && t.iter().any(|e| e.label.starts_with("阿岚"))
         })
         .await;
         shot("back").await;
-        // The pointer rests on the voice line: its tooltip's bubble. Only
-        // while saving shots, as this moves the real pointer.
+        settings_menu().await;
+        // Only while saving shots, as these move the real pointer.
         if std::env::var("HOWL_SHOTS").is_ok() {
-            let at = on_main(|| screen_frame("voice-line"))
-                .await
-                .expect("the voice line");
-            // A test binary is not the active app, and without this no
-            // bubble showed under the pointer.
-            on_main(|| {
-                let mtm = MainThreadMarker::new().expect("main thread");
-                NSApplication::sharedApplication(mtm).activate();
-            })
-            .await;
-            hover(at).await;
-            timer(Duration::from_millis(1200)).await;
-            shot("tooltip").await;
+            rest_on("stage-title", "title").await;
+            rest_on("dock-call", "tooltip").await;
         }
 
         // The window shows the server never joined, off, which goes by its
@@ -869,7 +862,7 @@ mod macos {
             "AXPress on the off server"
         );
         until("the off server's card beside 杭州's call", |t| {
-            has(t, "AXButton", "加入") && t.iter().any(|e| e.label.contains("已连接，大厅 / 杭州"))
+            has(t, "AXButton", "加入") && t.iter().any(|e| e.label.contains("大厅，杭州"))
         })
         .await;
         shot("off").await;
@@ -903,6 +896,76 @@ mod macos {
         shot("lobby").await;
         println!("ok");
         std::process::exit(0);
+    }
+
+    /// Rests the real pointer on `id` until its tooltip shows, saved as
+    /// `state`. A test binary is not the active app, and without that no
+    /// bubble showed under the pointer.
+    async fn rest_on(id: &'static str, state: &str) {
+        on_main(|| {
+            let mtm = MainThreadMarker::new().expect("main thread");
+            NSApplication::sharedApplication(mtm).activate();
+        })
+        .await;
+        let at = on_main(move || screen_frame(id)).await.expect(id);
+        hover(at).await;
+        timer(Duration::from_millis(1200)).await;
+        shot(state).await;
+    }
+
+    /// Moves the real pointer off the dock, while saving shots.
+    async fn rest_off() {
+        if std::env::var("HOWL_SHOTS").is_ok() {
+            let at = on_main(|| screen_frame("stage")).await.expect("the stage");
+            hover(at).await;
+            timer(Duration::from_millis(400)).await;
+        }
+    }
+
+    /// ⌘, as a keyboard sends it: the app menu's 设置… opens the settings.
+    async fn settings_menu() {
+        on_main(|| {
+            let mtm = MainThreadMarker::new().expect("main thread");
+            let app = NSApplication::sharedApplication(mtm);
+            let menu = app.mainMenu().and_then(|m| m.itemAtIndex(0)?.submenu());
+            let menu = menu.expect("the app menu");
+            let titles: Vec<_> = menu
+                .itemArray()
+                .iter()
+                .map(|i| i.title().to_string())
+                .collect();
+            println!("the app menu: {titles:?}");
+            let settings = titles.iter().position(|t| t == "设置…");
+            let settings = menu.itemAtIndex(settings.expect("设置…") as isize);
+            assert_eq!(settings.unwrap().keyEquivalent().to_string(), ",");
+            let w = window(mtm).expect("the window");
+            let comma = NSString::from_str(",");
+            let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                NSEventType::KeyDown,
+                NSPoint::ZERO,
+                NSEventModifierFlags::Command,
+                0.0,
+                w.windowNumber(),
+                None,
+                &comma,
+                &comma,
+                false,
+                43,
+            );
+            app.sendEvent(&event.expect("a key event"));
+        })
+        .await;
+        for _ in 0..100 {
+            let closed = on_main(|| {
+                let shown = settings_window(MainThreadMarker::new().expect("main thread"));
+                shown.map(|w| w.performClose(None)).is_some()
+            });
+            if closed.await {
+                return;
+            }
+            timer(Duration::from_millis(100)).await;
+        }
+        panic!("⌘, opened no settings");
     }
 
     /// A way to find one of the app's windows.
@@ -1253,11 +1316,11 @@ mod macos {
         }
     }
 
-    /// The latency the dock's signal says.
+    /// The latency the dock's call says.
     fn latency(t: &[Element]) -> Option<u32> {
-        let e = t.iter().find(|e| e.id == "signal")?;
-        e.label
-            .strip_prefix("网络详情，延迟 ")?
+        let e = t.iter().find(|e| e.id == "dock-call")?;
+        e.value
+            .strip_prefix("延迟 ")?
             .strip_suffix(" ms")?
             .parse()
             .ok()
@@ -1307,7 +1370,7 @@ mod macos {
         bend(Path::cut);
         until("the link down", |t| {
             t.iter()
-                .any(|e| e.id == "signal" && e.label == "网络详情，正在重连")
+                .any(|e| e.id == "dock-call" && e.value == "正在重连")
         })
         .await;
         shot("net-reconnecting").await;
@@ -1323,7 +1386,10 @@ mod macos {
         }
         // A click, as a mouse opens it: AXPress would put the keyboard's
         // ring on the panel's first stop.
-        assert!(on_main(|| click("signal")).await, "a click on the signal");
+        assert!(
+            on_main(|| click("stage-title")).await,
+            "a click on the title"
+        );
         until_shown("network").await;
         let size = on_main(|| anywhere("network").map(|(_, v)| v.frame().size)).await;
         let size = size.expect("the panel");
@@ -1405,6 +1471,127 @@ mod macos {
     #[component]
     fn Network() -> impl IntoElement {
         spawn(net_check());
+        app()
+    }
+
+    /// The dock flow's server.
+    static HANGZHOU: Mutex<Option<howl_client::ServerKey>> = Mutex::new(None);
+
+    async fn dock_check() {
+        let key = HANGZHOU.lock().unwrap().expect("the server");
+        let call = |t: &[Element]| t.iter().find(|e| e.id == "dock-call").cloned();
+        let hovers = std::env::var("HOWL_SHOTS").is_ok();
+        // The server has no name yet, so its address stands for one.
+        until("the call", |t| call(t).is_some()).await;
+        core(|c| c.rename_server(key, "杭州").is_ok()).expect("the core");
+        until("the call and its latency", |t| {
+            call(t).is_some_and(|c| c.label == "大厅，杭州" && c.value.starts_with("延迟 "))
+        })
+        .await;
+        rest_off().await;
+        shot("dock-call").await;
+        if hovers {
+            rest_on("dock-call", "dock-here").await;
+        }
+
+        // Away from the call its text leads back.
+        assert!(on_main(|| press("add")).await, "AXPress on 添加服务器");
+        until("the card", |t| has(t, "AXButton", "加入")).await;
+        rest_off().await;
+        shot("dock-away").await;
+        if hovers {
+            rest_on("dock-call", "dock-away-lit").await;
+        }
+        assert!(on_main(|| click("dock-call")).await, "a click on the call");
+        until("the call again", |t| t.iter().any(|e| e.id == "call")).await;
+
+        // Long names, then the short ones again.
+        let name = |channel: &'static str, server: &'static str| async move {
+            let hall = howl_ui::core::ChannelId(1);
+            core(|c| c.rename_channel(key, hall, channel).is_ok()).expect("the core");
+            core(|c| c.rename_server(key, server).is_ok()).expect("the core");
+            let label = format!("{channel}，{server}");
+            until("the names", |t| call(t).is_some_and(|c| c.label == label)).await;
+        };
+        name(
+            "周末下午一起打游戏聊天的大频道",
+            "杭州老朋友们的私人语音服务器",
+        )
+        .await;
+        rest_off().await;
+        shot("dock-long").await;
+        name("大厅", "杭州").await;
+
+        // No microphone.
+        let failed = howl_ui::core::AudioError::NoDevice(howl_ui::core::AudioDirection::Input);
+        DEVICES.lock().unwrap().push(AudioEvent::Failed(failed));
+        let why = howl_ui::strings::AUDIO_NO_INPUT.get();
+        let label = format!("大厅，{why}");
+        until("no microphone", |t| {
+            call(t).is_some_and(|c| c.label == label)
+        })
+        .await;
+        shot("dock-problem").await;
+        DEVICES.lock().unwrap().extend(devices(true));
+        until("the microphone", |t| {
+            call(t).is_some_and(|c| c.label == "大厅，杭州")
+        })
+        .await;
+
+        // The link down, counting to its next try.
+        bend(Path::cut);
+        for _ in 0..400 {
+            let t = on_main(tree).await;
+            if call(&t).is_some_and(|c| c.label.starts_with("大厅，正在重连，")) {
+                break;
+            }
+            timer(Duration::from_millis(100)).await;
+        }
+        until("the retry's time", |t| {
+            call(t).is_some_and(|c| c.label.starts_with("大厅，正在重连，"))
+        })
+        .await;
+        shot("dock-down").await;
+        bend(Path::mend);
+        assert!(on_main(|| press("retry")).await, "AXPress on 立即重试");
+        until("the link", |t| {
+            call(t).is_some_and(|c| c.label == "大厅，杭州")
+        })
+        .await;
+
+        // Out of the call: this user, one button with the avatar.
+        assert!(on_main(|| press("leave")).await, "AXPress on 离开语音");
+        until("this user", |t| {
+            call(t).is_none() && has(t, "AXButton", "林舟，在线")
+        })
+        .await;
+        for part in ["dock-avatar", "me-name"] {
+            let found = on_main(move || hit(part)).await;
+            let button = ("AXButton".to_owned(), "林舟，在线".to_owned());
+            assert_eq!(found, Some(button), "{part}");
+        }
+        rest_off().await;
+        shot("dock-out").await;
+        if hovers {
+            rest_on("me-name", "dock-out-lit").await;
+        }
+        menu_shot("dock-menu", async || {
+            assert!(on_main(|| click("me-name")).await, "a click on the name");
+        })
+        .await;
+        assert!(on_main(|| click("server")).await, "a click on 杭州");
+        until_shown("断开连接").await;
+        assert!(on_main(|| press("断开连接")).await, "AXPress on 断开连接");
+        until("no server", |t| has(t, "AXButton", "林舟，个人资料")).await;
+        rest_off().await;
+        shot("dock-alone").await;
+        println!("ok");
+        std::process::exit(0);
+    }
+
+    #[component]
+    fn Dock() -> impl IntoElement {
+        spawn(dock_check());
         app()
     }
 
@@ -1520,7 +1707,7 @@ mod macos {
         until("this user busy", |t| {
             value_of(t, "林舟（你）").as_deref() == Some("请勿打扰")
                 && t.iter()
-                    .any(|e| e.id == "dock-avatar" && e.value == "请勿打扰")
+                    .any(|e| e.id == "me" && e.label == "林舟，请勿打扰")
         })
         .await;
         shot("status").await;
@@ -1555,7 +1742,7 @@ mod macos {
         until("游戏开黑's voice", |t| {
             has(t, "AXButton", "离开语音")
                 && t.iter()
-                    .any(|e| e.id == "voice-line" && e.label == "已连接，游戏开黑 / 杭州")
+                    .any(|e| e.id == "dock-call" && e.label == "游戏开黑，杭州")
         })
         .await;
         println!("ok");
@@ -1572,6 +1759,10 @@ mod macos {
 
     async fn reply_check() {
         until("the room", |t| has(t, "AXButton", "离开语音")).await;
+        // The guide's ring moves onto the gear.
+        until("the guide", |t| has(t, "AXButton", "跳过引导")).await;
+        timer(Duration::from_millis(1500)).await;
+        shot("guide").await;
         if on_main(|| press("跳过引导")).await {
             until("the guide gone", |t| !has(t, "AXButton", "跳过引导")).await;
         }
@@ -2363,6 +2554,11 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
             shot("inbox-empty").await;
             assert!(on_main(|| press("bell")).await, "AXPress on 通知 again");
             until("the notes closed", |t| !t.iter().any(|e| e.id == "inbox")).await;
+            assert!(on_main(|| press("跳过引导")).await, "AXPress on 跳过引导");
+            until("the guide gone", |t| !has(t, "AXButton", "跳过引导")).await;
+            // The guide fades out.
+            timer(Duration::from_millis(600)).await;
+            shot("welcome").await;
             reopened().await;
             println!("ok");
             std::process::exit(0);
@@ -2422,6 +2618,22 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
             });
             *PATH.lock().unwrap() = Some(path);
             return run_app(AppSource::Rust(Root::of::<Network>()), options);
+        }
+        if flow == "dock" {
+            // This user, whose identity is here already, is the admin.
+            drop(howl_client::Client::start(&dir, Box::new(()), Arc::new(()), |_| {}).unwrap());
+            let (addr, key, admin, _) = members_only_server_with(0);
+            let path = Path::to(addr);
+            *HANGZHOU.lock().unwrap() = Some(key);
+            *DEVICES.lock().unwrap() = devices(true);
+            let config = crate::support::config(dir, path.addr, key, Some(admin));
+            configure(Config {
+                host: HOST,
+                media: Some(Box::new(Listed)),
+                ..config
+            });
+            *PATH.lock().unwrap() = Some(path);
+            return run_app(AppSource::Rust(Root::of::<Dock>()), options);
         }
         if flow == "first" {
             configure(Config {

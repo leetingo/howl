@@ -98,7 +98,6 @@ impl Frame {
         let x = match target {
             Target::Invite | Target::Mute | Target::Notifications => w - theme::SPACE_16,
             Target::Join => w * 0.5 + theme::SPACE_10,
-            Target::Dock if layout == Layout::Desktop => w.min(theme::SPACE_16) * 0.8,
             Target::Voice | Target::General if layout == Layout::Desktop => {
                 w - theme::SPACE_16 * 3.0
             }

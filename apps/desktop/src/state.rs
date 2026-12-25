@@ -24,13 +24,6 @@ use crate::popup::{At, MenuItem};
 /// placed against.
 pub type BotCardAt = (ServerKey, UserId, At);
 
-/// What the dock opens above itself; one at a time.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum DockPopover {
-    Inbox,
-    Network,
-}
-
 /// A page of the settings window.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -49,8 +42,10 @@ pub struct State {
     /// it across launches. It shows only over a room: `Shell::chat_shown`.
     pub chat_open: Signal<bool>,
     pub picture_source: Signal<Option<Bounds<Points>>>,
-    /// The popover open over the dock: the notifications or the network.
-    pub dock_popover: Signal<Option<DockPopover>>,
+    /// The notifications are open, against the bell.
+    pub inbox_open: Signal<bool>,
+    /// The server whose 网络 is open under the stage's title.
+    pub network_open: Signal<Option<ServerKey>>,
     /// The tab the sticker picker shows, kept while the app runs.
     pub sticker_tab: Signal<Tab>,
     /// The share a notification's 观看 asked for, until this user can
@@ -188,7 +183,8 @@ impl State {
             live,
             guide: Guide::new(&dir, live),
             chat_open,
-            dock_popover: signal(None),
+            inbox_open: signal(false),
+            network_open: signal(None),
             sticker_tab: signal(Tab::default()),
             watch_asked: signal(None),
             volume: signal(None),
@@ -279,7 +275,7 @@ impl State {
         !self.call_here() && self.live.room().is_some_and(|r| scene::in_voice(&r))
     }
 
-    /// Shows the call's server, as a press on the dock's voice line does.
+    /// Shows the call's server, as a press on the call in the dock does.
     pub fn back_to_call(&self) {
         if let Some(call) = untracked(|| self.live.call()) {
             self.view(call.key);
@@ -382,7 +378,7 @@ impl State {
         self.name_on(self.live.server())
     }
 
-    /// The name on the dock, without surrounding spaces: the one the
+    /// The name the dock says, without surrounding spaces: the one the
     /// call's server knows; with no call, what this user's card shows, as
     /// the user types it. Empty while there is none.
     pub fn own_name(&self) -> String {

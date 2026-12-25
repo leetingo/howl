@@ -81,7 +81,8 @@ impl State {
     }
 
     pub fn open_settings_at(&self, page: Page) {
-        self.dock_popover.set(None);
+        self.inbox_open.set(false);
+        self.network_open.set(None);
         show(*self, self.settings_page, page);
         core(|c| c.open_settings());
         match self.settings_window.get() {

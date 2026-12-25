@@ -86,17 +86,26 @@ pub fn header_key(
     label: impl Fn() -> Word + Copy + 'static,
     on: impl Fn() -> bool + Copy + 'static,
 ) -> View {
-    key(name, label, on, true)
+    key(name, label, on, true, theme::ICON_MD)
 }
 
-/// A key on a floating surface (the dock's bell, the call bar's ⌃): as
-/// [`header_key`], with no glass of its own, as glass does not stack.
+/// A key on a floating surface (the call bar's ⌃): as [`header_key`], with
+/// no glass of its own, as glass does not stack.
 pub fn bare_key(
     name: impl Fn() -> &'static str + Copy + 'static,
     label: impl Fn() -> Word + Copy + 'static,
     on: impl Fn() -> bool + Copy + 'static,
 ) -> View {
-    key(name, label, on, false)
+    key(name, label, on, false, theme::ICON_MD)
+}
+
+/// The bell and the gear: [`bare_key`] with the dock's larger icon.
+pub fn dock_key(
+    name: impl Fn() -> &'static str + Copy + 'static,
+    label: impl Fn() -> Word + Copy + 'static,
+    on: impl Fn() -> bool + Copy + 'static,
+) -> View {
+    key(name, label, on, false, theme::DOCK_ICON)
 }
 
 fn key(
@@ -104,6 +113,7 @@ fn key(
     label: impl Fn() -> Word + Copy + 'static,
     on: impl Fn() -> bool + Copy + 'static,
     glass: bool,
+    size: f32,
 ) -> View {
     let key = view()
         .relative()
@@ -144,7 +154,7 @@ fn key(
             .accessibility_elements_hidden(true),
     )
     .child(motion::symbol(name, move |glyph| {
-        let icon = crate::parts::icon(glyph, theme::ICON_MD, || colors().text_primary);
+        let icon = crate::parts::icon(glyph, size, || colors().text_primary);
         if glyph == "chevron-up" {
             view()
                 .rotate(move || deg(if on() { 180.0 } else { 0.0 }))

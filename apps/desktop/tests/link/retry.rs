@@ -28,7 +28,7 @@ fn a_dropped_link_keeps_the_room_and_the_call_panel_retries() {
     open_chat(&mut app);
     let rings = Rings::watch(&mut app);
     until(&mut app, "the room", |a| named(a, "离开语音").is_some());
-    let chat = ["id:message", "role:header[大厅]"].map(|s| place(&app, s));
+    let chat = ["id:message", "id:stage-title"].map(|s| place(&app, s));
     let room = ["id:tree >> role:button[大厅]", "id:people", "id:chat"];
     let dim = |a: &nsh_testing::Headless| room.map(|s| opacity(a, s));
     let online = dim(&app);
@@ -69,7 +69,7 @@ fn a_dropped_link_keeps_the_room_and_the_call_panel_retries() {
         Some(packed(p.surface_rail))
     );
     assert_eq!(
-        ["id:message", "role:header[大厅]"].map(|s| place(&app, s)),
+        ["id:message", "id:stage-title"].map(|s| place(&app, s)),
         chat,
         "the chat never moves"
     );
@@ -117,7 +117,7 @@ fn a_dropped_link_keeps_the_room_and_the_call_panel_retries() {
     let pressed = Instant::now();
     app.press("role:button[立即重试]").unwrap();
     until(&mut app, "the room again", |a| {
-        named(a, "已连接，大厅 / 杭州").is_some()
+        named(a, "大厅，杭州").is_some()
     });
     assert!(
         pressed.elapsed() < Duration::from_secs(2),

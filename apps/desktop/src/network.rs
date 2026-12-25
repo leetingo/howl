@@ -1,8 +1,8 @@
-//! 网络, over the dock: the call's link now, its latency and loss over
-//! the last 10 分钟 or 1 小时, with the crosshair and its tip under the
-//! pointer, the span's numbers, and the server's address.
+//! 网络, under the stage's title: the link of the server in view now, its
+//! latency and loss over the last 10 分钟 or 1 小时, with the crosshair and
+//! its tip under the pointer, the span's numbers, and the server's address.
 
-use howl_ui::core::Server;
+use howl_ui::core::{Server, ServerKey};
 use howl_ui::icons;
 use howl_ui::link_chart::{HALO_ROOM, LinkChart, link_chart, link_ink};
 use howl_ui::scene;
@@ -23,9 +23,9 @@ const CHART_WIDTH: f32 = theme::NET_PANEL_WIDTH
     - (theme::NET_PAD + theme::SPACE_HAIRLINE + theme::SPACE_6)
     + HALO_ROOM;
 
-/// The panel of the call's server; it shows while there is a call.
-pub fn popover(state: State) -> View {
-    let server = computed(move || state.live.call());
+/// The panel of the server `key`, which is in view as long as it shows.
+pub fn popover(state: State, key: ServerKey) -> View {
+    let server = computed(move || state.live.server().filter(|s| s.key == key));
     let span = signal(Span::TenMinutes);
     let trend = computed(move || {
         let (span, now) = (span.get(), state.live.now.get());

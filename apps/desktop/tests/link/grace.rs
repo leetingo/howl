@@ -19,7 +19,7 @@ use nsh_testing::Headless;
 
 /// How long the window holds a dropped link.
 const GRACE: Duration = Duration::from_secs(1);
-const ONLINE: &str = "已连接，大厅 / 杭州";
+const ONLINE: &str = "大厅，杭州";
 
 fn open(addr: SocketAddr, key: ServerKey, pipe: &Pipe, dir: &std::path::Path) -> Driver {
     let mut app = start(crate::support::config(
@@ -258,7 +258,7 @@ fn a_link_back_within_the_grace_keeps_the_share_picker_in_any_channel() {
     config.server.as_mut().unwrap().channel = Some("游戏开黑".into());
     let mut app = start_on(Os::Windows, config);
     open_chat(&mut app);
-    let in_channel = |a: &Headless| named(a, "已连接，游戏开黑 / 杭州").is_some() && sends(a);
+    let in_channel = |a: &Headless| named(a, "游戏开黑，杭州").is_some() && sends(a);
     let usable = |a: &Headless| named(a, "共享屏幕").is_some_and(|n| !n.disabled);
     until(&mut app, "in 游戏开黑", |a| in_channel(a) && usable(a));
     let open = |a: &Headless| a.screen().count("id:share-picker").unwrap() == 1;

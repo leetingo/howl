@@ -79,7 +79,7 @@ fn first_launch_checks_the_form_and_joins_muted_on_enter() {
     let mut app = start(crate::support::first_launch(dirs.path().join("me")));
     app.wait_id("role:button[加入]");
     app.wait_id("role:header[欢迎来到 Howl]");
-    for absent in ["id:add", "id:call", "id:key", "id:voice-line"] {
+    for absent in ["id:add", "id:call", "id:key", "id:dock-call"] {
         assert_eq!(app.count(absent), 0, "{absent}");
     }
     let (left, _, width, _) = place(&app, "id:welcome-art");
@@ -151,7 +151,7 @@ fn first_launch_checks_the_form_and_joins_muted_on_enter() {
     assert_eq!(app.count("id:welcome"), 0);
     assert_eq!(app.count("id:add"), 1);
     app.wait_id("id:guide-veil");
-    points_to(&app, "id:own");
+    points_to(&app, "id:settings");
     app.press("id:settings").unwrap();
     for (page, words) in [
         ("语音", strings::GUIDE_VOICE),
@@ -227,7 +227,7 @@ fn first_launch_resumes_and_settings_start_at_voice_once() {
     let mut app = start(config());
     app.wait_id("id:dock-avatar");
     app.wait_id("id:guide-veil");
-    points_to(&app, "id:own");
+    points_to(&app, "id:settings");
     app.press("id:settings").unwrap();
     app.wait_id("role:header[语音]");
     app.press("id:guide-next").unwrap();
@@ -387,7 +387,7 @@ fn the_guide_leaves_every_control_pressable() {
         app.press("id:join").unwrap();
         app.wait_id("id:guide-veil");
         sized(&app);
-        points_to(&app, "id:own");
+        points_to(&app, "id:settings");
         app.press("id:settings").unwrap();
         for page in ["语音", "通知", "外观", "个人资料", "通用"] {
             app.wait_id(&format!("role:header[{page}]"));

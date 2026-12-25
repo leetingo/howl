@@ -31,7 +31,7 @@ fn own_retry_fails(app: &mut Headless) {
 
 fn back_at_once(app: &mut Headless, what: &str) {
     let at = Instant::now();
-    until(app, what, |a| named(a, "已连接，大厅 / 杭州").is_some());
+    until(app, what, |a| named(a, "大厅，杭州").is_some());
     assert!(
         at.elapsed() < Duration::from_secs(2),
         "{what}: back with the core's own try"

@@ -1,6 +1,6 @@
-//! The dock's signal says the call's link: its latency while good or
-//! poor, 语音不通 while UDP is blocked, 正在重连 while it is down. A press opens 网络 over the dock: the
-//! latency now and its grade, the chart with a tip under the pointer,
+//! The stage's title says the link of the server in view: its latency while
+//! good or poor, 语音不通 while UDP is blocked, 正在重连 while it is down. A
+//! press opens 网络 under it: the latency now and its grade, the chart with a tip under the pointer,
 //! the span's numbers and the address; 1 小时 switches the span, and
 //! Escape closes it.
 
@@ -12,17 +12,23 @@ use crate::support::{Peer, config, invite, server};
 use nsh_core::Checked;
 use nsh_testing::Headless;
 
-/// The dock's signal button.
-fn signal(app: &Headless) -> Option<Node> {
+/// The stage's title, whose panel opens: the dock's call starts with the
+/// channel too.
+fn title(app: &Headless) -> Option<Node> {
     nodes(app)
         .into_iter()
-        .find(|n| n.name.starts_with("网络详情，"))
+        .find(|n| n.name.starts_with("大厅，") && n.expanded.is_some())
 }
 
-/// The latency the signal says.
+/// What it says of the link.
+fn link(app: &Headless) -> Option<String> {
+    Some(title(app)?.name.strip_prefix("大厅，")?.to_owned())
+}
+
+/// The latency it says.
 fn latency(app: &Headless) -> Option<u32> {
-    let name = signal(app)?.name;
-    name.strip_prefix("网络详情，延迟 ")?
+    link(app)?
+        .strip_prefix("延迟 ")?
         .strip_suffix(" ms")?
         .parse()
         .ok()
@@ -59,12 +65,12 @@ fn the_signal_says_the_link_and_opens_its_panel() {
     until(&mut app, "a good link", |a| {
         latency(a).is_some_and(|ms| ms <= 150)
     });
-    assert_eq!(signal(&app).unwrap().expanded, Some(false));
+    assert_eq!(title(&app).unwrap().expanded, Some(false));
 
     // The panel: the latency now, 良好, the numbers and the address.
-    app.press("id:signal").unwrap();
+    app.press("id:stage-title").unwrap();
     app.wait_id("id:network");
-    assert_eq!(signal(&app).unwrap().expanded, Some(true));
+    assert_eq!(title(&app).unwrap().expanded, Some(true));
     let now = latency(&app).unwrap().to_string();
     assert!(shows(&app, &format!("id:network-now >> text:{now}")));
     assert!(shows(&app, "id:network-grade >> text:良好"));
@@ -96,7 +102,7 @@ fn the_signal_says_the_link_and_opens_its_panel() {
     app.press_key("escape").unwrap();
     app.wait_for_gone("id:network", Duration::from_secs(10))
         .unwrap();
-    app.press("id:signal").unwrap();
+    app.press("id:stage-title").unwrap();
     app.wait_id("id:network");
     app.press("id:bell").unwrap();
     app.wait_id("id:inbox");
@@ -109,7 +115,7 @@ fn the_signal_says_the_link_and_opens_its_panel() {
     // Down: the signal says 正在重连.
     path.cut();
     until(&mut app, "the link down", |a| {
-        signal(a).is_some_and(|n| n.name == "网络详情，正在重连")
+        link(a).as_deref() == Some("正在重连")
     });
 
     // Back on a slow path: one slow ping is no poor link, the second in
@@ -119,7 +125,7 @@ fn the_signal_says_the_link_and_opens_its_panel() {
     until(&mut app, "a slow ping", |a| {
         latency(a).is_some_and(|ms| ms > 150)
     });
-    app.press("id:signal").unwrap();
+    app.press("id:stage-title").unwrap();
     app.wait_id("id:network");
     assert!(shows(&app, "id:network-grade >> text:良好"));
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
@@ -145,9 +151,9 @@ fn a_path_that_blocks_udp_shows_that_voice_does_not_work() {
         key,
         Some(invite(addr)),
     ));
-    let says = |a: &Headless, name: &str| signal(a).is_some_and(|n| n.name == name);
-    until(&mut app, "blocked voice", |a| says(a, "网络详情，语音不通"));
-    app.press("id:signal").unwrap();
+    let says = |a: &Headless, name: &str| link(a).as_deref() == Some(name);
+    until(&mut app, "blocked voice", |a| says(a, "语音不通"));
+    app.press("id:stage-title").unwrap();
     app.wait_id("id:network");
     assert!(shows(&app, "id:network-grade >> text:语音不通"));
     assert!(shows(&app, "id:network >> text:无法与服务器传输语音数据"));
@@ -166,7 +172,7 @@ fn a_path_that_blocks_udp_shows_that_voice_does_not_work() {
 
     // It dies in the call.
     path.block_udp(true);
-    until(&mut app, "voice lost", |a| says(a, "网络详情，语音不通"));
+    until(&mut app, "voice lost", |a| says(a, "语音不通"));
 }
 
 /// The panel's loss is the share of the voice that the path lost on its
@@ -187,7 +193,7 @@ fn the_loss_is_what_the_path_lost() {
         Some(invite(addr)),
     ));
     until(&mut app, "a link", |a| latency(a).is_some());
-    app.press("id:signal").unwrap();
+    app.press("id:stage-title").unwrap();
     app.wait_id("id:network");
     // A ping each 10 s marks the loss since the one before, so the panel
     // covers the voice up to the last ping; the path counts up to now.

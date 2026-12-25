@@ -53,7 +53,7 @@ fn a_presence_row_tells_in_the_chat_what_the_strip_told() {
     until(&mut app, "the room", |a| {
         nodes(a)
             .iter()
-            .any(|n| n.role == Some(AccessibilityRole::Header) && n.name == "大厅")
+            .any(|n| n.expanded.is_some() && n.name.starts_with("大厅，"))
     });
 
     // The chat closed: the notice floats under the stage's header.

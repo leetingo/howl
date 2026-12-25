@@ -21,7 +21,7 @@ fn a_changed_key_offers_trust_again_which_joins_the_new_server() {
     ));
     app.answer_dialogs_myself();
     until(&mut app, "the call in 杭州", |a| {
-        named(a, "已连接，大厅 / 杭州").is_some()
+        named(a, "大厅，杭州").is_some()
     });
 
     // Another server, with another key, answers at 杭州's address.
@@ -60,12 +60,12 @@ fn a_changed_key_offers_trust_again_which_joins_the_new_server() {
         .unwrap();
 
     // The server at the address joins, and the window shows it.
-    let place = format!("已连接，大厅 / {}", addr.ip());
+    let place = format!("大厅，{}", addr.ip());
     until(&mut app, "the new server in view, with the call", |a| {
         named(a, &place).is_some() && named(a, "离开语音").is_some()
     });
     app.wait_id("role:button[离开语音]");
-    assert!(named(&app, "已连接，大厅 / 杭州").is_none());
+    assert!(named(&app, "大厅，杭州").is_none());
     until(&mut app, "the name on the card", |a| {
         named(a, "林小舟（你）").is_some()
     });

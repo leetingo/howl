@@ -572,7 +572,13 @@ const BASE_POPUPS: &[&str] = &[
     "popover",
 ];
 /// The views whose width the module's tables give.
-const MENU_KEYS: &[&str] = &["value_menu", "action_menu", "device_button", "more_key"];
+const MENU_KEYS: &[&str] = &[
+    "value_menu",
+    "action_menu",
+    "parted_menu",
+    "device_button",
+    "more_key",
+];
 const WIDTHS: &[&str] = &[
     "w",
     "min_w",

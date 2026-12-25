@@ -1183,7 +1183,7 @@ pub enum PoorBy {
 
 impl PoorBy {
     /// Why a ping with this round trip and loss, where known, is poor;
-    /// `None` when it is good. The dock's signal and the panel's grade
+    /// `None` when it is good. The signal and the panel's grade
     /// follow it, at two pings in a row; the chart inks each half by its
     /// own line.
     pub fn of(rtt_ms: u32, loss: Option<Loss>) -> Option<PoorBy> {

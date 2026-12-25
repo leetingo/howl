@@ -1,11 +1,11 @@
 //! In a call on one server while the window shows another, the dock
 //! stays with the call: it says 已连接 and the name that server knows. A
-//! press on its voice line goes back to the call, also while the card
-//! adds a server, where 立即重试, 离开 and 断开连接 act on it.
+//! press on its call goes back to it, also while the card adds a server,
+//! where 立即重试, 离开 and 断开连接 act on it.
 
 use std::time::{Duration, Instant};
 
-use crate::support::drive::{named, nodes, seconds_left, start, until};
+use crate::support::drive::{Driver, named, nodes, seconds_left, start, until};
 use crate::support::{server_on, server_on_db, stoppable_server};
 use howl_desktop::{Config, Invite};
 use howl_ui::core::ServerKey;
@@ -19,6 +19,15 @@ fn rail(app: &Headless, label: &str) -> Option<String> {
         .into_iter()
         .find(|n| n.name == label && n.value.is_some())?
         .value
+}
+
+/// Goes back to the call with the dock's, which then is the current item.
+fn back_to_call(app: &mut Driver) {
+    let current = |a: &Headless| named(a, "大厅，杭州").unwrap().selected;
+    assert!(!current(app));
+    app.press("id:dock-call").unwrap();
+    app.wait_id("id:call");
+    until(app, "the call is the current item", |a| current(a));
 }
 
 #[test]
@@ -38,7 +47,7 @@ fn the_dock_follows_the_call_whatever_the_window_shows() {
             Some(crate::support::invite(hz)),
         )
     });
-    let in_hz = |a: &Headless| named(a, "已连接，大厅 / 杭州").is_some();
+    let in_hz = |a: &Headless| named(a, "大厅，杭州").is_some();
     until(&mut app, "the call in 杭州", in_hz);
 
     // 上海 never answers, so it goes by its host.
@@ -85,25 +94,18 @@ fn the_dock_follows_the_call_whatever_the_window_shows() {
     app.wait_id("role:button[加入]");
     assert!(in_hz(&app));
     assert_eq!(app.screen().input_text("id:name").unwrap(), Some("沪名"));
-    // The dock: the name and its initial are the ones 杭州 knows.
-    let own = |a: &Headless, text: &str| {
-        let at = format!("id:own >> text:{text}");
-        a.screen().layout(&at).unwrap().is_some()
-    };
-    assert!(own(&app, "杭名") && own(&app, "杭"));
-    assert!(!own(&app, "沪名") && !own(&app, "沪"));
-    // The call bar is 杭州's alone; a press on the voice line goes back
-    // to 杭州.
+    // The dock's avatar says the name and draws the initial 杭州 knows.
+    assert!(named(&app, "杭名，在线").is_some());
+    assert_eq!(app.count("id:dock-avatar >> text:杭"), 1);
+    // The call bar is 杭州's alone; the dock's call goes back to
+    // 杭州, and is the current item there.
     assert!(app.screen().layout("id:call").unwrap().is_none());
-    app.press("id:voice-line").unwrap();
-    until(&mut app, "back in 杭州", |a| {
-        a.screen().layout("id:call").unwrap().is_some()
-    });
-    // The dock's signal says 杭州's latency.
+    back_to_call(&mut app);
+    // It says 杭州's latency.
     until(&mut app, "杭州's latency", |a| {
-        nodes(a)
-            .iter()
-            .any(|n| n.name.starts_with("网络详情，延迟"))
+        named(a, "大厅，杭州")
+            .and_then(|n| n.value)
+            .is_some_and(|v| v.starts_with("延迟 "))
     });
 
     // 杭州's link drops: 立即重试 tries 杭州 at once, and never 上海.
@@ -121,12 +123,11 @@ fn the_dock_follows_the_call_whatever_the_window_shows() {
     );
     assert_eq!(rail(&app, &sh_label).as_deref(), Some("未连接"));
 
-    // While the card adds a server, the voice line goes back too.
+    // While the card adds a server, the dock's call goes back too.
     app.press("id:add").unwrap();
     app.wait_id("id:address");
     assert!(in_hz(&app));
-    app.press("id:voice-line").unwrap();
-    app.wait_id("id:call");
+    back_to_call(&mut app);
     app.press("id:server").unwrap();
     app.choose_menu_item("断开连接").unwrap();
     until(&mut app, "杭州 off", |a| {

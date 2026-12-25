@@ -48,11 +48,11 @@ fn leaving_voice_keeps_the_chat_and_joining_comes_back_where_it_shows() {
         Some(crate::support::invite(addr)),
     ));
     until(&mut app, "the call", |a| {
-        named(a, "离开语音").is_some() && named(a, "已连接，大厅 / 杭州").is_some()
+        named(a, "离开语音").is_some() && named(a, "大厅，杭州").is_some()
     });
     assert_eq!(in_tree(&app, "id:not-in-voice"), 0, "everyone in voice");
 
-    // 离开语音: the link stays; the call bar, the voice line and this
+    // 离开语音: the link stays; the call bar, the dock's call and this
     // user's card go, and this user shows under 不在语音.
     app.press("role:button[离开语音]").unwrap();
     until(&mut app, "out of voice", |a| {
@@ -60,10 +60,7 @@ fn leaving_voice_keeps_the_chat_and_joining_comes_back_where_it_shows() {
             && a.screen().count("id:not-in-voice >> text:林舟").unwrap() == 1
             && named(a, "加入语音").is_some()
     });
-    assert!(
-        named(&app, "已连接，大厅 / 杭州").is_none(),
-        "no voice line"
-    );
+    assert!(named(&app, "大厅，杭州").is_none(), "no call on the dock");
     assert_eq!(app.screen().count("id:people >> text:林舟").unwrap(), 0);
     assert_eq!(app.screen().count("id:people >> text:阿岚").unwrap(), 1);
     assert!(named(&app, "不在语音").is_some());
@@ -93,7 +90,7 @@ fn leaving_voice_keeps_the_chat_and_joining_comes_back_where_it_shows() {
     app.press("id:join-voice").unwrap();
     until(&mut app, "in 游戏开黑's voice", |a| {
         named(a, "离开语音").is_some()
-            && named(a, "已连接，游戏开黑 / 杭州").is_some()
+            && named(a, "游戏开黑，杭州").is_some()
             && a.screen().count("id:not-in-voice").unwrap() == 0
     });
     until(&mut app, "老许 sees the move", |_| {
@@ -108,10 +105,7 @@ fn leaving_voice_keeps_the_chat_and_joining_comes_back_where_it_shows() {
     assert_eq!(items, ["查看消息"]);
     app.choose_menu_item("查看消息").unwrap();
     until(&mut app, "大厅's chat", |a| selected(a, "大厅"));
-    assert!(
-        named(&app, "已连接，游戏开黑 / 杭州").is_some(),
-        "the call stays"
-    );
+    assert!(named(&app, "游戏开黑，杭州").is_some(), "the call stays");
     app.type_text("id:message", "给大厅").unwrap();
     app.submit("id:message").unwrap();
     until(&mut app, "said in 大厅", |a| {
@@ -132,7 +126,7 @@ fn leaving_voice_keeps_the_chat_and_joining_comes_back_where_it_shows() {
     app.press("id:tree >> role:button[大厅]").unwrap();
     until(&mut app, "in 大厅's voice", |a| {
         named(a, "离开语音").is_some()
-            && named(a, "已连接，大厅 / 杭州").is_some()
+            && named(a, "大厅，杭州").is_some()
             && a.screen().count("id:not-in-voice").unwrap() == 0
     });
     assert!(
@@ -185,7 +179,7 @@ fn a_status_shows_as_a_dot_with_its_text_on_hover() {
         a.screen().texts().contains(&"请勿打扰 · 开会")
     });
 
-    // This user's own: the dock's avatar offers the three, the one chosen
+    // This user's own: the dock offers the three, the one chosen
     // checked, then the text and 个人资料.
     let menu = |a: &mut Driver| {
         a.press("id:dock-avatar").unwrap();
@@ -209,7 +203,7 @@ fn a_status_shows_as_a_dot_with_its_text_on_hover() {
     until(&mut app, "this user busy", |a| {
         status_of(a, "林舟（你）").as_deref() == Some("请勿打扰")
             && a.screen().count("id:own >> id:status-dot").unwrap() == 1
-            && status_of(a, "状态").as_deref() == Some("请勿打扰")
+            && named(a, "林舟，请勿打扰").is_some()
     });
     assert_eq!(menu(&mut app)[2].checked, Some(true));
     app.choose_menu_item("设置状态文字…").unwrap();
