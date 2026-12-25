@@ -5283,12 +5283,8 @@ fn the_microphone_moves_only_with_the_users_choice() {
     });
 }
 
-/// A first connection (attempt 0) reads 正在连接 while dialing. The
-/// dock's text stands for the call: before its room comes, it says the
-/// call's server and leads there, and the face opens 我.
-#[test]
-fn first_connection_reads_connecting_while_dialing() {
-    let Some(_one) = own_app() else { return };
+/// A server that takes connections and never answers: its link and host.
+fn silent_server() -> (String, String) {
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = silent.local_addr().unwrap();
     std::thread::spawn(move || {
@@ -5302,6 +5298,48 @@ fn first_connection_reads_connecting_while_dialing() {
         channel: None,
     }
     .link();
+    (link, addr.ip().to_string())
+}
+
+/// Whether the dock's call is the current item.
+fn call_is_here(app: &Headless) -> bool {
+    let line = app.screen().accessibility(Some("id:dock-line")).unwrap();
+    line.unwrap().selected
+}
+
+/// The call on a server that has not answered, with another in view: the
+/// dock's text leads back to the call's server, and there is current.
+#[test]
+fn the_dock_leads_to_a_call_still_connecting() {
+    both_os(|os, dir| {
+        let (hangzhou, _) = server("杭州");
+        let mut app = enter(os, &dir.join("me"), &hangzhou);
+        to_channels(&mut app);
+        until(&mut app, "the call in 大厅", |a| {
+            call_line(a).starts_with("大厅，杭州")
+        });
+        assert!(!call_is_here(&app), "{os:?}: it opens the room");
+        let (link, host) = silent_server();
+        add_server(&mut app, &link);
+        until(&mut app, "the call connecting", |a| {
+            call_line(a) == format!("{host}，正在连接") && call_is_here(a)
+        });
+        pick_server(&mut app, "杭州");
+        until(&mut app, "the way back", |a| !call_is_here(a));
+        app.tap("id:dock-line");
+        until(&mut app, "the call's server in view", call_is_here);
+        assert_eq!(app.count("id:page-home"), 1, "{os:?}");
+    });
+}
+
+/// A first connection (attempt 0) reads 正在连接 while dialing. The
+/// dock's text stands for the call: before its room comes, it says the
+/// call's server, and with that server in view it is the current item.
+/// The face opens 我.
+#[test]
+fn first_connection_reads_connecting_while_dialing() {
+    let Some(_one) = own_app() else { return };
+    let (link, host) = silent_server();
     let dirs = tempfile::tempdir().unwrap();
     let mut app = start(Os::Ios, &dirs.path().join("me"));
     app.wait_id("role:button[加入]");
@@ -5311,16 +5349,17 @@ fn first_connection_reads_connecting_while_dialing() {
     until(&mut app, "link pasted", |a| shows_destination(a, &link));
     app.tap("role:button[加入]");
     // Before it answers, the server goes by its host.
-    let row = format!("{}，正在连接", addr.ip());
+    let row = format!("{host}，正在连接");
     until(&mut app, "connecting on attempt 0", |a| {
         a.screen().shows("正在连接")
     });
     // The dock says the same, and the floating window waits for a room.
     until(&mut app, "the dock connecting", |a| call_line(a) == row);
     assert_eq!(app.count("id:float"), 0, "no room yet");
+    assert!(call_is_here(&app), "the server's tree is in view");
     app.tap("id:dock-line");
     app.settle();
-    assert_eq!(app.count("id:page-home"), 1, "the server's tree");
+    assert_eq!(app.count("id:page-home"), 1, "nowhere else to go");
     app.tap("id:dock-me");
     app.wait_id("id:page-me");
     to_servers(&mut app);

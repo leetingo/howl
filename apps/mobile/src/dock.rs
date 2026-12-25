@@ -222,6 +222,7 @@ fn words(state: State) -> impl IntoElement {
         CallCapsule::of(&state.live.call()?, error, state.live.now.get())
     });
     let in_call = move || call.with(Option::is_some);
+    let here = computed(move || state.call_here());
     let link = move || {
         let call = state.live.call();
         call.map_or(scene::Signal::Off, |s| scene::Signal::of(&s))
@@ -245,7 +246,25 @@ fn words(state: State) -> impl IntoElement {
         .tile_feedback()
         .role(AccessibilityRole::Button)
         .label(said)
-        .hint(strings::BACK_TO_CALL)
+        // The current item takes no touch, so it does not look pressed.
+        .pointer_events(move || {
+            if here.get() {
+                PointerEvents::None
+            } else {
+                PointerEvents::Auto
+            }
+        })
+        .hint(move || {
+            if here.get() {
+                ""
+            } else {
+                strings::BACK_TO_CALL.get()
+            }
+        })
+        .accessibility_state(move || AccessibilityState {
+            selected: here.get(),
+            ..AccessibilityState::default()
+        })
         // Out of a call the face says and does the same.
         .accessibility_elements_hidden(move || !in_call())
         .focusable(in_call)

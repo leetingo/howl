@@ -732,7 +732,7 @@ fn popups_opened_by_hand_are_found() {
     }
 }
 
-/// Presses that only the pointer has, each by its app, its test id and what
+/// Presses that only the pointer has, each by its app or crate, its test id and what
 /// the keyboard and the screen reader have for it.
 const POINTER_ONLY: &[(&str, &str, &str)] = &[
     ("desktop", "resend", "重新发送 in the message row's menu"),
@@ -749,46 +749,57 @@ const POINTER_ONLY: &[(&str, &str, &str)] = &[
     ("desktop", "share-view", "the key 全屏"),
     ("desktop", "watch-lost", "the slider under it"),
     ("desktop", "avatar", "更换头像… under it"),
+    ("howl-ui", "mute-label", "the switch beside it"),
+    ("mobile", "note-bot", "the entry's action 打开机器人卡片"),
 ];
 
 /// Finds `.on_press(..)` in a chain that takes the view from the keyboard
-/// or the screen reader for good, with the chain's test id.
+/// or the screen reader for good, or inside one that hides all it holds
+/// from the screen reader, with the chain's test id.
 #[derive(Default)]
-struct PointerOnly(Vec<(usize, Option<String>)>);
+struct PointerOnly {
+    found: Vec<(usize, Option<String>)>,
+    /// A chain around this one hides what it holds.
+    hidden: bool,
+}
 
 impl PointerOnly {
     fn of(items: &[Item]) -> Vec<(usize, Option<String>)> {
         let mut v = Self::default();
         items.iter().for_each(|i| v.visit_item(i));
-        v.0
+        v.found
     }
 }
 
 impl<'ast> Visit<'ast> for PointerOnly {
     fn visit_expr_method_call(&mut self, last: &'ast ExprMethodCall) {
-        let (mut press, mut hidden, mut id) = (None, false, None);
-        let mut call = last;
+        let (mut press, mut off, mut id) = (None, false, None);
+        let around = self.hidden;
+        let mut calls = vec![last];
         let start = loop {
+            let call = calls[calls.len() - 1];
             let arg = call.args.first();
+            let says = |value: bool| matches!(arg, Some(Expr::Lit(l)) if matches!(&l.lit, Lit::Bool(b) if b.value == value));
             match unraw(&call.method).as_str() {
                 "on_press" => press = Some(span_line(call.method.span())),
-                "focusable" | "accessible" => {
-                    let off = |e: &Expr| matches!(e, Expr::Lit(l) if matches!(&l.lit, Lit::Bool(b) if !b.value));
-                    hidden |= arg.is_some_and(off);
-                }
+                "focusable" | "accessible" => off |= says(false),
+                "accessibility_elements_hidden" => self.hidden |= says(true),
                 "test_id" => id = arg.and_then(eval_str_expr),
                 _ => {}
             }
-            call.args.iter().for_each(|a| self.visit_expr(a));
             match &*call.receiver {
-                Expr::MethodCall(next) => call = next,
+                Expr::MethodCall(next) => calls.push(next),
                 start => break start,
             }
         };
-        self.visit_expr(start);
-        if let Some(at) = press.filter(|_| hidden) {
-            self.0.push((at, id));
+        if let Some(at) = press.filter(|_| off || self.hidden) {
+            self.found.push((at, id));
         }
+        for call in calls {
+            call.args.iter().for_each(|a| self.visit_expr(a));
+        }
+        self.visit_expr(start);
+        self.hidden = around;
     }
 
     fn visit_macro(&mut self, mac: &'ast Macro) {
@@ -800,10 +811,13 @@ impl<'ast> Visit<'ast> for PointerOnly {
 fn a_press_is_the_keyboards_and_the_screen_readers_too() {
     let mut found = BTreeSet::new();
     let mut used = BTreeSet::new();
-    for m in ui_modules().iter().filter(|m| m.file.starts_with("apps")) {
+    for m in ui_modules() {
         for (at, id) in PointerOnly::of(&m.items) {
             let known = POINTER_ONLY.iter().find(|(app, known, _)| {
-                m.file.starts_with(format!("apps/{app}")) && id.as_deref() == Some(known)
+                let at_home = ["apps", "crates"]
+                    .iter()
+                    .any(|d| m.file.starts_with(format!("{d}/{app}")));
+                at_home && id.as_deref() == Some(known)
             });
             if let Some((app, known, _)) = known {
                 used.insert((app, known));
@@ -826,7 +840,7 @@ fn a_press_is_the_keyboards_and_the_screen_readers_too() {
     report(
         "5g",
         "UI: a press is a stop of the keyboard and an element of the screen reader",
-        "Fix: drop `.focusable(false)` and `.accessible(false)`, or, where another control does the same, name it in POINTER_ONLY.",
+        "Fix: drop `.focusable(false)`, `.accessible(false)` or the `.accessibility_elements_hidden(true)` around it, or, where another control does the same, name it in POINTER_ONLY.",
         found,
     );
 }
@@ -844,6 +858,9 @@ fn presses_of_the_pointer_alone_are_found() {
         "row().child(view().focusable(false).on_press(go));",
         "when(a, move || view().accessible(false).child(x).on_press(go));",
         "vec![view().focusable(false).on_press(go)];",
+        "view().accessibility_elements_hidden(true).on_press(go);",
+        "view().accessibility_elements_hidden(true).child(when(a, move || view().on_press(go)));",
+        "view().child(view().on_press(go)).accessibility_elements_hidden(true);",
     ] {
         assert_eq!(hits(body).len(), 1, "{body}");
     }
@@ -856,6 +873,8 @@ fn presses_of_the_pointer_alone_are_found() {
         "view().focusable(can).on_press(go);",
         "view().focusable(false).child(view().on_press(go));",
         "view().on_press(go).child(view().accessible(false));",
+        "view().on_press(go).child(view().accessibility_elements_hidden(true));",
+        "view().accessibility_elements_hidden(hides).on_press(go);",
     ] {
         assert!(hits(body).is_empty(), "{body}");
     }

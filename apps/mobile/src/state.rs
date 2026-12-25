@@ -687,6 +687,16 @@ impl State {
         }
     }
 
+    /// Whether the root shows all there is of the call: its server is in
+    /// view and no channel of it is known yet, so [`Self::open_call`] has
+    /// nowhere to go.
+    pub fn call_here(&self) -> bool {
+        self.live.call().is_some_and(|call| {
+            call.room.as_ref().and_then(scene::destination).is_none()
+                && self.live.server().is_some_and(|s| s.key == call.key)
+        })
+    }
+
     /// Opens the room page of this user's channel on `server`, with no
     /// page or sheet over it. The call comes along, as to a channel
     /// opened.

@@ -822,6 +822,8 @@ words! {
     // Extensions: programs an admin lets in, which show as bots.
     /// After a bot's name, in the lists and the chat.
     BOT: "机器人", "Bot";
+    /// What a screen reader offers on a bot's entry in 通知.
+    OPEN_BOT_CARD: "打开机器人卡片", "Open bot card";
     /// The server settings page of extensions, and the members page's
     /// group of them.
     EXTENSIONS: "扩展", "Extensions";
