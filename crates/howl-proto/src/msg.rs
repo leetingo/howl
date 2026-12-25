@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::fmt;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::ops::RangeInclusive;
@@ -1878,46 +1879,48 @@ impl Chat {
 }
 
 fn fits_at<T: Wire>(msg: &T, rev: u16) -> bool {
-    wire::to_vec(msg, rev).is_ok_and(|bytes| bytes.len() <= MAX_MESSAGE)
+    size_at(msg, rev) <= MAX_MESSAGE
 }
 
-fn trim_front_to_fit<T: Clone>(
-    rev: u16,
-    mut items: Vec<T>,
-    min_len: usize,
-    build: impl Fn(Vec<T>) -> ServerMsg,
-) -> (Vec<T>, bool) {
-    let mut trimmed = false;
-    while items.len() > min_len && !fits_at(&build(items.clone()), rev) {
-        items.remove(0);
-        trimmed = true;
-    }
-    (items, trimmed)
+/// The bytes that `empty`, a message with nothing in its lists, leaves for
+/// their items at `rev`.
+fn room(empty: &ServerMsg, rev: u16) -> usize {
+    // What the lengths of two lists may add to the empty message.
+    const SLACK: usize = 2 * 5;
+    (MAX_MESSAGE - SLACK).saturating_sub(size_at(empty, rev))
 }
 
-/// `chats` and `events`, each oldest first, without their oldest lines of
-/// either kind until `build` of them fits one message at `rev`, so the
-/// lines left hold every line between them; and whether any went.
-fn trim_lines_to_fit(
+/// How many items, of `sizes` bytes each, fit in `room` before the first
+/// that does not.
+fn fitting(mut room: usize, sizes: impl Iterator<Item = usize>) -> usize {
+    let fits = |size: &usize| {
+        let fits = *size <= room;
+        room = room.saturating_sub(*size);
+        fits
+    };
+    sizes.take_while(fits).count()
+}
+
+/// Drops the oldest lines of either kind until the rest fit in `empty`, so
+/// the lines left hold every line between them; whether any went. A peer
+/// before `PRESENCE_REV` gets no `events` to begin with.
+fn trim_lines(
     rev: u16,
-    mut chats: Vec<Chat>,
-    mut events: Vec<Presence>,
-    build: impl Fn(Vec<Chat>, Vec<Presence>) -> ServerMsg,
-) -> (Vec<Chat>, Vec<Presence>, bool) {
-    let mut trimmed = false;
-    while !(chats.is_empty() && events.is_empty())
-        && !fits_at(&build(chats.clone(), events.clone()), rev)
-    {
-        let chat = chats.first().map(|c| c.seq);
-        let event = events.first().map(|e| e.seq);
-        if event.is_none_or(|e| chat.is_some_and(|c| c < e)) {
-            chats.remove(0);
-        } else {
-            events.remove(0);
-        }
-        trimmed = true;
-    }
-    (chats, events, trimmed)
+    empty: &ServerMsg,
+    chats: &mut Vec<Chat>,
+    events: &mut Vec<Presence>,
+) -> bool {
+    let mut lines: Vec<_> = (chats.iter().map(|c| (c.seq, size_at(c, rev))))
+        .chain(events.iter().map(|e| (e.seq, size_at(e, rev))))
+        .collect();
+    lines.sort_unstable_by_key(|(seq, _)| Reverse(*seq));
+    let kept = fitting(room(empty, rev), lines.iter().map(|(_, size)| *size));
+    let Some(&(gone, _)) = lines.get(kept) else {
+        return false;
+    };
+    chats.retain(|c| c.seq > gone);
+    events.retain(|e| e.seq > gone);
+    true
 }
 
 impl ServerMsg {
@@ -1945,17 +1948,7 @@ impl ServerMsg {
         };
         let users = |users: &[User]| users.iter().map(user).collect();
         let off = |users: &[User]| users.iter().any(|u| u.state.off);
-        Some(match self {
-            ServerMsg::Extensions(_) | ServerMsg::ExtensionLink { .. } if rev < EXTENSIONS_REV => {
-                return None;
-            }
-            ServerMsg::Availability { .. } if rev < 3 => return None,
-            ServerMsg::Presence { .. } if rev < PRESENCE_REV => return None,
-            ServerMsg::Playing { .. } if rev < PLAYING_REV => return None,
-            ServerMsg::Still { .. } if rev < STILL_REV => return None,
-            ServerMsg::Recalled { .. } if rev < RECALL_REV => return None,
-            ServerMsg::Stickers(_) if rev < STICKERS_REV => return None,
-            ServerMsg::Redeemed { .. } if rev < REDEEMED_REV => return None,
+        let read = match self {
             ServerMsg::State { id, state } if rev < 3 && state.off => {
                 Cow::Owned(ServerMsg::State {
                     id: *id,
@@ -1985,19 +1978,15 @@ impl ServerMsg {
                 chats,
                 events,
             } if !all(chats) || !fits_at(self, rev) => {
-                let (chats, events, _) =
-                    trim_lines_to_fit(rev, keep(chats), events.clone(), |chats, events| {
-                        ServerMsg::History {
-                            channel: *channel,
-                            chats,
-                            events,
-                        }
-                    });
-                Cow::Owned(ServerMsg::History {
+                let of = |chats, events| ServerMsg::History {
                     channel: *channel,
                     chats,
                     events,
-                })
+                };
+                let empty = of(Vec::new(), Vec::new());
+                let (mut chats, mut events) = (keep(chats), events.clone());
+                trim_lines(rev, &empty, &mut chats, &mut events);
+                Cow::Owned(of(chats, events))
             }
             ServerMsg::Page {
                 channel,
@@ -2006,42 +1995,37 @@ impl ServerMsg {
                 start,
                 events,
             } if !all(chats) || !fits_at(self, rev) => {
-                let (chats, events, truncated) =
-                    trim_lines_to_fit(rev, keep(chats), events.clone(), |chats, events| {
-                        ServerMsg::Page {
-                            channel: *channel,
-                            before: *before,
-                            chats,
-                            start: *start,
-                            events,
-                        }
-                    });
-                Cow::Owned(ServerMsg::Page {
+                let of = |chats, events, start| ServerMsg::Page {
                     channel: *channel,
                     before: *before,
                     chats,
-                    start: *start && !truncated,
+                    start,
                     events,
-                })
+                };
+                let empty = of(Vec::new(), Vec::new(), false);
+                let (mut chats, mut events) = (keep(chats), events.clone());
+                let cut = trim_lines(rev, &empty, &mut chats, &mut events);
+                Cow::Owned(of(chats, events, *start && !cut))
             }
             ServerMsg::Unread { channels, mentions }
                 if !mentions.iter().all(|p| p.chat.readable_at(rev)) || !fits_at(self, rev) =>
             {
-                let kept: Vec<_> = (mentions.iter())
+                let of = |mentions| ServerMsg::Unread {
+                    channels: channels.clone(),
+                    mentions,
+                };
+                let mut mentions: Vec<_> = (mentions.iter())
                     .filter(|p| p.chat.readable_at(rev))
                     .cloned()
                     .collect();
-                let (mentions, _) = trim_front_to_fit(rev, kept, 0, |m| ServerMsg::Unread {
-                    channels: channels.clone(),
-                    mentions: m,
-                });
-                Cow::Owned(ServerMsg::Unread {
-                    channels: channels.clone(),
-                    mentions,
-                })
+                let sizes = mentions.iter().rev().map(|p| size_at(p, rev));
+                let kept = fitting(room(&of(Vec::new()), rev), sizes);
+                mentions.drain(..mentions.len() - kept);
+                Cow::Owned(of(mentions))
             }
             _ => Cow::Borrowed(self),
-        })
+        };
+        read.holds(rev).then_some(read)
     }
 
     /// The `Unread` messages of a login at `rev`, oldest mentions first,
@@ -2057,18 +2041,15 @@ impl ServerMsg {
             mentions.drain(..mentions.len().saturating_sub(UNREAD_MENTIONS));
             return vec![ServerMsg::Unread { channels, mentions }];
         }
-        // What the list's length may add to the empty message.
-        const SLACK: usize = 5;
         let empty = ServerMsg::Unread {
             channels: channels.clone(),
             mentions: Vec::new(),
         };
-        let empty = wire::to_vec(&empty, rev).map_or(usize::MAX, |b| b.len());
-        let room = MAX_MESSAGE.saturating_sub(empty + SLACK);
+        let room = room(&empty, rev);
         let mut parts = vec![Vec::new()];
         let mut left = room;
         for posted in mentions {
-            let need = wire::to_vec(&posted, rev).map_or(usize::MAX, |b| b.len());
+            let need = size_at(&posted, rev);
             let last = parts.last().unwrap();
             if !last.is_empty() && (last.len() == UNREAD_MENTIONS || need > left) {
                 parts.push(Vec::new());
@@ -2507,7 +2488,7 @@ mod tests {
             height: u16::MAX,
         };
         let news = ServerMsg::Stickers(vec![sticker; MAX_STICKERS]);
-        assert!(fits_at(&news, STICKERS_REV));
+        assert!(fits(&news));
     }
 
     #[test]
@@ -2740,7 +2721,7 @@ mod tests {
             channel: ChannelId(u32::MAX),
             presence: worst_presence(1),
         };
-        assert!(fits_at(&news, PRESENCE_REV));
+        assert!(fits(&news));
         assert!(fits(&ServerMsg::Unread {
             channels: vec![read; MAX_KEPT_CHANNELS],
             mentions: vec![
@@ -2820,11 +2801,13 @@ mod tests {
             .collect();
         let history = ServerMsg::History {
             channel: ChannelId(1),
-            chats,
+            chats: chats.clone(),
             events,
         };
         let packed = history.readable_at(WIRE_REV).unwrap().into_owned();
         assert!(fits(&packed));
+        let left = MAX_MESSAGE - size_at(&packed, WIRE_REV);
+        assert!(left < size_at(&chats[0], WIRE_REV), "one more message fits");
         let ServerMsg::History { chats, events, .. } = packed else {
             panic!("not History");
         };
@@ -3005,7 +2988,7 @@ mod tests {
             newest: u64::MAX,
             cut: false,
         };
-        assert!(fits_at(&news, RECALL_REV));
+        assert!(fits(&news));
     }
 
     /// From revision 2 a login hears of every mention up to
@@ -3279,7 +3262,7 @@ mod tests {
             commands: Vec::new(),
         };
         let list = ServerMsg::Extensions(vec![extension.clone(); MAX_EXTENSIONS]);
-        assert!(fits_at(&list, EXTENSIONS_REV));
+        assert!(fits(&list));
         // The most bytes `check_commands` lets through: in the longest
         // characters, and the most of the bound's length prefixes.
         let emoji = |n: usize| "\u{1F600}".repeat(n);
@@ -3299,7 +3282,7 @@ mod tests {
             ..extension
         };
         let list = ServerMsg::Extensions(vec![full; MAX_EXTENSIONS]);
-        assert!(fits_at(&list, COMMANDS_REV));
+        assert!(fits(&list));
     }
 
     /// A revision-2 session never hears of extensions: the messages would

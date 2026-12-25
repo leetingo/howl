@@ -464,6 +464,12 @@ mod tests {
     /// A time the server stamped.
     const AT: u64 = 1_766_000_000_456;
 
+    #[test]
+    fn every_scope_has_a_name() {
+        let named = SCOPES.iter().fold(Scopes::NONE, |all, (_, s)| all | *s);
+        assert_eq!(named, Scopes::ALL);
+    }
+
     fn value(event: Event) -> Value {
         serde_json::to_value(event).unwrap()
     }

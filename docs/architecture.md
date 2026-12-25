@@ -73,15 +73,18 @@ First pick N: `WIRE_REV` if it is not released yet, else `WIRE_REV + 1`, which t
    Its `Default` must mean "the peer did not send it", e.g. `None`.
 2. **Add a message**: add the variant at the end of its enum, with `#[wire(since = N)]`.
    Send it only on a link whose `rev()` is at least N, and hide the feature in the UI when the peer is too old.
-   A message the session's revision cannot hold fails to encode with `NotInRev`.
    Name the revision as a constant, `gate(N)` of `howl_proto::rev`: once `MIN_PEER_REV` reaches N the build stops there, and the code for older peers can go.
+   `Wire::holds` says whether a revision can carry a value. `Link::send` logs and leaves out one that it cannot, and the link stays; a debug build panics, so that a test finds it.
+   The sender does not learn of it, so code that waits for an answer checks the revision before it asks.
 3. **Add an enum value** (e.g. `Denied`, `CloseReason`): as a message. The sender picks an older value for an older session.
 4. **Remove a field**: write `#[wire(until = N)]`. Delete the Rust field once `MIN_PEER_REV` passes N.
 5. **Change a type or a meaning**: add a new field with `since = N`, and give the old one `until = N`.
 6. **Never** reorder fields, insert a variant before the last, or change the type of a released field. The lock test fails and names the type.
 7. **Lane packets** follow `LaneSetup.rev`, the older of the two ends' session revisions. **Voice packets** follow each receiver's session revision.
 8. **One message**: keep each "fits one message" test. The `Welcome` passes the users it cannot hold in `Online` messages.
-9. After each change, run `WIRE_LOCK=update cargo test -p howl-proto` and commit `wire.lock` and `wire.corpus` with it.
+9. **A limit** on what a peer may send (e.g. `MAX_STICKERS`, `PAGE`) rises only with a new revision: a released peer keeps its own number, and ends the link on each message beyond it.
+   Send an older session what the old limit allows, and then change `the_limits_released_peers_enforce_hold`.
+10. After each change, run `WIRE_LOCK=update cargo test -p howl-proto` and commit `wire.lock` and `wire.corpus` with it.
 
 At a release, its version PR adds its entry to `RELEASES`, with `WIRE_REV` as `scripts/package.sh` checks, and `scripts/compat-e2e.sh` runs it against each release in its window.
 
