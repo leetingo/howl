@@ -57,6 +57,8 @@ pub struct Sending {
     history: VecDeque<Sent>,
     /// The number of the newest frame's first datagram.
     newest: Option<u64>,
+    /// The number of the newest keyframe's first datagram.
+    key: u64,
     rtt: Option<Duration>,
     /// The watcher's clock at its first report.
     clock: Option<u32>,
@@ -74,8 +76,9 @@ pub struct Sending {
 }
 
 enum Out {
-    /// A fragment, sealed as it goes, and whether it is its frame's first.
-    Fresh(Arc<[u8]>, bool),
+    /// A fragment, sealed as it goes, and, for its frame's first, whether
+    /// that is a keyframe.
+    Fresh(Arc<[u8]>, Option<bool>),
     /// A datagram sent before, which goes again as it was.
     Again(u64),
 }
@@ -108,6 +111,7 @@ impl Sending {
             next: now,
             history: VecDeque::new(),
             newest: None,
+            key: 0,
             rtt: None,
             clock: None,
             unreported: None,
@@ -199,7 +203,8 @@ impl Sending {
         }
         self.queued += bytes;
         let fresh = pieces.iter().enumerate();
-        (self.queue).extend(fresh.map(|(i, p)| Out::Fresh(p.clone(), i == 0)));
+        (self.queue)
+            .extend(fresh.map(|(i, p)| Out::Fresh(p.clone(), (i == 0).then_some(keyframe))));
         true
     }
 
@@ -251,8 +256,11 @@ impl Sending {
                     let mut datagram = Vec::new();
                     seal.seal_into(&plain, &mut datagram);
                     let seq = lane_seq(&datagram).expect("a sealed datagram has a number");
-                    if starts {
+                    if let Some(keyframe) = starts {
                         self.newest = Some(seq);
+                        if keyframe {
+                            self.key = seq;
+                        }
                     }
                     self.unreported.get_or_insert(now);
                     self.history.push_back(Sent {
@@ -339,14 +347,15 @@ impl Sending {
     /// Takes the watcher's NACK: the fragments it names go again first, as
     /// the pacer allows. False when the round trip is so long that a
     /// resend comes after the watcher gave its frame up, so the watcher
-    /// needs a keyframe. It names every number that did not come, and a
-    /// lost punch or sound is part of no frame.
+    /// needs a keyframe, unless one went since. It names every number that
+    /// did not come, and a lost punch or sound is part of no frame.
     pub fn nack(&mut self, nack: &Nack, now: Instant) -> bool {
-        let mut lost = nack.seqs().filter(|seq| self.kept(*seq).is_some());
         if self.rtt.is_some_and(|rtt| rtt >= FRAME_DEADLINE) {
-            return lost.next().is_none();
+            let mut since = nack.seqs().filter(|seq| *seq >= self.key);
+            return !since.any(|seq| self.find(seq).is_some());
         }
-        let again: Vec<u64> = lost
+        let again: Vec<u64> = (nack.seqs())
+            .filter(|seq| self.kept(*seq).is_some())
             .filter(|seq| {
                 !self
                     .queue

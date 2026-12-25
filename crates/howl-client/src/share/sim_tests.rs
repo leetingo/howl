@@ -1184,8 +1184,9 @@ fn a_watcher_too_slow_for_the_floor_is_dropped() {
             ..FAST
         };
         let mut sim = Sim::new(up, false);
-        sim.run(15.0);
-        assert_eq!(sim.path(0), Some(sim.server), "the relay first");
+        // It asks within 14 s, and the punch may wait in the queue.
+        sim.run(17.0);
+        assert_eq!(sim.path(0), Some(sim.server), "{buffer:?}: the relay first");
         sim.run(20.0);
         assert_eq!(sim.ended(), Some(ShareProblem::TooSlow), "{buffer:?}");
         let End::Sharer(s) = &sim.hosts[0].plane.lanes[&LANE].end else {
@@ -1216,6 +1217,45 @@ fn a_share_fits_a_slow_uplink_however_long_it_queues() {
             let what = format!("{layers} layers, {mbps} Mbit/s, {buffer:?}: {shown}, {estimate}");
             assert!(shown >= 0.9 && estimate <= mbps * 1.2e6, "{what}");
         }
+    }
+}
+
+/// A round trip of 600 ms is too long for a resend: what is lost brings a
+/// keyframe as soon as the sharer hears of it.
+#[test]
+fn a_loss_on_a_long_path_brings_a_keyframe_at_once() {
+    let far = link(25.0, 300, 0.0, 5);
+    let mut sim = Sim::layered(far, [AT_HOME; 2], 3);
+    sim.hosts[1].up = far;
+    sim.run(10.0);
+    let since = sim.now;
+    sim.hosts[0].up.loss = 1.0;
+    sim.run(0.02);
+    sim.hosts[0].up.loss = 0.0;
+    sim.run(5.0);
+    let (_, longest) = sim.shown_since(since);
+    assert!(longest <= 800 * MS, "{longest:?}");
+}
+
+/// A keyframe overflows the queue of a slow uplink, and the watcher names
+/// what it lost again and again, long after the next went. That brings no
+/// third: keyframes alone would fill the path for good.
+#[test]
+fn a_lost_keyframe_brings_one_more_not_a_stream_of_them() {
+    for (mbps, secs, bytes) in [(3.0, 0.3, 150_000), (1.0, 2.0, 100_000)] {
+        let up = Uplink {
+            buffer: Duration::from_secs_f64(secs),
+            ..link(mbps, 20, 0.0, 5)
+        };
+        let mut sim = Sim::layered(up, [AT_HOME; 2], 3);
+        sim.relay_room = 0;
+        sim.keyframe = Some(bytes);
+        sim.rewinds(true);
+        sim.run(30.0);
+        let since = sim.now;
+        sim.run(30.0);
+        let (shown, _) = sim.shown_since(since);
+        assert!(shown >= 0.8, "{mbps} Mbit/s: {shown}");
     }
 }
 
@@ -1648,7 +1688,8 @@ fn a_watch_too_slow_on_the_straight_path_goes_on_through_the_relay() {
 
 /// As above, but the server relays as many lanes as it may: the sharer
 /// stops the share for the watcher after it waited for the relay, and the
-/// watcher hears its path is too slow.
+/// watcher hears its path is too slow, or that the relay is full where a
+/// full queue lost its path's keepalives too.
 #[test]
 fn a_watch_too_slow_on_the_straight_path_with_the_relay_full_ends() {
     for buffer in QUEUES {
@@ -1661,7 +1702,11 @@ fn a_watch_too_slow_on_the_straight_path_with_the_relay_full_ends() {
         let mut sim = two_paths(slow, FAST, 1);
         sim.relay_room = 0;
         sim.run(30.0);
-        assert_eq!(sim.ended(), Some(ShareProblem::TooSlow), "{buffer:?}");
+        let why = sim.ended();
+        assert!(
+            matches!(why, Some(ShareProblem::TooSlow | ShareProblem::RelayFull)),
+            "{buffer:?}: {why:?}"
+        );
     }
 }
 
