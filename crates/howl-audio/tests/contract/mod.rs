@@ -17,7 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use howl_audio::{
-    Boundary, Choice, Device, DeviceEvent, Direction, Duplex, Mic, SAMPLE_RATE, Stereo, devices,
+    Boundary, Choice, Device, DeviceEvent, Direction, Duplex, Period, SAMPLE_RATE, devices,
 };
 
 /// How the contract verifies the device stays active while open and after a
@@ -157,7 +157,7 @@ pub fn switched(events: &mpsc::Receiver<DeviceEvent>) -> (Device, Device) {
 /// after that.
 pub fn open(
     choice: Choice,
-    callback: impl FnMut(&[f32], Mic, &mut [Stereo], Option<&mut [f32]>) + Send + 'static,
+    callback: impl FnMut(Period<'_>) + Send + 'static,
 ) -> (Duplex, mpsc::Receiver<DeviceEvent>, (Device, Device)) {
     let (record, received) = recorder();
     let duplex = Duplex::open(choice, Boundary::default(), record, callback).unwrap();
@@ -184,25 +184,28 @@ struct Counts {
 pub fn runs_one_callback_until_dropped(expect: DuplexExpect) {
     let counts = Arc::new(Counts::default());
     let seen = Arc::clone(&counts);
-    let (duplex, events, _) = open(Choice::default(), move |input, _, output, _| {
-        output.fill([0.0; 2]);
-        seen.calls.fetch_add(1, Relaxed);
-        seen.frames.fetch_add(output.len() as u64, Relaxed);
-        seen.unequal.fetch_add(
-            u64::from(input.len() != output.len() || output.is_empty()),
-            Relaxed,
-        );
-        let nonzero = input.iter().filter(|&&s| s != 0.0).count();
-        seen.nonzero.fetch_add(nonzero as u64, Relaxed);
-        if seen
-            .hold
-            .compare_exchange(HOLD, INSIDE, SeqCst, SeqCst)
-            .is_ok()
-        {
-            thread::sleep(Duration::from_millis(50));
-            seen.hold.store(LEFT, SeqCst);
-        }
-    });
+    let (duplex, events, _) = open(
+        Choice::default(),
+        move |Period { input, output, .. }| {
+            output.fill([0.0; 2]);
+            seen.calls.fetch_add(1, Relaxed);
+            seen.frames.fetch_add(output.len() as u64, Relaxed);
+            seen.unequal.fetch_add(
+                u64::from(input.len() != output.len() || output.is_empty()),
+                Relaxed,
+            );
+            let nonzero = input.iter().filter(|&&s| s != 0.0).count();
+            seen.nonzero.fetch_add(nonzero as u64, Relaxed);
+            if seen
+                .hold
+                .compare_exchange(HOLD, INSIDE, SeqCst, SeqCst)
+                .is_ok()
+            {
+                thread::sleep(Duration::from_millis(50));
+                seen.hold.store(LEFT, SeqCst);
+            }
+        },
+    );
     // After a reopen within a second, callbacks start late and stall once
     // for about 200 ms, so the rate is measured from a second in.
     thread::sleep(Duration::from_secs(1));
@@ -262,7 +265,7 @@ pub fn runs_one_callback_until_dropped(expect: DuplexExpect) {
 pub fn panics_once_and_runs_on(expect: DuplexExpect) {
     let calls = Arc::new(AtomicU64::new(0));
     let seen = Arc::clone(&calls);
-    let (duplex, events, _) = open(Choice::default(), move |_, _, output, _| {
+    let (duplex, events, _) = open(Choice::default(), move |Period { output, .. }| {
         output.fill([0.0; 2]);
         seen.fetch_add(1, Relaxed);
         panic!("a bug in the callback");
@@ -293,7 +296,9 @@ pub fn panics_once_and_runs_on(expect: DuplexExpect) {
 /// One Duplex in the process has audio at a time: a second one waits until
 /// the first drops.
 pub fn takes_turns() {
-    let (first, _, _) = open(Choice::default(), |_, _, output, _| output.fill([0.0; 2]));
+    let (first, _, _) = open(Choice::default(), |Period { output, .. }| {
+        output.fill([0.0; 2])
+    });
     let frames = Arc::new(AtomicU64::new(0));
     let seen = Arc::clone(&frames);
     let (record, events) = recorder();
@@ -301,7 +306,7 @@ pub fn takes_turns() {
         Choice::default(),
         Boundary::default(),
         record,
-        move |_, _, output, _| {
+        move |Period { output, .. }| {
             output.fill([0.0; 2]);
             seen.fetch_add(output.len() as u64, Relaxed);
         },
@@ -354,7 +359,7 @@ pub fn a_chosen_device_runs_and_a_missing_one_falls_back() {
         choice.clone(),
         Boundary::default(),
         record,
-        move |_, _, output, _| {
+        move |Period { output, .. }| {
             seen.fetch_add(output.len() as u64, Relaxed);
         },
     )

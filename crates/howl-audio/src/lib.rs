@@ -8,10 +8,22 @@
 
 // It panics when the line cannot be written.
 #![cfg_attr(not(test), deny(clippy::print_stderr))]
+// The unit tests share the helpers of the test binaries, which name this
+// crate from outside.
+#[cfg(test)]
+extern crate self as howl_audio;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: common::Counting = common::Counting;
 
 mod agc;
 #[cfg(any(target_os = "android", test))]
 mod android_focus;
+#[cfg(any(target_os = "android", test))]
+mod android_follow;
 #[cfg(any(target_os = "android", test))]
 mod android_routes;
 #[cfg_attr(
@@ -51,6 +63,7 @@ mod permission;
 pub mod trigger;
 mod vad;
 
+pub use agc::Agc;
 pub use canceller::Canceller;
 pub use cue::Cue;
 pub use denoise::Denoiser;
@@ -63,7 +76,7 @@ use hasten::Hasten;
 use jitter::Window;
 pub use jitter::{JitterBuffer, Pace, Playout, SHARE_HOLD};
 pub use media::{
-    Boundary, CUE_LATE, LoopbackStop, MAX_GAIN, Media, Mic, Mute, Port, TalkSwitch, media,
+    Boundary, CUE_LATE, LoopbackStop, MAX_GAIN, Media, Mute, Period, Port, TalkSwitch, media,
 };
 pub use network::{NetworkWatch, watch_network};
 pub use opus::{DEFAULT_BITRATE, Decoder, Encoder, MAX_PACKET, OpusError, SHARE_BITRATE};
@@ -215,8 +228,6 @@ pub struct Track {
     hasten: Hasten,
     /// The levels of the last 2 s of played frames.
     levels: Window<u32, 100>,
-    /// What plays is a talk, not a share's sound.
-    voice: bool,
     /// Whether the last tick played a frame.
     playing: bool,
 }
@@ -238,23 +249,29 @@ impl Track {
             decoder,
             hasten: Hasten::new(),
             levels: Window::new(),
-            voice: true,
             playing: false,
         }
     }
 
     /// Discards buffered packets and resets decoder state without allocating.
     pub fn reset(&mut self) {
-        self.jitter.reset();
-        self.decoder.reset();
-        self.hasten.clear();
-        self.levels.clear();
-        self.playing = false;
+        // By name, so a new field does not compile until it has its place.
+        let Self {
+            jitter,
+            decoder,
+            hasten,
+            levels,
+            playing,
+        } = self;
+        jitter.reset();
+        decoder.reset();
+        hasten.clear();
+        levels.clear();
+        *playing = false;
     }
 
     /// What the track's delay follows, from the next packet on.
     pub fn set_pace(&mut self, pace: Pace) {
-        self.voice = pace == Pace::Voice;
         self.jitter.set_pace(pace);
     }
 
@@ -300,7 +317,7 @@ impl Track {
         // A share's sound gives a frame of delay back at a time, in place of
         // a quiet one. Its quiet may last no longer than that, too short for
         // a cut that fades.
-        if !self.voice {
+        if !self.decoder.is_voice() {
             if level <= quiet
                 && let Some(next) = self.jitter.skip()
             {

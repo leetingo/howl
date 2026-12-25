@@ -670,10 +670,9 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
-    use crate::Stereo;
     use crate::turn::{TESTS, Turn};
     use crate::vpio::tests::{LIVE, PEAK};
-    use crate::{Boundary, DeviceEvent, Duplex};
+    use crate::{Boundary, DeviceEvent, Duplex, Period};
 
     fn info(id: AudioObjectID, uid: &str, inputs: bool, outputs: bool) -> Info {
         Info {
@@ -885,7 +884,7 @@ mod tests {
 
     #[test]
     fn a_unit_whose_periods_stopped_gives_way_to_a_new_one() {
-        let shared = Arc::new(Shared::new(Boundary::default(), |_, _, _, _| {}));
+        let shared = Arc::new(Shared::new(Boundary::default(), |_| {}));
         let plan = |input, silent| {
             let unit = Unit {
                 audio: vpio::tests::silent_for(&shared, silent),
@@ -937,7 +936,7 @@ mod tests {
         let seen = Arc::clone(&calls);
         let shared = Arc::new(Shared::new(
             Boundary::default(),
-            move |input: &[f32], _, output: &mut [Stereo], _| {
+            move |Period { input, output, .. }| {
                 assert_eq!(input.len(), output.len());
                 lock(&seen).push((input.len(), input.iter().all(|&s| s == 0.0)));
                 output.fill([0.0; 2]);
@@ -1003,7 +1002,7 @@ mod tests {
             .unwrap()
         };
         let (before, known) = (streams(), lock(&ECHOES).known.clone());
-        let shared = Arc::new(Shared::new(Boundary::default(), |_, _, _, _| {}));
+        let shared = Arc::new(Shared::new(Boundary::default(), |_| {}));
         // No device has this ID, so the open fails after New.
         let mic = (999_999, device("none", false));
         let mac = Mac(Arc::new(Control::new(Choice::default())));
@@ -1039,7 +1038,7 @@ mod tests {
             move |event| {
                 let _ = events.send(event);
             },
-            move |_, _, output, _| {
+            move |Period { output, .. }| {
                 output.fill([0.0; 2]);
                 lock(&seen).push(Instant::now());
             },
@@ -1130,7 +1129,7 @@ mod tests {
                         let _ = dropped.send(start.elapsed());
                     }
                 },
-                |_, _, output, _| output.fill([0.0; 2]),
+                |Period { output, .. }| output.fill([0.0; 2]),
             )
             .unwrap(),
         );

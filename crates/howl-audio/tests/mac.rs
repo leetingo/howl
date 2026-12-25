@@ -11,7 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 use contract::{open, within};
-use howl_audio::{Choice, Direction, devices};
+use howl_audio::{Choice, Direction, Period, devices};
 use objc2_core_audio::{
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectPropertyAddress,
     kAudioDevicePropertyStreams, kAudioHardwarePropertyDefaultOutputDevice,
@@ -135,7 +135,9 @@ fn lists_never_offer_the_speaker_as_a_microphone() {
             (polls, wrong)
         });
         let before = speaker_inputs();
-        let (duplex, _events, _) = open(Choice::default(), |_, _, output, _| output.fill([0.0; 2]));
+        let (duplex, _events, _) = open(Choice::default(), |Period { output, .. }| {
+            output.fill([0.0; 2])
+        });
         thread::sleep(Duration::from_millis(300));
         assert_eq!(speaker_inputs(), before + 1, "no echo stream to hide");
         drop(duplex);

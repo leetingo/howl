@@ -132,8 +132,6 @@ enum Msg {
     /// into this list, which the Port sized for them, and hands the old list
     /// back with the released voice still in it: it frees nothing itself.
     Swap(Voices, Option<u32>),
-    /// A new AGC, which the audio thread keeps for the next microphone.
-    Agc(Box<Agc>),
 }
 
 struct Shared {
@@ -182,9 +180,6 @@ pub fn media() -> Result<(Media, Port), OpusError> {
     // with it comes back. So each slot has at most one add and one release
     // out, and the audio thread never drops a list.
     let (spent, returns) = RingBuffer::new(2 * TRACKS);
-    // The audio thread hands back one AGC for each spare it got, and it
-    // holds one spare at most.
-    let (worn, worn_out) = RingBuffer::new(1);
     let shared = Arc::new(Shared {
         muted: AtomicBool::new(false),
         deafened: AtomicBool::new(false),
@@ -208,11 +203,6 @@ pub fn media() -> Result<(Media, Port), OpusError> {
         bitrate: DEFAULT_BITRATE as u32,
         denoiser: Denoiser::new(),
         vad: Vad::new(),
-        agc: Box::new(Agc::new()),
-        spare: Some(Box::new(Agc::new())),
-        unit: 0,
-        worn,
-        leveled: false,
         looping: false,
         decoder: Decoder::new()?,
         held: PreRoll::new(),
@@ -245,8 +235,6 @@ pub fn media() -> Result<(Media, Port), OpusError> {
         inbox,
         outbox,
         returns,
-        worn: worn_out,
-        owed: false,
         held: PreRoll::new(),
         held_epoch: shared.capture.epoch(),
         shared,
@@ -267,18 +255,6 @@ pub struct Media {
     bitrate: u32,
     denoiser: Denoiser,
     vad: Vad,
-    /// Levels what goes out unless the platform did. Not reset at a
-    /// crossing, so each mute and press of the talk key keeps the gain it
-    /// learned. A new microphone gets `spare`, which has learned nothing.
-    agc: Box<Agc>,
-    /// Built by the Port, as building one allocates.
-    spare: Option<Box<Agc>>,
-    /// `Mic::unit` as of the last call.
-    unit: u64,
-    /// Where `agc` goes once `spare` takes its place, for the Port to free.
-    worn: Producer<Box<Agc>>,
-    /// `Mic::leveled` of the samples in `captured`.
-    leveled: bool,
     /// `Shared::loopback` as of this call.
     looping: bool,
     /// Decodes what `encoder` made, so 试音 plays the codec's sound too.
@@ -357,20 +333,17 @@ impl Media {
     /// Port keeps sending. Each walks the voice list once, so that work is
     /// bounded by 256 times 64 voices.
     ///
-    /// `mic` says what `input` is, as the Duplex gives it: a crossing after
-    /// the Duplex read its epoch counts from the next call, as it does for
-    /// the Duplex.
-    ///
-    /// `own`, where the Duplex gives it, is as long as `output` and silent:
-    /// this adds to it the part of each side of `output` that is the user's
-    /// own voice in 试音, which a canceller must not take for echo.
-    pub fn process(
-        &mut self,
-        input: &[f32],
-        mic: Mic,
-        output: &mut [Stereo],
-        mut own: Option<&mut [f32]>,
-    ) {
+    /// A crossing after the Duplex read the epoch counts from the next
+    /// call, as it does for the Duplex.
+    pub fn process(&mut self, period: Period<'_>) {
+        let Period {
+            input,
+            output,
+            mut own,
+            mut agc,
+            epoch,
+            mix,
+        } = period;
         // From the last call's end, so a slow call is no stall.
         if self.ended.is_some_and(|at| at.elapsed() >= STALL) {
             self.shared.playback_epoch.fetch_add(1, AcqRel);
@@ -424,29 +397,13 @@ impl Media {
                     self.voices.extend(kept);
                     let _ = self.returns.push(old);
                 }
-                // The Port sends one only for an AGC handed back, which
-                // took the last spare.
-                Msg::Agc(agc) => self.spare = Some(agc),
             }
         }
 
-        if mic.epoch != self.capture_epoch {
-            self.capture_epoch = mic.epoch;
+        if epoch != self.capture_epoch {
+            self.capture_epoch = epoch;
             self.reset_capture();
         }
-        // A gain learned on another microphone would raise this one's
-        // noise until speech on this one taught a new gain.
-        if mic.unit != self.unit {
-            self.unit = mic.unit;
-            if let Some(spare) = self.spare.take() {
-                let worn = mem::replace(&mut self.agc, spare);
-                // The queue is empty while a spare is here.
-                let _ = self.worn.push(worn);
-            }
-        }
-        // Only a crossing changes it, and the crossing dropped the half
-        // frame.
-        self.leveled = mic.leveled;
         // Each mute and the overflow crossed the boundary, so nothing is
         // left to reset when capture resumes.
         let metering = self.shared.metering.load(Relaxed);
@@ -470,7 +427,7 @@ impl Media {
                 self.filled += 1;
                 if self.filled == FRAME {
                     self.filled = 0;
-                    self.send(!muted);
+                    self.send(!muted, agc.as_deref_mut());
                 }
             }
         }
@@ -493,7 +450,7 @@ impl Media {
             let cue = self.next_cue();
             let mine = self.heard.next();
             let sum = [left + cue + mine, right + cue + mine];
-            let sum = if mic.mix { [mono(sum); 2] } else { sum };
+            let sum = if mix { [mono(sum); 2] } else { sum };
             *sample = self.mixer.limit(sum);
             if let Some(own) = own.as_mut().and_then(|own| own.get_mut(i)) {
                 *own += mine * self.mixer.gain();
@@ -585,7 +542,7 @@ impl Media {
     /// Rates the frame and, `sending` or looping, encodes it: muted, only a
     /// meter or 试音 reads it. With the talk key up, only 试音 needs the
     /// packet.
-    fn send(&mut self, sending: bool) {
+    fn send(&mut self, sending: bool, agc: Option<&mut Agc>) {
         let mut clean = self.captured;
         // Rated also when the frame goes out as captured: the rating decides
         // whether it goes out at all.
@@ -607,8 +564,8 @@ impl Media {
         // After the gate, which rates the frame as its constants were
         // measured, and after noise suppression where it runs, as WebRTC
         // orders them.
-        if !self.leveled {
-            self.agc.process(&mut pcm);
+        if let Some(agc) = agc {
+            agc.process(&mut pcm);
         }
         // The AGC heard the frame all the same, so a talk starts at the gain
         // learned since the last one.
@@ -813,23 +770,39 @@ impl Boundary {
     }
 }
 
-/// What the Duplex says of a period: what its microphone samples are, and
-/// how its speaker plays.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Mic {
-    /// The capture boundary's epoch the Duplex read for the samples.
+/// One period, as the unit that runs it hands it over.
+pub struct Period<'a> {
+    pub input: &'a [f32],
+    /// Arrives silent.
+    pub output: &'a mut [Stereo],
+    /// Where a `Canceller` runs, a silent buffer as long as `output`.
+    /// `Media` adds to it the part of each side of `output` that is the
+    /// user's own voice in 试音, which a canceller must not take for echo.
+    pub own: Option<&'a mut [f32]>,
+    /// The unit's own, so each microphone learns its gain anew. `None`
+    /// where the platform's voice processing levels `input` already.
+    pub agc: Option<&'a mut Agc>,
+    /// The capture boundary's epoch the Duplex read for `input`.
     pub epoch: u64,
-    /// The platform's voice processing already levels them (AGC), so
-    /// `Media` sends them at the level they have.
-    pub leveled: bool,
-    /// The unit that captured them, counted from 1 over every Duplex of the
-    /// process. A new one is a new microphone, whose level `Media` learns
-    /// anew.
-    pub unit: u64,
     /// The speaker plays the mix of both sides. `Media` makes it before it
     /// limits: a loud sound on one side alone would turn the voices down
     /// for a peak that never plays.
     pub mix: bool,
+}
+
+impl<'a> Period<'a> {
+    /// One from a platform that levels the microphone, with no
+    /// `Canceller`, on a speaker with two sides.
+    pub fn new(input: &'a [f32], output: &'a mut [Stereo], epoch: u64) -> Self {
+        Self {
+            input,
+            output,
+            own: None,
+            agc: None,
+            epoch,
+            mix: false,
+        }
+    }
 }
 
 /// The network half. It may allocate and never blocks: a full queue drops,
@@ -838,10 +811,6 @@ pub struct Port {
     inbox: Producer<Msg>,
     outbox: Consumer<Packet>,
     returns: Consumer<Voices>,
-    /// AGCs the audio thread is done with.
-    worn: Consumer<Box<Agc>>,
-    /// The audio thread has no spare AGC, and a full inbox kept one back.
-    owed: bool,
     /// The packets the audio thread's gate holds back.
     held: PreRoll<Packet>,
     /// The capture epoch of the packets in `held`.
@@ -944,9 +913,8 @@ impl Port {
     /// boundary's last crossing is dropped, also one that a crossing during
     /// this call made stale, and the gate lets go of what it holds. A
     /// collect that comes after a stall crosses it. It also frees what the
-    /// audio thread handed back, builds the AGC it keeps for the next
-    /// microphone, and releases the tracks of speakers gone quiet, so call
-    /// it on a timer.
+    /// audio thread handed back and releases the tracks of speakers gone
+    /// quiet, so call it on a timer.
     pub fn collect(&mut self, mut send: impl FnMut(u32, &[u8])) {
         let now = Instant::now();
         if self
@@ -978,12 +946,6 @@ impl Port {
         }
         for voices in drain(&mut self.returns) {
             self.free.extend(voices.iter().map(|v| v.slot));
-        }
-        self.owed |= drain(&mut self.worn).count() > 0;
-        if self.owed && self.inbox.slots() > 0 {
-            let sent = self.inbox.push(Msg::Agc(Box::new(Agc::new())));
-            debug_assert!(sent.is_ok(), "only the Port pushes");
-            self.owed = false;
         }
         let now = self.shared.played.load(Relaxed);
         let inbox = &mut self.inbox;
@@ -1204,15 +1166,7 @@ mod tests {
             port.talk().set(Some(key));
             for _ in 0..20 {
                 let epoch = media.shared.capture.epoch();
-                media.process(
-                    &tone,
-                    Mic {
-                        epoch,
-                        ..Mic::default()
-                    },
-                    &mut [[0.0; 2]; FRAME],
-                    None,
-                );
+                media.process(Period::new(&tone, &mut [[0.0; 2]; FRAME], epoch));
                 port.collect(|_, _| {});
             }
             assert!(media.vad.is_fresh(), "key down {key}");

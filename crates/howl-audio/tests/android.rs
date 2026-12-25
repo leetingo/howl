@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use contract::{recorder, switched, within};
-use howl_audio::{Boundary, Choice, DeviceEvent, Duplex, devices};
+use howl_audio::{Boundary, Choice, DeviceEvent, Duplex, Period, devices};
 
 duplex_contract!(contract::DuplexExpect {
     // AAudio exposes no process-recording query, so the panic test waits
@@ -34,7 +34,7 @@ fn a_choice_of_a_device_nothing_lists_keeps_the_streams_and_the_callback() {
             Choice::default(),
             Boundary::default(),
             record,
-            move |_, _, output, _| {
+            move |Period { output, .. }| {
                 seen.fetch_add(output.len() as u64, Relaxed);
             },
         )
@@ -102,7 +102,7 @@ fn a_duplex_dropped_in_on_event_never_calls_back_again() {
                         thread::sleep(Duration::from_millis(500));
                     }
                 },
-                move |_, _, _, _| {
+                move |_| {
                     seen.fetch_add(1, Relaxed);
                 },
             )

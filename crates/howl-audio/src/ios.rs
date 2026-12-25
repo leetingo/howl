@@ -382,8 +382,12 @@ impl Follower {
             .emit_devices(lists, |[inputs, outputs]| (inputs.clone(), outputs.clone()));
         match result {
             Ok(route) => {
-                // Audio runs, so the system has let go.
-                interrupted.store(false, SeqCst);
+                // Audio runs, so the system has let go. An interruption that
+                // began during this look holds: the next look must say why
+                // its unit stopped.
+                if held {
+                    interrupted.store(false, SeqCst);
+                }
                 self.held = false;
                 self.report.clear_failed();
                 self.report.emit_switched(route, opened || chosen);
@@ -726,7 +730,7 @@ mod tests {
         // SAFETY: `component` came from FindNext, and `unit` outlives the call.
         let status = unsafe { AudioComponentInstanceNew(component, NonNull::from(&mut unit)) };
         assert_eq!(status, 0);
-        let shared = Arc::new(Shared::new(Boundary::default(), |_, _, _, _| {}));
+        let shared = Arc::new(Shared::new(Boundary::default(), |_| {}));
         drop(vpio::tests::idle(unit, &shared));
         // The session stays active: deactivated right after this dispose,
         // it made a later test's New abort on an RPC timeout in the
@@ -761,7 +765,7 @@ mod tests {
         let (seen, stopper) = (Arc::clone(&events), Arc::clone(&control));
         let calls = Arc::new(AtomicUsize::new(0));
         let called = Arc::clone(&calls);
-        let shared = Arc::new(Shared::new(Boundary::default(), move |_, _, _, _| {
+        let shared = Arc::new(Shared::new(Boundary::default(), move |_| {
             called.fetch_add(1, SeqCst);
         }));
         let emit = control.reporter(move |event| {
@@ -911,6 +915,12 @@ mod tests {
         assert_eq!(switches(&events), 1, "audio runs again");
         assert!(!held.load(SeqCst), "running audio ends the interruption");
         assert_eq!(opens.load(SeqCst), 2);
+        follower.unit = None;
+        follower.step(&choice, false, Some(true), &held, |shared| {
+            held.store(true, SeqCst);
+            fake(shared)
+        });
+        assert!(held.load(SeqCst), "one that began during the look is lost");
     }
 
     #[test]
