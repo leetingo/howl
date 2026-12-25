@@ -209,8 +209,9 @@ fn open_me(state: State) {
 
 /// This user's status, where a server knows one.
 fn status(state: State) -> Option<Word> {
-    let chosen = (state.live.settings).with(|s| scene::status_value(s.as_ref()));
-    state.live.shows_status().then_some(chosen)
+    let me = state.live.me();
+    let word = (state.live.settings).with(|s| scene::status_word(me.as_ref(), s.as_ref()));
+    state.live.shows_status().then_some(word)
 }
 
 /// The text beside the face, one target as high as the bar.
@@ -229,7 +230,7 @@ fn words(state: State) -> impl IntoElement {
         let Some(CallCapsule { title, line }) = call.get() else {
             return state.live.global_name();
         };
-        let signal = link().label();
+        let signal = link().spoken();
         let mut parts = vec![title.as_str(), line.text()];
         // While the link is on its way, the line says so already.
         if !matches!(line, CallLine::Waiting(_)) {
@@ -247,6 +248,7 @@ fn words(state: State) -> impl IntoElement {
         .hint(strings::BACK_TO_CALL)
         // Out of a call the face says and does the same.
         .accessibility_elements_hidden(move || !in_call())
+        .focusable(in_call)
         .test_id("dock-line")
         .on_press(move || {
             if untracked(in_call) {

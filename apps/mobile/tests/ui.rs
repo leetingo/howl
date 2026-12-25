@@ -8626,7 +8626,7 @@ fn lobby_join_shows_reason_when_saved_name_is_invalid() {
             a.screen().shows("名字不可用") && named(a, "加入").is_none()
         });
 
-        // Fixing the name in Settings clears the reason and lets 加入 connect.
+        // Fixing the name in 个人资料 clears the reason and lets 加入 connect.
         open_profile(&mut app);
         app.wait_id("id:name");
         app.clear("id:name").unwrap();
@@ -10725,8 +10725,8 @@ fn a_web_address_in_the_chat_is_a_link_that_opens() {
 }
 
 /// The root: the rail with a mark per saved server, the one in view
-/// selected and the call's marked; the dock with this user's name, where
-/// the call is, and the bell, which open 我 and 通知 and come back.
+/// selected and the call's marked; the dock, whose face, call and bell open
+/// 我, the call's room and 通知, which come back.
 #[test]
 fn the_root_holds_the_rail_and_the_dock() {
     both_os(|os, dir| {

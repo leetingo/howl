@@ -108,7 +108,7 @@ pub fn title(state: State) -> impl IntoElement {
         .min_h(px(l.hit))
         .gap(px(l.title_gap))
         .role(AccessibilityRole::Button)
-        .label(move || strings::spoken(&[&name(), &signal().label()]))
+        .label(move || strings::spoken(&[&name(), &signal().spoken()]))
         .hint(strings::NETWORK_DETAILS)
         .key_feedback()
         .test_id("room-title")

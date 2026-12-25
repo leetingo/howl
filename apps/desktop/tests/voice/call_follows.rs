@@ -1,5 +1,5 @@
 //! In a call on one server while the window shows another, the dock
-//! stays with the call: it says 已连接 and the name that server knows. A
+//! stays with the call: it says the channel and the server. A
 //! press on its call goes back to it, also while the card adds a server,
 //! where 立即重试, 离开 and 断开连接 act on it.
 

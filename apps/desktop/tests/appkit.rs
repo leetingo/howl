@@ -1494,6 +1494,26 @@ mod macos {
             rest_on("dock-call", "dock-here").await;
         }
 
+        // A click on the call in view leaves the message being written alone.
+        assert!(on_main(|| press("chat-toggle")).await);
+        until("the chat", |t| has(t, "AXCheckBox", "隐藏聊天")).await;
+        until_shown("message").await;
+        assert!(on_main(edit_message).await);
+        on_main(|| type_key("1", 18)).await;
+        until("the draft", |t| {
+            value_of(t, "发消息").as_deref() == Some("1")
+        })
+        .await;
+        on_main(|| click_through_queue("dock-call")).await;
+        timer(Duration::from_millis(300)).await;
+        on_main(|| type_key("2", 19)).await;
+        until("the draft going on", |t| {
+            value_of(t, "发消息").as_deref() == Some("12")
+        })
+        .await;
+        assert!(on_main(|| press("chat-toggle")).await);
+        until("the chat closed", |t| has(t, "AXCheckBox", "显示聊天")).await;
+
         // Away from the call its text leads back.
         assert!(on_main(|| press("add")).await, "AXPress on 添加服务器");
         until("the card", |t| has(t, "AXButton", "加入")).await;
@@ -2189,15 +2209,7 @@ mod macos {
             value_of(t, "发消息").as_deref() == Some("12")
         })
         .await;
-        on_main(|| {
-            let w = window(MainThreadMarker::new().unwrap()).unwrap();
-            let key = find(&w.contentView().unwrap(), "server").unwrap();
-            let at = middle_of(&key);
-            for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
-                post(&mouse_event(kind, at, w.windowNumber()));
-            }
-        })
-        .await;
+        on_main(|| click_through_queue("server")).await;
         until_menu(true).await;
         for (typed, code) in [("4", 21), ("\u{1b}", 53)] {
             on_main(move || type_key(typed, code)).await;
@@ -2232,6 +2244,17 @@ mod macos {
     fn post(event: &NSEvent) {
         let mtm = MainThreadMarker::new().expect("main thread");
         NSApplication::sharedApplication(mtm).postEvent_atStart(event, false);
+    }
+
+    /// [`click`] through the app's queue, so the focus goes where a real
+    /// click puts it.
+    fn click_through_queue(id: &str) {
+        let w = window(MainThreadMarker::new().expect("main thread")).expect("the window");
+        let view = find(&w.contentView().expect("content"), id).expect(id);
+        let at = middle_of(&view);
+        for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
+            post(&mouse_event(kind, at, w.windowNumber()));
+        }
     }
 
     /// A key pressed in the main window.

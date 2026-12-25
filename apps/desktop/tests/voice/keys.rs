@@ -84,8 +84,25 @@ fn tab_goes_from_the_rail_to_the_dock() {
     // The stage's title, which opens 网络.
     press_from_field(&mut app, -7);
     until(&mut app, "the network", |a| shows(a, "id:network"));
-    app.press_key("escape").unwrap();
-    app.wait_for_gone("id:network", WAIT).unwrap();
+    // The bell's panel and it take each other's place.
+    press_from_field(&mut app, 6);
+    until(&mut app, "the notifications alone", |a| {
+        shows(a, "id:inbox") && !shows(a, "id:network")
+    });
+    press_from_field(&mut app, -7);
+    until(&mut app, "the network alone", |a| {
+        shows(a, "id:network") && !shows(a, "id:inbox")
+    });
+    // Another card in view closes it, and it does not come back by itself.
+    press_from_field(&mut app, -15);
+    app.wait_id("role:button[加入]");
+    app.press("role:button[杭州]").unwrap();
+    until(&mut app, "the room, back from the card", |a| {
+        named(a, "离开语音").is_some()
+    });
+    app.settle();
+    assert!(!shows(&app, "id:network"));
+    open_chat(&mut app);
     // The column, back past the channels after 大厅 (游戏开黑, 自习室,
     // 闲聊): 阿岚's row, after which this user's own row is no stop; then
     // 大厅, the invite key, the server's menu and the rail's +.

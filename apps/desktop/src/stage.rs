@@ -89,13 +89,8 @@ fn title(state: State) -> impl IntoElement {
         server.map_or(scene::Signal::Off, |s| scene::Signal::of(&s))
     };
     let at = element_ref();
-    // It is of one server: another in view closes it.
-    let shown = move || {
-        let server = state.network_open.get()?;
-        (state.live.server().map(|s| s.key) == Some(server)).then_some(server)
-    };
-    let open = move || shown().is_some();
-    let visible = Presence::new(shown);
+    let open = move || state.network_open.with(Option::is_some);
+    let visible = Presence::new(move || state.network_open.get());
     view()
         .h(px(theme::HEADER_KEY))
         .flex_shrink(1.0)
@@ -114,7 +109,7 @@ fn title(state: State) -> impl IntoElement {
         })
         .row_feedback()
         .role(AccessibilityRole::Button)
-        .label(move || strings::spoken(&[&name(), &link().label()]))
+        .label(move || strings::spoken(&[&name(), &link().spoken()]))
         .hint(strings::NETWORK_DETAILS)
         .accessibility_state(move || AccessibilityState {
             expanded: Some(open()),
@@ -125,6 +120,8 @@ fn title(state: State) -> impl IntoElement {
         .test_id("stage-title")
         .on_press(move || {
             let server = untracked(|| state.live.server().map(|s| s.key));
+            // A key press closes no other panel, as a click outside it does.
+            state.inbox_open.set(false);
             state
                 .network_open
                 .update(|open| *open = if *open == server { None } else { server });

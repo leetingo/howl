@@ -23,6 +23,7 @@
 //! `howl-checks` refuses a press the keyboard or the screen reader cannot
 //! reach, and `tests/ui/dock.rs` measures the regions and presses them.
 
+use howl_ui::core::Member;
 use howl_ui::icons;
 use howl_ui::live::core;
 use howl_ui::motion::{self, Feedback, Presence};
@@ -257,7 +258,8 @@ fn call_says(state: State) -> Option<CallCapsule> {
 /// knows a status.
 fn me(state: State, light: Light, calls: Memo<bool>) -> impl IntoElement {
     let status = move || {
-        let word = (state.live.settings).with(|s| scene::status_value(s.as_ref()));
+        let me = member(state);
+        let word = (state.live.settings).with(|s| scene::status_word(me.as_ref(), s.as_ref()));
         state.live.shows_status().then_some(word)
     };
     // In a call the dock draws no name. Where there is no status, the word
@@ -331,11 +333,17 @@ fn me(state: State, light: Light, calls: Memo<bool>) -> impl IntoElement {
             })
         },
     )
-    .otherwise(move || key().on_press(move || state.open_profile(Page::Profile)))
+    .otherwise(move || key().on_press(move || state.open_settings_at(Page::Profile)))
 }
 
 fn fade<T: Element>(v: T) -> T {
     motion::enter(v, 0.0, 1.0)
+}
+
+/// This user as others see them, in the call or on the server in view.
+fn member(state: State) -> Option<Member> {
+    let server = state.live.call().or_else(|| state.live.server())?;
+    scene::me(server.room.as_ref()?).cloned()
 }
 
 /// The avatar, ringed in the base's color so it stands off the capsule,
@@ -344,10 +352,8 @@ fn fade<T: Element>(v: T) -> T {
 fn face(state: State) -> View {
     let face = move || {
         let server = state.live.call().or_else(|| state.live.server());
-        let room = server.as_ref().and_then(|s| s.room.as_ref());
-        let me = room.and_then(scene::me);
         Face {
-            dot: me.and_then(scene::status_dot),
+            dot: member(state).as_ref().and_then(scene::status_dot),
             ..state.my_face(server.as_ref(), &state.own_name())
         }
     };
@@ -399,7 +405,7 @@ fn status_menu(state: State) -> Vec<MenuItem> {
     );
     items.push(
         MenuItem::new(strings::PROFILE_MENU.get())
-            .on_select(move || state.open_profile(Page::Profile)),
+            .on_select(move || state.open_settings_at(Page::Profile)),
     );
     items
 }
@@ -427,6 +433,13 @@ fn call(state: State, light: Light) -> impl IntoElement {
     };
     let spoken = move || strings::spoken(&[&title(), &line()]);
     let here = computed(move || state.call_here());
+    let cursor = move || {
+        if here.get() {
+            Cursor::Default
+        } else {
+            Cursor::Pointer
+        }
+    };
     when(
         move || says.with(Option::is_some),
         move || {
@@ -440,18 +453,11 @@ fn call(state: State, light: Light) -> impl IntoElement {
                 .on_press_up(move |_: &PressEvent| light.call_down.set(false))
                 .focus_ring()
                 .rounded(px(look::radius_row()))
-                .cursor(move || {
-                    if here.get() {
-                        Cursor::Default
-                    } else {
-                        Cursor::Pointer
-                    }
-                })
                 .role(AccessibilityRole::Button)
                 .label(spoken)
                 .accessibility_value(move || {
                     Some(AccessibilityValue {
-                        text: Some(signal().label().into()),
+                        text: Some(signal().spoken().into()),
                         ..AccessibilityValue::default()
                     })
                 })
@@ -488,6 +494,9 @@ fn call(state: State, light: Light) -> impl IntoElement {
                         .child(icons::signal_glyph(signal, theme::DOCK_SIGNAL))
                         .child(second(line).text_color(ink).flex_shrink(1.0).min_w(px(0.0))),
                 )
+                // Over the text, so a press keeps the focus in the field that
+                // has it.
+                .child(view().absolute().inset_0().cursor(cursor).focusable(false))
         },
     )
 }
@@ -520,7 +529,11 @@ fn bell(state: State, trigger: ElementRef) -> impl IntoElement {
         })
         .element_ref(&trigger)
         .test_id("bell")
-        .on_press(move || state.inbox_open.update(|open| *open = !*open))
+        .on_press(move || {
+            // A key press closes no other panel, as a click outside it does.
+            state.network_open.set(None);
+            state.inbox_open.update(|open| *open = !*open);
+        })
         .child(when(
             move || unread() > 0,
             move || {

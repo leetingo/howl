@@ -494,6 +494,7 @@ impl State {
         self.bot.set(None);
         self.server_settings_open.set(None);
         self.invites_open.set(None);
+        self.network_open.set(None);
     }
 
     /// Closes what is open once it may not stay. All of it names its
@@ -507,6 +508,9 @@ impl State {
         let settings = menu.server_settings || menu.members;
         keep(self.server_settings_open, |s| here(s) && settings);
         keep(self.invites_open, |s| here(s) && menu.invites);
+        // The stage's title, which it hangs from, is not over the card.
+        let titled = untracked(|| !live.phase().asks_to_join());
+        keep(self.network_open, |s| here(s) && titled);
         keep(self.volume, |(s, user, _)| {
             let room = live.room();
             here(s) && room.is_some_and(|r| r.members.iter().any(|m| m.id == *user))

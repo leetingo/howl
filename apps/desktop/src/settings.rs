@@ -71,13 +71,13 @@ impl Page {
 
 impl State {
     pub fn open_settings(&self) {
-        self.open_profile(self.settings_page.get_untracked());
-    }
-
-    pub fn open_profile(&self, usual: Page) {
-        // Only the first guided entry overrides the remembered tab or the page asked for.
+        // The first guided entry overrides the remembered tab.
         let tour = self.guide.settings() && !self.settings_open.get_untracked();
-        self.open_settings_at(if tour { Page::Voice } else { usual });
+        self.open_settings_at(if tour {
+            Page::Voice
+        } else {
+            self.settings_page.get_untracked()
+        });
     }
 
     pub fn open_settings_at(&self, page: Page) {

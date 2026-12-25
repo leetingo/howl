@@ -967,8 +967,14 @@ pub fn status_choices(settings: Option<&Settings>) -> [StatusChoice; 3] {
     })
 }
 
-/// The value of the phone's 状态 row: the availability chosen.
-pub fn status_value(settings: Option<&Settings>) -> Word {
+/// The word by this user's name: what the dot on their avatar says, as
+/// 暂离 while the computer is idle, else the availability chosen.
+pub fn status_word(me: Option<&Member>, settings: Option<&Settings>) -> Word {
+    match me.and_then(status_dot) {
+        Some(Dot::Away) => return strings::AWAY,
+        Some(Dot::Busy) => return strings::BUSY,
+        _ => {}
+    }
     let chosen = status_choices(settings).into_iter().find(|c| c.chosen);
     chosen.map_or(strings::ONLINE, |c| c.label)
 }
@@ -1304,6 +1310,15 @@ impl Signal {
         }
         .get()
         .to_owned()
+    }
+
+    /// What a screen reader says by the glyph: its color alone tells that a
+    /// figure is poor.
+    pub fn spoken(self) -> String {
+        match self {
+            Signal::Poor(..) => strings::spoken(&[&self.label(), &self.grade()]),
+            _ => self.label(),
+        }
     }
 
     /// The network panel's word for the link: 良好 or 较差 while the label
@@ -2720,8 +2735,14 @@ mod tests {
         let labels = choices.map(|c| c.label);
         assert_eq!(labels, [strings::ONLINE, strings::AWAY, strings::BUSY]);
         assert_eq!(choices[2].detail, Some(strings::BUSY_NOTE));
-        assert_eq!(status_value(Some(&busy)), strings::BUSY);
-        assert_eq!(status_value(None), strings::ONLINE);
+        assert_eq!(status_word(None, Some(&busy)), strings::BUSY);
+        assert_eq!(status_word(None, None), strings::ONLINE);
+        // An idle computer shows this user away, whatever they chose.
+        let idle = Member {
+            availability: Availability::Away,
+            ..member(1, 1)
+        };
+        assert_eq!(status_word(Some(&idle), None), strings::AWAY);
         assert!(!notifies(&busy));
         assert!(notifies(&fixture::settings()));
     }
@@ -2878,10 +2899,12 @@ mod tests {
         heard(&mut s, 33, 500, 116);
         assert_eq!(Signal::of(&s), Signal::Poor(33, PoorBy::Loss(232)));
         assert_eq!(Signal::of(&s).label(), "丢包 23.2%");
+        assert_eq!(Signal::of(&s).spoken(), "丢包 23.2%，较差");
         assert_eq!(Signal::of(&s).grade(), "较差");
         heard(&mut s, 33, 500, 25);
         assert_eq!(Signal::of(&s), Signal::Good(33), "5 % is good");
         assert_eq!(Signal::of(&s).label(), "延迟 33 ms");
+        assert_eq!(Signal::of(&s).spoken(), "延迟 33 ms");
         // Over 5 % by a hair is poor, though it rounds to 5.0 %.
         for (due, shown) in [(495, 51), (496, 50)] {
             heard(&mut s, 33, due, 25);
