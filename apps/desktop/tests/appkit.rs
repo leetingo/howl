@@ -1319,11 +1319,8 @@ mod macos {
     /// The latency the dock's call says.
     fn latency(t: &[Element]) -> Option<u32> {
         let e = t.iter().find(|e| e.id == "dock-call")?;
-        e.value
-            .strip_prefix("延迟 ")?
-            .strip_suffix(" ms")?
-            .parse()
-            .ok()
+        let (ms, _) = e.value.strip_prefix("延迟 ")?.split_once(" ms")?;
+        ms.parse().ok()
     }
 
     /// Answers `ms` late, losing one in `lose` voice packets, until the

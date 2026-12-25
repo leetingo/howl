@@ -94,7 +94,7 @@ fn tab_goes_from_the_rail_to_the_dock() {
         shows(a, "id:network") && !shows(a, "id:inbox")
     });
     // Another card in view closes it, and it does not come back by itself.
-    press_from_field(&mut app, -15);
+    press_from_field(&mut app, 9);
     app.wait_id("role:button[加入]");
     app.press("role:button[杭州]").unwrap();
     until(&mut app, "the room, back from the card", |a| {
