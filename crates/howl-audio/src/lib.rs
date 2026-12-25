@@ -6,24 +6,32 @@
 //! It also holds the push-to-talk trigger, the global key or button that
 //! opens the microphone, as the one other device input Howl reads.
 
+// It panics when the line cannot be written.
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
+
 mod agc;
 #[cfg(any(target_os = "android", test))]
 mod android_focus;
 #[cfg(any(target_os = "android", test))]
 mod android_routes;
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "ios", target_os = "android", windows)),
+    allow(dead_code, reason = "only its tests run here")
+)]
 #[allow(unsafe_code)]
 mod callback;
 mod canceller;
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "ios", target_os = "android", windows)),
+    allow(dead_code, reason = "only its tests run here")
+)]
 mod control;
 mod cue;
 #[allow(unsafe_code)]
 mod denoise;
 mod device;
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
 mod duplex;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", windows, test))]
 mod follow;
 mod gate;
 mod hasten;
@@ -35,7 +43,10 @@ mod media;
 mod network;
 #[allow(unsafe_code)]
 mod opus;
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "ios", target_os = "android", windows)),
+    allow(dead_code, reason = "only its tests run here")
+)]
 mod permission;
 pub mod trigger;
 mod vad;
@@ -46,7 +57,6 @@ pub use denoise::Denoiser;
 pub use device::{
     Choice, Device, DeviceError, DeviceEvent, DeviceKind, DeviceName, Direction, Playback,
 };
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
 pub use duplex::Duplex;
 pub use gate::{Gate, Heard, LEVEL_FLOOR, MicLevel, PreRoll, Step, Threshold};
 use hasten::Hasten;
@@ -66,17 +76,16 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 mod mac;
 #[cfg(target_os = "macos")]
 use mac as backend;
-#[cfg(target_os = "macos")]
-pub use mac::{OUTPUT_CARRIES_MIC, OUTPUTS_WITHOUT_INPUT, devices};
 
 #[cfg(target_os = "ios")]
 #[allow(unsafe_code)]
 mod ios;
 #[cfg(target_os = "ios")]
 use ios as backend;
-#[cfg(target_os = "ios")]
-pub use ios::{OUTPUT_CARRIES_MIC, OUTPUTS_WITHOUT_INPUT, devices};
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "ios", target_os = "android", windows)),
+    allow(dead_code, reason = "only its tests run here")
+)]
 mod turn;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 #[allow(unsafe_code)]
@@ -86,8 +95,6 @@ mod vpio;
 mod wasapi;
 #[cfg(windows)]
 use wasapi as backend;
-#[cfg(windows)]
-pub use wasapi::{OUTPUT_CARRIES_MIC, OUTPUTS_WITHOUT_INPUT, devices};
 
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)]
@@ -97,7 +104,12 @@ mod backlog;
 #[cfg(target_os = "android")]
 use android as backend;
 #[cfg(target_os = "android")]
-pub use android::{OUTPUT_CARRIES_MIC, OUTPUTS_WITHOUT_INPUT, devices, set_call_notice};
+pub use android::set_call_notice;
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", windows)))]
+mod none;
+pub use backend::{OUTPUT_CARRIES_MIC, OUTPUTS_WITHOUT_INPUT, devices};
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", windows)))]
+use none as backend;
 #[cfg(any(target_os = "ios", test))]
 mod call_activity;
 #[cfg(target_os = "ios")]

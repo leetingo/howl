@@ -111,4 +111,6 @@ At a release, its version PR adds its entry to `RELEASES`, and `scripts/compat-e
 
 1. Update the data table or check in `crates/howl-checks/src/`.
 2. Update this document in the same commit.
-3. Run the workspace gate, `scripts/gate.sh`: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -j 8 -- -D warnings` on the host and with `--target` for Windows, iOS and Android, and every test `cargo test --workspace` runs.
+3. Run the workspace gate, `scripts/gate.sh`: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -j 8 -- -D warnings` on the host and with `--target` for Windows, iOS and Android, clippy on each product with the features it ships with, and every test `cargo test --workspace` runs.
+   Work done on a machine that is no Mac runs `scripts/gate.sh fmt clippy product test` there before it is pushed.
+   A test that needs a tool the machine lacks says `NOT RUN`, and the gate repeats those lines at its end.

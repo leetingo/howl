@@ -8,6 +8,9 @@
 //! and English and the language the user picks, the icons, the network
 //! panel's chart, the invite link, and the voice and video media entry.
 
+// It panics when the line cannot be written; `howl_client::log` does not.
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
+
 pub mod bot_card;
 pub mod core;
 mod cues;

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Tests the checks of package.sh on stub tools and small files, without
-# building a package. Prints what failed and exits 1, or exits 0.
+# building a package. Prints what failed and exits 1, or exits 0. A test
+# whose tool this machine lacks says NOT RUN: some come with macOS alone.
 set -uo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
@@ -20,6 +21,18 @@ failed=0
 fail() {
     echo "FAIL: $*" >&2
     failed=1
+}
+
+# Fails, and says that the calling test does not run, when one of the tools
+# $@ is missing.
+needs() {
+    local tool
+    for tool; do
+        if ! command -v "$tool" >/dev/null; then
+            echo "NOT RUN: package-test.sh ${FUNCNAME[1]}: no $tool"
+            return 1
+        fi
+    done
 }
 
 # Runs "$@" in a subshell with errexit on, as the script runs; its stderr
@@ -88,6 +101,7 @@ package_with() {
 test_scan() {
     local kind
     for kind in zip tar.gz dmg; do
+        [ "$kind" != dmg ] || needs hdiutil || continue
         package_with "$tmp/home.$kind" "$kind" "x$HOME/.cargo/registry/src/lib.rs"
         run scan_package "$tmp/home.$kind" && fail "a $kind with the home path passed"
         rg -q 'app/bin' "$tmp/err" || fail "the $kind's report names no file"
@@ -117,6 +131,7 @@ test_scan() {
 }
 
 test_setup() {
+    needs makensis || return
     # makensis warns of a file named setup.exe alone.
     local stage=$tmp/setup setup=$tmp/Howl-9.9.9-windows-x64-setup.exe
     mkdir -p "$stage"
@@ -139,6 +154,10 @@ test_licences() {
     export CARGO_NET_OFFLINE=true
     while read -r crate target want; do
         if ! run put_licences "$dir" "$crate" "$target"; then
+            if rg -qF "no COPYING of MinGW-w64" "$tmp/err"; then
+                echo "NOT RUN: package-test.sh test_licences of $crate for $target: no COPYING of MinGW-w64"
+                continue
+            fi
             fail "no licences of $crate for $target: $(cat "$tmp/err")"
             continue
         fi
@@ -309,6 +328,7 @@ test_tools() {
 }
 
 test_minos() {
+    needs lipo vtool || return
     lipo /usr/bin/true -thin arm64e -output "$tmp/true"
     vtool -set-build-version macos "$mac_min" "$mac_min" -replace -output "$tmp/min" "$tmp/true" 2>/dev/null
     vtool -set-build-version macos 11.0 "$mac_min" -replace -output "$tmp/old" "$tmp/true" 2>/dev/null
@@ -318,6 +338,7 @@ test_minos() {
 }
 
 test_mac_icon() {
+    needs xcrun plutil || return
     run mac_icon "$tmp/Howl.app" || fail "the Mac icon failed: $(cat "$tmp/err")"
     for file in Assets.car Howl.icns; do
         [ -s "$tmp/Howl.app/Contents/Resources/$file" ] || fail "Howl.app has no $file"
@@ -342,6 +363,7 @@ test_sums() {
 }
 
 test_tar() {
+    needs xattr || return
     local stage=$tmp/tar
     mkdir -p "$stage/app"
     echo x >"$stage/app/bin"

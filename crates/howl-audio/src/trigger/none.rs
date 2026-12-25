@@ -18,6 +18,7 @@ impl Backend {
     pub(super) fn changed(&self) {}
 }
 
+#[allow(dead_code, reason = "a simulated trigger answers for itself")]
 pub(super) fn sees(_: Trigger) -> bool {
     false
 }
