@@ -212,11 +212,7 @@ pub fn dock(state: State) -> impl IntoElement {
                         .map(|t| motion::enter(t, SPACE_2, 1.0))
                         .pointer_events(PointerEvents::None)
                         .accessibility_elements_hidden(true)
-                        .child(icons::signal_glyph(
-                            link,
-                            move || colors().accent_text,
-                            l.icon_small_key,
-                        ))
+                        .child(icons::signal_glyph(link, l.icon_small_key))
                         .child(
                             label(move || place().unwrap_or_default(), l.caption)
                                 .tabular_nums()

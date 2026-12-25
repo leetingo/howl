@@ -7,7 +7,7 @@ use nsh_core::canvas::{
 };
 use nsh_core::prelude::*;
 
-use crate::scene::{GOOD_LATENCY_MS, GOOD_LOSS_PERMILLE, Signal, poor_latency};
+use crate::scene::{GOOD_LATENCY_MS, GOOD_LOSS_PERMILLE, poor_latency};
 use crate::strings;
 use crate::theme::{
     DURATION_HALO, FONT_NET_AXIS, FONT_NET_HEADING, Font, HALO_FROM, HALO_TO, NET_DASH,
@@ -517,11 +517,6 @@ const TAU: f32 = std::f32::consts::TAU;
 /// The ink of the link's state: accent, or warning when poor.
 pub fn link_ink(poor: bool, p: &Palette) -> Rgba {
     if poor { p.warning } else { p.accent }
-}
-
-/// The ink of the panel's state chip, its glyph's lit bars included.
-pub fn chip_ink(signal: Signal, p: &Palette) -> Rgba {
-    crate::icons::signal_ink(signal, p.accent, p)
 }
 
 /// The chart `chart` gives, with the crosshair at `hover`, on `surface`,
@@ -1061,14 +1056,5 @@ mod tests {
                 assert_eq!(fades, !c.curves.is_empty());
             }
         }
-    }
-
-    #[test]
-    fn the_chips_ink_follows_the_glyph() {
-        let p = crate::theme::Theme::Dark.palette();
-        assert_eq!(chip_ink(Signal::Good(20), &p), p.accent);
-        let poor = Signal::Poor(200, crate::scene::PoorBy::Latency);
-        assert_eq!(chip_ink(poor, &p), p.warning);
-        assert_eq!(chip_ink(Signal::Reconnecting, &p), p.text_secondary);
     }
 }

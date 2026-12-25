@@ -4,7 +4,7 @@
 
 use howl_ui::core::Server;
 use howl_ui::icons;
-use howl_ui::link_chart::{HALO_ROOM, LinkChart, chip_ink, link_chart, link_ink};
+use howl_ui::link_chart::{HALO_ROOM, LinkChart, link_chart, link_ink};
 use howl_ui::scene;
 use howl_ui::strings;
 use howl_ui::theme::{self, Font, colors};
@@ -98,7 +98,7 @@ fn hero(
             strings::connected_for(state.live.now.get().saturating_sub(at))
         })
     };
-    let ink = move || chip_ink(signal(), &colors());
+    let ink = move || icons::signal_ink(signal(), &colors());
     view()
         .flex_row()
         .items_start()
@@ -138,10 +138,7 @@ fn hero(
                 .border(px(theme::SPACE_HAIRLINE))
                 .border_color(move || ink().opacity(theme::OPACITY_CHIP_LINE))
                 .test_id("network-grade")
-                .child(
-                    icons::signal_glyph(signal, move || colors().accent, theme::NET_GLYPH)
-                        .accessibility_elements_hidden(true),
-                )
+                .child(icons::signal_glyph(signal, theme::NET_GLYPH))
                 .child(text(move || signal().grade()).font(theme::FONT_BODY_STRONG)),
         )
 }

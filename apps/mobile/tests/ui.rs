@@ -6502,6 +6502,80 @@ fn a_network_that_blocks_udp_shows_that_voice_does_not_work() {
     });
 }
 
+/// The color each canvas fills with, by its view, from the drawings the
+/// app mounts after this call.
+type Fills = Arc<Mutex<std::collections::HashMap<nsh_core::NodeId, u32>>>;
+
+fn watch_fills(app: &mut Headless) -> Fills {
+    use nsh_core::canvas::{CanvasOp, Paint};
+    let fills = Fills::default();
+    let seen = fills.clone();
+    app.observe(move |_, batch| {
+        for item in &batch.items {
+            let nsh_core::MountItem::Canvas { id, drawing } = item else {
+                continue;
+            };
+            let fill = drawing.ops.iter().find_map(|op| match op {
+                CanvasOp::FillStyle(Paint::Color(c)) => Some(c.0),
+                _ => None,
+            });
+            if let Some(fill) = fill {
+                seen.lock().unwrap().insert(*id, fill);
+            }
+        }
+    });
+    fills
+}
+
+/// The color of the one canvas in the view `selector` names.
+fn fill_in(app: &Headless, fills: &Fills, selector: &str) -> u32 {
+    let within = app.screen().id(selector).unwrap();
+    let nodes = app.screen().layout_nodes();
+    let inside = |mut id| loop {
+        if id == within {
+            return true;
+        }
+        match nodes.iter().find(|n| n.id == id) {
+            Some(n) if n.parent != id => id = n.parent,
+            _ => return false,
+        }
+    };
+    let drawn: Vec<_> = (nodes.iter())
+        .filter(|n| n.kind == nsh_core::ViewKind::Canvas && inside(n.id))
+        .collect();
+    let [canvas] = drawn[..] else {
+        panic!("{} canvases in {selector}", drawn.len());
+    };
+    fills.lock().unwrap()[&canvas.id]
+}
+
+/// The signal's color says how the link is, in the room page's title as on
+/// the dock: the accent while it is good, the warning where no voice gets
+/// through.
+#[test]
+fn the_signal_s_color_says_how_the_link_is() {
+    both_os(|os, dir| {
+        let p = howl_ui::theme::Theme::Light.palette();
+        let (link, _) = server("杭州");
+        for (name, link, says, ink) in [
+            ("good", link.clone(), " ms", p.accent_text),
+            ("blocked", without_udp(&link), "语音不通", p.warning),
+        ] {
+            let mut app = start(os, &dir.join(name));
+            let fills = watch_fills(&mut app);
+            welcome(&mut app, &link);
+            app.tap("role:button[大厅]");
+            until(&mut app, "the title", |a| room_title(a).ends_with(says));
+            let title = fill_in(&app, &fills, "id:room-title");
+            assert_eq!(title, ink.to_packed().0, "{os:?}: the title, {name}");
+            app.back().unwrap();
+            until(&mut app, "the dock", |a| a.count("id:dock-place") == 1);
+            let dock = fill_in(&app, &fills, "id:dock-line");
+            assert_eq!(dock, ink.to_packed().0, "{os:?}: the dock, {name}");
+        }
+    });
+}
+
 fn in_channel(app: &Headless, channel: &str) -> bool {
     let all = nodes(app);
     let row = all

@@ -16,7 +16,7 @@ use howl_ui::motion::{self, Feedback, Highlight};
 use howl_ui::scene::{self, Mark, Phase, PhaseAction, full_name, spoken_person};
 use howl_ui::theme::{PHONE, SPACE_4, colors, dimmed, weight};
 use howl_ui::update::AvailableUpdate;
-use howl_ui::{images, share, strings};
+use howl_ui::{icons, images, share, strings};
 use nsh_core::LiveRegion;
 use nsh_core::prelude::*;
 
@@ -502,7 +502,7 @@ pub fn notice(state: State) -> impl IntoElement {
                     .justify_center()
                     .bg(move || colors().surface_window)
                     .text_color(move || colors().text_secondary)
-                    .child(crate::look::signal_icon(signal, l.icon_back))
+                    .child(icons::signal_glyph(signal, l.icon_back))
             },
         ))
         .child(when(reconnecting, move || {

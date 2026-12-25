@@ -4,7 +4,7 @@
 
 use howl_ui::core::{Server, ServerKey};
 use howl_ui::icons;
-use howl_ui::link_chart::{HALO_ROOM, LinkChart, chip_ink, link_chart};
+use howl_ui::link_chart::{HALO_ROOM, LinkChart, link_chart};
 use howl_ui::scene::Signal as Link;
 use howl_ui::strings;
 use howl_ui::theme::{
@@ -147,7 +147,7 @@ fn hero(
 /// The link's grade with the glyph, in the link's ink.
 fn chip(link: impl Fn() -> Link + Copy + 'static) -> impl IntoElement {
     let l = &PHONE;
-    let ink = move || chip_ink(link(), &colors());
+    let ink = move || icons::signal_ink(link(), &colors());
     view()
         .flex_row()
         .flex_none()
@@ -162,7 +162,7 @@ fn chip(link: impl Fn() -> Link + Copy + 'static) -> impl IntoElement {
         .border(px(l.hairline_strong))
         .border_color(move || ink().opacity(OPACITY_CHIP_LINE))
         .accessibility_elements_hidden(true)
-        .child(icons::signal_glyph(link, || colors().accent, ICON_ROW))
+        .child(icons::signal_glyph(link, ICON_ROW))
         .child(
             label(move || link().grade(), l.footnote)
                 .font_weight(weight(l.semibold))

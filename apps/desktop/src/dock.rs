@@ -416,7 +416,7 @@ fn voice_line(state: State, trigger: ElementRef) -> impl IntoElement {
                         .element_ref(&trigger)
                         .test_id("signal")
                         .on_press(move || toggle(state, DockPopover::Network))
-                        .child(icons::signal_glyph(signal, ink, theme::NET_GLYPH)),
+                        .child(icons::signal_glyph(signal, theme::NET_GLYPH)),
                 )
                 .child(
                     view()

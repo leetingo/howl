@@ -9,7 +9,7 @@ use howl_ui::icons;
 use howl_ui::images::Face;
 use howl_ui::language::Word;
 use howl_ui::motion::{self, Feedback};
-use howl_ui::scene::{self, Dot, Mark};
+use howl_ui::scene::{Dot, Mark};
 use howl_ui::theme::{self, PHONE, Palette, box_shadow, colors, shadows};
 use nsh_core::element::StyleRefinement;
 use nsh_core::element::{Image, ImageSrc};
@@ -433,16 +433,6 @@ pub fn voice_mark(mark: impl Fn() -> Mark + Copy + 'static) -> impl IntoElement 
                     .child(icon("mic-off", PHONE.icon_tiny))
             },
         ))
-}
-
-/// The signal's bars in the secondary ink.
-pub fn signal_icon(
-    signal: impl Fn() -> scene::Signal + Copy + 'static,
-    size: f32,
-) -> impl IntoElement {
-    icons::signal_glyph(signal, || colors().text_secondary, size)
-        // Every control that shows it says the state in its own label.
-        .accessibility_elements_hidden(true)
 }
 
 /// Extends a control `height` tall to the touch target, above and below,

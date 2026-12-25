@@ -9,16 +9,13 @@ use howl_ui::images::Face;
 use howl_ui::media::Shows;
 use howl_ui::motion::{self, Feedback};
 use howl_ui::scene::{self, Mark, Phase, full_name, spoken_person};
-use howl_ui::share;
-use howl_ui::strings;
 use howl_ui::theme::{PHONE, colors, dimmed, half, weight};
+use howl_ui::{icons, share, strings};
 use nsh_core::prelude::*;
 
 use nsh_core::element::{HeaderTitleAlign, ImageSrc};
 
-use crate::look::{
-    admin_tag, avatar, avatar_on, dot, icon, label, signal_icon, styled, voice_mark, you_tag,
-};
+use crate::look::{admin_tag, avatar, avatar_on, dot, icon, label, styled, voice_mark, you_tag};
 use crate::state::{Page, Sheet, Side, State};
 
 fn channel(state: State) -> Option<(ChannelId, String)> {
@@ -126,7 +123,7 @@ pub fn title(state: State) -> impl IntoElement {
                 .truncate()
                 .accessibility_elements_hidden(true),
         )
-        .child(signal_icon(signal, l.icon_row))
+        .child(icons::signal_glyph(signal, l.icon_row))
 }
 
 /// 聊天: opens the chat page, with a dot while it holds what this user has
