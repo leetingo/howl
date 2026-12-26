@@ -1,9 +1,9 @@
 //! A local server with people in its channels, some talking, one with the
 //! mic off, one with the sound off, one 暂离 with a status text and one
-//! 请勿打扰, some in a game, a short chat with replies, a recalled message
-//! and a file, a second server with one person, and a third with a set of
-//! stickers, some in its chat, where 林舟 is an admin: what the phone app
-//! needs to show every state.
+//! 请勿打扰, some in a game with its pictures, a short chat with replies, a
+//! recalled message and a file, a second server with one person, and a
+//! third with a set of stickers, some in its chat, where 林舟 is an admin:
+//! what the phone app needs to show every state.
 //! Once 林舟 is in, 阿岚 mentions them and 小鹿 starts to share a window in
 //! their channel. It prints the invite links of the servers and runs until
 //! stdin closes.
@@ -22,7 +22,7 @@ use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
 
-use howl_client::harness::{face, moving_face};
+use howl_client::harness::{face, moving_face, with_art};
 use howl_client::{Action, Client, Game};
 use support::{Peer, crowded_server, staffed_server};
 
@@ -85,7 +85,10 @@ fn main() {
         (4, 730, "Counter-Strike 2", None),
         (5, 2183900, "Warhammer 40,000: Space Marine 2", None),
     ] {
-        play(&peers[who], Game::new(app, name, name_zh));
+        play(
+            &peers[who],
+            Game::new(app, name, name_zh).map(|g| with_art(g, who as u8)),
+        );
     }
     std::thread::sleep(Duration::from_secs(1));
     let invites = [&link, &weekend, &stickers].map(|l| howl_ui::invite::Invite::parse(l).unwrap());
@@ -137,7 +140,8 @@ fn main() {
             std::thread::sleep(Duration::from_secs(3));
             lan.say("@林舟 八点半见");
             let deer = Peer::sharing(&dir, &link, "小鹿", 0);
-            play(&deer, Game::new(1245620, "ELDEN RING", Some("艾尔登法环")));
+            let ring = Game::new(1245620, "ELDEN RING", Some("艾尔登法环"));
+            play(&deer, ring.map(|g| with_art(g, 6)));
             (lan, deer)
         }
     });
