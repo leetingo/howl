@@ -842,10 +842,11 @@ impl Hub {
                 }
             }
             ClientMsg::SetPlaying(mut playing) => {
+                let mut left_out = false;
                 if let Some(game) = &mut playing {
                     let lacks = |h: &mut Hash, purpose| !self.index.fits(*h, purpose);
-                    game.icon.take_if(|h| lacks(h, Purpose::GameIcon));
-                    game.wide.take_if(|h| lacks(h, Purpose::GameWide));
+                    left_out |= game.icon.take_if(|h| lacks(h, Purpose::GameIcon)).is_some();
+                    left_out |= game.wide.take_if(|h| lacks(h, Purpose::GameWide)).is_some();
                 }
                 if playing != s.playing {
                     s.playing.clone_from(&playing);
@@ -855,6 +856,10 @@ impl Hub {
                     }
                     self.named(id, &art);
                     self.send(To::All, ServerMsg::Playing { id, playing });
+                } else if left_out {
+                    // Its client must learn that the server lacks a picture,
+                    // to upload it again.
+                    self.send(To::User(id), ServerMsg::Playing { id, playing });
                 }
             }
             ClientMsg::Say {
@@ -5986,7 +5991,7 @@ mod tests {
     #[test]
     fn a_game_goes_out_with_the_pictures_the_server_has() {
         let (mut hub, _voice) = hub();
-        let ann = join(&mut hub, [1; 32], 1, 64);
+        let mut ann = join(&mut hub, [1; 32], 1, 64);
         let mut bob = join(&mut hub, [2; 32], 2, 64);
         bob.received();
         let icon = indexed(&mut hub, 1, (32, 32));
@@ -6000,12 +6005,8 @@ mod tests {
             hub.act(ann.id, 1, Act::Msg(ClientMsg::SetPlaying(playing)));
             bob.received()
         };
-        let news = |playing| {
-            vec![ServerMsg::Playing {
-                id: ann.id,
-                playing,
-            }]
-        };
+        let id = ann.id;
+        let news = |playing| vec![ServerMsg::Playing { id, playing }];
         let none = game(None, None);
         assert_eq!(plays(game(Some(gone), Some(gone))), news(none), "the name");
         let both = game(Some(icon), Some(wide));
@@ -6014,6 +6015,13 @@ mod tests {
         assert_eq!(left, news(game(Some(icon), None)));
         let swapped = plays(game(Some(wide), Some(icon)));
         assert_eq!(swapped, news(game(None, None)), "neither fits");
+        // Only its client, which must upload the picture again, hears of a
+        // game that is the same without it.
+        ann.received();
+        let playing = game(None, Some(gone));
+        hub.act(ann.id, 1, Act::Msg(ClientMsg::SetPlaying(playing)));
+        assert_eq!(bob.received(), []);
+        assert_eq!(ann.received(), news(game(None, None)));
     }
 
     /// The pictures of a game stay through evictions while a session plays

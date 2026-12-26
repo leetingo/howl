@@ -1229,10 +1229,6 @@ pub enum Open {
 /// What a client asks in its session. Anyone but an admin who sends one that
 /// is for admins only gets `Denied(NotAdmin)`.
 #[derive(Clone, Debug, PartialEq, Eq, Wire)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "each lives as long as its way through a link's queue, and a box costs every reader"
-)]
 pub enum ClientMsg {
     Ping,
     /// Asks to move to another channel. Each one gets a `Moved` of this
@@ -1740,7 +1736,9 @@ pub enum ServerMsg {
         channel: ChannelId,
         presence: Presence,
     },
-    /// To everyone, the user included, as a `SetPlaying` changed it.
+    /// To everyone, the user included, as a `SetPlaying` changed it. To the
+    /// user alone where it changed nothing but named a picture that the
+    /// server lacks.
     #[wire(since = 6)]
     Playing {
         id: UserId,
