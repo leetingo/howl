@@ -63,8 +63,8 @@ struct Adding {
 }
 
 /// The avatar or icon a made image becomes, or the picture of the game
-/// played. A later job for the same target makes an earlier one moot. A chat message has no target, so two
-/// with the same text stay two.
+/// played. A later job for the same target makes an earlier one moot. A chat
+/// message has no target, so two with the same text stay two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Target {
     Avatar(Option<ServerKey>),
@@ -191,8 +191,8 @@ impl Images {
         }
     }
 
-    /// A later change to the same target: what an earlier one still
-    /// makes or waits for comes to nothing.
+    /// A later change to the same target: what an earlier one still makes or
+    /// waits for comes to nothing.
     pub(super) fn cancel(&mut self, target: Target) {
         let moot = |job: &Job| matches!(job, Job::Set(t) if *t == target);
         self.jobs.retain(|(_, job, _)| !moot(job));

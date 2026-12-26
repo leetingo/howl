@@ -391,8 +391,8 @@ pub struct Game {
 
 impl Game {
     /// The game `app` by the names Steam gives it, each made one line of
-    /// at most `MAX_GAME_NAME_CHARS`, with no pictures. `None` for no app of Steam's, or a
-    /// name with nothing to show.
+    /// at most `MAX_GAME_NAME_CHARS`, with no pictures. `None` for no app of
+    /// Steam's, or a name with nothing to show.
     pub fn new(app: u32, name: &str, name_zh: Option<&str>) -> Option<Self> {
         let game = Self {
             app,

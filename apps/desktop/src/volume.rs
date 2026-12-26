@@ -1,10 +1,10 @@
 //! One person's card: who they are, the game they play, how loud they are
-//! for this user only, from −30 to +10 dB in whole steps with a tick at 0, a mute only
-//! this user hears, and the admin actions this user may take on them. It
-//! opens at the row the user clicked, or where they right-clicked it; for
-//! an admin, a right-click opens a menu of the same items first, with
-//! 移动到 and its submenu of channels, as a submenu needs a menu. The bar
-//! over a watched share has the same level.
+//! for this user only, from −30 to +10 dB in whole steps with a tick at 0,
+//! a mute only this user hears, and the admin actions this user may take on
+//! them. It opens at the row the user clicked, or where they right-clicked
+//! it; for an admin, a right-click opens a menu of the same items first,
+//! with 移动到 and its submenu of channels, as a submenu needs a menu. The
+//! bar over a watched share has the same level.
 
 use std::cell::Cell;
 use std::rc::Rc;

@@ -91,7 +91,8 @@ enum Way {
 impl Way {
     /// Of the requests that wait, one of the lowest rank goes first: the
     /// picture the user opened, then what the chat and the members show, then
-    /// the pictures of the games they play. A set of stickers, asked for whole as its picker opens, may be 100 MB.
+    /// the pictures of the games they play. A set of stickers, asked for
+    /// whole as its picker opens, may be 100 MB.
     fn rank(&self) -> u8 {
         match self {
             Way::Put(_) | Way::Get(_, Purpose::Full | Purpose::File) => 0,

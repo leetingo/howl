@@ -1,6 +1,7 @@
 //! Blobs: chat pictures, stickers, avatars, icons, the pictures of games and
-//! chat files, named by their SHA-256; the link that carries their bytes; and the headers of a JPEG and
-//! a WebP, which a server checks without decoding a pixel.
+//! chat files, named by their SHA-256; the link that carries their bytes;
+//! and the headers of a JPEG and a WebP, which a server checks without
+//! decoding a pixel.
 
 use std::fmt;
 use std::time::Duration;
