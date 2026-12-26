@@ -507,9 +507,8 @@ struct Budgets {
     off: bool,
     /// The session's channel, name, avatar, availability and game as the hub
     /// has them, but for an avatar it refused and a game's pictures it left
-    /// out. This link's requests change
-    /// them, and the channel follows the hub's word too, as an admin may
-    /// move the user.
+    /// out. This link's requests change them, and the channel follows the
+    /// hub's word too, as an admin may move the user.
     channel: Option<ChannelId>,
     /// The moves the hub has and has not answered: until it has, its word
     /// on the channel is older than the last of them.

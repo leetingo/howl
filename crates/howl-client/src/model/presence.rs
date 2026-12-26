@@ -88,7 +88,7 @@ pub(super) struct Sent {
     /// The availability and note the server has for this user once it
     /// reads what was sent.
     reach: (Availability, Option<String>),
-    /// The game the server has for this user, likewise.
+    /// The game sent last. The server leaves out the pictures it lacks.
     playing: Option<Game>,
     /// The games sent that the server has not told of yet.
     untold: VecDeque<Option<Game>>,
@@ -218,8 +218,8 @@ impl Sent {
     }
 
     /// The server told of this user's game. It tells of them in the order
-    /// sent, but of none that changed nothing there, so those before this one
-    /// are passed. Returns the pictures it left out.
+    /// sent, but of none that changed nothing there, unless it left a picture
+    /// out, so those before this one are passed. Returns the pictures it left out.
     pub(super) fn played(&mut self, told: &Option<Game>) -> Vec<Hash> {
         while let Some(sent) = self.untold.pop_front() {
             let (sent, told) = match (sent, told) {
