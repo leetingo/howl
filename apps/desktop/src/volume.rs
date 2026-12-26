@@ -10,7 +10,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use howl_ui::core::{MAX_DB, MIN_DB, Member, ServerKey, UserId, Volume};
+use howl_ui::core::{MAX_DB, MIN_DB, Member, Playing, ServerKey, UserId, Volume};
+use howl_ui::images::{self, Shown};
 use howl_ui::language::Word;
 use howl_ui::live::core;
 use howl_ui::motion::{self, Presence};
@@ -21,7 +22,7 @@ use nsh_base::alert_dialog;
 use nsh_core::prelude::*;
 
 use crate::controls::{self, Button, Rail, action_row, button, switch, track_press};
-use crate::parts::{Typeset, admin_badge, blank, face_of, name_line, sized_avatar};
+use crate::parts::{Typeset, admin_badge, blank, face_of, game_picture, name_line, sized_avatar};
 use crate::popup::{self, At, MenuItem, Popover, Trigger};
 use crate::state::State;
 
@@ -127,20 +128,18 @@ pub fn popover(state: State) -> impl IntoElement {
                     .into_iter()
                     .find(|m| m.id == user)
             };
-            // A game that starts or ends moves the controls under it: it
-            // waits for the end of a press on the card.
+            // A game that starts or ends moves the controls under it, as
+            // its picture may: both wait for the end of a press on the card.
             let pressed = signal(false);
-            let game = signal(None::<String>);
+            let game = signal(None::<Playing>);
             effect(move || {
                 if !pressed.get() {
-                    game.set(person().and_then(|m| {
-                        let game = m.playing.as_ref()?;
-                        Some(scene::game_name(game).to_owned())
-                    }));
+                    game.set(person().and_then(|m| m.playing));
                 }
             });
             let plays = move || game.with(Option::is_some);
-            motion::arrange_on(plays);
+            let art = move || game.with(|g| images::game_picture(g.as_ref()?.wide.as_ref()));
+            motion::arrange_on(move || (plays(), art().is_some()));
             let volume = move || person().map(|m| m.volume).unwrap_or_default();
             let set = move |v: Volume| {
                 if let Some(m) = person() {
@@ -184,7 +183,11 @@ pub fn popover(state: State) -> impl IntoElement {
                             .child(when(move || person().is_some_and(|m| m.admin), admin_badge)),
                     )
                     .child(when(plays, move || {
-                        now_playing(move || game.get().unwrap_or_default())
+                        let name = move || {
+                            game.with(|g| g.as_ref().map(|g| scene::game_name(g).to_owned()))
+                                .unwrap_or_default()
+                        };
+                        now_playing(name, art)
                     }))
                     .child(section().child(controls_of(
                         strings::VOLUME,
@@ -207,26 +210,42 @@ fn section() -> View {
         .border_color(move || colors().line)
 }
 
-/// 正在玩 and the whole name of the `game`, on as many lines as it takes;
-/// a screen reader hears them as one.
-fn now_playing(game: impl Fn() -> String + Copy + 'static) -> View {
+/// 正在玩 and the whole name of the `game`, on as many lines as it takes,
+/// beside its wide picture; a screen reader hears them as one.
+fn now_playing(
+    game: impl Fn() -> String + Copy + 'static,
+    art: impl Fn() -> Option<Shown> + Copy + 'static,
+) -> View {
+    let high = theme::GAME_WIDE_POPOVER;
     section()
-        .gap(px(theme::SPACE_1))
+        .flex_row()
+        .items_center()
+        .gap(px(theme::SPACE_6))
         .accessible(true)
         .role(AccessibilityRole::Text)
         .label(move || strings::playing(&game()))
         .test_id("now-playing")
+        .child(game_picture(
+            art,
+            (theme::game_width(high), high),
+            theme::RADIUS_ROW,
+        ))
         .child(
-            text(strings::NOW_PLAYING)
-                .font(theme::FONT_META)
-                .text_color(move || colors().text_tertiary)
-                .accessibility_elements_hidden(true),
-        )
-        .child(
-            text(game)
-                .font(theme::FONT_BODY_MEDIUM)
-                .text_color(move || colors().text_primary)
-                .accessibility_elements_hidden(true),
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap(px(theme::SPACE_1))
+                .accessibility_elements_hidden(true)
+                .child(
+                    text(strings::NOW_PLAYING)
+                        .font(theme::FONT_META)
+                        .text_color(move || colors().text_tertiary),
+                )
+                .child(
+                    text(game)
+                        .font(theme::FONT_BODY_MEDIUM)
+                        .text_color(move || colors().text_primary),
+                ),
         )
 }
 

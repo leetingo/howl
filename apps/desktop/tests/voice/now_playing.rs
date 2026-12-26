@@ -1,7 +1,8 @@
 //! The Steam game a person plays: on a line of its own under their name in
-//! the tree, at the top of their card on the stage, whole in the row's
-//! hover and in the card a press opens. The game moves neither the name
-//! along the row nor the 直播 tag and the mark.
+//! the tree with its icon, at the top of their card on the stage and in the
+//! card a press opens with its wide picture, and whole in that card and in
+//! the row's hover. The game moves neither the name along the row nor the
+//! 直播 tag and the mark.
 
 use std::sync::atomic::Ordering;
 
@@ -9,6 +10,7 @@ use crate::support::drive::{
     Driver, engine, ink_of_text, nodes, packed, palette, place, start, track_layout_motion, until,
 };
 use crate::support::{Peer, server, video::FakeVideo};
+use howl_client::harness::with_art;
 use howl_client::{Action, Availability, Game, ShareSource};
 use howl_ui::theme;
 use nsh_core::platform::Os;
@@ -24,6 +26,11 @@ fn play(peer: &Peer, game: Option<Game>) {
 
 fn long_game() -> Option<Game> {
     Game::new(2183900, LONG, None)
+}
+
+/// `long_game` with its pictures, which come after its name.
+fn long_game_with_art() -> Option<Game> {
+    Some(with_art(long_game()?, 1))
 }
 
 /// How many games the tree shows.
@@ -109,7 +116,8 @@ fn a_game_shows_under_the_name_and_whole_on_hover() {
 }
 
 /// The row grows by a line for the game, over its whole width: under 直播
-/// and the mark too, and beside a name as long as the row.
+/// and the mark too, and beside a name as long as the row. The game's icon
+/// leads the line and takes nothing but its own width from the name.
 #[test]
 fn a_game_has_the_width_of_the_row_under_the_name_and_the_marks() {
     let (addr, key) = server();
@@ -148,8 +156,11 @@ fn a_game_has_the_width_of_the_row_under_the_name_and_the_marks() {
     let cut = place(&app, &long_name);
     assert_eq!(place(&app, &zhou_row).3, theme::ROW_MEMBER);
 
-    play(&zhou, long_game());
-    until(&mut app, "小周's game", |a| games(a) == 1);
+    play(&zhou, long_game_with_art());
+    let icon = "id:tree >> id:game >> id:game-art";
+    until(&mut app, "小周's game with its icon", |a| {
+        a.screen().count(icon) == Ok(1)
+    });
     app.settle();
     assert_eq!(
         across(&app),
@@ -166,6 +177,12 @@ fn a_game_has_the_width_of_the_row_under_the_name_and_the_marks() {
         assert!(over >= top && over + h <= y, "{s} over the game");
     }
     assert!(y + line <= top + high, "in the row");
+    let side = theme::GAME_ICON;
+    let art = place(&app, icon);
+    assert_eq!(art, (x, y + (line - side) / 2.0, side, side), "the icon");
+    let (named, _, room, _) = place(&app, &format!("id:tree >> text:{LONG}"));
+    assert_eq!(named, x + side + theme::SPACE_3, "the game after it");
+    assert_eq!(named + room, x + width, "cut at the row's end");
     let (_, face, _, side) = place(&app, &format!("{zhou_row} >> nth=0 >> text:周"));
     assert_eq!(
         face + side / 2.0,
@@ -237,8 +254,8 @@ fn a_row_grows_for_a_game_with_the_trees_motion() {
     }
 }
 
-/// On the smallest card too, the game stays over the avatar with its
-/// speaking ring and ends before the mark.
+/// The game stays over the avatar with its speaking ring and ends before
+/// the mark, on the smallest card too, which has no room for its picture.
 #[test]
 fn a_game_on_the_smallest_card_clears_the_avatar_and_the_mark() {
     let (addr, key) = server();
@@ -270,9 +287,18 @@ fn a_game_on_the_smallest_card_clears_the_avatar_and_the_mark() {
         app.set_viewport(window).unwrap();
         app.settle();
         let before = still.clone().map(|s| place(&app, &s));
-        play(&peers[0], long_game());
-        until(&mut app, "the game", |a| a.screen().count(&game) == Ok(1));
+        play(&peers[0], long_game_with_art());
+        // The tree shows the icon once both pictures are here.
+        until(&mut app, "the game", |a| {
+            a.screen().count(&game) == Ok(1) && a.screen().count("id:tree >> id:game-art") == Ok(1)
+        });
+        let art = format!("{game} >> id:game-art");
+        if !smallest {
+            until(&mut app, "its picture", |a| a.screen().count(&art) == Ok(1));
+        }
         app.settle();
+        let pictures = app.screen().count(&format!("{game} >> id:game-picture"));
+        assert_eq!(pictures, Ok(usize::from(!smallest)));
         assert_eq!(still.clone().map(|s| place(&app, &s)), before);
         let (left, top, wide, high) = place(&app, card);
         let least = (theme::MEMBER_CARD_MIN_WIDTH, theme::MEMBER_CARD_MIN_HEIGHT);
@@ -282,10 +308,14 @@ fn a_game_on_the_smallest_card_clears_the_avatar_and_the_mark() {
         let (gap, ring) = theme::ring(side);
         assert!(y > top && y + line <= face - gap - ring, "over the ring");
         assert_eq!(x, before[0].0, "over the start of the name");
-        let (mark, over, _, tall) = before[1];
+        let (mark, over, ..) = before[1];
         assert!(x > left && x + width < mark, "before the mark");
         if !smallest {
-            assert_eq!(y + line / 2.0, over + tall / 2.0, "level with the mark");
+            assert_eq!(y, over, "as high as the mark");
+            let high = theme::GAME_WIDE;
+            assert_eq!(place(&app, &art), (x, y, theme::game_width(high), high));
+            let (_, named, _, text) = place(&app, &format!("{game} >> text:{LONG}"));
+            assert_eq!(named + text / 2.0, y + high / 2.0, "the name beside it");
         }
         play(&peers[0], None);
         until(&mut app, "no game", |a| a.screen().count(&game) == Ok(0));
@@ -293,8 +323,9 @@ fn a_game_on_the_smallest_card_clears_the_avatar_and_the_mark() {
 }
 
 /// The card a press opens has the whole name, on more than one line if it
-/// needs them. A game that starts or ends while the pointer is down on
-/// the card moves nothing under it until the pointer lifts.
+/// needs them, beside its picture. A game that starts or ends while the
+/// pointer is down on the card moves nothing under it until the pointer
+/// lifts, and neither do its pictures as they come.
 #[test]
 fn the_persons_card_names_the_game_and_holds_still_under_a_press() {
     let (addr, key) = server();
@@ -313,12 +344,21 @@ fn the_persons_card_names_the_game_and_holds_still_under_a_press() {
     app.settle();
     let part = "id:popover >> id:now-playing";
     let controls = "id:popover >> id:volume";
-    let parts = |a: &Headless| a.screen().count(part).unwrap();
-    assert_eq!(parts(&app), 0, "no game, no part for one");
+    let art = format!("{part} >> id:game-art");
+    // Whether the card names a game, and whether it shows its picture.
+    let shows = |a: &Headless| [part, &art].map(|s| a.screen().count(s) == Ok(1));
+    assert_eq!(shows(&app), [false; 2], "no game, no part for one");
 
     let long = "The Elder Scrolls V: Skyrim Special Edition Anniversary Upgrade";
+    let game = Game::new(489830, long, None);
+    let pictured = game.clone().map(|g| with_art(g, 2));
+    let mut was = [false; 2];
     let mut at = place(&app, controls);
-    for (game, shown) in [(Game::new(489830, long, None), 1), (None, 0)] {
+    for (game, shown) in [
+        (game, [true, false]),
+        (pictured, [true; 2]),
+        (None, [false; 2]),
+    ] {
         let nudge = point(px(12.0), px(0.0));
         app.drag_and_hold(
             "id:popover >> id:slider-thumb",
@@ -327,20 +367,36 @@ fn the_persons_card_names_the_game_and_holds_still_under_a_press() {
         )
         .unwrap();
         play(&lan, game);
-        until(&mut app, "the row's change", |a| games(a) == shown);
+        let [plays, pictured] = shown;
+        until(&mut app, "the row's change", |a| {
+            let icons = a.screen().count("id:tree >> id:game-art");
+            games(a) == usize::from(plays) && icons == Ok(usize::from(pictured))
+        });
         app.settle();
-        assert_eq!(parts(&app), 1 - shown, "held");
+        assert_eq!(shows(&app), was, "held");
         assert_eq!(place(&app, controls), at, "under the pointer");
         app.drop_held().unwrap();
-        until(&mut app, "the card's change", |a| parts(a) == shown);
+        until(&mut app, "the card's change", |a| shows(a) == shown);
         app.settle();
         let now = place(&app, controls);
-        assert_eq!(now.1 > at.1, shown == 1, "{at:?} to {now:?}");
-        at = now;
-        if shown == 1 {
-            let (_, _, wide, high) = place(&app, &format!("{part} >> text:{long}"));
-            assert_eq!(high, 2.0 * theme::FONT_BODY.line, "whole, on two lines");
-            assert!(wide <= theme::POPOVER_WIDTH - 2.0 * theme::SPACE_8);
+        assert_eq!(now.1 > at.1, plays, "{at:?} to {now:?}");
+        (was, at) = (shown, now);
+        if plays {
+            let (left, .., all, _) = place(&app, part);
+            let (x, _, wide, high) = place(&app, &format!("{part} >> text:{long}"));
+            assert!(x + wide <= left + all - theme::SPACE_8, "in the card");
+            let lines = high / theme::FONT_BODY.line;
+            if pictured {
+                let height = theme::GAME_WIDE_POPOVER;
+                let width = theme::game_width(height);
+                let picture = place(&app, &art);
+                assert_eq!((picture.2, picture.3), (width, height));
+                assert_eq!(picture.0, left + theme::SPACE_8, "at the left");
+                assert_eq!(x, picture.0 + width + theme::SPACE_6, "the name after it");
+                assert!(lines > 2.0, "whole, on more lines: {lines}");
+            } else {
+                assert_eq!(lines, 2.0, "whole, on two lines");
+            }
             let whole = format!("正在玩 {long}");
             // The card on the stage, this card, and the row.
             assert_eq!(

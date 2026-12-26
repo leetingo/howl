@@ -9,6 +9,7 @@
 //! the channel that would take them shows an accent outline.
 
 use howl_ui::core::{Channel, ChannelId, Member, Room, Server, ServerKey};
+use howl_ui::images::Shown;
 use howl_ui::invite::FieldProblem;
 use howl_ui::language::Word;
 use howl_ui::live::{confirmed, core};
@@ -25,8 +26,9 @@ use crate::controls::{Button, button};
 use crate::drag;
 use crate::look::{self, header_key};
 use crate::parts::{
-    Typeset, admin_badge, bot_badge, card_avatar, card_selected, card_tertiary, face_of, icon,
-    icon_picture, live_badge, mark_slot, name_line, tip_of, unread_dot, you_tag,
+    Typeset, admin_badge, bot_badge, card_avatar, card_selected, card_tertiary, face_of,
+    game_picture, icon, icon_picture, live_badge, mark_slot, name_line, tip_of, unread_dot,
+    you_tag,
 };
 use crate::popup::{self, ActionMenu, At, MenuItem, action_menu};
 use crate::rail;
@@ -634,12 +636,12 @@ fn group(
 /// the guide line under its icon): the avatar with the speaking ring, the
 /// name, which a speaker shows strong in the accent, 你 after this user's,
 /// 机器人 after a bot's, then the 直播 tag and the mic or sound mark. While
-/// they play, the game has a line of its own under all of these, and the
-/// row the height of two (44, else 28). A press or a right
-/// click opens their popover against the row, or a bot's card; this user's
-/// own row opens nothing. On a server that knows a status, the avatar
-/// shows its dot, and the hover the status, its text and the game whole.
-/// A drag takes them to another channel, as `drag` allows.
+/// they play, the game has a line of its own under all of these, its icon
+/// first, and the row the height of two. A press or a right click opens
+/// their popover against the row, or a bot's card; this user's own row
+/// opens nothing. On a server that knows a status, the avatar shows its
+/// dot, and the hover the status, its text and the game whole. A drag takes
+/// them to another channel, as `drag` allows.
 fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
     let at = element_ref();
     // As in `channel`: each read of the room copies it.
@@ -656,7 +658,9 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
     let mine = move || mine.get();
     let plays = computed(move || m.with(|m| m.playing.is_some()));
     let plays = move || plays.get();
-    motion::arrange_on(plays);
+    let icon =
+        computed(move || m.with(|m| images::game_picture(m.playing.as_ref()?.icon.as_ref())));
+    motion::arrange_on(move || (plays(), icon.with(Option::is_some)));
     let open = move || {
         let id = m.with(|m| m.id);
         state.volume.get().is_some_and(|(_, u, _)| u == id)
@@ -817,24 +821,40 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
                                 ))
                                 .child(mark_slot(mark)),
                         )
-                        .child(when(plays, move || game(m))),
+                        .child(when(plays, move || game(m, move || icon.get()))),
                 ),
         )
 }
 
 /// The game a person plays, the second line of their row, as wide as the
-/// row lets it. The row's value says it to a screen reader.
-fn game(m: ReadSignal<Member>) -> impl IntoElement {
-    text(move || {
+/// row lets it: the `icon`, then the name. The row's value says it to a
+/// screen reader.
+fn game(
+    m: ReadSignal<Member>,
+    icon: impl Fn() -> Option<Shown> + Copy + 'static,
+) -> impl IntoElement {
+    let name = move || {
         m.with(|m| m.playing.as_ref().map(|g| scene::game_name(g).to_owned()))
             .unwrap_or_default()
-    })
-    .font(theme::FONT_NOTE)
-    .text_color(card_tertiary)
-    .truncate()
-    .map(|t| motion::enter(t, -theme::SPACE_2, 1.0))
-    .accessibility_elements_hidden(true)
-    .test_id("game")
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(theme::SPACE_3))
+        .map(|v| motion::enter(v, -theme::SPACE_2, 1.0))
+        .accessibility_elements_hidden(true)
+        .test_id("game")
+        .child(game_picture(
+            icon,
+            (theme::GAME_ICON, theme::GAME_ICON),
+            theme::RADIUS_TAG,
+        ))
+        .child(
+            text(name)
+                .font(theme::FONT_NOTE)
+                .text_color(card_tertiary)
+                .one_line(),
+        )
 }
 
 /// The hover of a person's row: the status, and under it the game.

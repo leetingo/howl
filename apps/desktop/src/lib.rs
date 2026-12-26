@@ -14,6 +14,8 @@ mod dock;
 mod drag;
 mod extensions;
 mod fullscreen;
+#[cfg(test)]
+mod game_tests;
 mod host;
 mod idle;
 mod inbox;
