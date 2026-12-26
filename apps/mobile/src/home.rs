@@ -870,7 +870,7 @@ fn person(state: State, id: UserId) -> impl IntoElement {
                         .test_id("game")
                         .child(game_icon(move || art.get()))
                         .child(
-                            label(move || game().unwrap_or_default(), l.footnote)
+                            label(move || game().unwrap_or_default(), l.caption)
                                 .line_height(px(l.body_line))
                                 .text_color(move || colors().text_tertiary)
                                 .truncate()
@@ -1002,10 +1002,11 @@ mod tests {
             let here = matches!(step, Some(ImgState::Ready(_)));
             let icon = place(&app, "id:game >> id:game-picture");
             let side = icon.map(|b| (b.origin.x.0, b.size.width.0, b.size.height.0));
-            assert_eq!(side, kept.then_some((alone, 16.0, 16.0)), "{step:?}");
+            let own = PHONE.game_icon;
+            assert_eq!(side, kept.then_some((alone, own, own)), "{step:?}");
             let art = app.screen().count("id:game >> id:game-art");
             assert_eq!(art, Ok(usize::from(here)), "{step:?}");
-            let by = if kept { 16.0 + 6.0 } else { 0.0 };
+            let by = if kept { own + SPACE_3 } else { 0.0 };
             assert_eq!(left(&app), alone + by, "{step:?}");
         }
     }
