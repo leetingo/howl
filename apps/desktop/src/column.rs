@@ -304,7 +304,7 @@ fn name_editor(
                         .test_id(id.as_str())
                         .flex_1()
                         .min_w(px(0.0))
-                        .font(theme::FONT_BODY)
+                        .font(theme::FONT_TREE)
                         .text_color(move || colors().text_primary),
                 ),
         )
@@ -555,7 +555,7 @@ fn channel(
             )
             .child(
                 text(name)
-                    .font(theme::FONT_BODY)
+                    .font(theme::FONT_TREE)
                     .style_with(move |s| s.font_weight(weight()))
                     .text_color(ink)
                     .flex_1()
@@ -620,7 +620,7 @@ fn group(
                         .child(icon(mark, theme::ICON_ROW, card_tertiary))
                         .child(
                             text(title)
-                                .font(theme::FONT_BODY)
+                                .font(theme::FONT_TREE)
                                 .text_color(card_tertiary)
                                 .role(AccessibilityRole::Header)
                                 .flex_1()
@@ -682,7 +682,7 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
         } else if mine() {
             theme::weight(theme::WEIGHT_MEDIUM)
         } else {
-            FontWeight(theme::FONT_BODY.weight)
+            FontWeight(theme::FONT_TREE.weight)
         }
     };
     view()
@@ -800,7 +800,7 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
                                             move || m.get().name,
                                             move || m.get().suffix,
                                             false,
-                                            theme::FONT_BODY,
+                                            theme::FONT_TREE,
                                             ink,
                                             weight,
                                         ))
@@ -851,7 +851,7 @@ fn game(
         ))
         .child(
             text(name)
-                .font(theme::FONT_NOTE)
+                .font(theme::FONT_META)
                 .text_color(card_tertiary)
                 .one_line(),
         )

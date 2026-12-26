@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use howl_client::{Action, Game, ServerKey, Token};
+use howl_ui::theme;
 use nsh_core::geometry::{point, px};
 use nsh_testing::{DragOptions, Headless, TouchAction, TouchPointer};
 
@@ -308,14 +309,16 @@ fn a_drop_lands_on_the_channel_under_the_pointer_now() {
 #[test]
 fn a_drop_follows_the_list_as_it_scrolls() {
     let (mut app, room) = admin_app();
-    let _crowd: Vec<_> = (1..=16)
+    let _crowd: Vec<_> = (1..=14)
         .map(|i| member(&mut app, &room, &format!("M{i:02}"), 0))
         .collect();
     let to = mid(&app, &channel("游戏开黑"));
     let by = between(&app, &row("M01"), &channel("游戏开黑"));
     app.drag_and_hold(&row("M01"), by, DragOptions::default())
         .unwrap();
-    app.wheel("id:tree", point(px(0.0), px(31.0))).unwrap();
+    let one_channel = theme::ROW_CHANNEL + theme::SPACE_HAIRLINE;
+    app.wheel("id:tree", point(px(0.0), px(one_channel)))
+        .unwrap();
     until(&mut app, "the list scrolled", |a| {
         block_at(a, to.1) == Some("自习室")
     });
