@@ -841,10 +841,25 @@ impl Hub {
                     self.send(To::All, news);
                 }
             }
-            ClientMsg::SetPlaying(playing) => {
+            ClientMsg::SetPlaying(mut playing) => {
+                let mut left_out = false;
+                if let Some(game) = &mut playing {
+                    let lacks = |h: &mut Hash, purpose| !self.index.fits(*h, purpose);
+                    left_out |= game.icon.take_if(|h| lacks(h, Purpose::GameIcon)).is_some();
+                    left_out |= game.wide.take_if(|h| lacks(h, Purpose::GameWide)).is_some();
+                }
                 if playing != s.playing {
                     s.playing.clone_from(&playing);
+                    let art: Vec<_> = playing.iter().flat_map(game_art).collect();
+                    for hash in &art {
+                        self.touch(*hash);
+                    }
+                    self.named(id, &art);
                     self.send(To::All, ServerMsg::Playing { id, playing });
+                } else if left_out {
+                    // Its client must learn that the server lacks a picture,
+                    // to upload it again.
+                    self.send(To::User(id), ServerMsg::Playing { id, playing });
                 }
             }
             ClientMsg::Say {
@@ -1629,9 +1644,9 @@ impl Hub {
         fits_total && fits_large
     }
 
-    /// What no eviction drops: the avatars of those online, the icons, the
-    /// server's stickers, and what each session stored last, which it is
-    /// about to name.
+    /// What no eviction drops: the avatars of those online, the pictures of
+    /// the games they play, the icons, the server's stickers, and what each
+    /// session stored last, which it is about to name.
     fn pinned(&self) -> HashSet<Hash> {
         self.pins(|_| UNNAMED)
     }
@@ -1642,9 +1657,11 @@ impl Hub {
         let fresh = (self.online.iter())
             .flat_map(|(id, s)| s.stored.iter().rev().take(stored(*id)).copied());
         let avatars = self.online.values().filter_map(|s| s.avatar);
+        let games = self.online.values().filter_map(|s| s.playing.as_ref());
         let icons = (info.icon.into_iter()).chain(info.channels.iter().filter_map(|c| c.icon));
         let stickers = self.book.stickers.iter().map(|s| s.hash);
         (avatars.chain(icons).chain(stickers))
+            .chain(games.flat_map(game_art))
             .chain(fresh)
             .collect()
     }
@@ -2182,7 +2199,8 @@ impl Hub {
                 s.out.close(reason);
             }
             self.book.saw(id, now_ms());
-            // Its avatar and the blobs it stored last are pinned no longer.
+            // Its avatar, its game's pictures and the blobs it stored last
+            // are pinned no longer.
             self.pins_dropped = true;
             let mut news = self.shares.leave(id, why.share_end(), Instant::now());
             self.unrelay(&news);
@@ -2629,6 +2647,11 @@ fn seen_by(user: &User, scopes: Scopes) -> User {
         playing: None,
         ..user.clone()
     }
+}
+
+/// The blobs of the game's pictures.
+fn game_art(game: &Game) -> impl Iterator<Item = Hash> + use<> {
+    game.icon.into_iter().chain(game.wide)
 }
 
 /// Where a user is, as presence lines tell it.
@@ -5946,6 +5969,89 @@ mod tests {
         }
 
         assert_eq!(seen(&mut join(&mut hub, [1; 32], 4, 64)), None);
+    }
+
+    /// Puts a JPEG of these sides and of 10 bytes in the hub's index.
+    fn indexed(hub: &mut Hub, seed: u8, (width, height): (u16, u16)) -> Hash {
+        let meta = Meta {
+            image: Some(Image {
+                format: Format::Jpeg,
+                width,
+                height,
+            }),
+            size: 10,
+            used: 0,
+        };
+        hub.index.add(Hash([seed; 32]), meta);
+        Hash([seed; 32])
+    }
+
+    /// Everyone hears of a game with the pictures the server has of it, each
+    /// for its own use, and of the game alone where it has none.
+    #[test]
+    fn a_game_goes_out_with_the_pictures_the_server_has() {
+        let (mut hub, _voice) = hub();
+        let mut ann = join(&mut hub, [1; 32], 1, 64);
+        let mut bob = join(&mut hub, [2; 32], 2, 64);
+        bob.received();
+        let icon = indexed(&mut hub, 1, (32, 32));
+        let wide = indexed(&mut hub, 2, (460, 215));
+        let gone = Hash([3; 32]);
+        let game = |icon, wide| {
+            let game = Game::new(570, "Dota 2", None).unwrap();
+            Some(Game { icon, wide, ..game })
+        };
+        let mut plays = |playing| {
+            hub.act(ann.id, 1, Act::Msg(ClientMsg::SetPlaying(playing)));
+            bob.received()
+        };
+        let id = ann.id;
+        let news = |playing| vec![ServerMsg::Playing { id, playing }];
+        let none = game(None, None);
+        assert_eq!(plays(game(Some(gone), Some(gone))), news(none), "the name");
+        let both = game(Some(icon), Some(wide));
+        assert_eq!(plays(both.clone()), news(both));
+        let left = plays(game(Some(icon), Some(gone)));
+        assert_eq!(left, news(game(Some(icon), None)));
+        let swapped = plays(game(Some(wide), Some(icon)));
+        assert_eq!(swapped, news(game(None, None)), "neither fits");
+        // Only its client, which must upload the picture again, hears of a
+        // game that is the same without it.
+        ann.received();
+        let playing = game(None, Some(gone));
+        hub.act(ann.id, 1, Act::Msg(ClientMsg::SetPlaying(playing)));
+        assert_eq!(bob.received(), []);
+        assert_eq!(ann.received(), news(game(None, None)));
+    }
+
+    /// The pictures of a game stay through evictions while a session plays
+    /// it, and go as any other blob once the game or the session ends.
+    #[test]
+    fn a_games_pictures_are_pinned_while_someone_plays_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut hub, thread) = hub_on_disk(dir.path(), 20);
+        let ann = join(&mut hub, [1; 32], 1, 64);
+        let bob = join(&mut hub, [2; 32], 2, 64);
+        let icon = indexed(&mut hub, 1, (32, 32));
+        let wide = indexed(&mut hub, 2, (460, 215));
+        let mut game = Game::new(570, "Dota 2", None).unwrap();
+        (game.icon, game.wide) = (Some(icon), Some(wide));
+        // Each step brings a newer blob, one more than the quota holds.
+        let mut newer = 3..;
+        let mut stay = |hub: &mut Hub, link: &Link, conn, playing| {
+            hub.act(link.id, conn, Act::Msg(ClientMsg::SetPlaying(playing)));
+            indexed(hub, newer.next().unwrap(), (9, 9));
+            hub.settle();
+            [icon, wide].map(|h| hub.index.get(h).is_some())
+        };
+        assert_eq!(stay(&mut hub, &ann, 1, Some(game.clone())), [true; 2]);
+        assert_eq!(stay(&mut hub, &bob, 2, Some(game.clone())), [true; 2]);
+        assert_eq!(stay(&mut hub, &ann, 1, None), [true; 2], "Bob plays on");
+        hub.leave(2, Ending::HungUp);
+        let left = stay(&mut hub, &ann, 1, None);
+        assert_eq!(left, [false, true], "the one used longest ago goes");
+        drop(hub);
+        thread.join().unwrap();
     }
 
     /// The time from a `Say` to a reader's `Chat` through the hub's own

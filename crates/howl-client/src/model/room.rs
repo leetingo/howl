@@ -2,9 +2,9 @@
 //! the server's channels and settings, and the notices of their changes.
 
 use howl_proto::{
-    COMMANDS_REV, ChannelInfo, EXTENSIONS_REV, MAX_CHANNELS, PLAYING_REV, PRESENCE_REV, RECALL_REV,
-    REDEEMED_REV, RecalledBy, STICKERS_REV, STILL_REV, ServerInfo, ServerMsg, Sticker, User,
-    VoiceState, now_ms,
+    COMMANDS_REV, ChannelInfo, EXTENSIONS_REV, GAME_ART_REV, MAX_CHANNELS, PLAYING_REV,
+    PRESENCE_REV, Purpose, RECALL_REV, REDEEMED_REV, RecalledBy, STICKERS_REV, STILL_REV,
+    ServerInfo, ServerMsg, Sticker, User, VoiceState, now_ms,
 };
 use tokio::time::Instant;
 
@@ -141,6 +141,21 @@ impl RoomState {
     /// The server knows of the game a user plays.
     pub(super) fn games(&self) -> bool {
         self.rev >= PLAYING_REV
+    }
+
+    /// The pictures of the games people here play, each with its use.
+    pub(super) fn game_pictures(&self) -> impl Iterator<Item = (Hash, Purpose)> + '_ {
+        let games = self.members.iter().filter_map(|m| m.user.playing.as_ref());
+        games.flat_map(|g| {
+            let icon = g.icon.map(|h| (h, Purpose::GameIcon));
+            icon.into_iter()
+                .chain(g.wide.map(|h| (h, Purpose::GameWide)))
+        })
+    }
+
+    /// The server knows of the pictures of that game.
+    pub(super) fn game_art(&self) -> bool {
+        self.rev >= GAME_ART_REV
     }
 
     /// The server takes pictures of a share and passes them on.

@@ -811,7 +811,12 @@ mod tests {
         m.sharing = Some(fixture::sharing(2, 1));
         let shares = shares("老许", &m);
         assert_eq!(tile_label("老许", &m), shares);
-        m.playing = howl_client::Game::new(570, "Dota 2", None);
+        m.playing = Some(howl_client::Playing {
+            name: "Dota 2".into(),
+            name_zh: None,
+            icon: None,
+            wide: None,
+        });
         let both = strings::spoken(&[&shares, &strings::playing("Dota 2")]);
         assert_eq!(tile_label("老许", &m), both);
     }

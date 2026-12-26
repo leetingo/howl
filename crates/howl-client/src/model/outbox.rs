@@ -89,6 +89,15 @@ enum Transfer {
     Unwritten(Instant),
 }
 
+impl Transfers {
+    /// Uploads the blob, unless it is on its way up already.
+    fn put(&mut self, key: ServerKey, blob: Hash, fx: &mut Fx) {
+        if self.blobs.insert(blob, Transfer::Putting) != Some(Transfer::Putting) {
+            fx.out(Out::Put(key, blob));
+        }
+    }
+}
+
 /// An image message sent whose effect the room does not show yet. The
 /// server denies it if the blob went meanwhile; it then goes once more.
 struct Unseen {
@@ -183,6 +192,16 @@ impl Outbox {
     pub(super) fn has_avatar(&self, avatar: Hash) -> bool {
         let queued = |q: &Queued| matches!(q.msg, Queue::Image(Setting::Avatar, _));
         self.sent_avatar == Some(avatar) && !self.queue.iter().any(queued)
+    }
+
+    /// Whether nothing the user sends waits for an upload.
+    pub(super) fn idle(&self) -> bool {
+        self.queue.is_empty()
+    }
+
+    /// Uploads a blob that no queued message names.
+    pub(super) fn put(&mut self, key: ServerKey, blob: Hash, fx: &mut Fx) {
+        self.blobs.put(key, blob, fx);
     }
 
     /// The blobs the queued messages name.
@@ -357,10 +376,8 @@ impl Outbox {
                 continue;
             }
             for &blob in &q.left {
-                if cache.ready(blob)
-                    && self.blobs.blobs.insert(blob, Transfer::Putting) != Some(Transfer::Putting)
-                {
-                    fx.out(Out::Put(key, blob));
+                if cache.ready(blob) {
+                    self.blobs.put(key, blob, fx);
                 }
             }
             waiting |= !q.left.is_empty();

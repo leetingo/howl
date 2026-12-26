@@ -15,8 +15,8 @@ use std::io::{Cursor, Read, Seek as _};
 use std::path::Path;
 
 use howl_proto::{
-    AVATAR_SIDE, Hash, MAX_FILE, MAX_PICTURE, MAX_SIDE, MAX_SMALL, MAX_STILL, Picture, STILL_SIDE,
-    Sticker, THUMB_SIDE,
+    AVATAR_SIDE, GAME_ICON_SIDE, GAME_WIDE, Hash, MAX_FILE, MAX_GAME_ICON, MAX_PICTURE, MAX_SIDE,
+    MAX_SMALL, MAX_STILL, Picture, STILL_SIDE, Sticker, THUMB_SIDE, jpeg_dimensions,
 };
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::{self, FilterType};
@@ -40,6 +40,10 @@ const MAX_ICC: usize = 4 * 1024;
 const FULL: &[u8] = &[80, 60, 40];
 const THUMB: &[u8] = &[70, 50, 30];
 const AVATAR: &[u8] = &[85, 65, 45];
+/// Steam compressed these pictures once already, and an icon shows at the
+/// size it has, so little may go here.
+const GAME_ICON: &[u8] = &[95, 85, 65];
+const GAME_WIDE_PICTURE: &[u8] = &[85, 65, 45];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
@@ -48,6 +52,9 @@ pub enum Shape {
     Attachment,
     /// A small WebP, moving if the image moves.
     Sticker,
+    /// The icon and the wide picture of a game, from a JPEG of Steam's.
+    GameIcon,
+    GameWide,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +112,8 @@ pub enum Made {
     /// The full picture's bytes, then the thumbnail's.
     Picture(Picture, [Vec<u8>; 2]),
     Avatar(Hash, Vec<u8>),
+    /// A game's icon or wide picture, as its shape says.
+    Game(Hash, Vec<u8>),
     /// The sticker, then its WebP.
     Sticker(Sticker, Vec<u8>),
     /// A file as it is, of any size, which a server may refuse.
@@ -133,6 +142,17 @@ pub fn make(shape: Shape, source: Source, dir: &Path) -> Result<Made, ImageError
         (Shape::Attachment, Source::Path(path)) => attachment(&path, dir),
         (Shape::Sticker, Source::Bytes(mut bytes)) => sticker::make(&mut bytes, dir),
         (Shape::Sticker, Source::Path(path)) => sticker::make(&mut read_image(&path)?, dir),
+        (shape @ (Shape::GameIcon | Shape::GameWide), source) => {
+            let bytes = match source {
+                Source::Bytes(bytes) => bytes,
+                Source::Path(path) => read_image(&path)?,
+            };
+            let picture = match shape {
+                Shape::GameIcon => game_icon(&bytes),
+                _ => game_wide(&bytes),
+            }?;
+            Ok(Made::Game(Hash::of(&picture), picture))
+        }
     }
 }
 
@@ -247,14 +267,47 @@ pub fn picture(bytes: &[u8]) -> Result<(Picture, [Vec<u8>; 2]), ImageError> {
 
 /// The middle square, at `AVATAR_SIDE` a side, as an avatar or an icon.
 pub fn avatar(bytes: &[u8]) -> Result<Vec<u8>, ImageError> {
+    middle(bytes, (AVATAR_SIDE, AVATAR_SIDE), AVATAR, MAX_SMALL)
+}
+
+/// The icon of a game, at `GAME_ICON_SIDE` a side.
+fn game_icon(bytes: &[u8]) -> Result<Vec<u8>, ImageError> {
+    let sides = (GAME_ICON_SIDE, GAME_ICON_SIDE);
+    middle(of_steam(bytes)?, sides, GAME_ICON, MAX_GAME_ICON)
+}
+
+/// The wide picture of a game, at `GAME_WIDE`.
+fn game_wide(bytes: &[u8]) -> Result<Vec<u8>, ImageError> {
+    middle(of_steam(bytes)?, GAME_WIDE, GAME_WIDE_PICTURE, MAX_SMALL)
+}
+
+/// The bytes, if they may be a picture of Steam's. No user picked them, so
+/// what they claim to be is checked before a pixel is decoded.
+fn of_steam(bytes: &[u8]) -> Result<&[u8], ImageError> {
+    let fits = |(w, h): (u16, u16)| w.max(h) <= MAX_SIDE;
+    (jpeg_dimensions(bytes).is_some_and(fits))
+        .then_some(bytes)
+        .ok_or(ImageError::Unreadable)
+}
+
+/// The largest middle part of the image that has the shape of `sides`, at
+/// that size.
+fn middle(
+    bytes: &[u8],
+    sides: (u16, u16),
+    qualities: &[u8],
+    max: usize,
+) -> Result<Vec<u8>, ImageError> {
     let (image, icc) = decode(bytes)?;
-    let side = image.width().min(image.height());
-    let x = (image.width() - side) / 2;
-    let y = (image.height() - side) / 2;
-    let square = imageops::crop_imm(&image, x, y, side, side).to_image();
-    let out = u32::from(AVATAR_SIDE);
-    let small = imageops::resize(&square, out, out, FilterType::Triangle);
-    encode(&small, AVATAR, MAX_SMALL, icc.as_deref()).ok_or(ImageError::TooLarge)
+    let (width, height) = (u32::from(sides.0), u32::from(sides.1));
+    let (w, h) = (u64::from(image.width()), u64::from(image.height()));
+    let across = (h * u64::from(width) / u64::from(height)).clamp(1, w) as u32;
+    let down = (w * u64::from(height) / u64::from(width)).clamp(1, h) as u32;
+    let x = (image.width() - across) / 2;
+    let y = (image.height() - down) / 2;
+    let part = imageops::crop_imm(&image, x, y, across, down).to_image();
+    let small = imageops::resize(&part, width, height, FilterType::Triangle);
+    encode(&small, qualities, max, icc.as_deref()).ok_or(ImageError::TooLarge)
 }
 
 /// The JPEG of a share's still, as a server takes it. `None` for a picture
@@ -467,6 +520,43 @@ mod tests {
             assert!(!blob.windows(4).any(|w| w == b"Exif"));
             assert!(!blob.windows(3).any(|w| w == b"GPS"));
         }
+    }
+
+    #[test]
+    fn a_games_pictures_take_the_sides_a_server_keeps() {
+        let made = |shape, w, h| {
+            let source = Source::Bytes(with_exif(&jpeg(&halves(w, h)), 1));
+            match make(shape, source, Path::new("")) {
+                Ok(Made::Game(hash, bytes)) if hash == Hash::of(&bytes) => Some(bytes),
+                Ok(_) => panic!("another shape"),
+                Err(_) => None,
+            }
+        };
+        for (shape, purpose, sources) in [
+            (
+                Shape::GameIcon,
+                Purpose::GameIcon,
+                [(32, 32), (64, 64), (33, 32), (1, 1)],
+            ),
+            (
+                Shape::GameWide,
+                Purpose::GameWide,
+                [(460, 215), (920, 430), (460, 200), (1, 2048)],
+            ),
+        ] {
+            for (w, h) in sources {
+                let picture = made(shape, w, h).unwrap();
+                assert!(purpose.allows(Image::of(&picture), picture.len()));
+                assert!(!picture.windows(4).any(|w| w == b"Exif"), "{w}x{h}");
+            }
+            assert_eq!(made(shape, 2049, 10), None, "too large to decode");
+        }
+        let cut = decoded(&made(Shape::GameWide, 920, 215).unwrap());
+        assert!(near(*cut.get_pixel(10, 100), RED));
+        assert!(near(*cut.get_pixel(450, 100), BLUE));
+        let png = png(&RgbaImage::new(32, 32));
+        let made = make(Shape::GameIcon, Source::Bytes(png), Path::new(""));
+        assert!(matches!(made, Err(ImageError::Unreadable)), "no JPEG");
     }
 
     #[test]

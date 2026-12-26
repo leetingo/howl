@@ -1,8 +1,10 @@
 //! 正在玩: while the user shares it, every `POLL` the app reads which game
 //! Steam runs on this device and tells the core. Steam alone says so, and
-//! what Steam does not vouch for shows as no game.
+//! what Steam does not vouch for shows as no game. The game's name goes
+//! first, and its pictures from Steam's cache follow.
 
 mod appinfo;
+mod art;
 
 use std::time::Duration;
 
@@ -14,6 +16,7 @@ use nsh_core::prelude::*;
 use crate::host::{Steam, host};
 use crate::state::State;
 use appinfo::AppInfo;
+use art::Art;
 
 const POLL: Duration = Duration::from_secs(5);
 
@@ -39,10 +42,11 @@ pub fn watch(state: State) {
             let mut finder = Finder::default();
             loop {
                 let found = blocking(move || {
-                    let game = finder.game(&read());
-                    (finder, game)
+                    let steam = read();
+                    let game = finder.game(&steam);
+                    (finder, steam, game)
                 });
-                let Ok((back, game)) = found.await else {
+                let Ok((back, steam, game)) = found.await else {
                     core(|c| c.set_playing(None));
                     return;
                 };
@@ -50,7 +54,21 @@ pub fn watch(state: State) {
                 // Each time, not as it changes: the core forgets the game
                 // as the setting goes off, which may be back on before
                 // this task hears of it.
+                let pictures = game.is_some() && finder.lacks_art();
                 core(|c| c.set_playing(game));
+                if pictures {
+                    let found = blocking(move || {
+                        finder.read_art(&steam);
+                        let game = finder.game(&steam);
+                        (finder, game)
+                    });
+                    let Ok((back, game)) = found.await else {
+                        core(|c| c.set_playing(None));
+                        return;
+                    };
+                    finder = back;
+                    core(|c| c.set_playing(game));
+                }
                 timer(POLL).await;
             }
         });
@@ -63,15 +81,21 @@ pub fn watch(state: State) {
 #[derive(Default)]
 struct Finder {
     looked_up: Option<(u32, Option<AppInfo>)>,
+    /// The pictures of that app, once read: a game without any is not read
+    /// again while it runs.
+    art: Option<Art>,
 }
 
 impl Finder {
     fn game(&mut self, steam: &Steam) -> Option<Game> {
         let Some(app) = running(steam) else {
-            self.looked_up = None;
+            *self = Self::default();
             return None;
         };
         let new = self.looked_up.as_ref().is_none_or(|(of, _)| *of != app);
+        if new {
+            self.art = None;
+        }
         if new || matches!(self.looked_up, Some((_, None))) {
             let found = appinfo::look_up(&steam.dir, app);
             match &found {
@@ -88,7 +112,22 @@ impl Finder {
             self.looked_up = Some((app, found.ok().flatten()));
         }
         let (_, info) = self.looked_up.as_ref()?;
-        playing(steam, info.as_ref())
+        let mut game = playing(steam, info.as_ref())?;
+        if let Some(art) = &self.art {
+            (game.icon, game.wide) = (art.icon.clone(), art.wide.clone());
+        }
+        Some(game)
+    }
+
+    fn lacks_art(&self) -> bool {
+        self.art.is_none()
+    }
+
+    /// Reads the pictures of the app looked up last.
+    fn read_art(&mut self, steam: &Steam) {
+        if let Some((app, _)) = self.looked_up {
+            self.art = Some(art::look_up(&steam.dir, app));
+        }
     }
 }
 

@@ -997,6 +997,26 @@ fn samples() -> Vec<(String, Sample, u16)> {
             open,
         })
     }));
+    // Revision 10: the pictures of the game a user plays.
+    let from_10 = out.len();
+    let pictured = |icon: Option<u8>, wide: Option<u8>| {
+        game(Some("刀塔 2")).map(|g| Game {
+            icon: icon.map(hash),
+            wide: wide.map(hash),
+            ..g
+        })
+    };
+    out.extend([
+        Client(C::SetPlaying(pictured(Some(1), Some(2)))),
+        Server(S::Joined(User {
+            playing: pictured(None, Some(2)),
+            ..user(4)
+        })),
+        Server(S::Playing {
+            id: id(2),
+            playing: pictured(Some(1), None),
+        }),
+    ]);
     let mut named = Vec::new();
     for (i, sample) in out.into_iter().enumerate() {
         let n = named
@@ -1010,7 +1030,8 @@ fn samples() -> Vec<(String, Sample, u16)> {
             _ if i < from_7 => 6,
             _ if i < from_8 => 7,
             _ if i < from_9 => 8,
-            _ => 9,
+            _ if i < from_10 => 9,
+            _ => 10,
         };
         named.push((format!("{}.{n}", sample.root()), sample, first));
     }

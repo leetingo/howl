@@ -373,6 +373,7 @@ impl Entry {
         self.saved.color = Some(color);
         let asks = (self.lists).asks(admin, room.extensions(), room.commands());
         self.messages.welcome();
+        self.shelf.welcome();
         fx.write(Write::Server(self.saved.clone()));
         self.messages.forget_gone(key, None, room, names, fx);
         self.drafts.forget_gone(key, room, fx);

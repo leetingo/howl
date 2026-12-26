@@ -13,9 +13,9 @@ pub use howl_audio::{
 };
 pub use howl_proto::{
     Availability, Ban, BanTarget, ChannelId, Color, Command, DEFAULT_RELAY_BITRATE, Denied,
-    Excerpt, ExtensionInfo, Game, Hash, Invite, InviteInfo, Invoke, MemberInfo, Mention,
-    PING_INTERVAL, Presence, Quote, RELAY_BITRATES, Reach, RecalledBy, Scopes, ServerKey, ShareId,
-    ShareKind, Spot, Sticker, Token, UserId, Version, Via, VoiceQuality, command_char, invoked,
+    Excerpt, ExtensionInfo, Hash, Invite, InviteInfo, Invoke, MemberInfo, Mention, PING_INTERVAL,
+    Presence, Quote, RELAY_BITRATES, Reach, RecalledBy, Scopes, ServerKey, ShareId, ShareKind,
+    Spot, Sticker, Token, UserId, Version, Via, VoiceQuality, command_char, invoked,
     relay_bitrates,
 };
 use unicode_normalization::UnicodeNormalization;
@@ -106,8 +106,10 @@ pub enum Action {
     /// that knows of games (wire revision 6). Off, each server hears at
     /// once that they play nothing. Saved in the store.
     SetShareGame(bool),
-    /// The game this device runs now, or `None` for none. It changes
-    /// nothing while `Settings::share_game` is off. Not kept.
+    /// The game this device runs now, or `None` for none. Its names go to
+    /// the servers at once, and its pictures once they are there, on each
+    /// server that knows of them (wire revision 10). It changes nothing
+    /// while `Settings::share_game` is off. Not kept.
     SetPlaying(Option<Game>),
     SetMuted(bool),
     /// Sound off also mutes; sound on brings the microphone back as it was.
@@ -1528,7 +1530,44 @@ pub struct Member {
     pub note: Option<String>,
     /// The Steam game they play now, as their device found it, while they
     /// share it.
-    pub playing: Option<Game>,
+    pub playing: Option<Playing>,
+}
+
+/// A game someone plays, as everyone sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Playing {
+    pub name: String,
+    /// The game's name in simplified Chinese, where it has one.
+    pub name_zh: Option<String>,
+    /// A square picture, of 32 pixels a side. `None` until it is known, and
+    /// for a game that has none.
+    pub icon: Option<Img>,
+    /// A wide picture, of 460 by 215 pixels, or `None` as for `icon`.
+    pub wide: Option<Img>,
+}
+
+/// The game this device runs, for `Action::SetPlaying`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Game {
+    /// With no picture named: each server has its own word on those.
+    pub(crate) named: howl_proto::Game,
+    /// Pictures of it from this device, each a whole JPEG file of any shape,
+    /// or `None`. One that does not read counts as none.
+    pub icon: Option<Arc<[u8]>>,
+    pub wide: Option<Arc<[u8]>>,
+}
+
+impl Game {
+    /// The game with this AppID, by the names Steam gives it, and with no
+    /// pictures yet. `None` for no app of Steam's, or a name with nothing to
+    /// show.
+    pub fn new(app: u32, name: &str, name_zh: Option<&str>) -> Option<Self> {
+        Some(Self {
+            named: howl_proto::Game::new(app, name, name_zh)?,
+            icon: None,
+            wide: None,
+        })
+    }
 }
 
 /// How loud one person plays for this user, the same on every server.

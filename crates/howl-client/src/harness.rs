@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 use crate::{
     Action, AdminChange, CanShare, Captured, ChannelId, Client, Codec, Codecs, Decoding, Delivery,
-    Encoding, Failed, Game, Heard, LayerFrame, Layout, Lens, Made, Media, Member, Message,
-    NewSticker, Pick, Picked, ServerKey, ShareProblem, ShareQuality, ShareSource, Shareable,
-    Sharing, Source, Status, Sticker, Still, Stopped, Token, Update, UserId, Video, VideoFrame,
+    Encoding, Failed, Heard, LayerFrame, Layout, Lens, Made, Media, Member, Message, NewSticker,
+    Pick, Picked, Playing, ServerKey, ShareProblem, ShareQuality, ShareSource, Shareable, Sharing,
+    Source, Status, Sticker, Still, Stopped, Token, Update, UserId, Video, VideoFrame,
 };
 
 /// What an extension's link asks for, which `Extension::open_with` takes:
@@ -380,7 +380,7 @@ impl Peer {
         self.member(name, |m| m.sharing).flatten()
     }
 
-    pub fn sees_playing(&self, name: &str) -> Option<Game> {
+    pub fn sees_playing(&self, name: &str) -> Option<Playing> {
         self.member(name, |m| m.playing.clone()).flatten()
     }
 

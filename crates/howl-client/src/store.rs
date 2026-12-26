@@ -161,8 +161,8 @@ const PRESENCE: &str = "CREATE TABLE presence (
 ) STRICT, WITHOUT ROWID;";
 
 /// What names each file of the cache, as `NamedBy` tells: the messages, the
-/// servers that showed it as an avatar or icon or have it in their set of
-/// stickers, and 我的表情.
+/// servers that showed it as an avatar, an icon or a game's picture or have
+/// it in their set of stickers, and 我的表情.
 const BLOBS: &str = "CREATE TABLE blob_message (
     blob BLOB NOT NULL,
     server BLOB NOT NULL,
@@ -434,8 +434,8 @@ pub enum NamedBy {
         channel: ChannelId,
         seq: u64,
     },
-    /// An avatar or icon there, now or before: a start cannot tell which,
-    /// as no store keeps a server's members.
+    /// An avatar, an icon or a game's picture there, now or before: a start
+    /// cannot tell which, as no store keeps a server's members.
     Face(ServerKey),
     /// The server's set of stickers, as it last told it.
     Set(ServerKey),

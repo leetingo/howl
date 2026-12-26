@@ -22,12 +22,13 @@ pub use howl_client::{
     Denied, DeviceKind, DeviceName, Failure, FileState, Game, Hash, ImageError, Img, ImgState,
     Invite, LEVEL_FLOOR, Lens, MAX_CHAT_CHARS, MAX_DB, MAX_FILE, MAX_IMAGE_BYTES, MAX_NAME_CHARS,
     MAX_PIXELS, MAX_REACH, MAX_STICKERS, MIN_DB, Media, Member, MemberInfo, Message, MessageFile,
-    MessageImage, MicLevel, NotAdded, NotSent, Notice, NoticeKind, Older, Pick, Playback,
+    MessageImage, MicLevel, NotAdded, NotSent, Notice, NoticeKind, Older, Pick, Playback, Playing,
     RELAY_BITRATES, RecalledBy, Refusal, Room, STATS_HISTORY, Sample, SendStats, Sent, Server,
     ServerKey, Settings, ShareBitrate, ShareFps, ShareId, ShareKind, ShareLayer, ShareProblem,
     ShareQuality, ShareSource, ShareStats, Sharing, ShownSticker, Source, Status, Sticker, Still,
     Talk, Threshold, Token, Transmit, Transport, Unfetched, Update, UserId, VERSION, Version,
-    Video, VoiceQuality, Volume, WatchLayers, WatchStats, WatcherStats, config_dir, log, now_ms,
+    Video, VoiceQuality, Volume, WatchLayers, WatchStats, WatcherStats, config_dir,
+    jpeg_dimensions, log, now_ms,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -327,7 +328,8 @@ impl Core {
         /// server hears at once that they play none.
         pub fn set_share_game(on: bool) => Action::SetShareGame(on);
         /// The game this device runs now, or none: `Game::new` makes it of
-        /// the names Steam gives it. Nothing while the user shares none.
+        /// the names Steam gives it. Its pictures may come later, in the
+        /// same game again. Nothing while the user shares none.
         pub fn set_playing(playing: Option<Game>) => Action::SetPlaying(playing);
         pub fn set_muted(muted: bool) => Action::SetMuted(muted);
         /// Sound off also mutes; sound on brings the microphone back as it was.

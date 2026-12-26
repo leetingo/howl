@@ -2,12 +2,14 @@
 //! state, moves, name, availability and game a session sent, which the
 //! server echoes.
 
+use std::collections::VecDeque;
+
 use howl_proto::{Availability, ChannelInfo, ClientMsg, Game, VoiceState, valid_name};
 
 use super::RoomState;
 use super::fx::Fx;
 use super::shares::Shares;
-use crate::view::{ChannelId, ServerKey};
+use crate::view::{ChannelId, Hash, ServerKey};
 
 /// A channel the user chose.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,6 +90,8 @@ pub(super) struct Sent {
     reach: (Availability, Option<String>),
     /// The game the server has for this user, likewise.
     playing: Option<Game>,
+    /// The games sent that the server has not told of yet.
+    untold: VecDeque<Option<Game>>,
 }
 
 impl Sent {
@@ -102,6 +106,7 @@ impl Sent {
             name,
             reach: (Availability::Online, None),
             playing: None,
+            untold: VecDeque::new(),
         }
     }
 
@@ -207,7 +212,28 @@ impl Sent {
     pub(super) fn play(&mut self, key: ServerKey, playing: &Option<Game>, fx: &mut Fx) {
         if *playing != self.playing {
             self.playing.clone_from(playing);
+            self.untold.push_back(playing.clone());
             fx.send(key, ClientMsg::SetPlaying(playing.clone()));
         }
+    }
+
+    /// The server told of this user's game. It tells of them in the order
+    /// sent, but of none that changed nothing there, so those before this one
+    /// are passed. Returns the pictures it left out.
+    pub(super) fn played(&mut self, told: &Option<Game>) -> Vec<Hash> {
+        while let Some(sent) = self.untold.pop_front() {
+            let (sent, told) = match (sent, told) {
+                (None, None) => return Vec::new(),
+                (Some(sent), Some(told)) => (sent, told),
+                _ => continue,
+            };
+            let pictures = [(sent.icon, told.icon), (sent.wide, told.wide)];
+            let app = sent.app == told.app;
+            if app && (pictures.iter()).all(|(sent, told)| told.is_none() || told == sent) {
+                let left = pictures.into_iter().filter(|(_, told)| told.is_none());
+                return left.filter_map(|(sent, _)| sent).collect();
+            }
+        }
+        Vec::new()
     }
 }

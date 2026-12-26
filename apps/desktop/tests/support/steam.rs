@@ -1,5 +1,6 @@
 //! Writes Steam's app data as https://github.com/ValveResourceFormat/SteamAppInfo
-//! documents it. The tests of the crate itself take this file too.
+//! documents it, and pictures for its library cache. The tests of the crate
+//! itself take this file too.
 
 /// One app, with what Howl reads of it.
 #[derive(Clone, Copy)]
@@ -172,4 +173,24 @@ pub fn v42(apps: &[App]) -> Vec<u8> {
     u32s(&mut out, &sizes);
     u32s(&mut out, &[0, 0]);
     [out, index, strings, body].concat()
+}
+
+/// A grey baseline JPEG of these sides, which any decoder shows.
+pub fn jpeg(width: u16, height: u16) -> Vec<u8> {
+    let mut out = vec![0xFF, 0xD8, 0xFF, 0xDB, 0, 67, 0];
+    out.extend([1; 64]);
+    out.extend([0xFF, 0xC0, 0, 11, 8]);
+    out.extend(height.to_be_bytes());
+    out.extend(width.to_be_bytes());
+    out.extend([1, 1, 0x11, 0]);
+    // One code each, `0`: no change of the block's grey, and its end.
+    for table in [0x00, 0x10] {
+        out.extend([0xFF, 0xC4, 0, 20, table, 1]);
+        out.extend([0; 16]);
+    }
+    out.extend([0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0]);
+    let blocks = usize::from(width.div_ceil(8)) * usize::from(height.div_ceil(8));
+    out.resize(out.len() + blocks.div_ceil(4), 0);
+    out.extend([0xFF, 0xD9]);
+    out
 }
