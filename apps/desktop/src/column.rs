@@ -424,7 +424,7 @@ fn server_title(state: State, s: ReadSignal<Server>) -> impl IntoElement {
         }))
 }
 
-/// One channel row (30 high): the speaker, else the channel's icon, and
+/// One channel row (`ROW_CHANNEL` high): the speaker, else the channel's icon, and
 /// the name, which say whether anyone is in its voice and whether its
 /// chat shows, on the selected fill; in the accent while this user's
 /// voice is there. A neutral dot while the channel has a message not
