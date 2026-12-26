@@ -1,6 +1,7 @@
-//! What an avatar, an icon or a chat picture shows, from the core's image
-//! references: the picture once its file is on this device, else the
-//! initial on its color, or a box of the picture's shape until it comes.
+//! What an avatar, an icon, a chat picture or a game's picture shows, from
+//! the core's image references: the picture once its file is on this device,
+//! else the initial on its color, or a box of the picture's shape until it
+//! comes.
 
 use std::path::PathBuf;
 
@@ -132,13 +133,13 @@ pub fn channel_face(channel: &Channel) -> Face {
     Face::of(channel.icon.as_ref(), initial, Color::of(&by_name.0))
 }
 
-/// What a chat picture's box shows.
+/// What the box of a chat picture or of a game's picture shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Shown {
     Picture(PathBuf),
     /// An empty box of the picture's shape, so nothing moves when it comes.
     Waiting,
-    /// The server let go of it: `strings::IMAGE_EXPIRED`.
+    /// The server let go of it: `strings::IMAGE_EXPIRED` in the chat.
     Expired,
 }
 
@@ -148,6 +149,12 @@ fn shown(img: &Img) -> Shown {
         ImgState::Loading => Shown::Waiting,
         ImgState::Gone => Shown::Expired,
     }
+}
+
+/// A game's icon or wide picture beside its name. `None`, for no box, where
+/// the game has none or the server let go of it: the name says enough.
+pub fn game_picture(img: Option<&Img>) -> Option<Shown> {
+    img.map(shown).filter(|s| *s != Shown::Expired)
 }
 
 /// The thumbnail in the chat. The core fetches it while the chat shows.
@@ -253,6 +260,18 @@ mod tests {
         }
         m.avatar = Some(ready(1));
         assert_eq!(member_face(&m).picture, Some(path(1)));
+    }
+
+    #[test]
+    fn a_games_picture_has_a_box_unless_it_has_none_to_show() {
+        let shows = |state| game_picture(Some(&img(1, state)));
+        assert_eq!(
+            shows(ImgState::Ready(path(1))),
+            Some(Shown::Picture(path(1)))
+        );
+        assert_eq!(shows(ImgState::Loading), Some(Shown::Waiting));
+        assert_eq!(shows(ImgState::Gone), None);
+        assert_eq!(game_picture(None), None);
     }
 
     /// Two people whose keys pick the same color by themselves show the

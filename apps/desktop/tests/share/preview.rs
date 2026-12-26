@@ -81,6 +81,56 @@ fn the_preview_shows_in_the_card_and_big_beside_a_watch() {
     });
 }
 
+/// The card shows this user's game at its top, and none over the preview
+/// of what they share.
+#[test]
+fn the_preview_hides_the_game() {
+    use crate::support::drive::start_on;
+    use crate::support::steam::{DOTA, v41};
+    use howl_desktop::Steam;
+    use nsh_core::platform::Os;
+    use std::path::PathBuf;
+    use std::sync::OnceLock;
+
+    static STEAM: OnceLock<PathBuf> = OnceLock::new();
+    let (addr, key) = server();
+    let dirs = tempfile::tempdir().unwrap();
+    let steam = STEAM.get_or_init(|| dirs.path().join("steam"));
+    std::fs::create_dir_all(steam.join("appcache")).unwrap();
+    std::fs::write(steam.join("appcache/appinfo.vdf"), v41(&[DOTA])).unwrap();
+    let video = FakeVideo::default();
+    let mut config = config(dirs.path(), addr, key, &video);
+    config.host.steam = Some(|| Steam {
+        alive: true,
+        running_app: DOTA.id,
+        app_flag: true,
+        dir: STEAM.get().unwrap().clone(),
+    });
+    let mut app = start_on(Os::Windows, config);
+    until(&mut app, "the room", |a| {
+        named(a, "共享屏幕").is_some_and(|n| !n.disabled)
+    });
+    app.press("id:settings").unwrap();
+    app.wait_id("role:tab[个人资料]");
+    app.press("role:tab[个人资料]").unwrap();
+    app.wait_id("role:switch[显示正在玩的游戏]");
+    app.press("role:switch[显示正在玩的游戏]").unwrap();
+    until(&mut app, "the game", |a| count(a, "card-game") == 1);
+
+    app.press("id:share").unwrap();
+    app.press("id:start-share").unwrap();
+    until(&mut app, "the picker", |_| video.picking());
+    video.answer(Ok(Some(ShareSource::Screen(1))));
+    until(&mut app, "the preview alone in the card", |a| {
+        count(a, "preview") == 1 && count(a, "card-game") == 0
+    });
+    app.press("id:share").unwrap();
+    app.press("id:stop-share").unwrap();
+    until(&mut app, "the game back", |a| {
+        count(a, "preview") == 0 && count(a, "card-game") == 1
+    });
+}
+
 /// The preview and 统计信息 run only while the window shows them: hidden
 /// with the app, minimized or closed to the menu bar, the preview's
 /// decoder stops. The preview stays big and 统计信息 on, and both come

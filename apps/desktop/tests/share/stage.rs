@@ -6,10 +6,12 @@
 //! server in view only shows: the call stays until 加入.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use crate::support::drive::{WAIT, named, nodes, place, pressed, start, until};
+use crate::support::drive::{
+    WAIT, named, nodes, place, pressed, start, track_layout_motion, until,
+};
 use crate::support::{Peer, named_server, server};
 use howl_desktop::Invite;
 use howl_ui::theme;
@@ -19,28 +21,6 @@ use nsh_testing::Headless;
 
 fn shows(app: &Headless, selector: &str) -> bool {
     app.screen().layout(selector).unwrap().is_some()
-}
-
-pub(super) fn track_layout_motion(app: &mut Headless, selector: &str) -> Arc<AtomicBool> {
-    let target = app.screen().id(selector).unwrap();
-    let moved = Arc::new(AtomicBool::new(false));
-    let seen = moved.clone();
-    app.observe(move |_, batch| {
-        // A batch can switch transitions before the target's frame.
-        let mut animated = false;
-        for item in &batch.items {
-            match item {
-                MountItem::LayoutAnimation(a) => {
-                    animated = a.update.is_some_and(|t| t.run_ms() > 0.0);
-                }
-                MountItem::Frame { id, .. } if *id == target && animated => {
-                    seen.store(true, Ordering::Relaxed);
-                }
-                _ => {}
-            }
-        }
-    });
-    moved
 }
 
 #[test]

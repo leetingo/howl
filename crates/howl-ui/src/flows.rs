@@ -33,9 +33,11 @@ define_flows! {
     /// 在线, 暂离 or 请勿打扰, and 状态文字: others see the dot and the text,
     /// and 请勿打扰 shows no message notifications on this device.
     STATUS = "status",
-    /// The Steam game a person plays shows after their name in the channel
-    /// tree and in their status line. On the desktop, 显示正在玩的游戏 in
-    /// 个人资料, off by default, shows this user's where Howl can read it.
+    /// The Steam game a person plays shows under their name in the channel
+    /// tree and in their status line, and on the desktop on their card on
+    /// the stage and in the card a press opens. On the desktop,
+    /// 显示正在玩的游戏 in 个人资料, off by default, shows this user's where
+    /// Howl can read it.
     NOW_PLAYING = "now_playing",
     /// 按键说话: the mode, then talking while the key or the button is held.
     PUSH_TO_TALK = "push_to_talk",

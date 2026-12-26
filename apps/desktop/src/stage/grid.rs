@@ -2,6 +2,12 @@ use howl_ui::theme;
 use nsh_core::prelude::*;
 
 const GAP: f32 = theme::SPACE_4;
+/// The game's line on a card, from the edge to the start of the person's
+/// name, and to the edge from the mark's.
+pub(super) const GAME_LEFT: f32 = theme::SPACE_4 + theme::SPACE_2;
+pub(super) const GAME_RIGHT: f32 = theme::SPACE_5 + theme::ICON_SM + theme::SPACE_4;
+/// Between the game's picture and its name.
+pub(super) const GAME_GAP: f32 = theme::SPACE_4;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Grid {
@@ -78,11 +84,60 @@ impl Cell {
             .round()
             .clamp(theme::AVATAR_CARD_MIN, theme::AVATAR_CARD_MAX)
     }
+
+    /// Whether the game's wide picture stands before its name, as high as
+    /// the mark: it stays off the avatar's speaking ring, and the name has
+    /// the picture's width at least, as one cut to a letter says nothing.
+    pub fn holds_art(self) -> bool {
+        let art = theme::game_width(theme::GAME_WIDE);
+        let line = self.width - 2.0 * theme::BORDER_STRONG - GAME_LEFT - GAME_RIGHT;
+        theme::SPACE_5 + theme::GAME_WIDE <= self.ring_top() && line - art - GAME_GAP >= art
+    }
+
+    /// How far under the card's edge the game's name starts where it stands
+    /// alone: level with the mark across from it, or as much higher as a
+    /// short card needs to keep the name off the avatar's speaking ring. In
+    /// whole points, which no screen rounds onto the ring.
+    pub fn game_top(self) -> f32 {
+        let level = theme::SPACE_5 - theme::half(theme::FONT_NOTE.line - theme::ICON_SM);
+        level.min((self.ring_top() - theme::FONT_NOTE.line).floor())
+    }
+
+    /// Where the ring around the avatar starts, under the card's edge.
+    fn ring_top(self) -> f32 {
+        let inside = self.height - 2.0 * theme::BORDER_STRONG;
+        let (gap, line) = theme::ring(self.avatar());
+        theme::half(inside - self.avatar() - theme::SPACE_6) - gap - line
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The picture goes with the name wherever both have room, and never
+    /// on the smallest card, however wide or high a card is otherwise.
+    #[test]
+    fn only_a_card_with_room_holds_the_games_picture() {
+        let least = (theme::MEMBER_CARD_MIN_WIDTH, theme::MEMBER_CARD_MIN_HEIGHT);
+        for ((width, height), holds) in [
+            (least, false),
+            ((least.0, 400.), false),
+            ((900., least.1), false),
+            ((900., 156.), false),
+            ((228., 180.), true),
+            ((456., 632.), true),
+            ((1100., 240.), true),
+        ] {
+            let cell = Cell {
+                x: 0.,
+                y: 0.,
+                width,
+                height,
+            };
+            assert_eq!(cell.holds_art(), holds, "{width} x {height}");
+        }
+    }
 
     #[test]
     fn rows_fill_the_stage_and_scroll_only_after_capacity() {
@@ -109,6 +164,12 @@ mod tests {
                     assert!(cell.width >= theme::MEMBER_CARD_MIN_WIDTH);
                     assert!(cell.height >= theme::MEMBER_CARD_MIN_HEIGHT);
                     assert!(cell.avatar() + theme::SPACE_16 < cell.height);
+                    let top = cell.game_top();
+                    assert!(top > 0. && top + theme::FONT_NOTE.line <= cell.ring_top());
+                    if cell.holds_art() {
+                        let foot = theme::SPACE_5 + theme::GAME_WIDE;
+                        assert!(foot <= cell.ring_top(), "{} x {}", cell.width, cell.height);
+                    }
                 }
                 assert!((width - right).abs() < 0.01);
                 assert!((grid.height - bottom).abs() < 0.01);

@@ -28,6 +28,7 @@ mod images;
 mod media;
 mod messages;
 mod outbox;
+mod playing;
 mod presence;
 mod probe;
 mod recall;

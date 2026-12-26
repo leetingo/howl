@@ -14,7 +14,7 @@ use howl_ui::language::Word;
 use howl_ui::live::{self, core};
 use howl_ui::motion::{self, Feedback, Highlight};
 use howl_ui::scene::{self, Mark, Phase, PhaseAction, full_name, spoken_person};
-use howl_ui::theme::{PHONE, SPACE_4, colors, dimmed, weight};
+use howl_ui::theme::{PHONE, SPACE_2, SPACE_3, SPACE_4, colors, dimmed, weight};
 use howl_ui::update::AvailableUpdate;
 use howl_ui::{icons, images, share, strings};
 use nsh_core::LiveRegion;
@@ -22,8 +22,8 @@ use nsh_core::prelude::*;
 
 use crate::admin::{self, Choice};
 use crate::look::{
-    admin_tag, avatar, bar_key, bot_tag, dot, floating, icon, ios, label, live_tag, picture, reach,
-    square, styled, voice_mark, you_tag,
+    admin_tag, avatar, bar_key, bot_tag, dot, floating, game_icon, icon, ios, label, live_tag,
+    picture, reach, square, styled, voice_mark, you_tag,
 };
 use crate::parts::menu_key;
 use crate::state::{Sheet, Side, State};
@@ -750,6 +750,9 @@ fn channel(state: State, id: ChannelId, current: Highlight<ChannelId>) -> impl I
         ))
 }
 
+/// One person or bot in the tree: the avatar, the name with its tags, then
+/// LIVE and the mark. While they play, the game has a line of its own under
+/// all of these, its icon first, and the row the height of two.
 fn person(state: State, id: UserId) -> impl IntoElement {
     let shown = state.person(id);
     let member = move || shown.get().map(|p| p.member);
@@ -769,10 +772,20 @@ fn person(state: State, id: UserId) -> impl IntoElement {
         let playing = member()?.playing?;
         Some(scene::game_name(&playing).to_owned())
     };
+    let plays = computed(move || game().is_some());
+    let plays = move || plays.get();
+    let art = computed(move || images::game_picture(member()?.playing?.icon.as_ref()));
+    motion::arrange_on(move || (plays(), art.with(Option::is_some)));
     let l = &PHONE;
     let row = view()
         .relative()
-        .h(px(styled(l.row, l.material_row)))
+        .h(move || {
+            px(if plays() {
+                l.row_two_line
+            } else {
+                styled(l.row, l.material_row)
+            })
+        })
         .pl(px(l.tree_person))
         .pr(px(l.channel_row_x))
         .flex_row()
@@ -808,48 +821,63 @@ fn person(state: State, id: UserId) -> impl IntoElement {
             view()
                 .flex_1()
                 .min_w(px(0.0))
-                .flex_row()
-                .items_center()
-                .gap(px(l.tag_gap))
                 .child(
-                    label(name, l.body)
-                        .style_with(move |s| {
-                            let (w, c) = if speaking() {
-                                (l.semibold, colors().text_primary)
-                            } else if me() {
-                                (l.medium, colors().text_primary)
-                            } else {
-                                (l.regular, colors().text_secondary)
-                            };
-                            s.font_weight(weight(w)).text_color(c)
-                        })
-                        .truncate()
-                        .flex_shrink(1.0),
+                    view()
+                        // The LIVE tag's touch area is taller than the line.
+                        .h(px(l.body_line))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(l.icon_text))
+                        .child(
+                            view()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .flex_row()
+                                .items_center()
+                                .gap(px(l.tag_gap))
+                                .child(
+                                    label(name, l.body)
+                                        .style_with(move |s| {
+                                            let (w, c) = if speaking() {
+                                                (l.semibold, colors().text_primary)
+                                            } else if me() {
+                                                (l.medium, colors().text_primary)
+                                            } else {
+                                                (l.regular, colors().text_secondary)
+                                            };
+                                            s.font_weight(weight(w)).text_color(c)
+                                        })
+                                        .truncate()
+                                        .flex_shrink(1.0),
+                                )
+                                .child(when(me, you_tag))
+                                .child(when(admin, admin_tag))
+                                .child(when(bot, bot_tag)),
+                        )
+                        .child(when(
+                            move || member().is_some_and(|m| m.sharing.is_some()),
+                            move || live_badge(state, id),
+                        ))
+                        .child(voice_mark(mark)),
                 )
-                .child(when(me, you_tag))
-                .child(when(admin, admin_tag))
-                .child(when(bot, bot_tag))
-                // It asks for no width of its own and takes what the name
-                // and the tags leave, so a name is cut only once no game
-                // shows.
-                .child(when(
-                    move || game().is_some(),
-                    move || {
-                        label(move || game().unwrap_or_default(), l.footnote)
-                            .text_color(move || colors().text_tertiary)
-                            .truncate()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .accessibility_elements_hidden(true)
-                            .test_id("game")
-                    },
-                )),
-        )
-        .child(when(
-            move || member().is_some_and(|m| m.sharing.is_some()),
-            move || live_badge(state, id),
-        ))
-        .child(voice_mark(mark));
+                .child(when(plays, move || {
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(SPACE_3))
+                        .map(|v| motion::enter(v, -SPACE_2, 1.0))
+                        .accessibility_elements_hidden(true)
+                        .test_id("game")
+                        .child(game_icon(move || art.get()))
+                        .child(
+                            label(move || game().unwrap_or_default(), l.caption)
+                                .line_height(px(l.body_line))
+                                .text_color(move || colors().text_tertiary)
+                                .truncate()
+                                .flex_shrink(1.0),
+                        )
+                })),
+        );
     admin::held(state, id, row)
 }
 
@@ -891,4 +919,95 @@ fn live_badge(state: State, id: UserId) -> impl IntoElement {
             }
         })
         .child(live_tag(strings::LIVE))
+}
+
+#[cfg(test)]
+mod tests {
+    use howl_ui::core::{Hash, Img, ImgState, Playing, Status, Update};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use super::*;
+    use crate::state::tests::mk_server;
+
+    const FRIEND: UserId = UserId([2; 32]);
+    const GAME: &str = "Hades";
+
+    /// What the core says of the icon, in the order the taps go through.
+    fn steps() -> [Option<ImgState>; 5] {
+        [
+            None,
+            Some(ImgState::Loading),
+            Some(ImgState::Ready("/i/art.jpg".into())),
+            Some(ImgState::Gone),
+            None,
+        ]
+    }
+
+    /// The row of a friend who plays, and a key that takes the next step.
+    #[component]
+    fn Row() -> impl IntoElement {
+        let state = State::new();
+        let show = move |step: usize| {
+            let mut server = mk_server(1, 2, Status::Online);
+            let members = &mut server.room.as_mut().unwrap().members;
+            let friend = members.iter_mut().find(|m| m.id == FRIEND).unwrap();
+            friend.playing = Some(Playing {
+                name: GAME.into(),
+                name_zh: None,
+                icon: steps()[step].clone().map(|state| Img {
+                    hash: Hash([7; 32]),
+                    state,
+                }),
+                wide: None,
+            });
+            state.live.apply(state, Update::Servers(vec![server]));
+        };
+        show(0);
+        let step = stored(0);
+        nsh_core::element::desktop::window()
+            .id("main")
+            .content(move || {
+                view().flex_1().child(person(state, FRIEND)).child(
+                    view()
+                        .size(px(PHONE.hit))
+                        .test_id("next")
+                        .on_press(move || {
+                            step.replace(step.get() + 1);
+                            show(step.get());
+                        }),
+                )
+            })
+    }
+
+    /// An icon on its way has its place, so the name after it moves once
+    /// at most; one that failed or was never there leaves the name alone.
+    #[test]
+    fn a_games_name_makes_room_for_its_icon_once() {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Row>())).unwrap();
+        app.settle();
+        let name = format!("id:game >> text:{GAME}");
+        let place = |app: &Headless, selector: &str| {
+            let layout = app.screen().layout(selector).unwrap();
+            layout.map(|l| l.bounds)
+        };
+        let left = |app: &Headless| place(app, &name).expect("the name").origin.x.0;
+        let alone = left(&app);
+        for (n, step) in steps().into_iter().enumerate() {
+            if n > 0 {
+                app.press("id:next").unwrap();
+                app.settle();
+            }
+            let kept = matches!(step, Some(ImgState::Loading | ImgState::Ready(_)));
+            let here = matches!(step, Some(ImgState::Ready(_)));
+            let icon = place(&app, "id:game >> id:game-picture");
+            let side = icon.map(|b| (b.origin.x.0, b.size.width.0, b.size.height.0));
+            let own = PHONE.game_icon;
+            assert_eq!(side, kept.then_some((alone, own, own)), "{step:?}");
+            let art = app.screen().count("id:game >> id:game-art");
+            assert_eq!(art, Ok(usize::from(here)), "{step:?}");
+            let by = if kept { own + SPACE_3 } else { 0.0 };
+            assert_eq!(left(&app), alone + by, "{step:?}");
+        }
+    }
 }

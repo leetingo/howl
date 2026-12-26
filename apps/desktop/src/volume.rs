@@ -1,19 +1,20 @@
-//! One person's card: who they are, how loud they play for this user
-//! only, from −30 to +10 dB in whole steps with a tick at 0, a mute only
-//! this user hears, and the admin actions this user may take on them. It
-//! opens at the row the user clicked, or where they right-clicked it; for
-//! an admin, a right-click opens a menu of the same items first, with
-//! 移动到 and its submenu of channels, as a submenu needs a menu. The bar
-//! over a watched share has the same level.
+//! One person's card: who they are, the game they play, how loud they are
+//! for this user only, from −30 to +10 dB in whole steps with a tick at 0,
+//! a mute only this user hears, and the admin actions this user may take on
+//! them. It opens at the row the user clicked, or where they right-clicked
+//! it; for an admin, a right-click opens a menu of the same items first,
+//! with 移动到 and its submenu of channels, as a submenu needs a menu. The
+//! bar over a watched share has the same level.
 
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use howl_ui::core::{MAX_DB, MIN_DB, Member, ServerKey, UserId, Volume};
+use howl_ui::core::{MAX_DB, MIN_DB, Member, Playing, ServerKey, UserId, Volume};
+use howl_ui::images::{self, Shown};
 use howl_ui::language::Word;
 use howl_ui::live::core;
-use howl_ui::motion::Presence;
+use howl_ui::motion::{self, Presence};
 use howl_ui::scene::{self, Answer, Confirm, PersonAction};
 use howl_ui::strings;
 use howl_ui::theme::{self, colors};
@@ -21,7 +22,9 @@ use nsh_base::alert_dialog;
 use nsh_core::prelude::*;
 
 use crate::controls::{self, Button, Rail, action_row, button, switch};
-use crate::parts::{Typeset, admin_badge, blank, face_of, name_line, sized_avatar};
+use crate::parts::{
+    Typeset, admin_badge, blank, face_of, game_picture, name_line, sized_avatar, track_press,
+};
 use crate::popup::{self, At, MenuItem, Popover, Trigger};
 use crate::state::State;
 
@@ -127,6 +130,18 @@ pub fn popover(state: State) -> impl IntoElement {
                     .into_iter()
                     .find(|m| m.id == user)
             };
+            // A game that starts or ends moves the controls under it, as
+            // its picture may: both wait for the end of a press on the card.
+            let pressed = signal(false);
+            let game = signal(None::<Playing>);
+            effect(move || {
+                if !pressed.get() {
+                    game.set(person().and_then(|m| m.playing));
+                }
+            });
+            let plays = move || game.with(Option::is_some);
+            let art = move || game.with(|g| images::game_picture(g.as_ref()?.wide.as_ref()));
+            motion::arrange_on(move || (plays(), art().is_some()));
             let volume = move || person().map(|m| m.volume).unwrap_or_default();
             let set = move |v: Volume| {
                 if let Some(m) = person() {
@@ -144,7 +159,7 @@ pub fn popover(state: State) -> impl IntoElement {
                 Trigger::At(|(_, _, anchor)| anchor),
                 close,
                 full_name,
-                view()
+                track_press(view(), pressed)
                     .child(
                         view()
                             .flex_row()
@@ -169,6 +184,13 @@ pub fn popover(state: State) -> impl IntoElement {
                             )))
                             .child(when(move || person().is_some_and(|m| m.admin), admin_badge)),
                     )
+                    .child(when(plays, move || {
+                        let name = move || {
+                            game.with(|g| g.as_ref().map(|g| scene::game_name(g).to_owned()))
+                                .unwrap_or_default()
+                        };
+                        now_playing(name, art)
+                    }))
                     .child(section().child(controls_of(
                         strings::VOLUME,
                         move || strings::volume_of(&full_name()),
@@ -188,6 +210,45 @@ fn section() -> View {
         .py(px(theme::SPACE_6))
         .border_t(px(theme::SPACE_HAIRLINE))
         .border_color(move || colors().line)
+}
+
+/// 正在玩 and the whole name of the `game`, on as many lines as it takes,
+/// beside its wide picture; a screen reader hears them as one.
+fn now_playing(
+    game: impl Fn() -> String + Copy + 'static,
+    art: impl Fn() -> Option<Shown> + Copy + 'static,
+) -> View {
+    let high = theme::GAME_WIDE_POPOVER;
+    section()
+        .flex_row()
+        .items_center()
+        .gap(px(theme::SPACE_6))
+        .accessible(true)
+        .role(AccessibilityRole::Text)
+        .label(move || strings::playing(&game()))
+        .test_id("now-playing")
+        .child(game_picture(
+            art,
+            (theme::game_width(high), high),
+            theme::RADIUS_ROW,
+        ))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap(px(theme::SPACE_1))
+                .accessibility_elements_hidden(true)
+                .child(
+                    text(strings::NOW_PLAYING)
+                        .font(theme::FONT_META)
+                        .text_color(move || colors().text_tertiary),
+                )
+                .child(
+                    text(game)
+                        .font(theme::FONT_BODY_MEDIUM)
+                        .text_color(move || colors().text_primary),
+                ),
+        )
 }
 
 /// The level under `title` with its value, 恢复 0 dB while it is off 0,

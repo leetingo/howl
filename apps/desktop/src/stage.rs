@@ -13,18 +13,20 @@ mod grid;
 use std::cell::Cell;
 
 use howl_ui::core::Member;
-use howl_ui::icons;
 use howl_ui::live::{Shell, core};
 use howl_ui::motion::{self, Feedback, Presence};
 use howl_ui::scene::{self, Mark};
 use howl_ui::strings;
 use howl_ui::task::owned;
 use howl_ui::theme::{self, colors};
+use howl_ui::{icons, images};
+use nsh_core::AccessibilityValue;
 use nsh_core::prelude::*;
 
 use crate::look::{self, header_key};
 use crate::parts::{
-    Typeset, bot_badge, face_of, fluent, mark_slot, name_line, sized_avatar, stage_you_tag, tip,
+    Typeset, bot_badge, face_of, fluent, game_picture, mark_slot, name_line, sized_avatar,
+    stage_you_tag, tip,
 };
 use crate::popup::{self, At, Popover, Trigger};
 use crate::state::State;
@@ -290,11 +292,13 @@ fn cards(state: State, notes: Memo<Vec<Member>>) -> impl IntoElement {
 }
 
 /// One person: the avatar in the middle, the name at the bottom left with
-/// 你 after this user's, 机器人 after a bot's, and the mic or sound mark at
-/// the top right. A speaker's card has the accent edge and name. A press
-/// opens their popover; a right click their menu. This user's own opens
-/// nothing, but while they share it holds the preview, which a press puts
-/// big on the stage. A drag onto a channel in the column moves them there.
+/// 你 after this user's, 机器人 after a bot's, the game they play at the top
+/// left with its wide picture where the card has room, and the mic or sound
+/// mark at the top right. A speaker's card has the accent edge and name. A
+/// press opens their popover; a right click their menu. This user's own
+/// opens nothing, but while they share it holds the preview, which a press
+/// puts big on the stage. A drag onto a channel in the column moves them
+/// there.
 fn card(
     state: State,
     m: ReadSignal<Member>,
@@ -311,6 +315,17 @@ fn card(
     let mine = move || mine.get();
     let preview = computed(move || mine() && share::previews(state) && !state.preview_big.get());
     let preview = move || preview.get();
+    // No game over the preview's picture.
+    let game = computed(move || {
+        let shown = !preview();
+        m.with(|m| {
+            let game = m.playing.as_ref().filter(|_| shown)?;
+            Some(scene::game_name(game).to_owned())
+        })
+    });
+    let art = computed(move || m.with(|m| images::game_picture(m.playing.as_ref()?.wide.as_ref())));
+    motion::arrange_on(move || art.with(Option::is_some));
+    let art = move || art.get().filter(|_| cell().holds_art());
     let label = move || {
         let label = scene::spoken_person(&m.get(), mine(), mark());
         if preview() {
@@ -375,6 +390,12 @@ fn card(
             }
         })
         .label(label)
+        .accessibility_value(move || {
+            game.get().map(|name| AccessibilityValue {
+                text: Some(strings::playing(&name).into()),
+                ..AccessibilityValue::default()
+            })
+        })
         .focusable(actionable)
         .test_id("member-card")
         .element_ref(&source)
@@ -455,6 +476,39 @@ fn card(
                         .child(when(move || m.get().bot, bot_badge)),
                 ),
         )
+        .child(when(
+            move || game.with(Option::is_some),
+            move || {
+                let high = theme::GAME_WIDE;
+                view()
+                    .absolute()
+                    .top(move || {
+                        px(match art() {
+                            Some(_) => theme::SPACE_5,
+                            None => cell().game_top(),
+                        })
+                    })
+                    .left(px(grid::GAME_LEFT))
+                    .right(px(grid::GAME_RIGHT))
+                    .flex_row()
+                    .items_center()
+                    .gap(px(grid::GAME_GAP))
+                    .map(|v| motion::enter(v, -theme::SPACE_2, 1.0))
+                    .accessibility_elements_hidden(true)
+                    .test_id("card-game")
+                    .child(game_picture(
+                        art,
+                        (theme::game_width(high), high),
+                        theme::RADIUS_TAG,
+                    ))
+                    .child(
+                        text(move || game.get().unwrap_or_default())
+                            .font(theme::FONT_NOTE)
+                            .text_color(move || colors().text_secondary)
+                            .one_line(),
+                    )
+            },
+        ))
         .child(
             view()
                 .absolute()

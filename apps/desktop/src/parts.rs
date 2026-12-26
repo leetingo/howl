@@ -2,6 +2,7 @@
 //! and voice marks.
 
 use howl_ui::core::Member;
+use howl_ui::images::Shown;
 use howl_ui::language::Word;
 use howl_ui::media::{Shows, screen_view};
 use howl_ui::motion::{self, Feedback};
@@ -14,7 +15,7 @@ use nsh_core::element::desktop::current_window;
 use nsh_core::element::{ImageSrc, IntoReactive};
 use nsh_core::platform::{Lifecycle, Os};
 use nsh_core::prelude::*;
-use nsh_core::{JsonValue, LiveRegion};
+use nsh_core::{JsonValue, LiveRegion, TouchEvent, TouchPhase};
 
 use crate::host::host;
 
@@ -393,6 +394,67 @@ fn status_dot(
                 .h(px(side()))
         })
         .test_id("status-dot")
+}
+
+/// Says in `pressed` while the pointer is down on `v`, wherever it drags
+/// to: a slider says nothing of a press that has not moved it.
+pub fn track_press(v: View, pressed: Signal<bool>) -> View {
+    v.on_touch(move |e: &TouchEvent| match e.phase {
+        TouchPhase::Start => pressed.set(true),
+        TouchPhase::Move => {}
+        TouchPhase::End | TouchPhase::Cancel => pressed.set(false),
+    })
+}
+
+/// A game's picture, `size` wide and high: a quiet box of its shape until
+/// the file is here, so that what stands beside it stays. The game's name
+/// beside it is what a screen reader says.
+pub fn game_picture(
+    shown: impl Fn() -> Option<Shown> + Copy + 'static,
+    size: (f32, f32),
+    radius: f32,
+) -> impl IntoElement {
+    let file = move || match shown() {
+        Some(Shown::Picture(path)) => Some(path.to_string_lossy().into_owned()),
+        _ => None,
+    };
+    when(
+        move || shown().is_some(),
+        move || {
+            view()
+                .w(px(size.0))
+                .h(px(size.1))
+                .flex_none()
+                .overflow_hidden()
+                .rounded(px(radius))
+                .bg(move || colors().fill_pressed)
+                .accessibility_elements_hidden(true)
+                .test_id("game-picture")
+                .child(when(
+                    move || file().is_some(),
+                    move || {
+                        view()
+                            .size_full()
+                            .child(
+                                image(move || file().unwrap_or_default())
+                                    .size_full()
+                                    .test_id("game-art"),
+                            )
+                            // Over the picture, so that a dark one has an
+                            // edge on a dark surface, and a light one on a
+                            // light one.
+                            .child(
+                                view()
+                                    .absolute()
+                                    .inset_0()
+                                    .rounded(px(radius))
+                                    .border(px(theme::SPACE_HAIRLINE))
+                                    .border_color(move || colors().line),
+                            )
+                    },
+                ))
+        },
+    )
 }
 
 /// Why an image the user chose was of no use.

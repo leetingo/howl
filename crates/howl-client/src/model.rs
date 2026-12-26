@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use howl_proto::{
-    Availability, ChatFile, ClientMsg, CloseReason, Codecs, Denied, Game, Invoke, MAX_CHAT_CHARS,
+    Availability, ChatFile, ClientMsg, CloseReason, Codecs, Denied, Invoke, MAX_CHAT_CHARS,
     MAX_FILE, MAX_STICKERS, OutOfWindow, Picture, Purpose, ServerInfo, ServerMsg, Sticker, Token,
     User, VoiceId, VoiceQuality, VoiceState, now_ms, valid_name,
 };
@@ -39,6 +39,7 @@ mod media;
 mod messages;
 mod names;
 mod outbox;
+mod playing;
 mod presence;
 mod probe;
 mod room;
@@ -265,6 +266,7 @@ struct Entry {
     drafts: drafts::Drafts,
     lists: admin::Lists,
     asked: images::Asked,
+    shelf: playing::Shelf,
     /// What the user asks of the server in the hold of a drop, after what
     /// the drop left unanswered: set as an online link drops, done once the
     /// next session starts in the hold.
@@ -307,7 +309,7 @@ pub struct Model {
     idle: bool,
     /// The game this user's servers must show: always `None` while
     /// `Prefs::share_game` is off.
-    playing: Option<Game>,
+    playing: playing::Running,
 }
 
 impl Model {
@@ -358,7 +360,7 @@ impl Model {
             shares: shares::Shares::new(),
             shown: show::Shown::default(),
             idle: false,
-            playing: None,
+            playing: playing::Running::default(),
             prefs,
         };
         model.dial_each(|e| e.saved.connect.then(conn::Tries::default));
@@ -490,12 +492,14 @@ impl Model {
             Action::SetShareGame(on) => {
                 // Shared again, the device looks anew: what it ran before
                 // may have ended meanwhile.
-                self.playing.take_if(|_| !on);
+                if !on {
+                    self.playing.set(None, &mut self.images, &mut self.fx);
+                }
                 self.set_pref(|p| &mut p.share_game, on);
             }
             Action::SetPlaying(playing) => {
-                // A server closes the link for a game that does not hold.
-                self.playing = playing.filter(|g| self.prefs.share_game && g.valid());
+                let playing = playing.filter(|_| self.prefs.share_game);
+                self.playing.set(playing, &mut self.images, &mut self.fx);
             }
             Action::SetMuted(on) => self.set_mic(match (on, self.prefs.mic) {
                 (false, _) => Mic::On,
@@ -1063,9 +1067,17 @@ impl Model {
     }
 
     fn on_blob(&mut self, key: ServerKey, event: BlobEvent, now: Instant) {
-        let Some(c) = entry(&mut self.servers, key).and_then(|e| e.conn.session_mut()) else {
+        let Some(e) = entry(&mut self.servers, key) else {
             return;
         };
+        let Some(c) = e.conn.session_mut() else {
+            return;
+        };
+        match event {
+            BlobEvent::Stored(hash) => e.shelf.landed(hash, true),
+            BlobEvent::Unstored(hash) => e.shelf.landed(hash, false),
+            _ => {}
+        }
         match c.outbox.on_blob(event, now) {
             outbox::Landed::Nothing => {}
             outbox::Landed::Lost(lost) => self.unsent(key, lost),
@@ -1169,6 +1181,7 @@ impl Model {
             messages,
             drafts,
             started,
+            shelf,
             ..
         } = e
         else {
@@ -1192,7 +1205,14 @@ impl Model {
         }
         // A message that names a blob again asks for it again.
         let named: Vec<Hash> = match &msg {
-            ServerMsg::Joined(user) => user.avatar.into_iter().collect(),
+            ServerMsg::Joined(user) => (user.playing.iter().flat_map(|g| [g.icon, g.wide]))
+                .chain([user.avatar])
+                .flatten()
+                .collect(),
+            ServerMsg::Playing { playing, .. } => (playing.iter())
+                .flat_map(|g| [g.icon, g.wide])
+                .flatten()
+                .collect(),
             ServerMsg::Avatar { avatar, .. } => avatar.iter().copied().collect(),
             ServerMsg::Server(info) => (info.icon.iter())
                 .chain(info.channels.iter().filter_map(|c| c.icon.as_ref()))
@@ -1202,6 +1222,11 @@ impl Model {
             _ => Vec::new(),
         };
         s.outbox.renew(named);
+        if let ServerMsg::Playing { id, playing } = &msg
+            && *id == me
+        {
+            shelf.left_out(s.presence.played(playing));
+        }
         let mut noticed = false;
         match msg {
             ServerMsg::Moved {
@@ -1716,6 +1741,16 @@ impl Model {
                 }
                 None
             }
+            // No user picked it, so none hears of it.
+            (Some(Job::Set(Target::Game(art))), Err(_)) => {
+                self.playing.made(art, None);
+                None
+            }
+            (Some(Job::Set(Target::Game(art))), Ok(Made::Game(hash, bytes))) => {
+                self.save(hash, Content::Bytes(bytes));
+                self.playing.made(art, Some(hash));
+                None
+            }
             (Some(_), Err(e)) => {
                 self.fx.answer(Update::BadImage(e));
                 None
@@ -1903,6 +1938,7 @@ impl Model {
         let mut pins: HashSet<Hash> = self.prefs.avatar.into_iter().collect();
         pins.extend(self.images.pending_hashes());
         pins.extend(self.images.names().mine().iter().map(|s| s.hash));
+        pins.extend(self.playing.blobs());
         for e in &self.servers {
             pins.extend(e.saved.avatar);
             pins.extend(e.asked.opened());
@@ -1915,6 +1951,7 @@ impl Model {
                 pins.extend(r.channels.iter().filter_map(|c| c.icon));
                 pins.extend(r.set.iter().map(|s| s.hash));
                 pins.extend(r.members.iter().filter_map(|m| m.user.avatar));
+                pins.extend(r.game_pictures().map(|(h, _)| h));
                 r.here()
             });
             pins.extend(e.messages.pins(here));
@@ -2299,6 +2336,7 @@ impl Model {
         // This user's own images, which a first use checks.
         let mut used: Vec<Hash> = self.prefs.avatar.into_iter().collect();
         used.extend(self.images.pending_hashes());
+        used.extend(self.playing.blobs());
         let (muted, deafened) = (self.prefs.mic.muted(), self.prefs.mic.sound_off());
         let availability = self.availability();
         let (mut wanted, mut shown) = (Vec::new(), Vec::new());
@@ -2333,7 +2371,8 @@ impl Model {
                 let faces = (room.members.iter().filter_map(|m| m.user.avatar))
                     .chain(room.icon)
                     .chain(room.channels.iter().filter_map(|c| c.icon))
-                    .map(|h| (h, Purpose::Avatar));
+                    .map(|h| (h, Purpose::Avatar))
+                    .chain(room.game_pictures());
                 let opened = e.asked.opened().map(|h| (h, Purpose::Full));
                 let files = e.asked.files().map(|h| (h, Purpose::File));
                 let set = room.set.iter().filter(|_| e.asked.stickers());
@@ -2344,7 +2383,11 @@ impl Model {
                 for (blob, purpose) in shows.chain(stickers) {
                     let names = self.images.names();
                     let face = NamedBy::Face(key);
-                    if purpose == Purpose::Avatar && !names.has(blob, face) {
+                    let is_face = matches!(
+                        purpose,
+                        Purpose::Avatar | Purpose::GameIcon | Purpose::GameWide
+                    );
+                    if is_face && !names.has(blob, face) {
                         shown.push((blob, face));
                     }
                     if !names.knows(blob) {
@@ -2367,9 +2410,6 @@ impl Model {
             if e.room.as_ref().is_some_and(RoomState::presence) {
                 presence.reach(key, availability, &self.prefs.note, &mut self.fx);
             }
-            if e.room.as_ref().is_some_and(RoomState::games) {
-                presence.play(key, &self.playing, &mut self.fx);
-            }
         }
         for blob in used {
             self.images.touch(blob, &mut self.fx);
@@ -2387,6 +2427,7 @@ impl Model {
         for key in online {
             self.flush(key);
         }
+        self.play();
         self.settle_avatars();
         self.settle_added();
         let bitrate = self.voice_quality().bitrate();
@@ -2402,6 +2443,26 @@ impl Model {
         let call = self.servers.iter().any(Entry::in_call);
         self.media.reconcile(&self.prefs, open, call, &mut self.fx);
     }
+
+    /// Tells each online server of the game played, and uploads its pictures
+    /// where nothing else waits for an upload.
+    fn play(&mut self) {
+        for e in &mut self.servers {
+            let key = e.saved.key;
+            let Some(s) = e.conn.session_mut() else {
+                continue;
+            };
+            let Some(room) = e.room.as_ref().filter(|r| r.games()) else {
+                continue;
+            };
+            let mut pictures = [None; 2];
+            if room.game_art() {
+                let (cache, outbox) = (self.images.cache(), &mut s.outbox);
+                pictures = (e.shelf).named(key, &self.playing, cache, outbox, &mut self.fx);
+            }
+            (s.presence).play(key, &self.playing.with(pictures), &mut self.fx);
+        }
+    }
 }
 
 impl Entry {
@@ -2415,6 +2476,7 @@ impl Entry {
             drafts: drafts::Drafts::default(),
             lists: admin::Lists::default(),
             asked: images::Asked::default(),
+            shelf: playing::Shelf::default(),
             later: None,
             device_until: None,
             started: shares::Starts::default(),

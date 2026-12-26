@@ -183,6 +183,9 @@ pub const RECALL_REV: u16 = gate(8);
 pub const STICKERS_REV: u16 = gate(8);
 /// The first revision with `ServerMsg::Redeemed`.
 pub const REDEEMED_REV: u16 = gate(9);
+/// The first revision with the pictures of the game a user plays:
+/// `Game::icon` and `Game::wide`.
+pub const GAME_ART_REV: u16 = gate(10);
 /// The most stickers a server's set holds, and one user's own. The whole
 /// set fits one `Stickers`; a test checks it does.
 pub const MAX_STICKERS: usize = 200;
@@ -375,12 +378,21 @@ pub struct Game {
     pub name: String,
     /// The game's name in simplified Chinese, where it has one.
     pub name_zh: Option<String>,
+    /// A small square picture of the game, from the user's own device. It
+    /// must be on the server and fit `Purpose::GameIcon`, or the server
+    /// tells everyone of the game without it.
+    #[wire(since = 10)]
+    pub icon: Option<Hash>,
+    /// A wide picture of the game, as `icon`, that fits
+    /// `Purpose::GameWide`.
+    #[wire(since = 10)]
+    pub wide: Option<Hash>,
 }
 
 impl Game {
     /// The game `app` by the names Steam gives it, each made one line of
-    /// at most `MAX_GAME_NAME_CHARS`. `None` for no app of Steam's, or a
-    /// name with nothing to show.
+    /// at most `MAX_GAME_NAME_CHARS`, with no pictures. `None` for no app of
+    /// Steam's, or a name with nothing to show.
     pub fn new(app: u32, name: &str, name_zh: Option<&str>) -> Option<Self> {
         let game = Self {
             app,
@@ -388,6 +400,8 @@ impl Game {
             name_zh: name_zh
                 .map(game_name)
                 .filter(|n| valid_line(n, MAX_GAME_NAME_CHARS)),
+            icon: None,
+            wide: None,
         };
         game.valid().then_some(game)
     }
@@ -1215,10 +1229,6 @@ pub enum Open {
 /// What a client asks in its session. Anyone but an admin who sends one that
 /// is for admins only gets `Denied(NotAdmin)`.
 #[derive(Clone, Debug, PartialEq, Eq, Wire)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "each lives as long as its way through a link's queue, and a box costs every reader"
-)]
 pub enum ClientMsg {
     Ping,
     /// Asks to move to another channel. Each one gets a `Moved` of this
@@ -1472,7 +1482,8 @@ pub enum ClientMsg {
     },
     /// Tells everyone what this user plays from now, or `None` for
     /// nothing. `Game::valid` must hold, or the server closes the link
-    /// with `BadMessage`. Each session starts with nothing.
+    /// with `BadMessage`. A picture of it that the server lacks is left
+    /// out of what everyone hears. Each session starts with nothing.
     #[wire(since = 6)]
     SetPlaying(Option<Game>),
     /// A picture of what this user's share `share` shows, for the members
@@ -1725,7 +1736,9 @@ pub enum ServerMsg {
         channel: ChannelId,
         presence: Presence,
     },
-    /// To everyone, the user included, as a `SetPlaying` changed it.
+    /// To everyone, the user included, as a `SetPlaying` changed it. To the
+    /// user alone where it changed nothing but named a picture that the
+    /// server lacks.
     #[wire(since = 6)]
     Playing {
         id: UserId,
@@ -2611,6 +2624,28 @@ mod tests {
         assert_eq!(zh(" "), None);
     }
 
+    /// A peer before the pictures of games reads the same game without
+    /// them, as it reads one that has none.
+    #[test]
+    fn an_older_peer_reads_a_game_without_its_pictures() {
+        let bare = Game::new(570, "Dota 2", Some("刀塔 2")).unwrap();
+        let game = Game {
+            icon: Some(Hash([1; 32])),
+            wide: Some(Hash([2; 32])),
+            ..bare.clone()
+        };
+        let msg = |game: &Game| ServerMsg::Playing {
+            id: UserId([1; 32]),
+            playing: Some(game.clone()),
+        };
+        let bytes = |game, rev| wire::to_vec(&msg(game), rev).unwrap();
+        for rev in PLAYING_REV..GAME_ART_REV {
+            assert!(msg(&game).holds(rev));
+            assert_eq!(bytes(&game, rev), bytes(&bare, rev), "{rev}");
+        }
+        assert_ne!(bytes(&game, GAME_ART_REV), bytes(&bare, GAME_ART_REV));
+    }
+
     /// Each user online shares one source at most.
     #[test]
     fn every_share_of_a_full_server_fits_one_message() {
@@ -3149,6 +3184,8 @@ mod tests {
                 app: u32::MAX,
                 name: longest_game.clone(),
                 name_zh: Some(longest_game.clone()),
+                icon: Some(Hash([0xbb; 32])),
+                wide: Some(Hash([0xaa; 32])),
             }),
         };
         let voice = VoiceSetup::generate(VoiceId(u32::MAX));

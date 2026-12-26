@@ -333,9 +333,9 @@ pub fn chip(mover: Mover) -> impl IntoElement {
                             move || person().map(|m| m.name).unwrap_or_default(),
                             move || person().and_then(|m| m.suffix),
                             false,
-                            theme::FONT_BODY,
+                            theme::FONT_TREE,
                             move || colors().text_primary,
-                            || FontWeight(theme::FONT_BODY.weight),
+                            || FontWeight(theme::FONT_TREE.weight),
                         )),
                 )
         },

@@ -1066,6 +1066,8 @@ fn nameless() -> Game {
         app: 570,
         name: String::new(),
         name_zh: None,
+        icon: None,
+        wide: None,
     }
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::view::{Game, Playing};
 
 fn state(muted: bool, off: bool) -> ClientMsg {
     ClientMsg::SetState(VoiceState {
@@ -390,7 +391,7 @@ fn the_game_played_goes_out_only_while_shared() {
     let mut t = T::new();
     let link = t.online(A, vec![]);
     let game = Game::new(570, "Dota 2", Some("刀塔 2"));
-    let playing = |playing: &Option<Game>| ClientMsg::SetPlaying(playing.clone());
+    let playing = |playing: &Option<Game>| ClientMsg::SetPlaying(playing.clone().map(|g| g.named));
     let quiet = Vec::<&ClientMsg>::new();
 
     let out = t.act(Action::SetPlaying(game.clone()));
@@ -412,21 +413,6 @@ fn the_game_played_goes_out_only_while_shared() {
     assert_eq!(sends(&t.act(Action::SetShareGame(true))), quiet);
 }
 
-/// A game no server would take is none.
-#[test]
-fn a_game_that_does_not_hold_never_goes_out() {
-    let mut t = T::new();
-    t.online(A, vec![]);
-    t.act(Action::SetShareGame(true));
-    let bad = Game {
-        app: 570,
-        name: String::new(),
-        name_zh: None,
-    };
-    let out = t.act(Action::SetPlaying(Some(bad)));
-    assert_eq!(sends(&out), Vec::<&ClientMsg>::new());
-}
-
 /// A server before wire revision 6 hears of no game.
 #[test]
 fn a_server_before_rev_6_hears_no_game() {
@@ -444,7 +430,13 @@ fn a_server_before_rev_6_hears_no_game() {
 fn members_show_the_game_the_server_says() {
     let mut t = T::new();
     let bob = UserId([2; 32]);
-    let game = Game::new(570, "Dota 2", None);
+    let game = howl_proto::Game::new(570, "Dota 2", Some("刀塔 2"));
+    let dota = Some(Playing {
+        name: "Dota 2".into(),
+        name_zh: Some("刀塔 2".into()),
+        icon: None,
+        wide: None,
+    });
     let shown = |t: &mut T| {
         let room = t.room(A);
         let m = room.members.iter().find(|m| m.id == bob).unwrap();
@@ -457,14 +449,10 @@ fn members_show_the_game_the_server_says() {
             ..user(2, 1)
         }],
     );
-    assert_eq!(shown(&mut t), game, "as the Welcome says");
-    for playing in [None, game] {
-        let msg = ServerMsg::Playing {
-            id: bob,
-            playing: playing.clone(),
-        };
-        t.msg(A, link, msg);
-        assert_eq!(shown(&mut t), playing);
+    assert_eq!(shown(&mut t), dota, "as the Welcome says");
+    for (playing, shows) in [(None, None), (game, dota)] {
+        t.msg(A, link, ServerMsg::Playing { id: bob, playing });
+        assert_eq!(shown(&mut t), shows);
     }
 }
 

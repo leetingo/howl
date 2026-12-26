@@ -9,6 +9,7 @@
 //! the channel that would take them shows an accent outline.
 
 use howl_ui::core::{Channel, ChannelId, Member, Room, Server, ServerKey};
+use howl_ui::images::Shown;
 use howl_ui::invite::FieldProblem;
 use howl_ui::language::Word;
 use howl_ui::live::{confirmed, core};
@@ -25,8 +26,9 @@ use crate::controls::{Button, button};
 use crate::drag;
 use crate::look::{self, header_key};
 use crate::parts::{
-    Typeset, admin_badge, bot_badge, card_avatar, card_selected, card_tertiary, face_of, icon,
-    icon_picture, live_badge, mark_slot, name_line, tip_of, unread_dot, you_tag,
+    Typeset, admin_badge, bot_badge, card_avatar, card_selected, card_tertiary, face_of,
+    game_picture, icon, icon_picture, live_badge, mark_slot, name_line, tip_of, unread_dot,
+    you_tag,
 };
 use crate::popup::{self, ActionMenu, At, MenuItem, action_menu};
 use crate::rail;
@@ -302,7 +304,7 @@ fn name_editor(
                         .test_id(id.as_str())
                         .flex_1()
                         .min_w(px(0.0))
-                        .font(theme::FONT_BODY)
+                        .font(theme::FONT_TREE)
                         .text_color(move || colors().text_primary),
                 ),
         )
@@ -553,7 +555,7 @@ fn channel(
             )
             .child(
                 text(name)
-                    .font(theme::FONT_BODY)
+                    .font(theme::FONT_TREE)
                     .style_with(move |s| s.font_weight(weight()))
                     .text_color(ink)
                     .flex_1()
@@ -618,7 +620,7 @@ fn group(
                         .child(icon(mark, theme::ICON_ROW, card_tertiary))
                         .child(
                             text(title)
-                                .font(theme::FONT_BODY)
+                                .font(theme::FONT_TREE)
                                 .text_color(card_tertiary)
                                 .role(AccessibilityRole::Header)
                                 .flex_1()
@@ -630,15 +632,16 @@ fn group(
     )
 }
 
-/// One person or bot under their channel or group (28 high, one tree step
-/// in, on the guide line under its icon): the avatar with the speaking
-/// ring, the name, which a speaker shows strong in the accent, 你 after
-/// this user's, 机器人 after a bot's, the game they play in the room these
-/// leave, then the 直播 tag and the mic or sound mark. A press or a right
-/// click opens their popover against the row, or a bot's card; this user's
-/// own row opens nothing. On a server that knows a status, the avatar
-/// shows its dot, and the hover the status, its text and the game whole.
-/// A drag takes them to another channel, as `drag` allows.
+/// One person or bot under their channel or group (one tree step in, on
+/// the guide line under its icon): the avatar with the speaking ring, the
+/// name, which a speaker shows strong in the accent, 你 after this user's,
+/// 机器人 after a bot's, then the 直播 tag and the mic or sound mark. While
+/// they play, the game has a line of its own under all of these, its icon
+/// first, and the row the height of two. A press or a right click opens
+/// their popover against the row, or a bot's card; this user's own row
+/// opens nothing. On a server that knows a status, the avatar shows its
+/// dot, and the hover the status, its text and the game whole. A drag takes
+/// them to another channel, as `drag` allows.
 fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
     let at = element_ref();
     // As in `channel`: each read of the room copies it.
@@ -653,6 +656,11 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
     let speaking = move || mark() == Mark::Speaking;
     let mine = computed(move || state.live.room().is_some_and(|r| r.me == m.with(|m| m.id)));
     let mine = move || mine.get();
+    let plays = computed(move || m.with(|m| m.playing.is_some()));
+    let plays = move || plays.get();
+    let icon =
+        computed(move || m.with(|m| images::game_picture(m.playing.as_ref()?.icon.as_ref())));
+    motion::arrange_on(move || (plays(), icon.with(Option::is_some)));
     let open = move || {
         let id = m.with(|m| m.id);
         state.volume.get().is_some_and(|(_, u, _)| u == id)
@@ -674,12 +682,18 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
         } else if mine() {
             theme::weight(theme::WEIGHT_MEDIUM)
         } else {
-            FontWeight(theme::FONT_BODY.weight)
+            FontWeight(theme::FONT_TREE.weight)
         }
     };
     view()
         .relative()
-        .h(px(theme::ROW_MEMBER))
+        .h(move || {
+            px(if plays() {
+                theme::ROW_TWO_LINE
+            } else {
+                theme::ROW_MEMBER
+            })
+        })
         .map(|v| motion::enter(v, -theme::SPACE_2, 1.0))
         .child(
             // The guide line under the channel's icon.
@@ -769,51 +783,78 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
                     view()
                         .flex_1()
                         .min_w(px(0.0))
-                        .flex_row()
-                        .items_center()
-                        .gap(px(theme::SPACE_3))
-                        .child(name_line(
-                            move || m.get().name,
-                            move || m.get().suffix,
-                            false,
-                            theme::FONT_BODY,
-                            ink,
-                            weight,
-                        ))
-                        .child(when(mine, you_tag))
-                        .child(when(move || m.get().admin, admin_badge))
-                        .child(when(move || m.get().bot, bot_badge))
-                        .child(when(move || m.get().playing.is_some(), move || game(m))),
-                )
-                .child(when(
-                    move || m.get().sharing.is_some(),
-                    move || {
-                        let watchable = move || state.live.can_watch(&m.get());
-                        let label = move || share::badge_label(watchable(), &m.get());
-                        live_badge(watchable, label, move || {
-                            state.watch_share(&m.get_untracked())
-                        })
-                    },
-                ))
-                .child(mark_slot(mark)),
+                        .gap(px(theme::SPACE_HAIRLINE))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(theme::SPACE_4))
+                                .child(
+                                    view()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(theme::SPACE_3))
+                                        .child(name_line(
+                                            move || m.get().name,
+                                            move || m.get().suffix,
+                                            false,
+                                            theme::FONT_TREE,
+                                            ink,
+                                            weight,
+                                        ))
+                                        .child(when(mine, you_tag))
+                                        .child(when(move || m.get().admin, admin_badge))
+                                        .child(when(move || m.get().bot, bot_badge)),
+                                )
+                                .child(when(
+                                    move || m.get().sharing.is_some(),
+                                    move || {
+                                        let watchable = move || state.live.can_watch(&m.get());
+                                        let label =
+                                            move || share::badge_label(watchable(), &m.get());
+                                        live_badge(watchable, label, move || {
+                                            state.watch_share(&m.get_untracked())
+                                        })
+                                    },
+                                ))
+                                .child(mark_slot(mark)),
+                        )
+                        .child(when(plays, move || game(m, move || icon.get()))),
+                ),
         )
 }
 
-/// The game a person plays, after their name and tags. It asks for no
-/// width of its own and takes what they leave, so a name is cut only once
-/// no game shows. The row's value says it to a screen reader.
-fn game(m: ReadSignal<Member>) -> impl IntoElement {
-    text(move || {
+/// The game a person plays, the second line of their row, as wide as the
+/// row lets it: the `icon`, then the name. The row's value says it to a
+/// screen reader.
+fn game(
+    m: ReadSignal<Member>,
+    icon: impl Fn() -> Option<Shown> + Copy + 'static,
+) -> impl IntoElement {
+    let name = move || {
         m.with(|m| m.playing.as_ref().map(|g| scene::game_name(g).to_owned()))
             .unwrap_or_default()
-    })
-    .font(theme::FONT_NOTE)
-    .text_color(card_tertiary)
-    .truncate()
-    .flex_1()
-    .min_w(px(0.0))
-    .accessibility_elements_hidden(true)
-    .test_id("game")
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(theme::SPACE_3))
+        .map(|v| motion::enter(v, -theme::SPACE_2, 1.0))
+        .accessibility_elements_hidden(true)
+        .test_id("game")
+        .child(game_picture(
+            icon,
+            (theme::GAME_ICON, theme::GAME_ICON),
+            theme::RADIUS_TAG,
+        ))
+        .child(
+            text(name)
+                .font(theme::FONT_META)
+                .text_color(card_tertiary)
+                .one_line(),
+        )
 }
 
 /// The hover of a person's row: the status, and under it the game.

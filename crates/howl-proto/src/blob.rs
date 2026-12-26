@@ -1,6 +1,7 @@
-//! Blobs: chat pictures, stickers, avatars, icons and chat files, named by their
-//! SHA-256; the link that carries their bytes; and the headers of a JPEG and
-//! a WebP, which a server checks without decoding a pixel.
+//! Blobs: chat pictures, stickers, avatars, icons, the pictures of games and
+//! chat files, named by their SHA-256; the link that carries their bytes;
+//! and the headers of a JPEG and a WebP, which a server checks without
+//! decoding a pixel.
 
 use std::fmt;
 use std::time::Duration;
@@ -27,6 +28,13 @@ pub const AVATAR_SIDE: u16 = 256;
 pub const STILL_SIDE: u16 = 480;
 /// The longest side of a sticker.
 pub const STICKER_SIDE: u16 = 320;
+/// The width and the height of a game's icon, as Steam's own files hold it.
+pub const GAME_ICON_SIDE: u16 = 32;
+/// The largest icon of a game.
+pub const MAX_GAME_ICON: usize = 8 * 1024;
+/// The width and the height of a game's wide picture, as Steam's own files
+/// hold it.
+pub const GAME_WIDE: (u16, u16) = (460, 215);
 /// The largest sticker, a WebP. An animated emoji of 1.8 s measured
 /// 256 KB.
 pub const MAX_STICKER: usize = 512 * 1024;
@@ -42,7 +50,8 @@ pub const STICKER_FRAME: Duration = Duration::from_millis(50);
 /// The largest JPEG of a share's still. It goes on the control link, which
 /// carries every message, so it is half what a blob's thumbnail may be.
 pub const MAX_STILL: usize = 32 * 1024;
-/// The largest thumbnail, avatar or icon: about 3 times the measured ones.
+/// The largest thumbnail, avatar, icon or wide picture of a game: about 3
+/// times the measured ones.
 pub const MAX_SMALL: usize = 64 * 1024;
 /// The bytes in one `Data`, which must fit one message.
 pub const PART: usize = 60 * 1024;
@@ -143,6 +152,10 @@ pub enum Purpose {
     File,
     /// A sticker, still or moving.
     Sticker,
+    /// The icon of the game a user plays.
+    GameIcon,
+    /// The wide picture of the game a user plays.
+    GameWide,
 }
 
 /// The images a blob may be: a JPEG for a picture, a WebP for a sticker.
@@ -183,15 +196,16 @@ impl Purpose {
         let is = |format, side| {
             image.is_some_and(|i| i.format == format && within(i.width, i.height, side))
         };
+        let exact =
+            |sides| image.is_some_and(|i| i.format == Format::Jpeg && (i.width, i.height) == sides);
         let shows = match self {
             Self::Full => is(Format::Jpeg, MAX_SIDE),
             Self::Thumb => is(Format::Jpeg, THUMB_SIDE),
-            Self::Avatar => {
-                is(Format::Jpeg, AVATAR_SIDE)
-                    && image.is_some_and(|i| (i.width, i.height) == (AVATAR_SIDE, AVATAR_SIDE))
-            }
+            Self::Avatar => exact((AVATAR_SIDE, AVATAR_SIDE)),
             Self::File => true,
             Self::Sticker => is(Format::Webp, STICKER_SIDE),
+            Self::GameIcon => exact((GAME_ICON_SIDE, GAME_ICON_SIDE)),
+            Self::GameWide => exact(GAME_WIDE),
         };
         shows && size <= self.largest()
     }
@@ -200,9 +214,10 @@ impl Purpose {
     pub fn largest(self) -> usize {
         match self {
             Self::Full => MAX_PICTURE,
-            Self::Thumb | Self::Avatar => MAX_SMALL,
+            Self::Thumb | Self::Avatar | Self::GameWide => MAX_SMALL,
             Self::File => MAX_FILE,
             Self::Sticker => MAX_STICKER,
+            Self::GameIcon => MAX_GAME_ICON,
         }
     }
 }
@@ -691,6 +706,17 @@ mod tests {
         assert!(!Purpose::Sticker.allows(jpeg(256, 256), 100));
         for purpose in [Purpose::Full, Purpose::Thumb, Purpose::Avatar] {
             assert!(!purpose.allows(webp(256, 256), 100), "{purpose:?}");
+        }
+        for (purpose, (width, height), most) in [
+            (Purpose::GameIcon, (32, 32), MAX_GAME_ICON),
+            (Purpose::GameWide, (460, 215), MAX_SMALL),
+        ] {
+            assert!(purpose.allows(jpeg(width, height), most), "{purpose:?}");
+            assert!(!purpose.allows(jpeg(width, height), most + 1));
+            assert!(!purpose.allows(jpeg(width - 1, height), 100));
+            assert!(!purpose.allows(jpeg(width, height + 1), 100));
+            assert!(!purpose.allows(webp(width, height), 100));
+            assert!(!purpose.allows(None, 100));
         }
     }
 

@@ -506,9 +506,9 @@ struct Budgets {
     /// link's requests change that.
     off: bool,
     /// The session's channel, name, avatar, availability and game as the hub
-    /// has them, but for an avatar it refused. This link's requests change
-    /// them, and the channel follows the hub's word too, as an admin may
-    /// move the user.
+    /// has them, but for an avatar it refused and a game's pictures it left
+    /// out. This link's requests change them, and the channel follows the
+    /// hub's word too, as an admin may move the user.
     channel: Option<ChannelId>,
     /// The moves the hub has and has not answered: until it has, its word
     /// on the channel is older than the last of them.
@@ -1604,6 +1604,8 @@ mod tests {
             app,
             name: name.into(),
             name_zh: zh.map(Into::into),
+            icon: None,
+            wide: None,
         };
         for bad in [
             game(0, "Dota 2", None),

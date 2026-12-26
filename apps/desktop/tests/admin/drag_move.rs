@@ -6,7 +6,8 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use howl_client::{Action, ServerKey, Token};
+use howl_client::{Action, Game, ServerKey, Token};
+use howl_ui::theme;
 use nsh_core::geometry::{point, px};
 use nsh_testing::{DragOptions, Headless, TouchAction, TouchPointer};
 
@@ -98,6 +99,37 @@ fn an_admin_drags_someone_onto_another_channel() {
     let by = between(&app, card, &channel("闲聊"));
     app.drag(card, by, DragOptions::default()).unwrap();
     until(&mut app, "Bob in 闲聊", |a| under(a, "Bob", "闲聊", None));
+}
+
+/// The second line of a person who plays is their channel's as the first
+/// is: a drop on it lands there.
+#[test]
+fn a_drop_on_the_game_of_a_person_lands_in_their_channel() {
+    let (addr, key, admin, mut invites) = members_only_server_with(1);
+    let dirs = tempfile::tempdir().unwrap();
+    let mut app = start(crate::support::config(
+        dirs.path().join("me"),
+        addr,
+        key,
+        invites.pop(),
+    ));
+    let me = "id:tree >> label:林舟（你）";
+    app.wait_id(me);
+    let bob = dirs.path().join("bob");
+    let bob = Peer::join_with_invite(&bob, addr, key, "Bob", 1, false, Some(admin));
+    bob.client.act(Action::SetShareGame(true));
+    bob.client
+        .act(Action::SetPlaying(Game::new(730, "Counter-Strike 2", None)));
+    let game = "id:tree >> id:game";
+    app.wait_id(game);
+    app.settle();
+    let by = between(&app, me, game);
+    app.drag(me, by, DragOptions::default()).unwrap();
+    until(&mut app, "this user in 游戏开黑", |a| {
+        under(a, "Bob，管理员", "游戏开黑", Some("自习室"))
+            && a.screen().count("id:people >> text:林舟") == Ok(1)
+            && a.screen().count("id:people >> text:Bob") == Ok(1)
+    });
 }
 
 #[test]
@@ -277,14 +309,16 @@ fn a_drop_lands_on_the_channel_under_the_pointer_now() {
 #[test]
 fn a_drop_follows_the_list_as_it_scrolls() {
     let (mut app, room) = admin_app();
-    let _crowd: Vec<_> = (1..=16)
+    let _crowd: Vec<_> = (1..=14)
         .map(|i| member(&mut app, &room, &format!("M{i:02}"), 0))
         .collect();
     let to = mid(&app, &channel("游戏开黑"));
     let by = between(&app, &row("M01"), &channel("游戏开黑"));
     app.drag_and_hold(&row("M01"), by, DragOptions::default())
         .unwrap();
-    app.wheel("id:tree", point(px(0.0), px(31.0))).unwrap();
+    let one_channel = theme::ROW_CHANNEL + theme::SPACE_HAIRLINE;
+    app.wheel("id:tree", point(px(0.0), px(one_channel)))
+        .unwrap();
     until(&mut app, "the list scrolled", |a| {
         block_at(a, to.1) == Some("自习室")
     });

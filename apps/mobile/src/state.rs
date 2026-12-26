@@ -411,7 +411,7 @@ impl Shell for State {
 
 impl State {
     #[cfg(test)]
-    fn new() -> State {
+    pub(crate) fn new() -> State {
         State::with_dir(PathBuf::new())
     }
 

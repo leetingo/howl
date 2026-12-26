@@ -24,9 +24,11 @@
 //! microphone gone), settings-voice-idle (out of voice),
 //! settings-profile-picture (an avatar set), settings-profile-servers
 //! (在各服务器显示为 open), settings-identity-export (身份文件's export
-//! form), drag (Bob held over 游戏开黑), dropped, status (暂离 and 请勿打扰 dots, and games), status-menu
-//! (the dock's menu, with the screen whole), status-tooltip (a status text
-//! and a game on hover) and voice-off (离开语音). The extensions flow saves ext-bot (Dice's 机器人 tag in
+//! form), drag (Bob held over 游戏开黑), dropped, status (暂离 and
+//! 请勿打扰 dots, and games with their pictures), status-menu (the dock's
+//! menu, with the screen whole), status-tooltip (a status text and a game on
+//! hover), voice-off (离开语音) and person-card (Kai's, with their game and
+//! its picture). The extensions flow saves ext-bot (Dice's 机器人 tag in
 //! the tree and the chat), then the server settings: ext-list (扩展, Echo
 //! waiting over Dice approved), ext-page (Echo's page, waiting),
 //! ext-page-active, ext-page-disabled, ext-wants-more (请求新权限) and
@@ -1762,6 +1764,15 @@ mod macos {
                     .any(|e| e.id == "dock-call" && e.label == "游戏开黑，杭州")
         })
         .await;
+        // Kai's card says the game whole, as one text.
+        assert!(on_main(|| press("Kai")).await, "AXPress on Kai");
+        until("Kai's card with the game", |t| {
+            t.iter().any(|e| {
+                e.id == "now-playing" && e.value == "正在玩 Warhammer 40,000: Space Marine 2"
+            })
+        })
+        .await;
+        shot("person-card").await;
         println!("ok");
         std::process::exit(0);
     }
@@ -2843,7 +2854,7 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
             check_updates: false,
         });
         if flow == "presence" {
-            use howl_client::{Action, Availability, Game};
+            use howl_client::{Action, Availability, Game, harness::with_art};
             peers[1]
                 .client
                 .act(Action::SetAvailability(Availability::Away));
@@ -2859,7 +2870,8 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
             ] {
                 let client = &peers[who].client;
                 client.act(Action::SetShareGame(true));
-                client.act(Action::SetPlaying(Game::new(app, name, name_zh)));
+                let game = Game::new(app, name, name_zh).map(|g| with_art(g, who as u8));
+                client.act(Action::SetPlaying(game));
             }
         }
         let root = match flow {

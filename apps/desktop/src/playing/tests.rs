@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::fixture::{DOTA, v41};
+use super::fixture::{DOTA, jpeg, v41};
 use super::*;
 
 fn info(kind: &str) -> AppInfo {
@@ -85,4 +85,37 @@ fn a_game_is_looked_up_until_steams_data_tells_of_it() {
     assert_eq!(finder.game(&steam), game, "kept while it runs");
     assert_eq!(finder.game(&Steam::default()), None, "the game ended");
     assert_eq!(finder.game(&steam), None, "looked up again");
+}
+
+/// The game is told of before its pictures are read, then with them, and
+/// they are read once for each time it starts.
+#[test]
+fn a_games_pictures_follow_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("appcache");
+    let art = cache.join("librarycache/570");
+    std::fs::create_dir_all(&art).unwrap();
+    std::fs::write(cache.join("appinfo.vdf"), v41(&[DOTA])).unwrap();
+    std::fs::write(art.join("header.jpg"), jpeg(460, 215)).unwrap();
+    let steam = Steam {
+        alive: true,
+        running_app: 570,
+        app_flag: true,
+        dir: dir.path().into(),
+    };
+    let mut finder = Finder::default();
+    let named = Game::new(570, "Dota 2", Some("刀塔 2"));
+    assert_eq!(finder.game(&steam), named);
+    assert!(finder.lacks_art());
+    finder.read_art(&steam);
+    let game = finder.game(&steam).unwrap();
+    assert_eq!(game.wide.as_deref(), Some(&jpeg(460, 215)[..]));
+    assert_eq!(game.icon, None);
+    assert!(
+        !finder.lacks_art(),
+        "a missing icon is not looked for again"
+    );
+    finder.game(&Steam::default());
+    assert_eq!(finder.game(&steam), named, "started again");
+    assert!(finder.lacks_art());
 }
