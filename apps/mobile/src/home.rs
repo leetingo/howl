@@ -14,7 +14,7 @@ use howl_ui::language::Word;
 use howl_ui::live::{self, core};
 use howl_ui::motion::{self, Feedback, Highlight};
 use howl_ui::scene::{self, Mark, Phase, PhaseAction, full_name, spoken_person};
-use howl_ui::theme::{PHONE, SPACE_4, colors, dimmed, weight};
+use howl_ui::theme::{PHONE, SPACE_2, SPACE_4, colors, dimmed, weight};
 use howl_ui::update::AvailableUpdate;
 use howl_ui::{icons, images, share, strings};
 use nsh_core::LiveRegion;
@@ -750,6 +750,9 @@ fn channel(state: State, id: ChannelId, current: Highlight<ChannelId>) -> impl I
         ))
 }
 
+/// One person or bot in the tree: the avatar, the name with its tags, then
+/// LIVE and the mark. While they play, the game has a line of its own under
+/// all of these, and the row the height of two.
 fn person(state: State, id: UserId) -> impl IntoElement {
     let shown = state.person(id);
     let member = move || shown.get().map(|p| p.member);
@@ -769,10 +772,19 @@ fn person(state: State, id: UserId) -> impl IntoElement {
         let playing = member()?.playing?;
         Some(scene::game_name(&playing).to_owned())
     };
+    let plays = computed(move || game().is_some());
+    let plays = move || plays.get();
+    motion::arrange_on(plays);
     let l = &PHONE;
     let row = view()
         .relative()
-        .h(px(styled(l.row, l.material_row)))
+        .h(move || {
+            px(if plays() {
+                l.row_two_line
+            } else {
+                styled(l.row, l.material_row)
+            })
+        })
         .pl(px(l.tree_person))
         .pr(px(l.channel_row_x))
         .flex_row()
@@ -808,48 +820,55 @@ fn person(state: State, id: UserId) -> impl IntoElement {
             view()
                 .flex_1()
                 .min_w(px(0.0))
-                .flex_row()
-                .items_center()
-                .gap(px(l.tag_gap))
                 .child(
-                    label(name, l.body)
-                        .style_with(move |s| {
-                            let (w, c) = if speaking() {
-                                (l.semibold, colors().text_primary)
-                            } else if me() {
-                                (l.medium, colors().text_primary)
-                            } else {
-                                (l.regular, colors().text_secondary)
-                            };
-                            s.font_weight(weight(w)).text_color(c)
-                        })
-                        .truncate()
-                        .flex_shrink(1.0),
+                    view()
+                        // The LIVE tag's touch area is taller than the line.
+                        .h(px(l.body_line))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(l.icon_text))
+                        .child(
+                            view()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .flex_row()
+                                .items_center()
+                                .gap(px(l.tag_gap))
+                                .child(
+                                    label(name, l.body)
+                                        .style_with(move |s| {
+                                            let (w, c) = if speaking() {
+                                                (l.semibold, colors().text_primary)
+                                            } else if me() {
+                                                (l.medium, colors().text_primary)
+                                            } else {
+                                                (l.regular, colors().text_secondary)
+                                            };
+                                            s.font_weight(weight(w)).text_color(c)
+                                        })
+                                        .truncate()
+                                        .flex_shrink(1.0),
+                                )
+                                .child(when(me, you_tag))
+                                .child(when(admin, admin_tag))
+                                .child(when(bot, bot_tag)),
+                        )
+                        .child(when(
+                            move || member().is_some_and(|m| m.sharing.is_some()),
+                            move || live_badge(state, id),
+                        ))
+                        .child(voice_mark(mark)),
                 )
-                .child(when(me, you_tag))
-                .child(when(admin, admin_tag))
-                .child(when(bot, bot_tag))
-                // It asks for no width of its own and takes what the name
-                // and the tags leave, so a name is cut only once no game
-                // shows.
-                .child(when(
-                    move || game().is_some(),
-                    move || {
-                        label(move || game().unwrap_or_default(), l.footnote)
-                            .text_color(move || colors().text_tertiary)
-                            .truncate()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .accessibility_elements_hidden(true)
-                            .test_id("game")
-                    },
-                )),
-        )
-        .child(when(
-            move || member().is_some_and(|m| m.sharing.is_some()),
-            move || live_badge(state, id),
-        ))
-        .child(voice_mark(mark));
+                .child(when(plays, move || {
+                    label(move || game().unwrap_or_default(), l.footnote)
+                        .line_height(px(l.body_line))
+                        .text_color(move || colors().text_tertiary)
+                        .truncate()
+                        .map(|t| motion::enter(t, -SPACE_2, 1.0))
+                        .accessibility_elements_hidden(true)
+                        .test_id("game")
+                })),
+        );
     admin::held(state, id, row)
 }
 

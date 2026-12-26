@@ -1523,14 +1523,11 @@ fn flows(os: Os) -> Vec<&'static str> {
         a.count("id:status-dot") == 0 && named(a, "阿岚，正在说话").is_some()
     });
 
-    // The game a person plays shows after their name in the list, in the
-    // room the name and the mark leave, and in their sheet after 在线; the
-    // row says it once.
+    // The game a person plays shows under their name in the list, and in
+    // their sheet after 在线; the row says it once.
     covered.push(flows::NOW_PLAYING);
     let bob = &_peers[1];
     let row = |s: &str| format!("id:page-home >> {s}");
-    let (name, mark) = (row("text:Bob"), row("id:mic-off"));
-    let before = [&name, &mark].map(|s| place(&app, s));
     assert_eq!(app.count(&row("id:game")), 0, "{os:?}: no one plays");
     let play = |game| bob.client.act(Action::SetPlaying(game));
     bob.client.act(Action::SetShareGame(true));
@@ -1548,17 +1545,6 @@ fn flows(os: Os) -> Vec<&'static str> {
         .filter(|n| n.name.contains("战锤"))
         .count();
     assert_eq!(said, 1, "{os:?}: the row alone says it");
-    assert_eq!(
-        [&name, &mark].map(|s| place(&app, s)),
-        before,
-        "{os:?}: the name and the mark stay"
-    );
-    let ((name_x, _, name_width, _), (mark_x, ..)) = (before[0], before[1]);
-    let (x, _, width, _) = place(&app, &row("id:game"));
-    assert!(
-        x >= name_x + name_width && x + width <= mark_x,
-        "{os:?}: the game between them"
-    );
     app.tap(&format!("role:button[Bob，已闭麦，{plays}]"));
     until(&mut app, "the game in Bob's sheet", |a| {
         nodes(a).iter().any(|n| {
@@ -9927,6 +9913,67 @@ fn one_share_is_watched_at_a_time() {
             count(a, "id:share-view") == 1
                 && count(a, "id:watch") == 1
                 && a.screen().id("id:share-view").ok() != Some(first)
+        });
+    });
+}
+
+/// A person's row in the tree grows by a line for the game they play, as
+/// wide as the row: under LIVE and the mark, which keep their place along
+/// it, and LIVE takes the same taps.
+#[test]
+fn a_game_has_a_line_of_its_own_in_the_tree() {
+    both_os(|os, dir| {
+        let l = &howl_ui::theme::PHONE;
+        let (link, _) = server("杭州");
+        let xu = Peer::sharing_on(&dir.join("xu"), &link, "老许", 0, FakeVideo::phone());
+        xu.client.act(Action::SetMuted(true));
+        let mut app = launch(os, &dir.join("me"), Some(FakeVideo::phone()));
+        welcome(&mut app, &link);
+        let alone = "role:button[老许，已闭麦]".to_owned();
+        let still =
+            |row: &str| ["text:老许", "id:live", "id:mic-off"].map(|s| format!("{row} >> {s}"));
+        until(&mut app, "老许 in the tree", |a| {
+            still(&alone).iter().all(|s| a.count(s) == 1)
+        });
+        let across = |a: &Headless, row: &str| {
+            still(row).map(|s| {
+                let (x, _, width, _) = place(a, &s);
+                (x, width)
+            })
+        };
+        let before = across(&app, &alone);
+        let one = if os == Os::Ios { l.row } else { l.material_row };
+        assert_eq!(place(&app, &alone).3, one, "{os:?}: one line");
+
+        let long = "Warhammer 40,000: Space Marine 2 Anniversary Edition";
+        xu.client.act(Action::SetShareGame(true));
+        xu.client
+            .act(Action::SetPlaying(Game::new(2183900, long, None)));
+        let person = format!("role:button[老许，已闭麦，正在玩 {long}]");
+        let game = format!("{person} >> id:game");
+        until(&mut app, "the game", |a| a.count(&game) == 1);
+        app.settle();
+        assert_eq!(across(&app, &person), before, "{os:?}: along the row");
+        let (left, top, wide, high) = place(&app, &person);
+        assert_eq!(high, 56.0, "{os:?}: two lines");
+        let (x, y, width, line) = place(&app, &game);
+        assert_eq!(x, before[0].0, "{os:?}: under the name's start");
+        assert_eq!(x + width, left + wide - l.channel_row_x, "{os:?}");
+        for s in ["text:老许", "id:mic-off", "id:live >> text:直播"] {
+            let (_, over, _, h) = place(&app, &format!("{person} >> {s}"));
+            assert!(over >= top && over + h <= y, "{os:?}: {s} over the game");
+        }
+        assert!(y + line <= top + high, "{os:?}: in the row");
+
+        // The first launch's guide lies over the tree.
+        app.tap("id:guide-skip");
+        app.wait_gone("id:guide");
+        watch_from_list(&mut app, "观看老许的窗口");
+        until(&mut app, "the watch", |a| a.count("id:share-view") == 1);
+        xu.client.act(Action::SetPlaying(None));
+        to_channels(&mut app);
+        until(&mut app, "one line again", |a| {
+            a.count(&alone) == 1 && place(a, &alone).3 == one
         });
     });
 }
