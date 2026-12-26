@@ -119,6 +119,8 @@ words! {
     STATUS_TEXT: "状态文字", "Status text";
     /// Opens the field for the status text.
     SET_STATUS_TEXT: "设置状态文字…", "Set status text…";
+    /// Over the name of the game a person plays.
+    NOW_PLAYING: "正在玩", "Playing";
     SHARE_GAME: "显示正在玩的游戏", "Show the game I'm playing";
     /// Who sees the game, and which games Howl knows.
     SHARE_GAME_NOTE: "所有服务器的成员都能看到。仅支持 Steam 游戏。",

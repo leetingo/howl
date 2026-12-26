@@ -78,6 +78,22 @@ impl Cell {
             .round()
             .clamp(theme::AVATAR_CARD_MIN, theme::AVATAR_CARD_MAX)
     }
+
+    /// How far under the card's edge the game's line starts: level with
+    /// the mark across from it, or as much higher as a short card needs to
+    /// keep the line off the avatar's speaking ring. In whole points, which
+    /// no screen rounds onto the ring.
+    pub fn game_top(self) -> f32 {
+        let level = theme::SPACE_5 - theme::half(theme::FONT_NOTE.line - theme::ICON_SM);
+        level.min((self.ring_top() - theme::FONT_NOTE.line).floor())
+    }
+
+    /// Where the ring around the avatar starts, under the card's edge.
+    fn ring_top(self) -> f32 {
+        let inside = self.height - 2.0 * theme::BORDER_STRONG;
+        let (gap, line) = theme::ring(self.avatar());
+        theme::half(inside - self.avatar() - theme::SPACE_6) - gap - line
+    }
 }
 
 #[cfg(test)]
@@ -109,6 +125,8 @@ mod tests {
                     assert!(cell.width >= theme::MEMBER_CARD_MIN_WIDTH);
                     assert!(cell.height >= theme::MEMBER_CARD_MIN_HEIGHT);
                     assert!(cell.avatar() + theme::SPACE_16 < cell.height);
+                    let top = cell.game_top();
+                    assert!(top > 0. && top + theme::FONT_NOTE.line <= cell.ring_top());
                 }
                 assert!((width - right).abs() < 0.01);
                 assert!((grid.height - bottom).abs() < 0.01);

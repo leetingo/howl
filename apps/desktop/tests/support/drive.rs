@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -390,6 +391,30 @@ pub fn place(app: &Headless, selector: &str) -> (f32, f32, f32, f32) {
     let l = app.screen().layout(selector).unwrap().expect(selector);
     let b = l.bounds;
     (b.origin.x.0, b.origin.y.0, b.size.width.0, b.size.height.0)
+}
+
+/// Whether a layout animation has moved the view `selector` names since
+/// this call.
+pub fn track_layout_motion(app: &mut Headless, selector: &str) -> Arc<AtomicBool> {
+    let target = app.screen().id(selector).unwrap();
+    let moved = Arc::new(AtomicBool::new(false));
+    let seen = moved.clone();
+    app.observe(move |_, batch| {
+        // A batch can switch transitions before the target's frame.
+        let mut animated = false;
+        for item in &batch.items {
+            match item {
+                MountItem::LayoutAnimation(a) => {
+                    animated = a.update.is_some_and(|t| t.run_ms() > 0.0);
+                }
+                MountItem::Frame { id, .. } if *id == target && animated => {
+                    seen.store(true, Ordering::Relaxed);
+                }
+                _ => {}
+            }
+        }
+    });
+    moved
 }
 
 /// The least size the window `id` was opened with, if it has one.

@@ -26,7 +26,8 @@
 //! (在各服务器显示为 open), settings-identity-export (身份文件's export
 //! form), drag (Bob held over 游戏开黑), dropped, status (暂离 and 请勿打扰 dots, and games), status-menu
 //! (the dock's menu, with the screen whole), status-tooltip (a status text
-//! and a game on hover) and voice-off (离开语音). The extensions flow saves ext-bot (Dice's 机器人 tag in
+//! and a game on hover), voice-off (离开语音) and person-card (Kai's, with
+//! their game). The extensions flow saves ext-bot (Dice's 机器人 tag in
 //! the tree and the chat), then the server settings: ext-list (扩展, Echo
 //! waiting over Dice approved), ext-page (Echo's page, waiting),
 //! ext-page-active, ext-page-disabled, ext-wants-more (请求新权限) and
@@ -1762,6 +1763,15 @@ mod macos {
                     .any(|e| e.id == "dock-call" && e.label == "游戏开黑，杭州")
         })
         .await;
+        // Kai's card says the game whole, as one text.
+        assert!(on_main(|| press("Kai")).await, "AXPress on Kai");
+        until("Kai's card with the game", |t| {
+            t.iter().any(|e| {
+                e.id == "now-playing" && e.value == "正在玩 Warhammer 40,000: Space Marine 2"
+            })
+        })
+        .await;
+        shot("person-card").await;
         println!("ok");
         std::process::exit(0);
     }

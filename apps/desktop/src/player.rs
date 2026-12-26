@@ -18,14 +18,14 @@ use howl_ui::task::owned;
 use howl_ui::theme::{self, colors};
 use howl_ui::{scene, strings};
 use nsh_base::SliderValue;
+use nsh_core::Checked;
 use nsh_core::element::desktop::{WindowRef, current_window};
 use nsh_core::keymap::{OverFocused, When};
 use nsh_core::platform::InputModality;
 use nsh_core::prelude::*;
-use nsh_core::{Checked, TouchEvent, TouchPhase};
 
 use crate::awake::hold_display;
-use crate::controls::{self, Rail};
+use crate::controls::{self, Rail, track_press};
 use crate::parts::{
     Typeset, avatar, blank, face_of, live_tag, screen, seen, tip, tip_of, width_of,
 };
@@ -535,12 +535,7 @@ fn foot(c: Controls) -> View {
                 .pb(px(theme::SPACE_4))
                 .on_mouse_enter(move |_: &MouseEvent| c.over.set(true))
                 .on_mouse_leave(move |_: &MouseEvent| c.over.set(false))
-                // A slider says nothing of a press that has not moved it.
-                .on_touch(move |e: &TouchEvent| match e.phase {
-                    TouchPhase::Start => c.pressed.set(true),
-                    TouchPhase::Move => {}
-                    TouchPhase::End | TouchPhase::Cancel => c.pressed.set(false),
-                })
+                .map(|v| track_press(v, c.pressed))
                 .test_id("watch-bar")
                 .child(line(c))
                 .child(

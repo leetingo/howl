@@ -630,11 +630,12 @@ fn group(
     )
 }
 
-/// One person or bot under their channel or group (28 high, one tree step
-/// in, on the guide line under its icon): the avatar with the speaking
-/// ring, the name, which a speaker shows strong in the accent, 你 after
-/// this user's, 机器人 after a bot's, the game they play in the room these
-/// leave, then the 直播 tag and the mic or sound mark. A press or a right
+/// One person or bot under their channel or group (one tree step in, on
+/// the guide line under its icon): the avatar with the speaking ring, the
+/// name, which a speaker shows strong in the accent, 你 after this user's,
+/// 机器人 after a bot's, then the 直播 tag and the mic or sound mark. While
+/// they play, the game has a line of its own under all of these, and the
+/// row the height of two (44, else 28). A press or a right
 /// click opens their popover against the row, or a bot's card; this user's
 /// own row opens nothing. On a server that knows a status, the avatar
 /// shows its dot, and the hover the status, its text and the game whole.
@@ -653,6 +654,9 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
     let speaking = move || mark() == Mark::Speaking;
     let mine = computed(move || state.live.room().is_some_and(|r| r.me == m.with(|m| m.id)));
     let mine = move || mine.get();
+    let plays = computed(move || m.with(|m| m.playing.is_some()));
+    let plays = move || plays.get();
+    motion::arrange_on(plays);
     let open = move || {
         let id = m.with(|m| m.id);
         state.volume.get().is_some_and(|(_, u, _)| u == id)
@@ -679,7 +683,13 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
     };
     view()
         .relative()
-        .h(px(theme::ROW_MEMBER))
+        .h(move || {
+            px(if plays() {
+                theme::ROW_TWO_LINE
+            } else {
+                theme::ROW_MEMBER
+            })
+        })
         .map(|v| motion::enter(v, -theme::SPACE_2, 1.0))
         .child(
             // The guide line under the channel's icon.
@@ -769,39 +779,51 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
                     view()
                         .flex_1()
                         .min_w(px(0.0))
-                        .flex_row()
-                        .items_center()
-                        .gap(px(theme::SPACE_3))
-                        .child(name_line(
-                            move || m.get().name,
-                            move || m.get().suffix,
-                            false,
-                            theme::FONT_BODY,
-                            ink,
-                            weight,
-                        ))
-                        .child(when(mine, you_tag))
-                        .child(when(move || m.get().admin, admin_badge))
-                        .child(when(move || m.get().bot, bot_badge))
-                        .child(when(move || m.get().playing.is_some(), move || game(m))),
-                )
-                .child(when(
-                    move || m.get().sharing.is_some(),
-                    move || {
-                        let watchable = move || state.live.can_watch(&m.get());
-                        let label = move || share::badge_label(watchable(), &m.get());
-                        live_badge(watchable, label, move || {
-                            state.watch_share(&m.get_untracked())
-                        })
-                    },
-                ))
-                .child(mark_slot(mark)),
+                        .gap(px(theme::SPACE_HAIRLINE))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(theme::SPACE_4))
+                                .child(
+                                    view()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(theme::SPACE_3))
+                                        .child(name_line(
+                                            move || m.get().name,
+                                            move || m.get().suffix,
+                                            false,
+                                            theme::FONT_BODY,
+                                            ink,
+                                            weight,
+                                        ))
+                                        .child(when(mine, you_tag))
+                                        .child(when(move || m.get().admin, admin_badge))
+                                        .child(when(move || m.get().bot, bot_badge)),
+                                )
+                                .child(when(
+                                    move || m.get().sharing.is_some(),
+                                    move || {
+                                        let watchable = move || state.live.can_watch(&m.get());
+                                        let label =
+                                            move || share::badge_label(watchable(), &m.get());
+                                        live_badge(watchable, label, move || {
+                                            state.watch_share(&m.get_untracked())
+                                        })
+                                    },
+                                ))
+                                .child(mark_slot(mark)),
+                        )
+                        .child(when(plays, move || game(m))),
+                ),
         )
 }
 
-/// The game a person plays, after their name and tags. It asks for no
-/// width of its own and takes what they leave, so a name is cut only once
-/// no game shows. The row's value says it to a screen reader.
+/// The game a person plays, the second line of their row, as wide as the
+/// row lets it. The row's value says it to a screen reader.
 fn game(m: ReadSignal<Member>) -> impl IntoElement {
     text(move || {
         m.with(|m| m.playing.as_ref().map(|g| scene::game_name(g).to_owned()))
@@ -810,8 +832,7 @@ fn game(m: ReadSignal<Member>) -> impl IntoElement {
     .font(theme::FONT_NOTE)
     .text_color(card_tertiary)
     .truncate()
-    .flex_1()
-    .min_w(px(0.0))
+    .map(|t| motion::enter(t, -theme::SPACE_2, 1.0))
     .accessibility_elements_hidden(true)
     .test_id("game")
 }

@@ -20,6 +20,7 @@ use howl_ui::scene::{self, Mark};
 use howl_ui::strings;
 use howl_ui::task::owned;
 use howl_ui::theme::{self, colors};
+use nsh_core::AccessibilityValue;
 use nsh_core::prelude::*;
 
 use crate::look::{self, header_key};
@@ -290,8 +291,9 @@ fn cards(state: State, notes: Memo<Vec<Member>>) -> impl IntoElement {
 }
 
 /// One person: the avatar in the middle, the name at the bottom left with
-/// 你 after this user's, 机器人 after a bot's, and the mic or sound mark at
-/// the top right. A speaker's card has the accent edge and name. A press
+/// 你 after this user's, 机器人 after a bot's, the game they play at the top
+/// left, and the mic or sound mark at the top right. A speaker's card has
+/// the accent edge and name. A press
 /// opens their popover; a right click their menu. This user's own opens
 /// nothing, but while they share it holds the preview, which a press puts
 /// big on the stage. A drag onto a channel in the column moves them there.
@@ -311,6 +313,14 @@ fn card(
     let mine = move || mine.get();
     let preview = computed(move || mine() && share::previews(state) && !state.preview_big.get());
     let preview = move || preview.get();
+    // No game over the preview's picture.
+    let game = computed(move || {
+        let shown = !preview();
+        m.with(|m| {
+            let game = m.playing.as_ref().filter(|_| shown)?;
+            Some(scene::game_name(game).to_owned())
+        })
+    });
     let label = move || {
         let label = scene::spoken_person(&m.get(), mine(), mark());
         if preview() {
@@ -375,6 +385,12 @@ fn card(
             }
         })
         .label(label)
+        .accessibility_value(move || {
+            game.get().map(|name| AccessibilityValue {
+                text: Some(strings::playing(&name).into()),
+                ..AccessibilityValue::default()
+            })
+        })
         .focusable(actionable)
         .test_id("member-card")
         .element_ref(&source)
@@ -455,6 +471,23 @@ fn card(
                         .child(when(move || m.get().bot, bot_badge)),
                 ),
         )
+        .child(when(
+            move || game.with(Option::is_some),
+            move || {
+                text(move || game.get().unwrap_or_default())
+                    .font(theme::FONT_NOTE)
+                    .text_color(move || colors().text_secondary)
+                    .truncate()
+                    .map(|t| motion::enter(t, -theme::SPACE_2, 1.0))
+                    .absolute()
+                    .top(move || px(cell().game_top()))
+                    // Over the start of the name, up to the mark.
+                    .left(px(theme::SPACE_4 + theme::SPACE_2))
+                    .right(px(theme::SPACE_5 + theme::ICON_SM + theme::SPACE_4))
+                    .accessibility_elements_hidden(true)
+                    .test_id("card-game")
+            },
+        ))
         .child(
             view()
                 .absolute()

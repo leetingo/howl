@@ -6,7 +6,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use howl_client::{Action, ServerKey, Token};
+use howl_client::{Action, Game, ServerKey, Token};
 use nsh_core::geometry::{point, px};
 use nsh_testing::{DragOptions, Headless, TouchAction, TouchPointer};
 
@@ -98,6 +98,37 @@ fn an_admin_drags_someone_onto_another_channel() {
     let by = between(&app, card, &channel("闲聊"));
     app.drag(card, by, DragOptions::default()).unwrap();
     until(&mut app, "Bob in 闲聊", |a| under(a, "Bob", "闲聊", None));
+}
+
+/// The second line of a person who plays is their channel's as the first
+/// is: a drop on it lands there.
+#[test]
+fn a_drop_on_the_game_of_a_person_lands_in_their_channel() {
+    let (addr, key, admin, mut invites) = members_only_server_with(1);
+    let dirs = tempfile::tempdir().unwrap();
+    let mut app = start(crate::support::config(
+        dirs.path().join("me"),
+        addr,
+        key,
+        invites.pop(),
+    ));
+    let me = "id:tree >> label:林舟（你）";
+    app.wait_id(me);
+    let bob = dirs.path().join("bob");
+    let bob = Peer::join_with_invite(&bob, addr, key, "Bob", 1, false, Some(admin));
+    bob.client.act(Action::SetShareGame(true));
+    bob.client
+        .act(Action::SetPlaying(Game::new(730, "Counter-Strike 2", None)));
+    let game = "id:tree >> id:game";
+    app.wait_id(game);
+    app.settle();
+    let by = between(&app, me, game);
+    app.drag(me, by, DragOptions::default()).unwrap();
+    until(&mut app, "this user in 游戏开黑", |a| {
+        under(a, "Bob，管理员", "游戏开黑", Some("自习室"))
+            && a.screen().count("id:people >> text:林舟") == Ok(1)
+            && a.screen().count("id:people >> text:Bob") == Ok(1)
+    });
 }
 
 #[test]

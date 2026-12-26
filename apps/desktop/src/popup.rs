@@ -40,6 +40,7 @@ use nsh_core::{
     TransformOrigin,
 };
 
+use crate::controls::track_press;
 use crate::look;
 use crate::parts::{Typeset, fluent, icon, tip, width_of};
 
@@ -354,11 +355,20 @@ fn panel<T: Copy + PartialEq + 'static>(
     // Its height with nothing in the way, once it was laid out so.
     let height = signal(None::<f32>);
     let wide = move || width().min(window.get().width.0 - 2.0 * theme::POPUP_MARGIN);
+    // What it hangs on may move while the pointer is down on it, and its
+    // keys must not slide from under a press: it follows once that ends.
+    let pressed_on = signal(false);
+    let last = stored(None);
     let fit = computed(move || {
+        if pressed_on.get() {
+            return last.get();
+        }
         let extent = size(px(wide()), px(height.get().unwrap_or(0.0)));
-        anchor
+        let fit = anchor
             .get()
-            .map(|at| fitted(at, extent, window.get(), spot))
+            .map(|at| fitted(at, extent, window.get(), spot));
+        last.replace(fit);
+        fit
     });
     // Neither outlives the sight of its key. A menu does not outlive a move
     // of it either, as when the page under it scrolls: its scroll area may
@@ -426,8 +436,7 @@ fn panel<T: Copy + PartialEq + 'static>(
         .on_cancel(close)
         .on_position(move |pos: &OverlayPosition| position.set(Some(*pos)));
     let grown = presence.progress;
-    let surface = presence
-        .layer(surface)
+    let surface = track_press(presence.layer(surface), pressed_on)
         .w(move || px(wide()))
         .max_h(move || px(most()))
         .on_layout(move |b: &Bounds<Points>| {

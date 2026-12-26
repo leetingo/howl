@@ -127,7 +127,7 @@ fn full_screen_chat_reverses_and_reduced_motion_skips_the_exit() {
     let picture = app.screen().id("id:share-view").unwrap();
     let width = place(&app, "id:share-view").2;
     let toggle = "id:fullscreen >> id:chat-toggle";
-    let moved = super::stage::track_layout_motion(&mut app, "id:share-view");
+    let moved = crate::support::drive::track_layout_motion(&mut app, "id:share-view");
     app.press(toggle).unwrap();
     run(&mut app, theme::DURATION_OPEN as u64);
     assert!(moved.swap(false, Ordering::Relaxed));
