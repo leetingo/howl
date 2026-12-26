@@ -12,9 +12,10 @@ use std::time::{Duration, Instant};
 
 use crate::{
     Action, AdminChange, CanShare, Captured, ChannelId, Client, Codec, Codecs, Decoding, Delivery,
-    Encoding, Failed, Heard, LayerFrame, Layout, Lens, Made, Media, Member, Message, NewSticker,
-    Pick, Picked, Playing, ServerKey, ShareProblem, ShareQuality, ShareSource, Shareable, Sharing,
-    Source, Status, Sticker, Still, Stopped, Token, Update, UserId, Video, VideoFrame,
+    Encoding, Failed, Game, Heard, LayerFrame, Layout, Lens, Made, Media, Member, Message,
+    NewSticker, Pick, Picked, Playing, ServerKey, ShareProblem, ShareQuality, ShareSource,
+    Shareable, Sharing, Source, Status, Sticker, Still, Stopped, Token, Update, UserId, Video,
+    VideoFrame,
 };
 
 /// What an extension's link asks for, which `Extension::open_with` takes:
@@ -104,6 +105,28 @@ pub fn moving_face(seed: u8, side: u32, frames: u32) -> Vec<u8> {
     }
     drop(gif);
     out
+}
+
+/// `game` with an icon and a wide picture of this device's, their color by
+/// `seed`, dark on the left and light on the right.
+pub fn with_art(game: Game, seed: u8) -> Game {
+    let jpeg = |width: u32, height: u32| {
+        let part = |by: u32, at: f32| ((u32::from(seed) * by % 156 + 100) as f32 * at) as u8;
+        let image = image::RgbImage::from_fn(width, height, |x, y| {
+            let at = (x + y) as f32 / (width + height) as f32;
+            image::Rgb([part(47, at), part(29, at), part(83, at)])
+        });
+        let mut out = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut out)
+            .encode_image(&image)
+            .unwrap();
+        Some(out.into())
+    };
+    Game {
+        icon: jpeg(32, 32),
+        wide: jpeg(460, 215),
+        ..game
+    }
 }
 
 /// Connects a short-lived bootstrap admin to name the server `name` and mint

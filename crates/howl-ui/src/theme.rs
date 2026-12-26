@@ -280,6 +280,12 @@ pub fn widescreen_height(width: f32) -> f32 {
     width * 9.0 / 16.0
 }
 
+/// The width of a game's wide picture of this height, in whole points. The
+/// core makes each of them 460 × 215.
+pub fn game_width(height: f32) -> f32 {
+    (height * 460.0 / 215.0).round()
+}
+
 /// A length with a ring of `ring` around it: on both sides.
 pub fn ringed(length: f32, ring: f32) -> f32 {
     length + 2.0 * ring
