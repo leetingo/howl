@@ -37,6 +37,8 @@ pub(super) enum Job {
 impl Job {
     fn shape(&self) -> Shape {
         match self {
+            Self::Set(Target::Game(Art::Icon)) => Shape::GameIcon,
+            Self::Set(Target::Game(Art::Wide)) => Shape::GameWide,
             Self::Set(_) => Shape::Avatar,
             Self::Attach { .. } => Shape::Attachment,
             Self::Sticker(_) => Shape::Sticker,
@@ -60,21 +62,29 @@ struct Adding {
     sticker: Hash,
 }
 
-/// The avatar or icon a made image becomes. A later job for the same
-/// target makes an earlier one moot. A chat message has no target, so two
+/// The avatar or icon a made image becomes, or the picture of the game
+/// played. A later job for the same target makes an earlier one moot. A chat message has no target, so two
 /// with the same text stay two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Target {
     Avatar(Option<ServerKey>),
     ServerIcon(ServerKey),
     ChannelIcon(ServerKey, ChannelId),
+    Game(Art),
+}
+
+/// The pictures of a game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Art {
+    Icon,
+    Wide,
 }
 
 impl Target {
     /// The server an icon is for, and the icon.
     pub(super) fn icon(self) -> Option<(ServerKey, Setting)> {
         match self {
-            Self::Avatar(_) => None,
+            Self::Avatar(_) | Self::Game(_) => None,
             Self::ServerIcon(key) => Some((key, Setting::ServerIcon)),
             Self::ChannelIcon(key, channel) => Some((key, Setting::ChannelIcon(channel))),
         }
@@ -138,8 +148,9 @@ impl Images {
     }
 
     /// Starts making `source` for the job off the core's thread, once the
-    /// jobs asked before in its lane are made. An avatar or icon makes moot any job for
-    /// the same one not made yet. Returns the job's number.
+    /// jobs asked before in its lane are made. An avatar, an icon or a game's
+    /// picture makes moot any job for the same one not made yet. Returns the
+    /// job's number.
     pub(super) fn make(&mut self, job: Job, source: Source, fx: &mut Fx) -> u64 {
         if let Job::Set(target) = job {
             self.cancel(target);
@@ -180,7 +191,7 @@ impl Images {
         }
     }
 
-    /// A later change to the same avatar or icon: what an earlier one still
+    /// A later change to the same target: what an earlier one still
     /// makes or waits for comes to nothing.
     pub(super) fn cancel(&mut self, target: Target) {
         let moot = |job: &Job| matches!(job, Job::Set(t) if *t == target);

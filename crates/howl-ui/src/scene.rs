@@ -6,9 +6,9 @@ use std::fmt;
 use howl_client::LinkMark;
 use howl_client::{
     Audio, AudioDevice, AudioDirection, AudioError, Availability, Color, Delivery, Denied, Failure,
-    Game, LEVEL_FLOOR, MAX_DB, MIN_DB, Member, MemberInfo, Message, MicLevel, MicTest,
-    MicTestBlock, Names, Notice, NoticeKind, Older, Refusal, Room, Server, ServerKey, Settings,
-    Status, Threshold, Transmit, UserId,
+    LEVEL_FLOOR, MAX_DB, MIN_DB, Member, MemberInfo, Message, MicLevel, MicTest, MicTestBlock,
+    Names, Notice, NoticeKind, Older, Playing, Refusal, Room, Server, ServerKey, Settings, Status,
+    Threshold, Transmit, UserId,
 };
 use howl_client::{Ban, BanTarget, Channel, ChannelId, Chat, DeviceKind, DeviceName};
 use nsh_core::prelude::Rgba;
@@ -901,7 +901,7 @@ pub fn status_dot(m: &Member) -> Option<Dot> {
 
 /// The name of `game` in the language shown: every view that names a game
 /// takes it from here.
-pub fn game_name(game: &Game) -> &str {
+pub fn game_name(game: &Playing) -> &str {
     match language::shown() {
         Lang::Zh => game.name_zh.as_deref().unwrap_or(&game.name),
         Lang::En => &game.name,
@@ -2669,12 +2669,21 @@ mod tests {
         assert_eq!(Dot::Online.word().get(), "在线");
     }
 
+    fn plays(name: &str, name_zh: Option<&str>) -> Playing {
+        Playing {
+            name: name.into(),
+            name_zh: name_zh.map(Into::into),
+            icon: None,
+            wide: None,
+        }
+    }
+
     /// The text follows the availability, and the game both, on a line of
     /// its own where there is room; a bot says none of it.
     #[test]
     fn the_status_line_says_the_availability_its_text_and_the_game() {
-        let ring = Game::new(1245620, "ELDEN RING", Some("艾尔登法环"));
-        let of = |availability, note: Option<&str>, playing: &Option<Game>| {
+        let ring = Some(plays("ELDEN RING", Some("艾尔登法环")));
+        let of = |availability, note: Option<&str>, playing: &Option<Playing>| {
             status_line(&Member {
                 availability,
                 note: note.map(Into::into),
@@ -2704,8 +2713,8 @@ mod tests {
     /// does.
     #[test]
     fn a_game_goes_by_its_name_in_the_language_shown() {
-        let ring = Game::new(1245620, "ELDEN RING", Some("艾尔登法环")).unwrap();
-        let strike = Game::new(730, "Counter-Strike 2", None).unwrap();
+        let ring = plays("ELDEN RING", Some("艾尔登法环"));
+        let strike = plays("Counter-Strike 2", None);
         assert_eq!(game_name(&ring), "艾尔登法环");
         assert_eq!(game_name(&strike), "Counter-Strike 2");
         let m = Member {

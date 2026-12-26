@@ -434,7 +434,7 @@ pub enum NamedBy {
         channel: ChannelId,
         seq: u64,
     },
-    /// An avatar or icon there, now or before: a start cannot tell which,
+    /// An avatar, an icon or a game's picture there, now or before: a start cannot tell which,
     /// as no store keeps a server's members.
     Face(ServerKey),
     /// The server's set of stickers, as it last told it.

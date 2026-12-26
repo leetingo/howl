@@ -68,8 +68,8 @@ impl Names {
         })
     }
 
-    /// Whether the blob's file stays when it loses another name. An avatar
-    /// or icon counts only while a server shows it, as `Model::pinned`
+    /// Whether the blob's file stays when it loses another name. An avatar,
+    /// an icon or a game's picture counts only while a server shows it, as `Model::pinned`
     /// tells.
     pub(super) fn keep(&self, blob: Hash) -> bool {
         let mut names = self.blobs.get(&blob).into_iter().flatten();

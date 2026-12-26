@@ -7,8 +7,8 @@ use howl_proto::{ChatFile, Quote, Sticker, host_of, safe_file_name};
 
 use super::{Entry, MIC, Model, RoomState};
 use crate::view::{
-    Channel, Chat, Feed, Hash, Img, Member, MemberInfo, Message, MessageFile, MessageImage, Room,
-    Server, ServerKey, Settings, ShownSticker, Talk, Update,
+    Channel, Chat, Feed, Hash, Img, Member, MemberInfo, Message, MessageFile, MessageImage,
+    Playing, Room, Server, ServerKey, Settings, ShownSticker, Talk, Update,
 };
 
 /// The blocks as the front end last got them.
@@ -197,7 +197,12 @@ impl Model {
                     },
                     availability: m.user.availability,
                     note: m.user.note.clone(),
-                    playing: m.user.playing.clone(),
+                    playing: m.user.playing.as_ref().map(|g| Playing {
+                        name: g.name.clone(),
+                        name_zh: g.name_zh.clone(),
+                        icon: g.icon.map(|h| self.img(e, h)),
+                        wide: g.wide.map(|h| self.img(e, h)),
+                    }),
                 })
                 .collect(),
             notice: r.notice.as_ref().map(|(n, _)| n.clone()),
