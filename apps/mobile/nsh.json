@@ -1,8 +1,8 @@
 {
   "name": "Howl",
   "id": "app.howl.phone",
-  "version": "0.1.16",
-  "build": 1016,
+  "version": "0.1.17",
+  "build": 1017,
   "rust": ".",
   "root": "App",
   "icon": {
