@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use howl_ui::icons;
-use howl_ui::images::Face;
+use howl_ui::images::{Face, Shown};
 use howl_ui::language::Word;
 use howl_ui::motion::{self, Feedback};
 use howl_ui::scene::{Dot, Mark};
@@ -228,6 +228,49 @@ pub fn picture(path: impl Fn() -> Option<PathBuf> + 'static) -> Image {
     })
     .w_full()
     .h_full()
+}
+
+/// A game's icon before its name: a quiet box of its size until the file is
+/// here, so that the name stays. The row says the game to a screen reader.
+pub fn game_icon(shown: impl Fn() -> Option<Shown> + Copy + 'static) -> impl IntoElement {
+    let l = &PHONE;
+    let file = move || match shown() {
+        Some(Shown::Picture(path)) => Some(path),
+        _ => None,
+    };
+    when(
+        move || shown().is_some(),
+        move || {
+            view()
+                .w(px(l.game_icon))
+                .h(px(l.game_icon))
+                .flex_none()
+                .overflow_hidden()
+                .rounded(px(l.radius_tag))
+                .bg(move || colors().fill_pressed)
+                .accessibility_elements_hidden(true)
+                .test_id("game-picture")
+                .child(when(
+                    move || file().is_some(),
+                    move || {
+                        view()
+                            .size_full()
+                            .child(picture(file).test_id("game-art"))
+                            // Over the icon, so that a dark one has an edge
+                            // on a dark surface, and a light one on a light
+                            // one.
+                            .child(
+                                view()
+                                    .absolute()
+                                    .inset_0()
+                                    .rounded(px(l.radius_tag))
+                                    .border(px(l.hairline))
+                                    .border_color(move || colors().line),
+                            )
+                    },
+                ))
+        },
+    )
 }
 
 /// An avatar on a page of a list: the picture once it is here, else the

@@ -15,7 +15,7 @@ mod support;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use howl_client::harness::{Dying, Extension, Wants};
+use howl_client::harness::{Dying, Extension, Wants, with_art};
 use howl_client::{
     Action, AudioDevice, AudioError, AudioEvent, CallControl, Choice, Client, Cue, DeviceName,
     Game, Lens, Media, ShareKind, ShareSource, host_of,
@@ -9919,7 +9919,7 @@ fn one_share_is_watched_at_a_time() {
 
 /// A person's row in the tree grows by a line for the game they play, as
 /// wide as the row: under LIVE and the mark, which keep their place along
-/// it, and LIVE takes the same taps.
+/// it, and LIVE takes the same taps. The game's icon leads the line.
 #[test]
 fn a_game_has_a_line_of_its_own_in_the_tree() {
     both_os(|os, dir| {
@@ -9947,11 +9947,12 @@ fn a_game_has_a_line_of_its_own_in_the_tree() {
 
         let long = "Warhammer 40,000: Space Marine 2 Anniversary Edition";
         xu.client.act(Action::SetShareGame(true));
-        xu.client
-            .act(Action::SetPlaying(Game::new(2183900, long, None)));
+        let pictured = with_art(Game::new(2183900, long, None).unwrap(), 1);
+        xu.client.act(Action::SetPlaying(Some(pictured)));
         let person = format!("role:button[老许，已闭麦，正在玩 {long}]");
         let game = format!("{person} >> id:game");
-        until(&mut app, "the game", |a| a.count(&game) == 1);
+        let icon = format!("{game} >> id:game-art");
+        until(&mut app, "the game with its icon", |a| a.count(&icon) == 1);
         app.settle();
         assert_eq!(across(&app, &person), before, "{os:?}: along the row");
         let (left, top, wide, high) = place(&app, &person);
@@ -9964,6 +9965,12 @@ fn a_game_has_a_line_of_its_own_in_the_tree() {
             assert!(over >= top && over + h <= y, "{os:?}: {s} over the game");
         }
         assert!(y + line <= top + high, "{os:?}: in the row");
+        let side = l.game_icon;
+        let middle = y + (line - side) / 2.0;
+        assert_eq!(place(&app, &icon), (x, middle, side, side), "{os:?}");
+        let (named, _, room, _) = place(&app, &format!("{game} >> text:{long}"));
+        assert_eq!(named, x + side + 6.0, "{os:?}: the name after the icon");
+        assert!(named + room <= x + width, "{os:?}: cut at the row's end");
 
         // The first launch's guide lies over the tree.
         app.tap("id:guide-skip");
