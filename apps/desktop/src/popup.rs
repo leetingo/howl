@@ -40,9 +40,8 @@ use nsh_core::{
     TransformOrigin,
 };
 
-use crate::controls::track_press;
 use crate::look;
-use crate::parts::{Typeset, fluent, icon, tip, width_of};
+use crate::parts::{Typeset, fluent, icon, tip, track_press, width_of};
 
 macro_rules! table {
     ($(#[$doc:meta])* $name:ident { $($(#[$item:meta])* $entry:ident,)* }) => {

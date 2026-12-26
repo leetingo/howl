@@ -12,7 +12,7 @@ use howl_ui::theme::{self, box_shadow, colors, shadows};
 use howl_ui::widgets::{a11y_checked, a11y_selected};
 use nsh_base::{SliderElement, SliderValue, slider as base_slider};
 use nsh_core::prelude::*;
-use nsh_core::{AccessibilityValue, LiveRegion, ScrollAlignment, TouchEvent, TouchPhase};
+use nsh_core::{AccessibilityValue, LiveRegion, ScrollAlignment};
 
 use crate::look;
 use crate::parts::{Face, Typeset, avatar, fluent, icon, tip};
@@ -533,16 +533,6 @@ pub const RAIL: Rail = Rail {
     rest: || colors().fill_track,
     run: || colors().action,
 };
-
-/// Says in `pressed` while the pointer is down on `v`, wherever it drags
-/// to: a slider says nothing of a press that has not moved it.
-pub fn track_press(v: View, pressed: Signal<bool>) -> View {
-    v.on_touch(move |e: &TouchEvent| match e.phase {
-        TouchPhase::Start => pressed.set(true),
-        TouchPhase::Move => {}
-        TouchPhase::End | TouchPhase::Cancel => pressed.set(false),
-    })
-}
 
 pub fn slider(
     label: impl Fn() -> String + 'static,

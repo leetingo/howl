@@ -21,8 +21,10 @@ use howl_ui::theme::{self, colors};
 use nsh_base::alert_dialog;
 use nsh_core::prelude::*;
 
-use crate::controls::{self, Button, Rail, action_row, button, switch, track_press};
-use crate::parts::{Typeset, admin_badge, blank, face_of, game_picture, name_line, sized_avatar};
+use crate::controls::{self, Button, Rail, action_row, button, switch};
+use crate::parts::{
+    Typeset, admin_badge, blank, face_of, game_picture, name_line, sized_avatar, track_press,
+};
 use crate::popup::{self, At, MenuItem, Popover, Trigger};
 use crate::state::State;
 

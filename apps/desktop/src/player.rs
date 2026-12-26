@@ -25,9 +25,9 @@ use nsh_core::platform::InputModality;
 use nsh_core::prelude::*;
 
 use crate::awake::hold_display;
-use crate::controls::{self, Rail, track_press};
+use crate::controls::{self, Rail};
 use crate::parts::{
-    Typeset, avatar, blank, face_of, live_tag, screen, seen, tip, tip_of, width_of,
+    Typeset, avatar, blank, face_of, live_tag, screen, seen, tip, tip_of, track_press, width_of,
 };
 use crate::picture::{chip, picture_button, picture_icon, picture_key, picture_menu, plate};
 use crate::popup::{ActionMenu, action_menu};

@@ -15,7 +15,7 @@ use nsh_core::element::desktop::current_window;
 use nsh_core::element::{ImageSrc, IntoReactive};
 use nsh_core::platform::{Lifecycle, Os};
 use nsh_core::prelude::*;
-use nsh_core::{JsonValue, LiveRegion};
+use nsh_core::{JsonValue, LiveRegion, TouchEvent, TouchPhase};
 
 use crate::host::host;
 
@@ -394,6 +394,16 @@ fn status_dot(
                 .h(px(side()))
         })
         .test_id("status-dot")
+}
+
+/// Says in `pressed` while the pointer is down on `v`, wherever it drags
+/// to: a slider says nothing of a press that has not moved it.
+pub fn track_press(v: View, pressed: Signal<bool>) -> View {
+    v.on_touch(move |e: &TouchEvent| match e.phase {
+        TouchPhase::Start => pressed.set(true),
+        TouchPhase::Move => {}
+        TouchPhase::End | TouchPhase::Cancel => pressed.set(false),
+    })
 }
 
 /// A game's picture, `size` wide and high: a quiet box of its shape until
