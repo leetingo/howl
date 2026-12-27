@@ -204,10 +204,10 @@ words! {
     GUIDE_KEY_DETAIL: "请向发邀请的朋友确认密钥。", "Ask your friend to confirm the key.";
     GUIDE_MUTE: "想先听听？", "Want to listen first?";
     GUIDE_MUTE_DETAIL: "打开「加入时闭麦」，准备好再开口。", "Turn on Join muted. Unmute when you’re ready.";
-    GUIDE_KEEP_MIC: "不闭麦", "Keep mic on";
+    GUIDE_KEEP_MIC: "保持麦克风打开", "Keep mic on";
     GUIDE_JOIN: "加入语音频道", "Join voice chat";
     GUIDE_MUTED: "你已闭麦。点「加入」就能听到队友了。", "Your mic is muted. Select Join to hear your team.";
-    GUIDE_LIVE: "你选择了加入时不闭麦。", "You’ll join with your mic on.";
+    GUIDE_LIVE: "你选择了打开麦克风加入。", "You’ll join with your mic on.";
     SKIP_GUIDE: "跳过引导", "Skip guide";
     SKIP: "跳过", "Skip";
     GUIDE_CONTINUE: "下一步", "Continue";
@@ -218,9 +218,9 @@ words! {
     GUIDE_OPEN_VOICE: "先点「语音」", "Tap Voice";
     GUIDE_VOICE_ENTRY: "这里可以选发言方式，调整降噪。", "Choose how to talk and adjust noise suppression here.";
     GUIDE_VOICE_TITLE: "选择发言方式", "Choose how to talk";
-    GUIDE_VOICE: "说话时自动发送声音，或设一个键按住说话。",
+    GUIDE_VOICE: "说话时自动打开麦克风，或设一个键按住说话。",
         "Use voice activity or set a push-to-talk key.";
-    GUIDE_PHONE_VOICE: "说话时自动发送声音，或在通话中按住说话。",
+    GUIDE_PHONE_VOICE: "说话时自动打开麦克风，或在通话中按住说话。",
         "Use voice activity or hold to talk during calls.";
     GUIDE_PERMISSION_TITLE: "允许使用麦克风", "Allow microphone access";
     GUIDE_PERMISSION: "想说话时，在系统设置中允许 Howl 使用麦克风。只想听就点「下一项」。",
@@ -551,8 +551,8 @@ words! {
     /// The progress line of a watch.
     WATCH_PLACE: "回放位置", "Playback position";
     /// The mute key of the watched share, on the desktop's bar.
-    MUTE_SHARE: "共享静音", "Mute share";
-    UNMUTE_SHARE: "取消共享静音", "Unmute share";
+    MUTE_SHARE: "关闭共享声音", "Mute share";
+    UNMUTE_SHARE: "打开共享声音", "Unmute share";
     /// The watch's picture over the whole screen; the phone turns the way
     /// the picture lies.
     FULLSCREEN: "全屏", "Full screen";

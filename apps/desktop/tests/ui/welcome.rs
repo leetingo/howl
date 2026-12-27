@@ -63,7 +63,7 @@ fn first_launch_waits_for_the_input_method_before_pointing_to_continue() {
     app.type_text("id:address", "voice.example.org").unwrap();
     app.submit("id:address").unwrap();
     points_to(&app, "id:mute-row");
-    app.press("role:button[不闭麦]").unwrap();
+    app.press("role:button[保持麦克风打开]").unwrap();
     points_to(&app, "id:join");
     assert_eq!(
         named(&app, "加入时闭麦").unwrap().checked,
@@ -187,7 +187,7 @@ fn the_guide_goes_on_with_an_address_that_failed() {
     app.type_text("id:address", &address).unwrap();
     app.submit("id:address").unwrap();
     points_to(&app, "id:mute-row");
-    app.press("role:button[不闭麦]").unwrap();
+    app.press("role:button[保持麦克风打开]").unwrap();
     points_to(&app, "id:join");
     app.press("id:join").unwrap();
     let refused = |a: &Headless| a.screen().texts().contains(&"无法连接到此地址");
@@ -382,7 +382,7 @@ fn the_guide_leaves_every_control_pressable() {
         app.type_text("id:name", "林舟").unwrap();
         app.press("id:guide-next").unwrap();
         points_to(&app, "id:mute-row");
-        app.press("role:button[不闭麦]").unwrap();
+        app.press("role:button[保持麦克风打开]").unwrap();
         points_to(&app, "id:join");
         app.press("id:join").unwrap();
         app.wait_id("id:guide-veil");

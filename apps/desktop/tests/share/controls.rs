@@ -212,7 +212,7 @@ fn a_hotkey_is_not_the_pictures_key() {
     let named_keys = |app: &mut Driver| {
         [
             ("play-pause", "暂停", "Space"),
-            ("share-mute", "共享静音", "M"),
+            ("share-mute", "关闭共享声音", "M"),
             ("fullscreen-key", "全屏", "F"),
         ]
         .map(|(id, tip, key)| {
@@ -244,15 +244,15 @@ fn a_hotkey_is_not_the_pictures_key() {
         app.settle();
     }
     assert!(named(&app, "暂停").is_some(), "it plays on");
-    assert!(named(&app, "共享静音").is_some(), "it is heard");
+    assert!(named(&app, "关闭共享声音").is_some(), "it is heard");
     assert_eq!(count(&app, "fullscreen"), 0);
     app.press("id:share-mute").unwrap();
-    until(&mut app, "muted", |a| named(a, "取消共享静音").is_some());
+    until(&mut app, "muted", |a| named(a, "打开共享声音").is_some());
     app.press_key("space").unwrap();
     app.settle();
-    assert!(named(&app, "取消共享静音").is_some(), "no press of the key");
+    assert!(named(&app, "打开共享声音").is_some(), "no press of the key");
     app.press("id:share-mute").unwrap();
-    until(&mut app, "heard", |a| named(a, "共享静音").is_some());
+    until(&mut app, "heard", |a| named(a, "关闭共享声音").is_some());
 
     open_voice_settings(&mut app);
     app.press("role:radio[语音激活]").unwrap();
@@ -292,10 +292,10 @@ fn m_mutes_the_share_but_not_from_a_field() {
     let (mut app, _xu, _) = watching(dirs.path(), &FakeVideo::default());
     run(&mut app, 4_000);
     app.press_key("m").unwrap();
-    until(&mut app, "muted", |a| named(a, "取消共享静音").is_some());
+    until(&mut app, "muted", |a| named(a, "打开共享声音").is_some());
     assert!(shown(&app), "it says what the key did");
     app.press_key("m").unwrap();
-    until(&mut app, "heard", |a| named(a, "共享静音").is_some());
+    until(&mut app, "heard", |a| named(a, "关闭共享声音").is_some());
     app.resume_clock().unwrap();
     open_chat(&mut app);
     app.type_text("id:message", "a").unwrap();
@@ -303,7 +303,7 @@ fn m_mutes_the_share_but_not_from_a_field() {
     app.press_key("f").unwrap();
     app.settle();
     assert_eq!(app.screen().input_text("id:message").unwrap(), Some("amf"));
-    assert!(named(&app, "共享静音").is_some());
+    assert!(named(&app, "关闭共享声音").is_some());
     let main = app.window_state("main").unwrap().unwrap();
     assert_eq!(main.mode, WindowMode::Normal);
 }
@@ -405,11 +405,11 @@ fn space_holds_the_picture_and_plays_on() {
     assert!(off(&app));
     point_at_picture(&mut app);
     app.press("id:share-mute").unwrap();
-    until(&mut app, "muted", |a| named(a, "取消共享静音").is_some());
+    until(&mut app, "muted", |a| named(a, "打开共享声音").is_some());
     app.press_key("space").unwrap();
     until(&mut app, "held", |a| named(a, "播放").is_some());
     assert!(
-        named(&app, "取消共享静音").is_some(),
+        named(&app, "打开共享声音").is_some(),
         "the mute key had no press"
     );
     app.pause_clock().unwrap();
