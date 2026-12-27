@@ -21,7 +21,7 @@ pub use howl_proto::{
 use unicode_normalization::UnicodeNormalization;
 
 /// A request from the front end. A setting or a switch states a goal,
-/// not a toggle, so sending it twice changes nothing more. A chat
+/// not a toggle, so sending it twice leaves the same goal. A chat
 /// message goes by `Client::say`, which answers whether the core kept it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {

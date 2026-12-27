@@ -1934,8 +1934,9 @@ impl Model {
     }
 
     /// The images a block names, or may name at once, but of the full
-    /// pictures only the one opened last; the files asked for and not here
-    /// yet; and this user's own, which no server may have yet.
+    /// pictures only the one opened last on each server and those of
+    /// messages not sent; the files asked for and not here yet; and this
+    /// user's own, which no server may have yet.
     fn pinned(&self) -> HashSet<Hash> {
         let mut pins: HashSet<Hash> = self.prefs.avatar.into_iter().collect();
         pins.extend(self.images.pending_hashes());

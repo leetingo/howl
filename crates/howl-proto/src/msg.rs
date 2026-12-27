@@ -128,9 +128,9 @@ pub const INVITE_DAYS: RangeInclusive<u8> = 1..=30;
 /// watch's cleanup does not spend the user's budget.
 pub const WATCH_BURST: usize = 15;
 pub const WATCH_REFILL: Duration = Duration::from_secs(1);
-/// The budget of one link's stills. A client sends one as its share starts
-/// or shows another source, and at most one a minute after. One beyond the
-/// budget is dropped, not kept waiting: the next one replaces it.
+/// The budget of one link's stills. A client sends at most one a minute of
+/// what its share shows; another source may give one at once. One beyond
+/// the budget is dropped, not kept waiting: the next one replaces it.
 pub const STILL_BURST: usize = 10;
 pub const STILL_REFILL: Duration = Duration::from_secs(5);
 /// Each viewer costs the sharer its own copy of the stream on its uplink,

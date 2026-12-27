@@ -3681,8 +3681,7 @@ fn a_phone_with_one_camera_offers_no_other_lens() {
 }
 
 /// A server's own avatar, from its row in 个人资料's 在各服务器显示为,
-/// is this user's face on that server: in the row, their member row and
-/// the call bar. 移除头像 brings back the global face.
+/// shows in that row. 移除头像 brings back the global face.
 #[test]
 fn a_server_s_own_avatar_shows_there_until_removed() {
     both_room(|os, mut app, _link, _dir| {
@@ -7990,7 +7989,7 @@ fn failed_chat_message_menu_resends_or_discards_and_offline_keeps_draft() {
 }
 
 /// Two people with the same name show and speak their core suffix on home,
-/// in the call bar, on the volume sheet and in chat.
+/// on the volume sheet and in chat.
 #[test]
 fn same_name_members_show_and_speak_their_suffix() {
     both_os(|os, dir| {

@@ -664,7 +664,8 @@ struct Builder(NonNull<ffi::AAudioStreamBuilder>);
 impl Builder {
     /// 48 kHz f32 in `channels`, shared, low latency, with its own audio
     /// session. A microphone has a `preset`; a speaker has none and plays
-    /// voice communication. Errors reach `failed` with `generation`.
+    /// voice communication. Android before 9 (API 28) takes none of these
+    /// three. Errors reach `failed` with `generation`.
     fn new(
         preset: Option<ffi::aaudio_input_preset_t>,
         channels: Channels,
