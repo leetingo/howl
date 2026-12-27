@@ -1,5 +1,5 @@
-//! Invite links: one key copies a new one, valid for 7 days; the list of
-//! those still open with 撤销; and a link that enters a channel.
+//! Invite links: one key copies a new one, valid for 14 days; and the
+//! list of those still open with 撤销.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,12 +44,12 @@ fn refused(
     }
 }
 
-/// The invite links' rows, as a screen reader hears each.
 /// This user's member link, as the list shows it.
 const OWN: &str = "成员邀请，14 天后过期";
 /// The member invite the server made itself, which Bob came in with.
 const SERVERS: &str = "成员邀请，服务器 · 永不过期";
 
+/// The invite links' rows, as a screen reader hears each.
 fn rows(app: &nsh_testing::Headless) -> Vec<String> {
     let mut rows: Vec<_> = (crate::support::drive::nodes(app).into_iter())
         .map(|n| n.name)

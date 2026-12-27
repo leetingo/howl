@@ -344,7 +344,7 @@ fn pane(
 }
 
 /// 概览: the server's name, its icon and the relay's bitrate, then
-/// 服务器版本. A server that relays none shows no bitrate.
+/// 允许凭地址加入 and 服务器版本. A server that relays none shows no bitrate.
 fn overview(state: State, key: ServerKey) -> impl IntoElement {
     let label = move || {
         let named = |all: &Vec<Server>| Some(all.iter().find(|s| s.key == key)?.label.clone());

@@ -124,8 +124,7 @@ fn marker(height: f32) -> View {
 /// call is there and online, with this user in its voice, and the warning dot while it needs the
 /// user. A press only shows it: the call stays where it is. A right click
 /// opens the shown server's menu; on another, whose state the window does
-/// not show, only 移除服务器. A server that is not connected shows no
-/// state.
+/// not show, only 移除服务器. A server that is off shows no state.
 fn server_tile(
     state: State,
     s: ReadSignal<Server>,

@@ -1,9 +1,10 @@
 //! The watched share's picture with its controls over it, wherever it
 //! plays: in its tile on the stage, over the whole main window in 全屏,
 //! and in the window of its own. The title is at its top left with 统计
-//! 信息 under it, 停止观看 at its top right, and one bar at its foot, over
-//! a shade that keeps the bar legible on any picture. The controls hide
-//! by themselves.
+//! 信息 under it; the window of its own shows the title only in 全屏. 停止
+//! 观看 is at its top right, but not over the whole main window. One bar is
+//! at its foot, over a shade that keeps the bar legible on any picture. The
+//! controls hide by themselves.
 
 use std::time::Duration;
 

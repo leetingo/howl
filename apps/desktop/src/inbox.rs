@@ -116,7 +116,7 @@ fn read_all(state: State) -> impl IntoElement {
 
 /// Opens the place of `e` on its server, as a press on its system note
 /// does: the server shows, and once it is online the call goes there and
-/// this user to the channel.
+/// this user to the channel, or out of voice only the chat shows.
 fn open(state: State, e: &Entry) {
     state.live.read_inbox(Some(e.id));
     state.inbox_open.set(false);

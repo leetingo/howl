@@ -12,8 +12,9 @@
 //!    name open the status and the profile, the call goes to the call, the
 //!    bell opens the notifications, the gear the settings. The signal here
 //!    only shows; 网络 opens from the stage's title.
-//! 5. The gear is the one way into settings in general, with the system's
-//!    shortcut. Another control may open one page of them.
+//! 5. The gear is the one way into settings in general that the window
+//!    shows. The system's shortcut, the Mac's app menu and the tray open
+//!    them too. Another control may open one page of them.
 //! 6. A region is at least 24 points each way.
 //! 7. Each is a stop of the keyboard and an element of the screen reader.
 //! 8. The signal's color says how the link is, as on every screen.

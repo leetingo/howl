@@ -31,21 +31,21 @@ fn stop_button(app: &Headless) -> bool {
     share_button(app) == Some(("我的直播".into(), Some(Checked::True), false))
 }
 
-/// Presses 直播, then its 共享.
+/// Presses 共享屏幕, then its 共享.
 fn start_share(app: &mut Driver) {
     app.press("id:share").unwrap();
     app.wait_id("id:start-share");
     app.press("id:start-share").unwrap();
 }
 
-/// Presses 直播 and its 共享, and answers the picker with `picked`.
+/// Presses 共享屏幕 and its 共享, and answers the picker with `picked`.
 fn pick(app: &mut Driver, video: &FakeVideo, picked: Result<Option<ShareSource>, ShareProblem>) {
     start_share(app);
     until(app, "the picker", |_| video.picking());
     video.answer(picked);
 }
 
-/// Presses 直播, which opens 我的直播 during a share, then 停止共享.
+/// Presses the share key, which opens 我的直播 during a share, then 停止共享.
 fn stop_share(app: &mut Driver) {
     app.press("id:share").unwrap();
     app.wait_id("id:stop-share");

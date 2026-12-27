@@ -1,7 +1,7 @@
 //! How the app looks on both phones: the palette of the chosen theme, the
 //! phone tokens, and the parts every screen shares (text, icons, avatars,
-//! the tags, the small key, glass, the signal), so a shared element keeps
-//! its size and font across screens.
+//! the tags, the keys, glass), so a shared element keeps its size and font
+//! across screens.
 
 use std::path::PathBuf;
 

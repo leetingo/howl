@@ -16,9 +16,7 @@ use crate::strings;
 use crate::task::owned;
 use crate::theme::{self, PHONE, colors, weight};
 
-/// The hole's corner radius. Its corners are `RADIUS_CARD` drawn as
-/// quadratic curves with their control points at the corners; a circular
-/// arc of 7/8 that radius stays within 0.15 pt of them.
+/// The hole's corner radius.
 const CORNER: f32 = theme::RADIUS_CARD * 0.875;
 
 #[derive(Clone, Copy, Default, PartialEq)]

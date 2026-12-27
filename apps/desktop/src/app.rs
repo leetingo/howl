@@ -102,8 +102,8 @@ pub fn root() -> Root {
 
 /// Leaves `config` for the next app that starts. An app takes its config
 /// only once it runs, after its launch returned, so one launched next, as
-/// a test may, waits for that: a second config overwrote the first, and
-/// left the second app none.
+/// a test may, waits for that: a second config would overwrite the first,
+/// and leave the second app none.
 pub fn configure(config: Config) {
     let slot = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
     let mut slot = TAKEN

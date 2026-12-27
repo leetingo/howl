@@ -1260,7 +1260,7 @@ fn command_row(picker: slash::Picker, row: ReadSignal<slash::Row>) -> View {
         .flex_row()
         .items_center()
         .rounded(px(theme::RADIUS_ROW))
-        // `fill_selected` is the popover's own color.
+        // In dark, `fill_selected` is the popover's own color.
         .bg(move || {
             if on() {
                 colors().fill_key
@@ -1370,7 +1370,7 @@ fn mention_row(picker: Picker, row: ReadSignal<Row>) -> View {
                 .flex_row()
                 .items_center()
                 .rounded(px(theme::RADIUS_ROW))
-                // `fill_selected` is the popover's own color.
+                // In dark, `fill_selected` is the popover's own color.
                 .bg(move || {
                     if on() {
                         colors().fill_key
@@ -1517,7 +1517,7 @@ fn notice(line: ReadSignal<NoticeLine>, faint: fn() -> Rgba) -> View {
         .test_id(id)
 }
 
-/// Why a picture or a file did not go, while `line` gives it.
+/// Why a message, a picture or a file did not go, while `line` gives it.
 fn problem(line: impl Fn() -> Option<String> + Copy + 'static) -> View {
     let what = move || line().unwrap_or_default();
     notice_row(move || ("alert", colors().danger), || None, what)

@@ -1649,7 +1649,8 @@ impl Live {
 
     /// The 扩展 page of `server`, or the members page's group of its
     /// extensions, while it shows: `None` until the server listed them,
-    /// which no page may show as empty, and on a server that has none.
+    /// which no page may show as empty, and on a server older than
+    /// extensions.
     pub fn extension_page(&self, server: ServerKey) -> Option<ExtensionPage> {
         let shown = self.server().filter(|s| s.key == server)?;
         (self.extensions).with(|all| extensions::extension_page(&shown, all.get(&server)?))

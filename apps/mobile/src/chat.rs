@@ -565,8 +565,6 @@ fn message_body(chat: Around, row: ReadSignal<Row>, named: AnimatedValue, in_vie
                                 move || {
                                     view()
                                         .mb(px(l.message_line_gap))
-                                        // Red means leave, mic off and sound
-                                        // off only.
                                         .text_color(move || colors().text_secondary)
                                         .flex_row()
                                         .items_center()

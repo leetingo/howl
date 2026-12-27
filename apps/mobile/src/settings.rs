@@ -621,9 +621,8 @@ fn server_name_row(state: State, s: ReadSignal<Server>, first: bool) -> impl Int
     )
 }
 
-/// The face this user shows on server `s`, as `avatar_row`'s: a tap
-/// opens the system's menu to choose the server's own picture, or to
-/// remove it.
+/// The face this user shows on server `s`: a tap opens the system's
+/// menu to choose the server's own picture, or to remove it.
 fn server_avatar(state: State, s: ReadSignal<Server>) -> impl IntoElement {
     let l = &PHONE;
     let key = s.get_untracked().key;
@@ -651,8 +650,7 @@ fn server_avatar(state: State, s: ReadSignal<Server>) -> impl IntoElement {
                 core(|c| c.set_avatar(Some(key), None));
             }
         })
-        // The face is smaller than a finger; its box is the touch target,
-        // and the face ends where the global row's does.
+        // The face is smaller than a finger; its box is the touch target.
         .child(
             view()
                 .w(px(l.touch))

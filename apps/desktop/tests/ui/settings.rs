@@ -1,4 +1,4 @@
-//! The settings window: it opens from this user's row, its pages switch,
+//! The settings window: it opens from the dock's gear, its pages switch,
 //! 语音 shows each side's device and drives noise suppression, echo
 //! cancellation and audio errors, 提示音 silences the cues and 消息通知 switches, the appearance
 //! pick holds and is kept for the next start, the global name reaches the
@@ -81,7 +81,7 @@ fn settings_open_from_the_own_row_and_each_tab_applies() {
         fake.cues() == [Cue::Join]
     });
 
-    // Audio failure shows in the user panel (mic button + alert)
+    // Audio failure shows at the call bar (mic button + alert)
     // before opening settings, and clears when Switched arrives.
     fake.push(AudioEvent::Failed(AudioError::NoDevice(
         AudioDirection::Input,

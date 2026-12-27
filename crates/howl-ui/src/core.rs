@@ -87,7 +87,7 @@ const INVITE_DAYS: u8 = 14;
 /// names them.
 pub type Set = Option<ServerKey>;
 
-/// Names each invite request, so its answer finds the window that asked.
+/// Names each request, so its answer finds the window that asked.
 static REQUESTS: AtomicU64 = AtomicU64::new(0);
 
 /// The running client. Dropping it ends every link.
@@ -309,7 +309,7 @@ impl Core {
     }
 
     acts! {
-        /// 离开: disconnects; the server stays saved and off until the user
+        /// 断开连接: disconnects; the server stays saved and off until the user
         /// joins it again. With the microphone there, it goes nowhere.
         pub fn leave(server: ServerKey) => Action::Disconnect(server);
         /// 离开语音: this user stays online on `server`, in their channel, to
@@ -334,8 +334,8 @@ impl Core {
         pub fn set_muted(muted: bool) => Action::SetMuted(muted);
         /// Sound off also mutes; sound on brings the microphone back as it was.
         pub fn set_sound_off(off: bool) => Action::SetSoundOff(off);
-        /// Fetches a file of the chat, which stays on this device while the
-        /// user stays in the room. The core answers with `Update::Fetched`.
+        /// Fetches a file of the chat. The core answers with
+        /// `Update::Fetched`.
         pub fn fetch_file(server: ServerKey, file: &MessageFile) => Action::FetchFile { server, file: file.hash };
         /// This user's avatar, from the bytes of an image file, of which the
         /// core takes the middle square: on `server` alone, or with `None` on
@@ -377,9 +377,9 @@ impl Core {
         /// 共享声音: whether this user's share carries the sound of what it
         /// shows, now and for later shares.
         pub fn set_share_sound(on: bool) => Action::SetShareSound(on);
-        /// 预览: whether the screen view shows this user's own share, as its
-        /// watchers see it, in place of a watch. It keeps the share's encoder
-        /// running; `feeds::Feed::Preview` turns it on and off.
+        /// 预览: whether the screen of `Shows::Preview` shows this user's own
+        /// share, beside any watch. It keeps the share's encoder running;
+        /// `feeds::Feed::Preview` turns it on and off.
         pub(crate) fn set_preview(on: bool) => Action::Preview(on);
         /// The network changed or the device woke: links waiting to retry
         /// dial now rather than at the end of their backoff, and one online
@@ -488,7 +488,7 @@ impl Core {
         /// Watches the share on `server`, in place of any other watch on any
         /// server; the main area shows it.
         pub fn watch(server: ServerKey, share: ShareId) => Action::Watch { server, share: Some(share) };
-        /// 停止观看: the main area shows the chat again.
+        /// 停止观看.
         pub fn stop_watching(server: ServerKey) => Action::Watch { server, share: None };
     }
 

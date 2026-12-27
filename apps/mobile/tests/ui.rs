@@ -1304,7 +1304,6 @@ fn flows(os: Os) -> Vec<&'static str> {
     until(&mut app, "the opened link in the sheet", |a| {
         a.screen().input_text("id:invite").unwrap() == Some(bare.as_str())
     });
-    // The sheet's 加入; home's, under the sheet, would dial with no invite.
     app.tap("role:button[加入] >> nth=0");
     until(&mut app, "the refusal", |a| {
         a.count("id:invite") == 0
@@ -1321,7 +1320,7 @@ fn flows(os: Os) -> Vec<&'static str> {
     until(&mut app, "the second link pasted", |a| {
         a.screen().input_text("id:invite").unwrap() == Some(weekend.as_str())
     });
-    // The sheet's 加入; home's, under the sheet, would dial with no invite.
+    // The sheet's 加入; home's, under the sheet, only opens the sheet.
     app.tap("role:button[加入] >> nth=0");
     until(&mut app, "the second server", |a| {
         a.count("id:invite") == 0 && named(a, "小周").is_some()
@@ -3681,7 +3680,7 @@ fn a_phone_with_one_camera_offers_no_other_lens() {
     }
 }
 
-/// A server's own avatar, from its row in settings' 在各服务器显示为,
+/// A server's own avatar, from its row in 个人资料's 在各服务器显示为,
 /// is this user's face on that server: in the row, their member row and
 /// the call bar. 移除头像 brings back the global face.
 #[test]
@@ -6464,8 +6463,6 @@ fn note_id(server: howl_client::ServerKey, channel: howl_client::ChannelId) -> S
     format!("{}/{}", howl_client::hex(&server.0), channel.0)
 }
 
-/// Whether this user, 林舟, is in `channel`: its row on the channel list
-/// is theirs, or its page shows with their card.
 /// What the room page's title says: the channel and the link's signal.
 fn room_title(app: &Headless) -> String {
     let node = app
@@ -6600,6 +6597,8 @@ fn the_signal_s_color_says_how_the_link_is() {
     });
 }
 
+/// Whether this user, 林舟, is in `channel`: its row on the channel list
+/// is theirs, or its page shows with their card.
 fn in_channel(app: &Headless, channel: &str) -> bool {
     let all = nodes(app);
     let row = all
@@ -7248,8 +7247,8 @@ fn a_launch_asks_to_notify_only_back_in_a_call() {
     assert!(once(&app), "the call back: {:?}", asked(&app));
 }
 
-/// A member's one mark follows each change of their state, as the screen
-/// reader hears it: mic off, sound off, both back, then mic off again.
+/// A member's one mark follows each change of their state: mic off, sound
+/// off, both back, then mic off again.
 #[test]
 fn a_mark_follows_each_change() {
     both_room(|_os, mut app, _link, _dir| {
@@ -7371,9 +7370,9 @@ fn slow(link: &str, up: Duration, down: Duration) -> String {
     invite.link()
 }
 
-/// Red is for 离开, mic off and sound off: as in v0.1.2 the mic key shows
-/// mic off on the solid red, and 离开 sits on the soft red; a server's
-/// mark takes a color of the avatars' palette.
+/// Red is for 离开, mic off and sound off: the mic key shows mic off on the
+/// solid red, and 离开 sits on the soft red; a server's mark takes a color
+/// of the avatars' palette.
 #[test]
 fn colors_follow_their_tokens() {
     let Some(_one) = own_app() else { return };
@@ -8429,7 +8428,6 @@ fn unread_dot_tracks_each_channel_separately() {
     std::thread::sleep(Duration::from_millis(150));
 
     let mut app = enter(Os::Android, &dirs.path().join("me"), &link);
-    // Only this user's channel row carries the mark.
     let read = |a: &Headless, channel: &str| named(a, channel).is_some();
     let unread = |a: &Headless, channel: &str| named(a, &format!("{channel}，有新消息")).is_some();
     app.tick(200);
@@ -8727,8 +8725,8 @@ fn the_front_or_a_new_network_dials_at_once() {
 }
 
 /// While retrying: the countdown decreases, dimmed channel rows are disabled
-/// and ignore taps, the call bar's line says 正在重连 under the channel, as
-/// v0.1.2 did, and 立即重试 starts a new dial before the backoff ends.
+/// and ignore taps, the dock's line says 正在重连 under the channel, and
+/// 立即重试 starts a new dial before the backoff ends.
 #[test]
 fn retrying_counts_down_disables_channels_and_retry_now_dials_before_backoff() {
     let Some(_one) = own_app() else { return };
@@ -8919,7 +8917,7 @@ fn settings_shows_refused_name_and_saves_on_blur() {
     });
 }
 
-/// A server's own name, as on the desktop: settings list each server under
+/// A server's own name, as on the desktop: 个人资料 lists each server under
 /// 在各服务器显示为, its field empty while it uses the global name; a name
 /// there shows on that server, and an empty field brings back the global.
 #[test]
@@ -10060,7 +10058,7 @@ fn a_share_shows_its_picture_and_the_game_before_it_is_watched() {
     });
 }
 
-/// 语音 on the room page opens 降噪, 回声消除 and the devices. A device
+/// 音频设置 on the room page opens 降噪, 回声消除 and the devices. A device
 /// row opens the system's menu, 跟随系统 first with the system's pick,
 /// the chosen device checked, and a choice sets the device. Turning
 /// 回声消除 off, then on, opens the audio again each time on the same

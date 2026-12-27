@@ -37,7 +37,6 @@ pub fn color(n: u8) -> Color {
     Color::new(n % Color::COUNT).unwrap()
 }
 
-/// Person `n`, named `m{n}`, in the channel of id `channel`.
 /// The screen share of member `n` in `channel`, its id `n`.
 pub fn sharing(n: u8, channel: u32) -> Sharing {
     Sharing {
@@ -49,6 +48,7 @@ pub fn sharing(n: u8, channel: u32) -> Sharing {
     }
 }
 
+/// Person `n`, named `m{n}`, in the channel of id `channel`.
 pub fn member(n: u8, channel: u32) -> Member {
     Member {
         silenced: false,

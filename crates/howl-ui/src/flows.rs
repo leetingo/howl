@@ -1,5 +1,6 @@
-//! The user flows every app must have, by id. Each app's UI tests name
-//! each id they drive, so a flow one app lacks fails the workspace gate.
+//! The user flows of the apps, by id. Each app's UI tests must name every
+//! id, or the workspace gate fails; the phone's name those marked desktop
+//! only as its exceptions.
 
 macro_rules! define_flows {
     ($( $(#[$meta:meta])* $name:ident = $value:literal ),* $(,)?) => {
@@ -158,7 +159,7 @@ define_flows! {
     /// the call is, 闭麦 and 关闭声音 as the call bar does them, 断开连接 of
     /// the call's server, or out of voice of the server in view, 打开
     /// Howl, 设置… and 退出 Howl. In a call the icon is a microphone, red
-    /// while muted or with the sound off. Desktop only.
+    /// while muted, or a red speaker with the sound off. Desktop only.
     TRAY_MENU = "tray_menu",
     /// 关闭窗口后继续在后台运行, on by default: closing the main window keeps
     /// Howl and its call running, and the icon or the Dock shows it again;

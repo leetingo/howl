@@ -472,7 +472,7 @@ pub enum MenuKeyEvent {
 
 /// A key that opens the system's menu of its `items` when the finger
 /// lifts, as every key of the app acts on release: on iOS a `UIMenu`
-/// (`ios.rs`'s `MENU_VIEW`), on Android the system's popup menu that
+/// (`crate::MENU_VIEW`), on Android the system's popup menu that
 /// `nsh_base::MenuButton` shows. The system's button covers the content
 /// and is what touches and screen readers reach.
 #[component]
@@ -559,7 +559,8 @@ pub fn picture_menu(choose: Word, remove: Word, set: bool) -> Vec<MenuButtonItem
         .collect()
 }
 
-/// A row of a group: at least 48 pt, a hairline above all but the first.
+/// A row of a group: at least 48 pt, on iOS a hairline above all but the
+/// first.
 pub fn item(first: bool) -> View {
     row(first, PHONE.page)
 }

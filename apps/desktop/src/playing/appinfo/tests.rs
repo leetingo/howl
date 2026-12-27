@@ -42,8 +42,8 @@ fn each_version_gives_an_apps_type_and_names() {
     }
 }
 
-/// A file cut anywhere before the end of what the look-up needs fails, or
-/// lacks the app: it never answers with something else.
+/// A file cut anywhere before the end of what the look-up needs fails:
+/// it never answers with something else.
 #[test]
 fn a_file_cut_short_gives_nothing() {
     for (version, file) in [(40, v40(&[DOTA])), (41, v41(&[DOTA])), (42, v42(&[DOTA]))] {

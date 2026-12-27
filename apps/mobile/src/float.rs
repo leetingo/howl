@@ -275,9 +275,9 @@ fn window_of(state: State, what: Memo<Option<Shows>>) -> View {
         .duration(|| motion::duration(theme::DURATION_RELEASE))
         .on_press(move || state.open_call())
         .child(
-            // Each picture has one native view, which the newest mount
-            // takes. This page stays mounted under the others, so it asks
-            // for the view only on top, and anew on each return.
+            // The newest mount of a picture takes it. This page stays
+            // mounted under the others, so it asks for the view only on top,
+            // and anew on each return.
             when(
                 move || picture() && state.top() == Page::Root,
                 move || {
