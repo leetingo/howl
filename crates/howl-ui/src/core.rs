@@ -5,6 +5,7 @@
 //! once for every platform.
 
 use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -97,6 +98,8 @@ pub struct Core {
     /// The device the client shares and watches with, which shows the
     /// picker.
     video: Arc<dyn Video>,
+    /// For `learn_device`.
+    found: mpsc::UnboundedSender<Device>,
     /// Where a phone puts a file it hands to another app.
     handed: PathBuf,
     /// Where an export puts the identity file: `identity::write_export`.
@@ -107,7 +110,7 @@ pub struct Core {
 type Waiting = (Sending, Pin<Box<dyn Future<Output = Sent> + Send>>);
 
 /// What the core tells the app, in order: its blocks of state, its
-/// answers to drafts sent, once what the device shows and shares, and the
+/// answers to drafts sent, what the device shows and shares, and the
 /// presses on the system's call controls. The app's one loop over them
 /// outlives every page, so an answer lands even after the page that sent
 /// it closed.
@@ -116,8 +119,7 @@ pub struct Updates {
     controls: mpsc::UnboundedReceiver<CallControl>,
     sending: mpsc::UnboundedReceiver<Waiting>,
     waiting: Vec<Waiting>,
-    /// `Event::Device`, until it comes.
-    device: Option<oneshot::Receiver<Device>>,
+    device: mpsc::UnboundedReceiver<Device>,
 }
 
 /// What this device does with shares.
@@ -152,9 +154,9 @@ pub enum Event {
     },
     /// For `Drafts::answer`.
     Answer(Answer),
-    /// Comes once, soon after the start: learning it may start the GPU,
-    /// its decoders and encoders, which must not hold up the first
-    /// window. Until then a sharer's badge does not watch, and the share
+    /// Comes soon after the start, and for each `Core::learn_device`:
+    /// learning it may start the GPU, its decoders and encoders, which must
+    /// not hold up the first window. Until the first a sharer's badge does not watch, and the share
     /// button does nothing.
     Device(Device),
     /// A press on the system's controls of the call: Android's call
@@ -169,11 +171,8 @@ impl Updates {
     }
 
     fn poll(&mut self, cx: &mut Context) -> Poll<Option<Event>> {
-        if let Some(device) = &mut self.device
-            && let Poll::Ready(found) = Pin::new(device).poll(cx)
-        {
-            self.device = None;
-            return Poll::Ready(Some(Event::Device(found.unwrap_or_default())));
+        if let Poll::Ready(Some(device)) = self.device.poll_recv(cx) {
+            return Poll::Ready(Some(Event::Device(device)));
         }
         // Before the blocks, which a call may send without a pause.
         if let Poll::Ready(Some(control)) = self.controls.poll_recv(cx) {
@@ -243,17 +242,7 @@ impl Core {
         // The app the user chose had the last run to read its export.
         let exported = dir.join(EXPORTED_DIR);
         let _ = std::fs::remove_dir_all(&exported);
-        let (found, device) = oneshot::channel();
-        let probed = video.clone();
-        std::thread::Builder::new()
-            .name("howl-probe".into())
-            .spawn(move || {
-                found.send(Device {
-                    decodes: probed.decodes().has(Codec::H264),
-                    shares: probed.can_share(),
-                    most_fps: probed.most_fps(),
-                })
-            })?;
+        let (found, device) = mpsc::unbounded_channel();
         let (sending, waiting) = mpsc::unbounded_channel();
         let (pressed, controls) = mpsc::unbounded_channel();
         howl_client::on_call_control(move |control| {
@@ -264,18 +253,37 @@ impl Core {
             controls,
             sending: waiting,
             waiting: Vec::new(),
-            device: Some(device),
+            device,
         };
-        Ok((
-            Core {
-                client,
-                sending,
-                video,
-                handed: dir.join(HANDED_DIR),
-                exported,
-            },
-            updates,
-        ))
+        let core = Core {
+            client,
+            sending,
+            video,
+            found,
+            handed: dir.join(HANDED_DIR),
+            exported,
+        };
+        core.learn_device();
+        Ok((core, updates))
+    }
+
+    /// Asks what the device shows and shares, on a thread of its own:
+    /// `Event::Device` tells. Again when it lacked something, as hardware
+    /// that was busy or away for a moment looks like none.
+    pub fn learn_device(&self) {
+        let (video, found) = (self.video.clone(), self.found.clone());
+        let ask = move || {
+            let learn = || Device {
+                decodes: video.decodes().has(Codec::H264),
+                shares: video.can_share(),
+                most_fps: video.most_fps(),
+            };
+            let device = catch_unwind(AssertUnwindSafe(learn)).unwrap_or_default();
+            let _ = found.send(device);
+        };
+        let probe = std::thread::Builder::new().name("howl-probe".into());
+        // Without a thread, the next ask may get one.
+        let _ = probe.spawn(ask);
     }
 
     pub fn play(&self, cue: Cue) {

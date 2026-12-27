@@ -662,6 +662,14 @@ pub fn start(
             core(|c| c.network_changed());
         }
     });
+    // Where this user can use a share: in voice, with the app in front.
+    let shares_here =
+        computed(move || lifecycle() == Lifecycle::Active && !live.voiced().is_empty());
+    effect(move || {
+        if shares_here.get() && untracked(|| live.lacks_shares()) {
+            core(|c| c.learn_device());
+        }
+    });
     // The words go before the first block, and again in each language the
     // user picks: the notification can show as soon as a server is online,
     // before the room names a channel. Only a change, or the grant to
@@ -2048,6 +2056,13 @@ impl Live {
     /// until `Event::Device`.
     pub fn starts(&self) -> Option<bool> {
         self.can_share().map(share::starts)
+    }
+
+    /// Whether `Event::Device` told of no share to start or to watch, on a
+    /// system that is not too old for one.
+    fn lacks_shares(&self) -> bool {
+        (self.shares.get())
+            .is_some_and(|can| !can.system_too_old && !(share::starts(can) && self.decodes.get()))
     }
 
     /// Whether 共享声音 shows for a share of `source`, or with none for
