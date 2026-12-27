@@ -379,8 +379,9 @@ struct Hub {
     reads: Reads,
     recalls: Recalls,
     online: HashMap<UserId, Session>,
-    /// The members and extensions whose place, or right as an admin, the
-    /// disk may lack yet, each with the number of the book that has it.
+    /// The members and extensions whose login gained a place, or the right
+    /// of an admin, that the disk may lack yet, each with the number of the
+    /// book that has it.
     unsaved_places: HashMap<UserId, u64>,
     /// By user, while online or while what they spent still counts.
     budgets: HashMap<UserId, Budget>,
@@ -1075,8 +1076,6 @@ impl Hub {
         {
             return;
         }
-        // While the hub still has the user in the old channel, so that
-        // its own share's end reaches it too.
         let news = self.shares.leave(id, ShareEnd::Stopped, Instant::now());
         self.deliver(news);
         // A delivery may have dropped the session.
@@ -2405,7 +2404,7 @@ impl Hub {
         if let Some(hash) = avatar {
             self.touch(hash);
         }
-        // The name an admin approved, whatever the link brought.
+        // Not the name the link brought, which may wait for an admin.
         let name = self.book.extensions[&id].name.clone();
         // An id no voice session holds, which the relay never learns: an
         // extension sends and hears no voice.
@@ -4253,7 +4252,7 @@ mod tests {
         assert_eq!(voice.id, VoiceId(4), "past the lane");
     }
 
-    /// A full budget takes a whole chat file and 10 pictures of two
+    /// A full budget takes two whole chat files and 10 pictures of two
     /// blobs at once; past it, each `MAX_PICTURE` waits a `PUT_REFILL`.
     #[tokio::test(start_paused = true)]
     async fn a_users_puts_beyond_the_budget_wait_for_it_to_refill() {
@@ -4287,7 +4286,7 @@ mod tests {
         assert_eq!(two, Some(Some(now + PUT_REFILL * 3)), "it begins a second");
     }
 
-    /// A full budget sends a whole chat file and 32 MiB more at once; past
+    /// A full budget sends a whole chat file and 156 MiB more at once; past
     /// it, a whole file waits for the budget to refill its size, and then
     /// goes, however large.
     #[tokio::test(start_paused = true)]
@@ -6091,7 +6090,7 @@ mod tests {
         let ann_id = ann.id;
         tx.send(ToHub::Join(ann)).await.unwrap();
         tx.send(ToHub::Join(bob)).await.unwrap();
-        // Each hears its own Welcome once the disk keeps its membership.
+        // The hub drops the requests of a user it has not let in yet.
         for link in [&mut ann_link, &mut bob_link] {
             while !matches!(link.rx.recv().await, Some(ServerMsg::Welcome { .. })) {}
         }

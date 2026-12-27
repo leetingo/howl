@@ -322,7 +322,7 @@ impl Manifest {
     }
 }
 
-/// Computes lowercase SHA-256 of the file at `path`.
+/// Computes the SHA-256 of the file at `path`.
 pub fn sha256_file(path: &Path) -> io::Result<[u8; 32]> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
@@ -736,7 +736,7 @@ mod archive {
 
             let pad = (512 - (size % 512)) % 512;
             match kind {
-                // GNU long name (`L`) or PAX extended header (`x`): skip unless small path.
+                // A GNU long name, which names the next entry. A PAX header is skipped.
                 b'L' if size <= 4096 => {
                     let mut buf = vec![0u8; size as usize];
                     gz.read_exact(&mut buf)?;

@@ -292,12 +292,13 @@ pub const MAX_SOUND: usize = MAX_PLAIN - SOUND_HEADER;
 pub enum Packet<'a> {
     /// Opens the path. Each end answers every one at its source address,
     /// for the lane's whole life: an end that answers only while it punches
-    /// itself can leave the other end with no path. A sharer with a path
-    /// answers with a `Path`; one with none also punches the source, which
-    /// may be no candidate, to try it as the path. Each names the path
-    /// it tries, by the candidate it went to, and an `Answer` names the
-    /// one of the punch it answers: so the sharer knows a path's class
-    /// also where the punch came from no candidate.
+    /// itself can leave the other end with no path. A sharer answers a
+    /// punch no better than its path with a `Path` along that path; on any
+    /// other it also punches the source, which may be no candidate, to try
+    /// it as the path. Each names the path it tries, by the candidate it went
+    /// to, and an `Answer` names the one of the punch it answers: so the
+    /// sharer knows a path's class also where the punch came from no
+    /// candidate.
     Punch(Via),
     Answer(Via),
     Fragment(Fragment<'a>),
