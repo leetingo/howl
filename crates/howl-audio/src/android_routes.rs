@@ -80,7 +80,8 @@ impl Record {
         format!("{}:{}", self.kind, self.address)
     }
 
-    /// What Android calls it: the product's name, else what it is.
+    /// What it is, for a part of the phone or a wired headset; else the
+    /// product's name, or what it is where it has none.
     fn name(&self) -> DeviceName {
         let kind = match self.kind {
             EARPIECE => DeviceKind::Receiver,

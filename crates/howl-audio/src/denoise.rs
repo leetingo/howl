@@ -177,8 +177,8 @@ pub struct Denoiser {
     state_size: usize,
     /// Frames with a network run still to come before sub-threshold ratings count.
     warmup: u32,
-    /// The last frame taken, which is the one `process` last put out, noise
-    /// and all: the output lags a frame.
+    /// The frame `process` last put out, noise and all: the output lags a
+    /// frame.
     noisy: [f32; FRAME],
     taken: [f32; FRAME],
     /// RNNoise's rating, smoothed, at the last frame and the one before.

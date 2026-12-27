@@ -69,8 +69,7 @@ impl Encoder {
     }
 
     /// Whether `layer` encodes the pictures from now on: one no one
-    /// watches only keeps the newest, for the keyframe it makes when it
-    /// takes them again.
+    /// watches only keeps the newest, for its next keyframe.
     pub fn pause(&self, layer: u8, paused: bool) {
         self.layers.pause(layer, paused);
     }

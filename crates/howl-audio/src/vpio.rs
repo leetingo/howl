@@ -588,7 +588,7 @@ impl Io {
     }
 }
 
-/// VPIO calls this for each speaker period.
+/// A unit calls this for each speaker period.
 unsafe extern "C-unwind" fn render(
     io: NonNull<c_void>,
     _: NonNull<AudioUnitRenderActionFlags>,

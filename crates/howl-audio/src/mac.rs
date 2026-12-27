@@ -984,8 +984,6 @@ mod tests {
         assert_eq!(echoes.known, []);
     }
 
-    /// A Unit over a null AudioUnit, which CoreAudio refuses at every step
-    /// (-50, probed), so dropping it leaks its Io and touches no device.
     #[test]
     #[ignore = "needs audio hardware"]
     fn a_unit_that_fails_to_open_returns_once_its_echo_stream_has_gone() {

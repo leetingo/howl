@@ -6,8 +6,8 @@
 # Usage: ANDROID_NDK_HOME=... crates/howl-audio/android-test.sh [TEST_ARGS...]
 set -eu
 target=${ANDROID_TARGET:-aarch64-linux-android}
-# The Duplex needs API 28; the NDK's clang wrappers carry the level. The NDK
-# ships x86_64 host tools for macOS and Linux alike.
+# The NDK's clang wrappers carry the API level. The NDK ships x86_64 host
+# tools for macOS and Linux alike.
 bin=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$(uname -s | tr A-Z a-z)-x86_64/bin
 clang=$bin/$target"28-clang"
 var=$(echo "$target" | tr a-z- A-Z_)

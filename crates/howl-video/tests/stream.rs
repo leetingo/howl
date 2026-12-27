@@ -1,4 +1,4 @@
-//! Recorded shares decode on each platform that decodes: every picture, at
+//! Recorded shares decode on Apple's systems and Windows: every picture, at
 //! its size, in order, with its stamp. They need no encoder, so they run
 //! on iOS too; on the simulator, with one booted:
 //! `CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER="xcrun simctl spawn booted"

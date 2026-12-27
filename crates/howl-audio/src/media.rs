@@ -34,8 +34,7 @@ const STALL: Duration = Duration::from_millis(250);
 pub const MAX_GAIN: f32 = 3.162_277_7;
 /// Speakers decoded at once; a new one past these is not heard until one
 /// goes quiet. A track costs the audio thread about 14 us per 20 ms in a
-/// release build on the dev Mac, so 64 take 0.89 ms, 4 % of the time, and
-/// a few servers connected at once, each at the cap, still fit.
+/// release build on the dev Mac, so 64 take 0.89 ms, 4 % of the time.
 const TRACKS: usize = 64;
 /// Tracks that may conceal a lost frame with `Decoder::conceal_speech` in one
 /// tick; the rest use `Decoder::conceal`. In a release build on the dev Mac
@@ -1083,7 +1082,7 @@ impl Port {
     }
 
     /// The microphone as of the frames the audio thread rated last: those
-    /// sent, or while `set_metering` is on, also those muted.
+    /// not muted, and while `set_metering` or 试音 is on, also those muted.
     pub fn level(&self) -> MicLevel {
         MicLevel {
             db: self.shared.level.load(Relaxed),

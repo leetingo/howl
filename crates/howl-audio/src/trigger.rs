@@ -448,8 +448,9 @@ pub struct Listener {
 
 impl Listener {
     /// `sink` gets every report, first the access. It runs on the
-    /// listener's thread or on the thread that calls `bind` or drops the
-    /// listener, must return at once, and must not call the listener.
+    /// listener's thread or on the thread that starts the listener, calls
+    /// `bind` or drops it, must return at once, and must not call the
+    /// listener.
     pub fn start(sink: impl FnMut(Report) + Send + 'static) -> Result<Self, Busy> {
         let live = Live::claim()?;
         let shared = Arc::new(Shared::new(Box::new(sink)));

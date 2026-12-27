@@ -307,8 +307,8 @@ impl Decoder {
     /// drawn into the surface of the screen of `shows` once that screen
     /// shows it. A frame that fails gives its error instead, before
     /// `decode` returns or later on that thread. So does each new surface
-    /// of the screen, on the thread that gives it, as it shows nothing
-    /// until a keyframe.
+    /// of the screen, on the thread that gives it: one that comes after the
+    /// last went shows nothing until a keyframe.
     pub fn new(shows: Shows, out: impl Fn(Result<Picture, Error>) + Send + Sync + 'static) -> Self {
         let out: Arc<Out> = Arc::new(out);
         surface::listen(shows, &out);
@@ -364,7 +364,8 @@ impl Decoder {
         show: bool,
     ) -> Result<(), Error> {
         let (params, data) = parts(frame)?;
-        // A new surface takes the pictures on with no keyframe.
+        // A surface that replaces a live one takes the pictures on with no
+        // keyframe.
         if let Some(s) = self.session.as_mut()
             && s.surface != number
             && !s.draw_into(number, window)

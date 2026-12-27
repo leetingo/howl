@@ -127,7 +127,8 @@ impl Duplex {
     /// stop for a second, as after an interruption such as a phone call
     /// (Unverified), the Duplex builds the session and the unit again, once
     /// a second until audio runs. From the session's notification that an
-    /// interruption began until audio runs again, it reports `Interrupted`.
+    /// interruption began until the one that it ended, or until audio runs
+    /// again, it reports `Interrupted`.
     ///
     /// `callback` must not block, allocate or panic. Real-time safety holds
     /// only while it does not panic: a panic allocates, and the default

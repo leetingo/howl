@@ -235,8 +235,8 @@ impl Com {
 
 impl Drop for Com {
     fn drop(&mut self) {
-        // SAFETY: pairs the CoInitializeEx in `init`; the caller declared
-        // every COM object of the thread after Com, so it has dropped.
+        // SAFETY: pairs the CoInitializeEx in `init`; the owner drops every
+        // COM object it made on the thread before Com.
         unsafe { CoUninitialize() };
     }
 }

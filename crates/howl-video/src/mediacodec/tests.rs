@@ -508,9 +508,8 @@ fn a_still_leaves_a_watch_alone_and_a_broken_keyframe_gives_none() {
 }
 
 /// An encoder of 320x180 H.264 whose surface the decoder draws into, as
-/// the screen's virtual display or the camera do, and its frames. The
-/// emulator has software encoders only: run `adb shell setprop
-/// debug.howl.soft_encoder 1` first.
+/// a share's relay does, and its frames. The emulator has software
+/// encoders only: run `adb shell setprop debug.howl.soft_encoder 1` first.
 fn encoding() -> Option<(Compressor, Receiver<Frame>)> {
     if !encodes(Codec::H264) {
         eprintln!("skipped: H264 is not encoded here");

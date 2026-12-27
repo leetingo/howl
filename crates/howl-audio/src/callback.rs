@@ -99,8 +99,9 @@ impl Shared {
 /// Who removes the speaker's echo from a unit's microphone, and whether
 /// the platform levels it, so that `Media` levels it only where the
 /// platform does not: one gain control on another would raise the voice
-/// twice. `levels`: the platform's automatic gain control is on, or the
-/// platform could not say that it is off.
+/// twice. `levels`: the platform's automatic gain control is on, or VPIO
+/// could not say that it is off. Android's counts as off then, as a voice
+/// leveled twice is better than one never leveled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Echo {
     /// The platform's voice processing, before the samples reach the
