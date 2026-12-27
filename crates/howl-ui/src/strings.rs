@@ -951,9 +951,11 @@ pub fn file_of(name: &str, detail: &str) -> String {
     spoken(&[name, detail])
 }
 
-/// One label for a screen reader from its parts, in reading order.
+/// One label for a screen reader from its parts, in reading order. A part
+/// with no words, such as what a bot without a description does, adds none.
 pub fn spoken(parts: &[&str]) -> String {
-    parts.join(by(|| "，", || ", "))
+    let said: Vec<&str> = parts.iter().copied().filter(|p| !p.is_empty()).collect();
+    said.join(by(|| "，", || ", "))
 }
 
 /// Names in a run: `a、b、c` in Chinese, `a, b and c` in English.

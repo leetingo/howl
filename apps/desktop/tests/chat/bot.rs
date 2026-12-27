@@ -85,7 +85,7 @@ fn a_bot_shows_its_mark_in_its_group_and_on_its_messages() {
     app.press("id:bot-author").unwrap();
     until(&mut app, "its card, from its avatar on the message", |a| {
         a.screen()
-            .count("id:bot-card >> role:header[Dice，机器人，离线，]")
+            .count("id:bot-card >> role:header[Dice，机器人，离线]")
             .unwrap()
             == 1
     });
