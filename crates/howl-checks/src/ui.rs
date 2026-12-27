@@ -397,7 +397,7 @@ fn no_retired_words_in_ui_strings() {
 
 #[test]
 fn the_words_of_a_table_macro_are_read() {
-    let table = r#"words! { MUTE: "闭听", "Mute"; }
+    let table = r#"words! { /** 静音 */ MUTE: "闭听", "Mute"; }
         formatters! { said(who: &str => "Ann") => "{who} 开麦", "{who}"; }"#;
     let read = UiVisitor::run(&syn::parse_file(table).unwrap().items).strings;
     let read: Vec<_> = read.iter().map(|(at, s, _)| (*at, s.as_str())).collect();

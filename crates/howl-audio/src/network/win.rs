@@ -52,13 +52,17 @@ impl Watch {
 
 impl Drop for Watch {
     fn drop(&mut self) {
+        let mut quiet = true;
         for handle in self.handles.drain(..) {
             // SAFETY: the handle is this watch's, and goes once.
-            let _ = unsafe { CancelMibChangeNotify2(handle) };
+            quiet &= unsafe { CancelMibChangeNotify2(handle) } == NO_ERROR;
         }
-        // SAFETY: each cancel returned once no callback of its ran, so
-        // `changed` is free to go.
-        drop(unsafe { Box::from_raw(self.changed) });
+        // A callback that was not cancelled may still read `changed`.
+        if quiet {
+            // SAFETY: each cancel returned once no callback of its ran, so
+            // `changed` is free to go.
+            drop(unsafe { Box::from_raw(self.changed) });
+        }
     }
 }
 

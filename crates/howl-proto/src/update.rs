@@ -923,8 +923,8 @@ mod tests {
         }
 
         // Each change alone, to a value that is valid, so that only the
-        // signature can refuse it. A new field does not compile here until
-        // it has its own.
+        // signature can refuse it. The patterns name every field, so a new
+        // one stops the build here: give it a change below.
         let Manifest {
             version: _,
             notes_url: _,
@@ -940,7 +940,8 @@ mod tests {
         fn mac(m: &mut Manifest) -> &mut Asset {
             m.assets.get_mut("macos-arm64").unwrap()
         }
-        let changes: [(&str, fn(&mut Manifest)); 7] = [
+        type Change = fn(&mut Manifest);
+        let changes: [(&str, Change); 7] = [
             ("version", |m| m.version = "9.9.9".into()),
             ("notes_url", |m| m.notes_url.push('x')),
             ("name", |m| mac(m).name.insert(0, 'x')),

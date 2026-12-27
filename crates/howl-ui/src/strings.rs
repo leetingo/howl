@@ -207,7 +207,7 @@ words! {
     GUIDE_KEEP_MIC: "不闭麦", "Keep mic on";
     GUIDE_JOIN: "加入语音频道", "Join voice chat";
     GUIDE_MUTED: "你已闭麦。点「加入」就能听到队友了。", "Your mic is muted. Select Join to hear your team.";
-    GUIDE_LIVE: "加入后，麦克风会打开。", "You’ll join with your mic on.";
+    GUIDE_LIVE: "你选择了加入时不闭麦。", "You’ll join with your mic on.";
     SKIP_GUIDE: "跳过引导", "Skip guide";
     SKIP: "跳过", "Skip";
     GUIDE_CONTINUE: "下一步", "Continue";

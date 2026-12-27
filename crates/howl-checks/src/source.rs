@@ -337,7 +337,8 @@ pub fn path_segments(path: &SynPath) -> Vec<String> {
 }
 
 /// Visits what is in `mac` as Rust, or, where a macro's own grammar is no
-/// Rust, each string in it: a table of words must not pass unread.
+/// Rust, each string in it but its attributes', which hold its doc comments:
+/// a table of words must not pass unread.
 pub fn visit_macro_args<V: for<'a> Visit<'a>>(mac: &Macro, v: &mut V) {
     if mac.path.is_ident("stringify") {
         return;
@@ -354,8 +355,14 @@ pub fn visit_macro_args<V: for<'a> Visit<'a>>(mac: &Macro, v: &mut V) {
 }
 
 fn visit_strings<V: for<'a> Visit<'a>>(tokens: TokenStream, v: &mut V) {
+    let mut attribute = false;
     for token in tokens {
+        let after_hash = std::mem::replace(
+            &mut attribute,
+            matches!(&token, TokenTree::Punct(p) if p.as_char() == '#'),
+        );
         match token {
+            TokenTree::Group(_) if after_hash => {}
             TokenTree::Group(g) => visit_strings(g.stream(), v),
             TokenTree::Literal(l) => {
                 if let Ok(s) = syn::parse2::<LitStr>(TokenTree::from(l).into()) {
