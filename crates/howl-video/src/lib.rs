@@ -25,9 +25,14 @@
 // them to a keyframe that lacks them.
 #[cfg_attr(not(test), allow(dead_code))]
 mod annexb;
-#[cfg(any(target_vendor = "apple", target_os = "windows", test))]
+#[cfg(any(
+    target_vendor = "apple",
+    target_os = "windows",
+    target_os = "android",
+    test
+))]
 #[cfg_attr(
-    not(any(target_vendor = "apple", target_os = "windows")),
+    not(any(target_vendor = "apple", target_os = "windows", target_os = "android")),
     allow(dead_code, reason = "only its tests run here")
 )]
 mod found;

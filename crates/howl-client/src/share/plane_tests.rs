@@ -1641,8 +1641,8 @@ fn cap_lane(p: &mut Bound, id: u32, bps: u32, t: Instant) {
 }
 
 /// A slow watcher who keeps up with the smallest layer keeps watching
-/// while the share runs, and while it pauses: with no layer to measure
-/// it by, no one is too slow.
+/// while the share runs, and through a pause of more than `TOO_SLOW`:
+/// with no layer to measure it by, no one is too slow.
 #[tokio::test]
 async fn a_pause_drops_no_watcher_as_too_slow() {
     let t = Instant::now();
@@ -1670,7 +1670,8 @@ async fn a_pause_drops_no_watcher_as_too_slow() {
         request: 1,
     });
     assert!(p.encoder.is_none());
-    for s in 7..=14 {
+    let paused = 7;
+    for s in paused..=paused + TOO_SLOW.as_secs() + 1 {
         keep(&mut p, &mut slow, t + Duration::from_secs(s)).await;
     }
     assert!(!dropped(&p), "still a watcher");

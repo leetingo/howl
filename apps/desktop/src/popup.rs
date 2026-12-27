@@ -293,6 +293,21 @@ pub fn popover<T: Copy + PartialEq + 'static>(
     name: impl IntoReactive<SharedString>,
     content: View,
 ) -> impl IntoElement {
+    popover_under_dialog(which, presence, trigger, close, || false, name, content)
+}
+
+/// As `popover`, for one whose content shows a dialog of the system's: that
+/// takes the window's focus and the presses, which count as presses outside,
+/// so none closes the card while the `dialog` shows.
+pub fn popover_under_dialog<T: Copy + PartialEq + 'static>(
+    which: Popover,
+    presence: Presence<T>,
+    trigger: Trigger<T>,
+    close: impl Fn() + Copy + 'static,
+    dialog: impl Fn() -> bool + Copy + 'static,
+    name: impl IntoReactive<SharedString>,
+    content: View,
+) -> impl IntoElement {
     let surface = if which.glass() {
         look::floating(view().rounded(px(look::radius_float())))
             .text_color(move || colors().text_primary)
@@ -317,6 +332,7 @@ pub fn popover<T: Copy + PartialEq + 'static>(
         presence,
         trigger,
         close,
+        dialog,
         move || which.width(),
         surface,
     )
@@ -329,6 +345,7 @@ fn panel<T: Copy + PartialEq + 'static>(
     presence: Presence<T>,
     trigger: Trigger<T>,
     close: impl Fn() + Copy + 'static,
+    dialog: impl Fn() -> bool + Copy + 'static,
     width: impl Fn() -> f32 + Copy + 'static,
     surface: View,
 ) -> impl IntoElement {
@@ -428,7 +445,8 @@ fn panel<T: Copy + PartialEq + 'static>(
         .on_press_outside(move |at: &Point<Points>| {
             // The press on its key is the key's to answer. One on the rest
             // of the part it clears is outside.
-            if !key.get_untracked().is_some_and(|key| key.contains(at)) {
+            let on_key = key.get_untracked().is_some_and(|key| key.contains(at));
+            if !on_key && !untracked(dialog) {
                 close();
             }
         })
@@ -1097,6 +1115,7 @@ fn with_menu(
                     presence,
                     Trigger::Key(menu.key),
                     move || menu.close(),
+                    || false,
                     width,
                     rows(menu, cut, move || width() - around(menu.marks())),
                 )

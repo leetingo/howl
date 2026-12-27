@@ -201,10 +201,17 @@ pub(crate) fn follow_fill(live: Live, field: Field, place: Memo<Option<Place>>) 
         // does, mounts its field in this same commit, which drops what is
         // asked of it before it is on screen. The fill stays until then:
         // taking it would run this again and end the wait.
+        let at = fill.at;
+        let draft = move || live.drafts.with_untracked(|d| d.get(&at).to_owned());
+        let filled = draft();
         owned(async move {
             next_frame().await;
-            field.at.focus();
-            field.put_caret(fill.caret);
+            // Else the user typed meanwhile: the caret stands after that,
+            // and the focus may have gone on from the field.
+            if draft() == filled {
+                field.at.focus();
+                field.put_caret(fill.caret);
+            }
             live.fill.set(None);
         });
     });

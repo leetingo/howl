@@ -354,8 +354,6 @@ pub struct Live {
     pub stickers: Signal<HashMap<Set, Vec<ShownSticker>>>,
     /// What became of the images the user chose for each set.
     adding_stickers: Signal<HashMap<Set, stickers::Adding>>,
-    /// The system's picker of stickers is open.
-    picking_stickers: Signal<bool>,
     /// The extension link 添加扩展 asked for, until its sheet closes.
     pub extension_link: Signal<Option<ExtensionLinkAsk>>,
     /// A command a bot's card wrote into a draft, until its composer
@@ -443,7 +441,6 @@ impl Default for Live {
             extensions: signal(HashMap::new()),
             stickers: signal(HashMap::new()),
             adding_stickers: signal(HashMap::new()),
-            picking_stickers: signal(false),
             extension_link: signal(None),
             fill: signal(None),
             now: signal(now_ms()),
@@ -660,6 +657,17 @@ pub fn start(
         let now = Reach::now();
         if reach.replace(Some(now)).is_some_and(|was| was.redials(now)) {
             core(|c| c.network_changed());
+        }
+    });
+    // The servers where this user can use a share: those that keep them in
+    // voice, while the app is in front.
+    let shares_in = computed(move || match lifecycle() {
+        Lifecycle::Active => live.voiced(),
+        _ => Vec::new(),
+    });
+    effect(move || {
+        if !shares_in.get().is_empty() && untracked(|| live.lacks_shares()) {
+            core(|c| c.learn_device());
         }
     });
     // The words go before the first block, and again in each language the
@@ -1204,8 +1212,20 @@ impl Live {
         }
     }
 
-    /// Shows the system's picker of files, and adds what the user picks to
-    /// `set`.
+    /// On the desktop: shows the system's dialog that opens files, and adds
+    /// what the user chooses to `set`. The answer comes as the dialog closes:
+    /// it gives paths, which the core reads after that.
+    pub fn choose_sticker_files(self, set: Set) -> impl Future<Output = ()> + 'static {
+        let asking = file_dialog().open_files();
+        async move {
+            // A dialog that failed chose nothing.
+            let chosen = files::chosen(asking.await.unwrap_or_default(), stickers::AT_ONCE);
+            self.add_stickers(set, chosen);
+        }
+    }
+
+    /// On a phone: shows the system's picker of files, and adds what the user
+    /// picks to `set`.
     pub fn pick_sticker_files(self, set: Set) {
         self.pick_stickers(set, pick_files(stickers::files()));
     }
@@ -1215,21 +1235,13 @@ impl Live {
         self.pick_stickers(set, pick_images(stickers::photos()));
     }
 
-    /// Whether the system's picker of stickers is open.
-    pub fn picking_stickers(&self) -> bool {
-        self.picking_stickers.get()
-    }
-
     fn pick_stickers(
         self,
         set: Set,
         picking: impl Future<Output = Vec<nsh_core::picker::PickedFile>> + 'static,
     ) {
-        let open = self.picking_stickers;
-        open.set(true);
         outlive(async move {
             let picked = picking.await;
-            open.set(false);
             self.add_stickers(set, files::picked(picked, stickers::AT_ONCE));
         });
     }
@@ -2048,6 +2060,13 @@ impl Live {
     /// until `Event::Device`.
     pub fn starts(&self) -> Option<bool> {
         self.can_share().map(share::starts)
+    }
+
+    /// Whether `Event::Device` told of no share to start or to watch, on a
+    /// system that is not too old for one.
+    fn lacks_shares(&self) -> bool {
+        (self.shares.get())
+            .is_some_and(|can| !can.system_too_old && !(share::starts(can) && self.decodes.get()))
     }
 
     /// Whether 共享声音 shows for a share of `source`, or with none for

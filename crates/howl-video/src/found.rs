@@ -4,9 +4,9 @@ use std::sync::Mutex;
 
 use crate::Codec;
 
-/// What a probe found of each codec, kept once it found one. One that
-/// found none may have met the hardware busy or away for a moment, so the
-/// next question probes again.
+/// What a probe found of each codec, kept once it found H.264, which no
+/// share goes without. One that did not may have met the hardware busy or
+/// away for a moment, so the next question probes again.
 pub(crate) struct Found(Mutex<Option<[bool; 3]>>);
 
 impl Found {
@@ -19,7 +19,7 @@ impl Found {
     pub(crate) fn get(&self, codec: Codec, probe: impl FnMut(Codec) -> bool) -> bool {
         let mut kept = crate::lock(&self.0);
         let found = kept.unwrap_or_else(|| [Codec::H264, Codec::H265, Codec::Av1].map(probe));
-        if found.contains(&true) {
+        if found[Codec::H264 as usize] {
             *kept = Some(found);
         }
         found[codec as usize]
@@ -31,7 +31,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_probe_that_found_no_codec_runs_again() {
+    fn a_probe_that_found_no_h264_runs_again() {
         let found = Found::new();
         let mut probes = 0;
         let mut ask = |codec, has: &[Codec]| {
@@ -41,9 +41,10 @@ mod tests {
             })
         };
         assert!(!ask(Codec::H264, &[]), "busy");
+        assert!(ask(Codec::H265, &[Codec::H265]), "one codec was free");
         assert!(ask(Codec::H264, &[Codec::H264]), "asked again");
         assert!(ask(Codec::H264, &[]), "kept");
         assert!(!ask(Codec::Av1, &[Codec::Av1]), "kept, as it answered");
-        assert_eq!(probes, 6);
+        assert_eq!(probes, 9);
     }
 }

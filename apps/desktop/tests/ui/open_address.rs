@@ -27,13 +27,10 @@ fn an_address_alone_joins_an_open_server_and_a_dead_one_says_so() {
         named(a, "大厅，杭州").is_some()
     });
 
-    // Nothing listens at this address.
-    let dead = TcpListener::bind("127.0.0.1:0").unwrap();
-    let dead_addr = dead.local_addr().unwrap();
-    drop(dead);
+    let dead = crate::support::Pipe::dead();
     app.press("id:add").unwrap();
     app.wait_id("id:address");
-    app.type_text("id:address", &dead_addr.to_string()).unwrap();
+    app.type_text("id:address", &dead.addr.to_string()).unwrap();
     app.press("role:button[加入]").unwrap();
     until(&mut app, "why it failed", |a| {
         a.screen().texts().contains(&"无法连接到此地址")

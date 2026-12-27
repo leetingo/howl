@@ -5,8 +5,8 @@
 
 use std::ffi::{CStr, c_char};
 use std::ptr::{NonNull, null_mut};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 
 use ndk_sys::{
@@ -20,6 +20,7 @@ use ndk_sys::{
 };
 
 use super::{Format, Owned, api28, check, mime, software};
+use crate::found::Found;
 use crate::framer::Framer;
 use crate::rate::within;
 use crate::sink::Sink;
@@ -47,8 +48,12 @@ pub fn has_encoder(codec: Codec) -> bool {
 /// back to a software encoder, but on a device where the shell set
 /// `debug.howl.soft_encoder` to 1, such as the emulator in a test.
 pub fn encodes(codec: Codec) -> bool {
-    static FOUND: [OnceLock<bool>; 3] = [const { OnceLock::new() }; 3];
-    *FOUND[codec as usize].get_or_init(|| ready(codec, 1280, 720, 30, 2_000_000).is_ok())
+    static FOUND: Found = Found::new();
+    found(&FOUND, codec)
+}
+
+fn found(kept: &Found, codec: Codec) -> bool {
+    kept.get(codec, |c| ready(c, 1280, 720, 30, 2_000_000).is_ok())
 }
 
 /// An encoder of `kind` set up for a share, at a constant bitrate where it
@@ -299,4 +304,44 @@ fn read(
     (!data.is_empty())
         .then(|| framer.take(data, config, keyframe))
         .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+
+    fn allow_soft(on: bool) {
+        let value = if on { "1" } else { "0" };
+        let set = Command::new("setprop")
+            .args(["debug.howl.soft_encoder", value])
+            .status();
+        assert!(set.unwrap().success());
+    }
+
+    /// The emulator has only software encoders, so without the switch it is
+    /// a device that has none now, and with it one that has them again. A
+    /// device with an encoder of its own cannot show this, nor can one
+    /// before Android 9, which never has one.
+    #[test]
+    fn an_encoder_away_at_the_first_ask_is_found_later() {
+        if api28().is_none() {
+            return;
+        }
+        // Not the one of `encodes`, whose answer the other tests need.
+        let kept = Found::new();
+        let was = soft_allowed();
+        allow_soft(false);
+        let first = found(&kept, Codec::H264);
+        allow_soft(true);
+        let second = found(&kept, Codec::H264);
+        allow_soft(false);
+        let third = found(&kept, Codec::H264);
+        allow_soft(was);
+        assert!(second && third, "found, then kept");
+        if first {
+            eprintln!("this device has an encoder of its own");
+        }
+    }
 }

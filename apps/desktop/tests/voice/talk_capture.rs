@@ -7,7 +7,7 @@ use crate::support::keys::{Fake, bind, in_room};
 use howl_client::trigger::{Access, Key, Report, Trigger};
 use howl_ui::{strings, theme};
 use nsh_core::platform::Os;
-use nsh_core::prelude::{px, size};
+use nsh_core::prelude::{point, px, size};
 use nsh_testing::Headless;
 
 const SPACE: u16 = 0x2C;
@@ -135,6 +135,45 @@ fn only_a_press_brings_a_keys_problem_into_view() {
     app.settle();
     let (_, y, _, h) = place(&app, &line);
     assert!(y + h <= height, "the line at {y}, {h} high");
+}
+
+/// While a row waits for a key, another app that turns secure input on changes
+/// the row's hint with no press here: the page stays where the user scrolled
+/// it.
+#[test]
+fn a_hint_that_changes_while_a_row_waits_moves_no_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let mut app = in_room(Os::Linux, dir.path(), &fake);
+    open_voice_settings(&mut app);
+    app.press("role:radio[按键说话]").unwrap();
+    until(&mut app, "a listener", |_| fake.told(|t| t.sink.is_some()));
+    fake.report(Report::Access(Access::Ready));
+    until(&mut app, "access", |a| {
+        named(a, "说话按键").is_some_and(|n| !n.disabled)
+    });
+    // The window ends under the row, so that the page scrolls, as the least
+    // window does with a list of devices.
+    let row = "role:button[说话按键]";
+    let (_, y, _, h) = place(&app, row);
+    app.set_viewport(size(px(theme::SETTINGS_MIN_WIDTH), px(y + 2.0 * h)))
+        .unwrap();
+    capture(&mut app, &fake);
+    app.wheel(row, point(px(0.0), px(3.0 * h))).unwrap();
+    app.settle();
+    let before = place(&app, row);
+    assert!(before.1 < y - 2.0 * h, "scrolled: {before:?}");
+    for (access, hint) in [
+        (Access::KeysHidden, strings::PRESS_A_MODIFIER),
+        (Access::Ready, strings::PRESS_A_KEY),
+    ] {
+        fake.report(Report::Access(access));
+        until(&mut app, "the hint", |a| {
+            picked(a, "说话按键").as_deref() == Some(hint.get())
+        });
+        app.settle();
+        assert_eq!(place(&app, row), before, "the page moved at {}", hint.get());
+    }
 }
 
 /// A binding waits only while its row shows: leaving 语音 or closing the

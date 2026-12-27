@@ -7,15 +7,17 @@
 use std::time::Duration;
 
 use crate::support::drive::{named, nodes, start, until};
-use crate::support::{Peer, server, stoppable_server};
+use crate::support::{Peer, Pipe, server};
 use howl_desktop::Invite;
 use nsh_core::prelude::AccessibilityRole;
 
 #[test]
 fn the_microphone_moves_only_with_the_users_choice() {
     let (first, first_key) = server();
-    let (gone, gone_key, stop) = stoppable_server();
-    drop(stop);
+    let (behind, gone_key) = server();
+    let dead = Pipe::to(behind);
+    dead.cut(true);
+    let gone = dead.addr;
     // 上海 never answers, so it goes by its host.
     let shanghai = format!("role:button[{}]", gone.ip());
     let dirs = tempfile::tempdir().unwrap();

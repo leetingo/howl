@@ -175,7 +175,7 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_names_the_call_and_offers_leave_only_in_one() {
+    fn the_menu_names_the_call_and_disconnects_it_or_the_server_in_view() {
         let runtime = Runtime::default();
         let _entered = runtime.enter();
         let live = Live::default();

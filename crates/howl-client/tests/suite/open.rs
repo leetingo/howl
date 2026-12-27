@@ -1,7 +1,7 @@
 //! Servers added by address alone, which the client trusts on first use,
 //! and bans, against real servers in this process.
 
-use std::net::TcpListener;
+use howl_client::harness::Pipe;
 use std::time::Duration;
 
 use crate::common::{TestServer, User};
@@ -74,9 +74,8 @@ fn a_closed_server_takes_the_address_but_not_a_stranger() {
 
 #[test]
 fn an_address_not_reached_saves_no_server() {
-    let free = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = free.local_addr().unwrap().to_string();
-    drop(free);
+    let dead = Pipe::dead();
+    let addr = dead.addr.to_string();
     let dir = tempfile::tempdir().unwrap();
     let mut bob = User::start(dir.path(), "Bob", &[]);
     for (request, addr) in [(1, addr.as_str()), (2, "no port"), (3, "example.com:0")] {

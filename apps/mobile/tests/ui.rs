@@ -466,6 +466,15 @@ fn choose_failed_menu(app: &mut Headless, choice: &str) {
     choose(app, "id:failed", choice);
 }
 
+/// Waits until the app put the caret at `at` of the field in view, with the
+/// focus, as 回复 and a bot card's command do a frame after they show.
+/// `settle` does not wait for a frame that a busy machine draws late, and a
+/// key typed while the caret is on its way to the field ends up after it.
+fn caret_put(app: &mut Headless, at: u32) {
+    let caret = nsh_core::Command::SetSelection { start: at, end: at };
+    until(app, "the caret in the field", |a| a.screen().sent(&caret));
+}
+
 fn input_role(app: &Headless, selector: &str) -> Option<AccessibilityRole> {
     let label = match selector {
         "id:name" => "名字",
@@ -2292,8 +2301,10 @@ fn moderate_move_and_ban(app: &mut Headless, os: Os, dirs: &std::path::Path) {
 /// its card, its menu holding only 移除服务器, whose 加入 opens the sheet
 /// for the link it needs, and an open one comes into view.
 fn join_by_addresses(app: &mut Headless, menus: &Menus, dirs: &std::path::Path) {
-    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let dead = silent.local_addr().unwrap().to_string();
+    let (behind, _) = server("无人");
+    let silent = Pipe::to(&behind);
+    silent.hold();
+    let dead = silent.inner.addr.to_string();
     let unreached = "无法连接到此地址";
     press_add(app);
     app.wait_id("id:invite");
@@ -2302,7 +2313,7 @@ fn join_by_addresses(app: &mut Headless, menus: &Menus, dirs: &std::path::Path) 
     until(app, "the dial", |a| {
         a.screen().shows("正在连接") && !a.screen().enabled("id:join").unwrap()
     });
-    drop(silent);
+    silent.cut(true);
     until(app, "why it failed", |a| {
         a.screen().shows(unreached) && !a.screen().shows("正在连接")
     });
@@ -2374,10 +2385,11 @@ fn trust_again(app: &mut Headless) {
             .find(|n| n.role == Some(AccessibilityRole::Button) && n.name == "正在连接");
         key.is_some_and(|k| k.disabled) && named(a, "重新信任").is_none()
     });
-    pipe.cut(false);
+    pipe.cut(true);
     until(app, "why it failed", |a| {
         a.screen().shows("无法连接到此地址")
     });
+    pipe.resume();
     trust(app);
     until(app, "the server again, by its address", |a| {
         server_row(a, "旧址").is_none()
@@ -3026,8 +3038,7 @@ fn reply(os: Os) {
     assert_eq!(place(&app, "id:message"), field, "{os:?}: the field stays");
     let bar = place(&app, "id:reply-bar");
     assert!(bar.1 + bar.3 <= field.1, "{os:?}: over the field");
-    // The reply puts the caret first.
-    app.settle();
+    caret_put(&mut app, 0);
     app.type_text("id:message", "@").unwrap();
     app.wait_id("id:mentions");
     let list = place(&app, "id:mentions");
@@ -3221,6 +3232,7 @@ fn stickers(os: Os) -> [&'static str; 3] {
     let asked = said(&mut app, "人齐了吗？");
     choose_held(&mut app, &asked, "reply");
     app.wait_id("id:reply-bar");
+    caret_put(&mut app, 0);
     app.type_text("id:message", "先说一句").unwrap();
     let field = place(&app, "id:message");
     app.tap("id:stickers");
@@ -3514,11 +3526,12 @@ fn bot_card(os: Os) {
         field(a) == "/roll " && a.count(DICE_CARD) == 0
     });
     // The field has the focus with the caret at its end: keys go after
-    // the command. The first command the bot hears is this one, so the
-    // card sent nothing.
+    // the command.
+    caret_put(&mut app, 6);
     app.press_keys(&["2", "d", "6"]).unwrap();
     until(&mut app, "the arguments typed", |a| field(a) == "/roll 2d6");
     app.submit("id:message").unwrap();
+    // The first command the bot hears is this one, so the card sent nothing.
     assert_eq!(
         dice.command(),
         Some(("roll".to_owned(), "/roll 2d6".to_owned())),
@@ -4857,15 +4870,18 @@ fn system_ui(app: &Headless) -> (u8, bool) {
 }
 
 /// A member who is no admin: their server menu has no settings, and no
-/// one's sheet offers an admin's action. The menu checks each choice again
-/// as it acts, so a choice made after the server went away does nothing.
+/// one's sheet offers an admin's action. The menu of a server that went
+/// away offers only to disconnect it and to remove it, and a choice made
+/// before it went away opens nothing.
 #[test]
-fn a_member_has_no_settings_and_an_away_server_offers_only_removal() {
+fn a_member_has_no_settings_and_an_away_server_offers_only_to_leave_it() {
     both_os(|os, dir| {
         let (link, key) = server("杭州");
         let pipe = Pipe::to(&link);
         let _xu = Peer::join(&dir.join("xu"), &link, "老许", 0, false);
-        let mut app = enter(os, &dir.join("me"), &pipe.link);
+        let mut app = start(os, &dir.join("me"));
+        let menus = Menus::keep(&mut app);
+        welcome(&mut app, &pipe.link);
         until(&mut app, "老许", |a| named(a, "老许").is_some());
         app.tap("role:button[老许]");
         until(&mut app, "老许's sheet", |a| {
@@ -4901,11 +4917,35 @@ fn a_member_has_no_settings_and_an_away_server_offers_only_removal() {
             "{os:?}: no settings for a member"
         );
 
+        // Each sheet has a key that closes it.
+        let open = |a: &Headless| named(a, "关闭").is_some();
+        for choice in ["成员", "邀请链接…"] {
+            server_menu(&mut app, choice);
+            until(&mut app, choice, open);
+            app.back().unwrap();
+            until(&mut app, "the sheet closed", |a| !open(a));
+        }
+        let offered = |a: &Headless| -> Vec<String> {
+            let items = menus.of(a, "id:server-menu").into_iter();
+            items.filter(|i| !i.disabled).map(|i| i.label).collect()
+        };
+        assert_eq!(
+            offered(&app),
+            ["邀请链接…", "成员", "断开连接", "移除服务器"],
+            "{os:?}"
+        );
+
         pipe.cut(true);
         // Away, the server gives no invite, so the key goes.
         until(&mut app, "the server away, no invite key", |a| {
             nodes(a).iter().any(|n| n.name.contains("正在重连")) && a.count("id:home-invite") == 0
         });
+        assert_eq!(offered(&app), ["断开连接", "移除服务器"], "{os:?}");
+        for stale in ["invites", "members"] {
+            choose(&mut app, "id:server-menu", stale);
+            app.tick(200);
+            assert!(!open(&app), "{os:?}: {stale} of an away server");
+        }
     });
 }
 
@@ -5162,10 +5202,11 @@ fn the_microphone_moves_only_with_the_users_choice() {
     both_os(|os, dir| {
         let (hangzhou, _) = server("杭州");
         let (weekend, _) = server("周末车队");
-        let (gone, _, stop) = stoppable_server("无人");
-        drop(stop);
-        let gone_addr = howl_ui::invite::Invite::parse(&gone).unwrap().addr;
+        let (behind, _) = server("无人");
+        let gone = Pipe::to(&behind);
+        gone.cut(true);
         // Never reached, 无人 goes by its host.
+        let gone_addr = gone.inner.addr.to_string();
         let gone_row = format!("{}，正在重连", host_of(&gone_addr).unwrap());
         let peer = Peer::join(&dir.join("zhou"), &hangzhou, "小周", 0, false);
         let mut app = enter(os, &dir.join("me"), &hangzhou);
@@ -5175,7 +5216,7 @@ fn the_microphone_moves_only_with_the_users_choice() {
 
         // Adding an unreachable server gives it the microphone at once:
         // 杭州 hears 林舟 muted and the dock follows it as it retries.
-        add_server(&mut app, &gone);
+        add_server(&mut app, &gone.link);
         until(&mut app, "the retry notice with countdown", |a| {
             named(a, "立即重试").is_some()
                 && a.screen().shows("正在重连")
@@ -5194,11 +5235,8 @@ fn the_microphone_moves_only_with_the_users_choice() {
 
         // Hold the next dial open: 立即重试 dials as a retry (正在重连),
         // never back to 正在连接.
-        let silent = std::net::TcpListener::bind(&gone_addr).unwrap();
-        std::thread::spawn(move || {
-            let held: Vec<_> = silent.incoming().collect();
-            drop(held);
-        });
+        gone.hold();
+        gone.resume();
         app.tap("role:button[立即重试]");
         until(&mut app, "dialing as a retry without retry button", |a| {
             named(a, "正在重连").is_some() && named(a, "立即重试").is_none()
@@ -7410,9 +7448,9 @@ fn colors_follow_their_tokens() {
     }
 }
 
-/// What a screen reader hears: each person once with their state and
-/// （你） on this user, the server rows with their channel, and a sheet's
-/// title once.
+/// What a screen reader hears: each person of the tree once with their
+/// state and （你） on this user, the server's mark once with this user's
+/// channel, and a sheet's title once.
 #[test]
 fn screen_readers_hear_each_thing_once() {
     both_os(|os, dir| {
@@ -7423,6 +7461,16 @@ fn screen_readers_hear_each_thing_once() {
         until(&mut app, "this user and the speaker", |a| {
             named(a, "林舟（你）").is_some() && named(a, "阿岚，正在说话").is_some()
         });
+        // What says `of` alone, or `of` and more on it.
+        let heard = |a: &Headless, of: &str| -> Vec<String> {
+            let names = nodes(a).into_iter().map(|n| n.name);
+            let on_it = |n: &String| n == of || n.starts_with(&format!("{of}，"));
+            names.filter(on_it).collect()
+        };
+        for person in ["林舟（你）", "阿岚，正在说话", "老许"] {
+            let of = person.split('，').next().unwrap();
+            assert_eq!(heard(&app, of), [person], "{os:?}");
+        }
         assert!(
             !nodes(&app)
                 .iter()
@@ -7430,15 +7478,14 @@ fn screen_readers_hear_each_thing_once() {
             "{os:?}: the signal is part of its control's label"
         );
         to_servers(&mut app);
-        until(&mut app, "the server row with its channel", |a| {
-            server_row(a, "杭州").as_deref() == Some("杭州，你在大厅")
+        let mark = "杭州，你在大厅";
+        until(&mut app, "the server's mark with its channel", |a| {
+            heard(a, mark) == [mark]
         });
         pick_server(&mut app, "杭州");
         app.tap("role:button[老许]");
-        until(&mut app, "the volume's title", |a| {
-            nodes(a)
-                .iter()
-                .any(|n| n.role == Some(AccessibilityRole::Header) && n.name == "老许")
+        until(&mut app, "the volume's title, once", |a| {
+            a.count("role:header[老许]") == 1
         });
         app.back().unwrap();
         app.wait_gone("role:header[老许]");
@@ -7682,6 +7729,48 @@ fn the_keyboard_s_send_key_keeps_the_keyboard() {
         });
         app.press_keys(&["2"]).unwrap();
         assert_eq!(field(&app).as_deref(), Some("2"), "{os:?}");
+    });
+}
+
+/// What the user does before 回复 has put the caret in the field stands:
+/// the caret stays after what they typed, and the sticker picker they
+/// opened after typing stays open.
+#[test]
+fn what_a_user_does_right_after_reply_stands() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let lan = Peer::join(&dir.join("lan"), &link, "阿岚", 0, false);
+        lan.say("人齐了吗？");
+        let mut config = engine(os, &dir.join("me"), Device::default());
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::now());
+        let mut app = Headless::start(config).unwrap();
+        welcome(&mut app, &link);
+        open_chat(&mut app);
+        let asked = said(&mut app, "人齐了吗？");
+
+        // The caret comes a frame after the choice, and no frame comes
+        // while the clock stands.
+        app.pause_clock().unwrap();
+        choose_held(&mut app, &asked, "reply");
+        app.type_text("id:message", "@").unwrap();
+        app.resume_clock().unwrap();
+        app.tick(100);
+        app.wait_id("id:reply-bar");
+        app.wait_id("id:mentions");
+        app.type_text("id:message", "岚").unwrap();
+        assert_eq!(
+            app.screen().input_text("id:message").unwrap(),
+            Some("@岚"),
+            "{os:?}"
+        );
+
+        app.pause_clock().unwrap();
+        choose_held(&mut app, &asked, "reply");
+        app.type_text("id:message", "！").unwrap();
+        app.tap("id:stickers");
+        app.resume_clock().unwrap();
+        app.tick(100);
+        assert_eq!(app.count("id:sticker-picker"), 1, "{os:?}");
     });
 }
 
@@ -9168,54 +9257,66 @@ fn volume_sheet_tracks_renames_and_overlays_have_close_action() {
     });
 }
 
-/// Leaving or losing server A while A and B are both online clears only A's
-/// chat and leaves B's chat intact and open.
+/// Losing server A, and then leaving it, while B is online closes nothing
+/// of B's: its chat stays open and goes on. A's chat goes with A.
 #[test]
-fn leaving_one_server_keeps_another_online_servers_chat() {
+fn losing_or_leaving_one_server_keeps_another_online_servers_chat() {
     let Some(_one) = own_app() else { return };
     let (hangzhou, _) = server("杭州");
     let (weekend, _) = server("周末车队");
+    let pipe = Pipe::to(&hangzhou);
     let dirs = tempfile::tempdir().unwrap();
     let peer_a = Peer::join(&dirs.path().join("a"), &hangzhou, "阿岚", 0, false);
     let peer_b = Peer::join(&dirs.path().join("b"), &weekend, "小周", 0, false);
-    let mut app = enter(Os::Android, &dirs.path().join("me"), &hangzhou);
+    let mut app = enter(Os::Android, &dirs.path().join("me"), &pipe.link);
+    peer_a.say("杭州在聊");
+    open_chat(&mut app);
+    said(&mut app, "杭州在聊");
+    to_channels(&mut app);
     add_server(&mut app, &weekend);
     until(&mut app, "online on 周末车队", |a| {
         online_on(a, "周末车队")
     });
-    peer_a.say("杭州在聊");
     peer_b.say("车队在聊");
-
     open_chat(&mut app);
-    until(&mut app, "周末车队 chat has message", |a| {
-        a.screen().shows("车队在聊")
-    });
-    app.back().unwrap();
-    app.wait_gone("id:message");
+    said(&mut app, "车队在聊");
 
-    // Switch to 杭州, open its chat, then leave 杭州.
+    // 杭州 is lost while the chat of 周末车队 is open.
+    pipe.cut(true);
+    until(&mut app, "杭州 lost", |_| !peer_a.sees_name("林舟"));
+    // Past the grace, for which the app hides a drop.
+    let lost = std::time::Instant::now();
+    while lost.elapsed() < Duration::from_millis(1500) {
+        app.tick(10);
+        assert!(
+            app.count("id:page-chat") == 1 && app.screen().shows("车队在聊"),
+            "周末车队's chat closed {:?} after the loss",
+            lost.elapsed()
+        );
+    }
+    peer_b.say("还在吗");
+    said(&mut app, "还在吗");
+    assert!(!app.screen().shows("杭州在聊"));
+    to_channels(&mut app);
+    until(&mut app, "杭州 marked", |a| {
+        server_row(a, "杭州").as_deref() == Some("杭州，正在重连")
+    });
+
+    pipe.resume();
     pick_server(&mut app, "杭州");
-    until(&mut app, "showing 杭州", |a| online_on(a, "杭州"));
-    open_chat(&mut app);
-    until(&mut app, "杭州 chat has message", |a| {
-        a.screen().shows("杭州在聊")
-    });
-    app.back().unwrap();
-    app.wait_gone("id:page-chat");
+    until(&mut app, "杭州 back", |a| online_on(a, "杭州"));
     disconnect(&mut app, "杭州");
-    until(&mut app, "杭州 left", |a| {
-        server_row(a, "杭州").as_deref() == Some("杭州，已离开")
-    });
+    // Its card offers 加入, and no channel to open its chat from.
+    until(&mut app, "杭州, left", |a| named(a, "加入").is_some());
+    assert!(!has(&app, AccessibilityRole::Button, "大厅"));
 
-    // 周末车队's chat is untouched by leaving 杭州.
     pick_server(&mut app, "周末车队");
     until(&mut app, "back on 周末车队", |a| {
         online_on(a, "周末车队")
     });
     open_chat(&mut app);
-    until(&mut app, "周末车队 chat preserved", |a| {
-        a.screen().shows("车队在聊")
-    });
+    said(&mut app, "还在吗");
+    said(&mut app, "车队在聊");
 }
 
 /// The root shows `server` online: its mark on the rail is selected, and

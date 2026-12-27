@@ -671,6 +671,14 @@ pub struct Pipe {
 }
 
 impl Pipe {
+    /// An address no server answers at, for as long as this lives. It keeps
+    /// its port: one that a test let go of may go to another test's server.
+    pub fn dead() -> Pipe {
+        let pipe = Pipe::to(SocketAddr::from(([127, 0, 0, 1], 0)));
+        pipe.cut(true);
+        pipe
+    }
+
     pub fn to(server: SocketAddr) -> Pipe {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -766,7 +774,7 @@ pub struct FakeVideo {
     pub shared: Arc<Mutex<Vec<ShareSource>>>,
     pub qualities: Arc<Mutex<Vec<ShareQuality>>>,
     pub decoded: Arc<AtomicUsize>,
-    no_encoder: bool,
+    no_encoder: Arc<AtomicBool>,
     system_too_old: bool,
     pub watches: Arc<AtomicUsize>,
     watching: Arc<AtomicUsize>,
@@ -820,14 +828,19 @@ impl FakeVideo {
 
     pub fn without_encoder() -> Self {
         Self {
-            no_encoder: true,
+            no_encoder: Arc::new(true.into()),
             ..Self::default()
         }
     }
 
+    /// The encoder of a device made `without_encoder` was only busy.
+    pub fn encoder_is_free(&self) {
+        self.no_encoder.store(false, Ordering::Relaxed);
+    }
+
     pub fn on_old_windows() -> Self {
         Self {
-            no_encoder: true,
+            no_encoder: Arc::new(true.into()),
             system_too_old: true,
             ..Self::default()
         }
@@ -1018,7 +1031,7 @@ impl Video for FakeVideo {
     }
 
     fn encodes(&self) -> Codecs {
-        if self.no_encoder {
+        if self.no_encoder.load(Ordering::Relaxed) {
             return Codecs::default();
         }
         [Codec::H264].into_iter().collect()
@@ -1030,7 +1043,7 @@ impl Video for FakeVideo {
 
     fn can_share(&self) -> CanShare {
         CanShare {
-            screen: !self.no_encoder,
+            screen: !self.no_encoder.load(Ordering::Relaxed),
             sound: !self.no_sound,
             cameras: if !self.mobile {
                 0

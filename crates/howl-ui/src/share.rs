@@ -891,7 +891,7 @@ mod tests {
     /// does not watch: not its own, not one in another channel, not the
     /// watched one.
     #[test]
-    fn the_chat_names_the_shares_here_this_user_does_not_watch() {
+    fn the_stage_names_the_shares_here_this_user_does_not_watch() {
         let mut r = room(vec![
             member(1, 1, true),
             member(3, 1, true),
@@ -1542,10 +1542,10 @@ mod tests {
         assert!(!kept(r));
     }
 
-    /// The call's strip names a watch on a server out of view, and nothing
+    /// The call bar names a watch on a server out of view, and nothing
     /// for the one in view.
     #[test]
-    fn a_watch_out_of_view_is_named_in_the_voice_panel() {
+    fn a_watch_out_of_view_is_named_in_the_call_bar() {
         let mut r = room(vec![member(1, 1, false), member(2, 1, true)]);
         r.watch = Some(goal(2, ShareKind::Screen));
         let (a, b) = (server(1, r), server(2, room(vec![member(1, 1, false)])));

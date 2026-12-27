@@ -87,9 +87,9 @@ pub type Failed = Box<dyn Fn() + Send + Sync>;
 /// The client's video device. A link's task calls `encodes`, `decodes`,
 /// `watch` and what they return, which must not block for long. Starting
 /// and stopping a capture may: the link calls `share`, and drops what it
-/// returns, on a thread of its own. So may the first `encodes`, which the
-/// client calls on a thread of its own before a link gets a share. Each
-/// default neither shares nor watches.
+/// returns, on a thread of its own. So may `encodes` until it finds a
+/// codec: the client first calls it on a thread of its own, before a link
+/// gets a share. Each default neither shares nor watches.
 pub trait Video: Send + Sync + 'static {
     /// Shows the system's picker of what to share, from the front end's
     /// UI thread; `done` gets the answer once, later. A newer pick ends

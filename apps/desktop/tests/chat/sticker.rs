@@ -5,10 +5,11 @@ use howl_client::harness::moving_face;
 use howl_client::{Action, AdminChange};
 use howl_ui::flows;
 use nsh_core::prelude::{Point, px, size};
+use nsh_core::{EventKind, EventPayload};
 use nsh_testing::{Headless, TouchAction, TouchPointer};
 
 use crate::support::drive::{Driver, named, nodes, open_chat, place, start, until};
-use crate::support::pictures::{picked, png, sources};
+use crate::support::pictures::{chooses, open_dialogs, picked, png, sources};
 use crate::support::{Peer, Pipe, config, drives, id_of, members_only_server_with};
 
 fn count(app: &Headless, id: &str) -> usize {
@@ -110,11 +111,8 @@ fn another_s_sticker_joins_mine_and_goes_by_its_menu() {
         count(a, "sticker-cell") == 0 && a.screen().texts().contains(&"没有表情")
     });
     // A file that is no image says so and joins nothing.
+    chooses(&mut app, dirs.path(), &[b"no image".to_vec()]);
     app.press("id:add-stickers").unwrap();
-    until(&mut app, "the picker of files", |a| {
-        a.pending_pick().is_some()
-    });
-    app.answer_pick(vec![picked(b"no image".to_vec())]).unwrap();
     until(&mut app, "why it did not join", |a| {
         a.screen().texts().contains(&"无法读取这张图片")
     });
@@ -159,8 +157,24 @@ fn press_outside(app: &mut Driver) {
         .unwrap();
 }
 
-/// The system's file picker takes the window's focus and the presses, which
-/// count as presses outside the stickers: they stay, and show what joined.
+/// Presses the key `id`. The app hears what a test sends next before the
+/// answer to a dialog this opens, which comes as the test waits.
+fn press_now(app: &Driver, id: &str) {
+    let key = app.screen().id(&format!("id:{id}")).unwrap();
+    let control = app.engine().control();
+    control.dispatch_event(key, EventKind::Press, EventPayload::None);
+}
+
+/// What a system tells the window as a dialog opens over it, or at a press in
+/// another app.
+fn press_beyond(app: &Driver) {
+    let far = Point::new(px(-1.0), px(-1.0));
+    app.engine().control().press_beyond_root(far);
+}
+
+/// The system's dialog takes the window's focus and the presses, which count
+/// as presses outside the stickers: they stay, and show what joined. One
+/// dialog shows at a time, however often its key is pressed.
 #[test]
 fn the_picker_stays_while_files_are_chosen() {
     let dirs = tempfile::tempdir().unwrap();
@@ -169,22 +183,80 @@ fn the_picker_stays_while_files_are_chosen() {
     until(&mut app, "no sticker of mine", |a| {
         a.screen().texts().contains(&"没有表情")
     });
-    let choose = |app: &mut Driver| {
-        app.press("id:add-stickers").unwrap();
-        until(app, "the picker of files", |a| a.pending_pick().is_some());
-        press_outside(app);
-        app.press("id:add-stickers").unwrap();
-        assert_eq!(app.picks().len(), 1, "one picker of files at a time");
-    };
-    choose(&mut app);
-    app.answer_pick(vec![picked(png(80, 80))]).unwrap();
+    chooses(&mut app, dirs.path(), &[png(80, 80)]);
+    press_now(&app, "add-stickers");
+    press_beyond(&app);
+    press_now(&app, "add-stickers");
     until(&mut app, "the new sticker under 我的", |a| {
         count(a, "sticker-cell") == 1
     });
+    assert_eq!(open_dialogs(&app).len(), 1, "one dialog at a time");
+    // One on its way out still shows its stickers.
+    app.settle();
+    assert_eq!(count(&app, "sticker-picker"), 1, "it stays");
+    app.press("id:add-stickers").unwrap();
+    assert_eq!(open_dialogs(&app).len(), 2, "the key acts again");
 
+    press_beyond(&app);
+    until(&mut app, "the picker closed by a press outside", |a| {
+        count(a, "sticker-picker") == 0
+    });
+}
+
+/// Escape closes the picker at any time, also while no answer to the dialog
+/// came, and a press outside once the dialog closed, however long the files
+/// take. What the user chose joins all the same, and the key acts again.
+#[test]
+fn the_picker_closes_before_the_chosen_files_joined() {
+    let dirs = tempfile::tempdir().unwrap();
+    let (_peer, mut app) = joined(dirs.path());
+    // Enough to be on their way until the picker closed.
+    let large = |sizes: std::ops::Range<u32>| -> Vec<_> { sizes.map(|w| png(w, 1500)).collect() };
+    let [first, second] = ["first", "second"].map(|name| {
+        let dir = dirs.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    });
+    chooses(&mut app, &first, &large(1500..1506));
+    open_picker(&mut app, "我的");
+    app.wait_id("id:add-stickers");
+    press_now(&app, "add-stickers");
+    app.press_key("escape").unwrap();
+    assert_eq!(open_dialogs(&app).len(), 1);
+    until(&mut app, "the picker closed by Escape", |a| {
+        count(a, "sticker-picker") == 0
+    });
+
+    chooses(&mut app, &second, &large(1506..1518));
+    open_picker(&mut app, "我的");
+    app.press("id:add-stickers").unwrap();
+    assert_eq!(open_dialogs(&app).len(), 2, "the key acts again");
+    assert_eq!(count(&app, "stickers-left"), 1, "they did not join yet");
     press_outside(&mut app);
     until(&mut app, "the picker closed by a press outside", |a| {
         count(a, "sticker-picker") == 0
+    });
+    open_picker(&mut app, "我的");
+    assert_eq!(count(&app, "stickers-left"), 1, "nor when it closed");
+    until(&mut app, "those of both dialogs", |a| {
+        count(a, "sticker-cell") == 18 && count(a, "stickers-left") == 0
+    });
+}
+
+/// Where the system cannot start its dialog, no answer comes. The key that adds
+/// acts again once the picker closed and opened.
+#[test]
+fn a_dialog_without_an_answer_blocks_no_other() {
+    let dirs = tempfile::tempdir().unwrap();
+    let (_peer, mut app) = joined(dirs.path());
+    chooses(&mut app, dirs.path(), &[]);
+    open_picker(&mut app, "我的");
+    app.wait_id("id:add-stickers");
+    for key in ["add-stickers", "stickers", "stickers", "add-stickers"] {
+        press_now(&app, key);
+    }
+    until(&mut app, "the second dialog", |a| {
+        open_dialogs(a).len() == 2
     });
 }
 

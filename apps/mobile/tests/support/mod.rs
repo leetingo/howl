@@ -562,7 +562,9 @@ impl Peer {
 }
 
 /// A TCP pipe to a server that can hold what the client sends and cut
-/// every link, so a message is unconfirmed when its link drops.
+/// every link, so a message is unconfirmed when its link drops. It keeps
+/// its port while it is cut, so it also stands for an address that must
+/// stay dead: a port that a test let go of may go to another test's server.
 #[allow(dead_code)]
 pub struct Pipe {
     pub link: String,
@@ -586,6 +588,9 @@ impl Pipe {
         self.inner.hold();
     }
 
+    /// Ends every link the pipe has. With `stay_down` it also refuses each
+    /// later one until `resume`. A dial that did not reach the pipe yet is
+    /// no link of it: only `stay_down` makes that dial fail.
     pub fn cut(&self, stay_down: bool) {
         self.inner.cut(stay_down);
     }

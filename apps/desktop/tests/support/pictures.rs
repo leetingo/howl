@@ -5,6 +5,7 @@ use std::io::Cursor;
 use std::path::Path;
 
 use nsh_core::ImageData;
+use nsh_core::file_dialog::{FileRequest, OpenDialog};
 use nsh_core::picker::PickedFile;
 use nsh_testing::Headless;
 
@@ -20,6 +21,29 @@ pub fn png(width: u32, height: u32) -> Vec<u8> {
 
 pub fn picked(bytes: Vec<u8>) -> PickedFile {
     PickedFile::new("photo.png", "image/png", ImageData::new(bytes))
+}
+
+/// Writes `files` into `dir`, and answers with them each dialog of the
+/// system's that opens files.
+pub fn chooses(app: &mut Headless, dir: &Path, files: &[Vec<u8>]) {
+    let paths = files.iter().enumerate().map(|(n, bytes)| {
+        let path = dir.join(format!("chosen-{n}.png"));
+        std::fs::write(&path, bytes).unwrap();
+        path
+    });
+    let paths = paths.collect();
+    app.on_open_dialog(paths).unwrap();
+}
+
+/// The system's dialogs that opened files so far.
+pub fn open_dialogs(app: &Headless) -> Vec<OpenDialog> {
+    let asked = app.screen().file_requests().iter();
+    asked
+        .filter_map(|r| match r {
+            FileRequest::OpenDialog(dialog) => Some(dialog.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 pub fn url(path: &Path) -> String {

@@ -10,6 +10,7 @@ use howl_ui::motion::{self, Feedback, Presence};
 use howl_ui::scene::Phase;
 use howl_ui::stickers::{self, Cell, Tab};
 use howl_ui::strings;
+use howl_ui::task::outlive;
 use howl_ui::theme::{self, colors};
 use howl_ui::widgets::{InView, a11y_expanded};
 use nsh_core::LiveRegion;
@@ -76,13 +77,7 @@ fn place_key(state: State, place: Place) -> impl IntoElement {
     let open = signal(false);
     let at = element_ref();
     let visible = Presence::while_open(move || open.get());
-    // The system's file picker takes the window's focus and the presses,
-    // both of which count as presses outside: the stickers it adds show here.
-    let close = move || {
-        if !untracked(|| state.live.picking_stickers()) {
-            open.set(false);
-        }
-    };
+    let choosing = signal(false);
     effect(move || {
         if state.live.phase() != Phase::Online {
             open.set(false);
@@ -116,18 +111,24 @@ fn place_key(state: State, place: Place) -> impl IntoElement {
         .test_id("stickers")
         .disabled(move || !state.live.online())
         .element_ref(&at)
-        .on_press(move || open.update(|o| *o = !*o))
+        .on_press(move || {
+            // This press shows that no dialog is over the window. Where the
+            // system could not start one, no answer comes to end the wait.
+            choosing.set(false);
+            open.update(|o| *o = !*o);
+        })
         .child(icon("smile", theme::ICON_MD, move || colors().text_primary))
         .child(when(
             move || visible.mounted(),
             move || {
-                popup::popover(
+                popup::popover_under_dialog(
                     Popover::Stickers,
                     visible,
                     Trigger::Key(at),
-                    close,
+                    move || open.set(false),
+                    move || choosing.get(),
                     strings::STICKERS,
-                    picker(state, place, open),
+                    picker(state, place, open, choosing),
                 )
             },
         ))
@@ -136,7 +137,8 @@ fn place_key(state: State, place: Place) -> impl IntoElement {
 /// The server's stickers and this user's own, one tab each. A press on one
 /// sends it to `place`, whose chat it is, and closes the picker; on one whose
 /// picture is not here yet, or while the link is down, it does nothing.
-fn picker(state: State, place: Place, open: Signal<bool>) -> View {
+/// `choosing` as `add_key` has it.
+fn picker(state: State, place: Place, open: Signal<bool>, choosing: Signal<bool>) -> View {
     let tab = state.sticker_tab;
     let server = place.server;
     let set = move || tab.get().set(server);
@@ -181,7 +183,9 @@ fn picker(state: State, place: Place, open: Signal<bool>) -> View {
                                 PICKER_COLUMNS,
                                 (theme::STICKER_CELL, theme::SPACE_2),
                                 ListViewport::Own,
-                                move |cell| picker_cell(state, cell, pointed, send.clone()),
+                                move |cell| {
+                                    picker_cell(state, cell, choosing, pointed, send.clone())
+                                },
                             )
                             .on_scroll(move |_: &ScrollEvent| pointed.clear())
                             .flex_1()
@@ -237,13 +241,14 @@ impl Pointed {
 fn picker_cell(
     state: State,
     cell: Memo<Option<Cell>>,
+    choosing: Signal<bool>,
     pointed: Pointed,
     send: Rc<dyn Fn(ShownSticker)>,
 ) -> impl IntoElement {
     let shown = move || cell.with(|c| c.as_ref().and_then(|c| c.sticker().cloned()));
     when(
         move || cell.with(|c| *c == Some(Cell::Add)),
-        move || add_key(state, || None, false),
+        move || add_key(state, || None, choosing, false),
     )
     .otherwise(move || {
         let send = send.clone();
@@ -308,8 +313,14 @@ fn remove(set: Set, shown: &ShownSticker) {
     core(|c| c.remove_sticker(set, shown.sticker.hash));
 }
 
-/// The dashed first place of a set, whose press picks files to add to it.
-fn add_key(state: State, set: impl Fn() -> Set + 'static, named: bool) -> View {
+/// The dashed first place of a set, whose press asks for files to add to it.
+/// `choosing` holds while the system's dialog shows, one at a time.
+fn add_key(
+    state: State,
+    set: impl Fn() -> Set + 'static,
+    choosing: Signal<bool>,
+    named: bool,
+) -> View {
     let ink = move || colors().text_secondary;
     view()
         .flex_1()
@@ -326,10 +337,17 @@ fn add_key(state: State, set: impl Fn() -> Set + 'static, named: bool) -> View {
         .label(strings::ADD_STICKERS)
         .test_id("add-stickers")
         .on_press(move || {
-            // The picker's popup still takes presses under the file picker.
-            if !untracked(|| state.live.picking_stickers()) {
-                state.live.pick_sticker_files(untracked(&set));
+            // A popup still takes presses under the dialog, and Windows shows
+            // the dialog a moment after the press that asks for it.
+            if choosing.get_untracked() {
+                return;
             }
+            choosing.set(true);
+            let chosen = state.live.choose_sticker_files(untracked(&set));
+            outlive(async move {
+                chosen.await;
+                choosing.try_set(false);
+            });
         })
         .child(icon("plus", theme::ICON_LG, ink))
         .children(named.then(|| {
@@ -411,6 +429,7 @@ pub fn held(state: State, server: ServerKey) -> String {
 /// the page clears `pointed`.
 pub fn page(state: State, server: ServerKey, pointed: Pointed) -> impl IntoElement {
     core(|c| c.open_stickers(server));
+    let choosing = signal(false);
     let set = move || Some(server);
     let cells = computed(move || stickers::cells(true, state.live.stickers_in(set())));
     view()
@@ -424,7 +443,7 @@ pub fn page(state: State, server: ServerKey, pointed: Pointed) -> impl IntoEleme
                     PAGE_COLUMNS,
                     (theme::STICKER_TILE, theme::SPACE_5),
                     ListViewport::Parent,
-                    move |cell| page_cell(state, server, cell, pointed),
+                    move |cell| page_cell(state, server, cell, choosing, pointed),
                 )
                 .test_id("sticker-set"),
             ),
@@ -435,6 +454,7 @@ fn page_cell(
     state: State,
     server: ServerKey,
     cell: Memo<Option<Cell>>,
+    choosing: Signal<bool>,
     pointed: Pointed,
 ) -> impl IntoElement {
     let shown = move || cell.with(|c| c.as_ref().and_then(|c| c.sticker().cloned()));
@@ -446,7 +466,7 @@ fn page_cell(
     };
     when(
         move || cell.with(|c| *c == Some(Cell::Add)),
-        move || add_key(state, move || Some(server), true),
+        move || add_key(state, move || Some(server), choosing, true),
     )
     .otherwise(move || {
         pointed

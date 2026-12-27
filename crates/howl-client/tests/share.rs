@@ -781,8 +781,8 @@ fn a_client_that_panics_lets_go_of_the_held_capture() {
 }
 
 /// A sharer who disconnects or quits says so to the server, so the watch
-/// ends at once, with the word whose share stopped: within `WAIT`, well
-/// before the wait for a sharer whose link dropped.
+/// ends at once, with the word whose share stopped: before `SHARE_GRACE`,
+/// the least that a sharer whose link dropped is waited for.
 #[test]
 fn a_sharer_who_disconnects_or_quits_ends_the_watch_at_once() {
     for quit in [false, true] {
@@ -794,6 +794,7 @@ fn a_sharer_who_disconnects_or_quits_ends_the_watch_at_once() {
         t.bob.until("Bob watches", |u| {
             u.room(key).unwrap().watching.is_some_and(|f| f.ready)
         });
+        let gone = Instant::now();
         if quit {
             drop(t.ann);
         } else {
@@ -805,6 +806,8 @@ fn a_sharer_who_disconnects_or_quits_ends_the_watch_at_once() {
             room.watching.is_none()
                 && notice.is_some_and(|n| n.kind == NoticeKind::StoppedSharing && n.user == ann_id)
         });
+        let waited = gone.elapsed();
+        assert!(waited < SHARE_GRACE, "quit: {quit}, {waited:?}");
     }
 }
 

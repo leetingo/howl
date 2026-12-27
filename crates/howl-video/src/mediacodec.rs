@@ -22,6 +22,7 @@ use ndk_sys::{
     media_status_t,
 };
 
+use crate::found::Found;
 use crate::obu::{self, SequenceHeader};
 use crate::sps;
 use crate::surface::{self, Out, Picture, Window};
@@ -51,13 +52,13 @@ fn mime(codec: Codec) -> &'static CStr {
 }
 
 /// Whether this device decodes `codec` in hardware, at whatever sizes its
-/// decoder takes. The first ask opens the decoder once. Before Android 9
-/// (API 28) it decodes nothing.
+/// decoder takes, learned by opening the decoder. Before Android 9 (API 28)
+/// it decodes nothing.
 pub fn decodes(codec: Codec) -> bool {
     // H.265 and AV1 wait for a test on a real device: the emulator's H.265
     // decoder starts but gives no picture.
-    static PROBED: OnceLock<bool> = OnceLock::new();
-    codec == Codec::H264 && *PROBED.get_or_init(|| probe(codec))
+    static FOUND: Found = Found::new();
+    FOUND.get(codec, |c| c == Codec::H264 && probe(c))
 }
 
 /// Whether the decoder the system picks for `codec`, which a watch opens

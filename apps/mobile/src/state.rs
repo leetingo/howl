@@ -1264,59 +1264,64 @@ pub(crate) mod tests {
         }
     }
 
+    /// A server removed takes its chat and its sheets with it, though the
+    /// server that then shows would offer the same sheet; the last one
+    /// takes any sheet.
     #[test]
-    fn removing_a_server_cleans_volume_chat_and_empty_settings() {
+    fn removing_a_server_closes_its_chat_and_its_sheets() {
         in_app(|| {
             let state = State::new();
             let apply = |update| state.live.apply(state, update);
-            let a = mk_server(1, 2, Status::Online);
-            let b = mk_server(2, 2, Status::Online);
             let peer = UserId([2; 32]);
-            apply(Update::Servers(vec![a.clone(), b.clone()]));
+            let mk = |key| {
+                let mut s = mk_server(key, 2, Status::Online);
+                let room = s.room.as_mut().unwrap();
+                let me = room.me;
+                for m in &mut room.members {
+                    m.admin = m.id == me;
+                }
+                s
+            };
+            let (a, b) = (mk(1), mk(2));
+            let mut member_a = a.clone();
+            let mut member_b = b.clone();
+            for s in [&mut member_a, &mut member_b] {
+                for m in &mut s.room.as_mut().unwrap().members {
+                    m.admin = false;
+                }
+            }
 
-            // A's volume (the same peer is also on B) and A's chat are
-            // open; then A goes.
-            state.live.picked.set(Some(a.key));
-            state.sheet.set(Some(Sheet::Volume(a.key, peer)));
-            state.route.set(Route::Room(
-                Place {
+            for (a, b, sheet) in [
+                (&a, &b, Sheet::Volume(a.key, peer)),
+                (&a, &b, Sheet::ServerSettings(a.key)),
+                (&a, &b, Sheet::Invites(a.key)),
+                (&member_a, &member_b, Sheet::Members(a.key)),
+            ] {
+                apply(Update::Servers(vec![a.clone(), b.clone()]));
+                state.live.picked.set(Some(a.key));
+                state.sheet.set(Some(sheet));
+                let place = Place {
                     server: a.key,
                     channel: ChannelId(1),
-                },
-                Some(Over::Chat),
-            ));
-            settle(state);
-            assert_eq!(
-                state.sheet.get_untracked(),
-                Some(Sheet::Volume(a.key, peer))
-            );
-            assert_eq!(untracked(|| state.chat_server_key()), Some(a.key));
+                };
+                state.route.set(Route::Room(place, Some(Over::Chat)));
+                settle(state);
+                assert_eq!(state.sheet.get_untracked(), Some(sheet));
+                assert_eq!(untracked(|| state.chat_server_key()), Some(a.key));
 
-            apply(Update::Servers(vec![b.clone()]));
-            settle(state);
-            assert_eq!(
-                state.sheet.get_untracked(),
-                None,
-                "volume closes when its source server is removed even if peer is on B"
-            );
-            assert_eq!(
-                untracked(|| state.chat_server_key()),
-                None,
-                "chat closes when its source server is removed even while B is online"
-            );
+                apply(Update::Servers(vec![b.clone()]));
+                settle(state);
+                assert_eq!(state.sheet.get_untracked(), None, "{sheet:?}");
+                assert_eq!(untracked(|| state.chat_server_key()), None, "{sheet:?}");
+            }
 
-            // Emptying the server list closes the sheet so adding a server
-            // later does not reopen it.
+            // Else the sheet would open again with the next server added.
             state.sheet.set(Some(Sheet::Join));
             settle(state);
             assert_eq!(state.sheet.get_untracked(), Some(Sheet::Join));
             apply(Update::Servers(vec![]));
             settle(state);
-            assert_eq!(
-                state.sheet.get_untracked(),
-                None,
-                "emptying the server list closes the sheet"
-            );
+            assert_eq!(state.sheet.get_untracked(), None, "the last server went");
             apply(Update::Servers(vec![b]));
             settle(state);
             assert_eq!(state.sheet.get_untracked(), None);
