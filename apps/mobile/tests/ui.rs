@@ -2301,8 +2301,10 @@ fn moderate_move_and_ban(app: &mut Headless, os: Os, dirs: &std::path::Path) {
 /// its card, its menu holding only 移除服务器, whose 加入 opens the sheet
 /// for the link it needs, and an open one comes into view.
 fn join_by_addresses(app: &mut Headless, menus: &Menus, dirs: &std::path::Path) {
-    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let dead = silent.local_addr().unwrap().to_string();
+    let (behind, _) = server("无人");
+    let silent = Pipe::to(&behind);
+    silent.hold();
+    let dead = silent.inner.addr.to_string();
     let unreached = "无法连接到此地址";
     press_add(app);
     app.wait_id("id:invite");
@@ -2311,7 +2313,7 @@ fn join_by_addresses(app: &mut Headless, menus: &Menus, dirs: &std::path::Path) 
     until(app, "the dial", |a| {
         a.screen().shows("正在连接") && !a.screen().enabled("id:join").unwrap()
     });
-    drop(silent);
+    silent.cut(true);
     until(app, "why it failed", |a| {
         a.screen().shows(unreached) && !a.screen().shows("正在连接")
     });
@@ -2383,10 +2385,11 @@ fn trust_again(app: &mut Headless) {
             .find(|n| n.role == Some(AccessibilityRole::Button) && n.name == "正在连接");
         key.is_some_and(|k| k.disabled) && named(a, "重新信任").is_none()
     });
-    pipe.cut(false);
+    pipe.cut(true);
     until(app, "why it failed", |a| {
         a.screen().shows("无法连接到此地址")
     });
+    pipe.resume();
     trust(app);
     until(app, "the server again, by its address", |a| {
         server_row(a, "旧址").is_none()
@@ -5172,10 +5175,11 @@ fn the_microphone_moves_only_with_the_users_choice() {
     both_os(|os, dir| {
         let (hangzhou, _) = server("杭州");
         let (weekend, _) = server("周末车队");
-        let (gone, _, stop) = stoppable_server("无人");
-        drop(stop);
-        let gone_addr = howl_ui::invite::Invite::parse(&gone).unwrap().addr;
+        let (behind, _) = server("无人");
+        let gone = Pipe::to(&behind);
+        gone.cut(true);
         // Never reached, 无人 goes by its host.
+        let gone_addr = gone.inner.addr.to_string();
         let gone_row = format!("{}，正在重连", host_of(&gone_addr).unwrap());
         let peer = Peer::join(&dir.join("zhou"), &hangzhou, "小周", 0, false);
         let mut app = enter(os, &dir.join("me"), &hangzhou);
@@ -5185,7 +5189,7 @@ fn the_microphone_moves_only_with_the_users_choice() {
 
         // Adding an unreachable server gives it the microphone at once:
         // 杭州 hears 林舟 muted and the dock follows it as it retries.
-        add_server(&mut app, &gone);
+        add_server(&mut app, &gone.link);
         until(&mut app, "the retry notice with countdown", |a| {
             named(a, "立即重试").is_some()
                 && a.screen().shows("正在重连")
@@ -5204,11 +5208,8 @@ fn the_microphone_moves_only_with_the_users_choice() {
 
         // Hold the next dial open: 立即重试 dials as a retry (正在重连),
         // never back to 正在连接.
-        let silent = std::net::TcpListener::bind(&gone_addr).unwrap();
-        std::thread::spawn(move || {
-            let held: Vec<_> = silent.incoming().collect();
-            drop(held);
-        });
+        gone.hold();
+        gone.resume();
         app.tap("role:button[立即重试]");
         until(&mut app, "dialing as a retry without retry button", |a| {
             named(a, "正在重连").is_some() && named(a, "立即重试").is_none()
