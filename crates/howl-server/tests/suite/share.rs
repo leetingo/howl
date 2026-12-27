@@ -4,9 +4,11 @@ use std::net::SocketAddr;
 
 use crate::common::{Session, held, id, open, start};
 use howl_proto::{
-    Candidate, ClientMsg, Codec, IDLE_TIMEOUT, Keypair, LaneId, Reach, SHARE_GRACE, ServerMsg,
-    ShareEnd, ShareId, ShareKind,
+    Candidate, ClientMsg, CloseReason, Codec, IDLE_TIMEOUT, Keypair, LaneAsk, LaneEnds, LaneId,
+    LaneKeys, MAX_DATAGRAM, Packet, Reach, Role, SHARE_GRACE, ServerKey, ServerMsg, ShareEnd,
+    ShareId, ShareKind, Sound, Via, WIRE_REV, wire,
 };
+use tokio::net::UdpSocket;
 use tokio::time::{Duration, advance};
 
 /// The id Ann's client gave her share.
@@ -25,6 +27,7 @@ fn watch(share: ShareId) -> ClientMsg {
     ClientMsg::Watch {
         share,
         decodes: [Codec::H264].into_iter().collect(),
+        hello: None,
     }
 }
 
@@ -297,6 +300,139 @@ async fn a_lost_share_stops_once_its_sharer_is_not_back_in_time() {
         assert_eq!(ended_by_pong(&mut bob).await, [], "still waiting");
         advance(Duration::from_millis(1)).await;
         assert_eq!(end_of(&mut bob, share).await, ShareEnd::Stopped);
+    })
+    .await;
+}
+
+/// The two ends of a lane make their own keys with the messages the
+/// server passes on, and the share passes its relay sealed with them.
+#[tokio::test(start_paused = true)]
+async fn a_share_through_the_relay_opens_with_the_ends_own_keys_alone() {
+    held(async {
+        let (addr, key, admin) = start().await;
+        let users = [Keypair::generate(), Keypair::generate()];
+        let ends = |n: usize| LaneEnds {
+            me: &users[n],
+            peer: id(&users[1 - n]),
+            server: ServerKey(key),
+            share: ANNS,
+        };
+        let log_in = async |n: usize, name, invite| {
+            let session = Session::log_in(addr, &key, &users[n], &open(name, Some(invite))).await;
+            session.unwrap()
+        };
+        let mut ann = log_in(0, "Ann", admin).await;
+        let invite = ann.invite(false).await;
+        let mut bob = log_in(1, "Bob", invite).await;
+        ann.send(share()).await;
+        ann.started(ann.id).await;
+        bob.started(ann.id).await;
+        let (ask, hello) = LaneAsk::new(&ends(1));
+        bob.send(ClientMsg::Watch {
+            share: ANNS,
+            decodes: [Codec::H264].into_iter().collect(),
+            hello: Some(hello),
+        })
+        .await;
+        let ServerMsg::Lane { lane: setup, .. } = bob.next().await else {
+            panic!("no lane for Bob")
+        };
+        let ServerMsg::Lane { role, .. } = ann.next().await else {
+            panic!("no lane for Ann")
+        };
+        let Role::Sharer { hello, .. } = role else {
+            panic!("{role:?}")
+        };
+        let (mut sharer, answer) = LaneKeys::sharer(&setup, &ends(0), hello.as_ref()).unwrap();
+        ann.send(ClientMsg::AnswerLane {
+            lane: setup.id,
+            hello: answer.unwrap(),
+        })
+        .await;
+        let ServerMsg::LaneAnswered { lane, hello } = bob.next().await else {
+            panic!("no answer")
+        };
+        assert_eq!(lane, setup.id);
+        let mut watcher = LaneKeys::watcher(&setup, ask);
+        assert!(watcher.answered(&hello));
+
+        ann.send(ClientMsg::Relay(lane)).await;
+        for member in [&mut ann, &mut bob] {
+            assert_eq!(member.next().await, ServerMsg::Relayed(lane));
+        }
+        let sockets = [udp_to(addr).await, udp_to(addr).await];
+        let mut buf = [0; MAX_DATAGRAM];
+        // Bob's place is not known yet, so this one only shows Ann's.
+        send(&sockets[0], &mut sharer, Packet::Punch(Via::Relay)).await;
+        send(&sockets[1], &mut watcher, Packet::Punch(Via::Relay)).await;
+        let n = sockets[0].recv(&mut buf).await.unwrap();
+        let punch = Some(Packet::Punch(Via::Relay));
+        assert_eq!(sharer.open(&mut buf[..n]), punch);
+        send(&sockets[1], &mut watcher, Packet::Keyframe).await;
+        let n = sockets[0].recv(&mut buf).await.unwrap();
+        assert_eq!(sharer.open(&mut buf[..n]), Some(Packet::Keyframe));
+        let sound = Packet::Sound(Sound {
+            frame: 0,
+            data: b"opus",
+        });
+        send(&sockets[0], &mut sharer, sound).await;
+        let n = sockets[1].recv(&mut buf).await.unwrap();
+        let [mut servers, _] = setup.path_openers();
+        assert_eq!(servers.open(&buf[..n]), None, "the server cannot");
+        assert_eq!(watcher.open(&mut buf[..n]), Some(sound));
+    })
+    .await;
+}
+
+async fn udp_to(server: SocketAddr) -> UdpSocket {
+    let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    udp.connect(server).await.unwrap();
+    udp
+}
+
+async fn send(udp: &UdpSocket, keys: &mut LaneKeys, packet: Packet<'_>) {
+    let (mut plain, mut datagram) = (Vec::new(), Vec::new());
+    packet.write(&mut plain);
+    assert!(keys.seal(&plain, &mut datagram));
+    udp.send(&datagram).await.unwrap();
+}
+
+/// The two messages have one size. Another is a bad message like any
+/// other, and ends the link of who sent it.
+#[tokio::test(start_paused = true)]
+async fn a_handshake_message_of_another_size_ends_the_link() {
+    held(async {
+        let (addr, key, admin) = start().await;
+        let mut ann = Session::join(addr, &key, "Ann", admin).await;
+        let me = Keypair::generate();
+        let ends = LaneEnds {
+            me: &me,
+            peer: ann.id,
+            server: ServerKey(key),
+            share: ANNS,
+        };
+        let msg = ClientMsg::AnswerLane {
+            lane: LaneId(1),
+            hello: LaneAsk::new(&ends).1,
+        };
+        // Bytes in an array go as they are.
+        let whole: [u8; 50] = wire::to_vec(&msg, WIRE_REV).unwrap().try_into().unwrap();
+        ann.link.send(&whole).await.unwrap();
+        ann.send(ClientMsg::Ping).await;
+        assert_eq!(ann.next().await, ServerMsg::Pong, "no lane of hers");
+        let invites = [ann.invite(false).await, ann.invite(false).await];
+        let mut bob = Session::join(addr, &key, "Bob", invites[0]).await;
+        let short: [u8; 49] = *whole.first_chunk().unwrap();
+        bob.link.send(&short).await.unwrap();
+        let mut cy = Session::join(addr, &key, "Cy", invites[1]).await;
+        let mut long = [0; 51];
+        long[..50].copy_from_slice(&whole);
+        cy.link.send(&long).await.unwrap();
+        for member in [&mut bob, &mut cy] {
+            member
+                .until(&ServerMsg::Closed(CloseReason::BadMessage))
+                .await;
+        }
     })
     .await;
 }

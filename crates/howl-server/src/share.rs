@@ -3,8 +3,9 @@
 //! delivers the news it returns.
 
 use howl_proto::{
-    Candidate, ChannelId, Codec, Codecs, LaneId, LaneSetup, MAX_WATCHERS, Role, SHARE_GRACE,
-    ServerMsg, ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal, UserId, share_fits,
+    Candidate, ChannelId, Codec, Codecs, E2E_REV, LaneHello, LaneId, LaneSetup, MAX_WATCHERS, Role,
+    SHARE_GRACE, ServerMsg, ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal, UserId,
+    share_fits,
 };
 use std::collections::HashMap;
 use tokio::time::Instant;
@@ -66,6 +67,8 @@ struct Lane {
     watcher: UserId,
     /// Kept for the relay, which checks whose datagram moves an address.
     setup: LaneSetup,
+    /// Whether the sharer's answer went to the watcher.
+    answered: bool,
     relayed: bool,
 }
 
@@ -149,8 +152,8 @@ impl Shares {
 
     /// `id`, in `channel` at session revision `rev`, watches `share` on a
     /// new lane `lane`, in place of the share it watched; each end hears
-    /// where the other is now, as `at` gives it. A refused watch leaves
-    /// the one it watched.
+    /// where the other is now, as `at` gives it, and the sharer the
+    /// watcher's `hello`. A refused watch leaves the one it watched.
     #[allow(clippy::too_many_arguments)]
     pub fn watch(
         &mut self,
@@ -158,6 +161,7 @@ impl Shares {
         channel: ChannelId,
         share: ShareId,
         decodes: Codecs,
+        hello: Option<LaneHello>,
         lane: LaneId,
         rev: u16,
         at: impl Fn(UserId) -> Vec<Candidate>,
@@ -193,7 +197,7 @@ impl Shares {
         let to_sharer = ServerMsg::Lane {
             lane: setup.clone(),
             peer: id,
-            role: Role::Sharer { decodes },
+            role: Role::Sharer { decodes, hello },
             candidates: at(id),
         };
         let mut news = self.unwatch(id);
@@ -201,6 +205,7 @@ impl Shares {
             sharer: user,
             watcher: id,
             setup,
+            answered: false,
             relayed: false,
         };
         self.lanes.insert(lane, ends);
@@ -209,6 +214,18 @@ impl Shares {
             news.push(self.changed(user));
         }
         news
+    }
+
+    /// `id`, the sharer of `lane`, answers its watcher's `hello`, once.
+    pub fn answer(&mut self, id: UserId, lane: LaneId, hello: LaneHello) -> News {
+        let found = self.lanes.get_mut(&lane);
+        // An older watcher's session has no `LaneAnswered`.
+        let due = |l: &&mut Lane| l.sharer == id && l.setup.rev >= E2E_REV && !l.answered;
+        let Some(l) = found.filter(due) else {
+            return Vec::new();
+        };
+        l.answered = true;
+        vec![(To::User(l.watcher), ServerMsg::LaneAnswered { lane, hello })]
     }
 
     pub fn unwatch(&mut self, id: UserId) -> News {
@@ -449,6 +466,18 @@ mod tests {
         shares.info(user(n)).map_or(ShareId(0), |s| s.id)
     }
 
+    /// Some watcher's first message. The server reads none.
+    fn hello() -> LaneHello {
+        let me = howl_proto::Keypair::generate();
+        let ends = howl_proto::LaneEnds {
+            me: &me,
+            peer: user(1),
+            server: howl_proto::ServerKey([0; 32]),
+            share: ShareId(0),
+        };
+        howl_proto::LaneAsk::new(&ends).1
+    }
+
     fn watch(shares: &mut Shares, n: u8, of: u8, lane: u32) -> News {
         let decodes = [Codec::H264].into_iter().collect();
         shares.watch(
@@ -456,6 +485,7 @@ mod tests {
             LOBBY,
             id_of(shares, of),
             decodes,
+            Some(hello()),
             LaneId(lane),
             n.into(),
             at,
@@ -533,6 +563,7 @@ mod tests {
             LOBBY,
             old,
             [Codec::H264].into_iter().collect(),
+            None,
             LaneId(8),
             2,
             at,
@@ -690,7 +721,14 @@ mod tests {
         assert_eq!(la.id, LaneId(7));
         assert_eq!(la.rev, 1, "the sharer's revision, the older one");
         let decodes = [Codec::H264].into_iter().collect();
-        assert_eq!((*ra, *rb), (Role::Sharer { decodes }, Role::Watcher));
+        let Role::Sharer {
+            decodes: d,
+            hello: Some(_),
+        } = ra
+        else {
+            panic!("{ra:?}")
+        };
+        assert_eq!((*d, *rb), (decodes, Role::Watcher));
         assert_eq!(watch(&mut s, 2, 1, 8), [], "watching it already");
         sharing(&mut s, 3, LOBBY);
         let revs: Vec<_> = (watch(&mut s, 2, 3, 9).into_iter())
@@ -700,6 +738,60 @@ mod tests {
             })
             .collect();
         assert_eq!(revs, [2, 2], "the watcher's revision, the older one");
+    }
+
+    /// The two ends of a lane hear each other's handshake message as it
+    /// was: the sharer the watcher's, and the watcher the first answer of
+    /// this lane's sharer, and of no one else.
+    #[test]
+    fn a_handshake_passes_between_the_two_ends_of_its_lane_alone() {
+        let mut s = Shares::new(RELAY_MBPS);
+        for sharer in [11, 12] {
+            sharing(&mut s, sharer, LOBBY);
+        }
+        let (asks, decodes) = (hello(), [Codec::H264].into_iter().collect());
+        let (id, lane) = (id_of(&s, 11), LaneId(7));
+        let news = s.watch(user(21), LOBBY, id, decodes, Some(asks), lane, 21, at);
+        let to = |n| To::User(user(n));
+        let heard: Vec<_> = (news.into_iter())
+            .map(|(to, m)| match m {
+                ServerMsg::Lane { role, .. } => (to, role),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        let hello_to_sharer = Role::Sharer {
+            decodes,
+            hello: Some(asks),
+        };
+        assert_eq!(heard, [(to(11), hello_to_sharer), (to(21), Role::Watcher)]);
+        watch(&mut s, 22, 12, 8);
+
+        let answer = hello();
+        for (n, why) in [
+            (12, "the sharer of another lane"),
+            (21, "the watcher"),
+            (22, "another watcher"),
+            (30, "neither"),
+        ] {
+            assert_eq!(s.answer(user(n), lane, answer), [], "{why}");
+        }
+        assert_eq!(s.answer(user(11), LaneId(99), answer), [], "no lane");
+        let passed = ServerMsg::LaneAnswered {
+            lane,
+            hello: answer,
+        };
+        let news = s.answer(user(11), lane, answer);
+        assert_eq!(news, [(To::User(user(21)), passed)]);
+        assert_eq!(s.answer(user(11), lane, hello()), [], "one answer");
+    }
+
+    /// A watcher of an older revision has no word for the answer.
+    #[test]
+    fn a_lane_with_an_older_end_passes_no_answer() {
+        let mut s = Shares::new(RELAY_MBPS);
+        sharing(&mut s, 11, LOBBY);
+        watch(&mut s, 10, 11, 7);
+        assert_eq!(s.answer(user(11), LaneId(7), hello()), []);
     }
 
     /// A phone's camera share pauses in the background: its watchers keep
@@ -783,7 +875,7 @@ mod tests {
         assert_eq!(watch(&mut s, 2, 1, 1), [(To::User(user(2)), cannot)]);
         assert!(!s.has_lane(LaneId(1)));
         let both = [Codec::H264, Codec::H265].into_iter().collect();
-        s.watch(user(3), LOBBY, id_of(&s, 1), both, LaneId(2), 3, at);
+        s.watch(user(3), LOBBY, id_of(&s, 1), both, None, LaneId(2), 3, at);
         assert!(s.has_lane(LaneId(2)));
     }
 
@@ -793,7 +885,7 @@ mod tests {
         sharing(&mut s, 1, LOBBY);
         let decodes = [Codec::H265, Codec::Av1].into_iter().collect();
         let id = id_of(&s, 1);
-        let news = s.watch(user(2), LOBBY, id, decodes, LaneId(1), 2, at);
+        let news = s.watch(user(2), LOBBY, id, decodes, None, LaneId(1), 2, at);
         let cannot = ServerMsg::ShareRefused(ShareRefusal::CannotDecode(id));
         assert_eq!(news, [(To::User(user(2)), cannot)]);
         assert!(!s.has_lane(LaneId(1)));

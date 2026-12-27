@@ -1014,7 +1014,11 @@ impl Hub {
                 let refused = ShareRefusal::NotSharing(share);
                 self.send(To::User(id), ServerMsg::ShareRefused(refused));
             }
-            ClientMsg::Watch { share, decodes } => {
+            ClientMsg::Watch {
+                share,
+                decodes,
+                hello,
+            } => {
                 let lane = LaneId(self.new_id());
                 let channel = place.channel;
                 let online = &self.online;
@@ -1023,7 +1027,11 @@ impl Hub {
                         .get(&user)
                         .map_or(Vec::new(), |s| s.candidates.clone())
                 };
-                let news = (self.shares).watch(id, channel, share, decodes, lane, rev, at);
+                let news = (self.shares).watch(id, channel, share, decodes, hello, lane, rev, at);
+                self.deliver(news);
+            }
+            ClientMsg::AnswerLane { lane, hello } => {
+                let news = self.shares.answer(id, lane, hello);
                 self.deliver(news);
             }
             ClientMsg::Unwatch => {
@@ -1294,6 +1302,7 @@ impl Hub {
             | ClientMsg::Unwatch
             | ClientMsg::Relay(_)
             | ClientMsg::Unrelay(_)
+            | ClientMsg::AnswerLane { .. }
             | ClientMsg::Read { .. }
             | ClientMsg::Candidates(_)
             | ClientMsg::Page { .. }
@@ -3854,7 +3863,11 @@ mod tests {
     fn watch(hub: &mut Hub, link: &Link, conn: u64, of: &Link) {
         let decodes = [Codec::H264].into_iter().collect();
         let share = hub.shares.info(of.id).map_or(ShareId(0), |s| s.id);
-        let act = Act::Msg(ClientMsg::Watch { share, decodes });
+        let act = Act::Msg(ClientMsg::Watch {
+            share,
+            decodes,
+            hello: None,
+        });
         hub.act(link.id, conn, act);
     }
 

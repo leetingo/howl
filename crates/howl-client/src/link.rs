@@ -609,6 +609,7 @@ impl Rules {
             | ServerMsg::ShareStarted(_)
             | ServerMsg::ShareChanged { .. }
             | ServerMsg::ShareEnded { .. }
+            | ServerMsg::LaneAnswered { .. }
             | ServerMsg::LaneClosed(_)
             | ServerMsg::Relayed(_)
             | ServerMsg::RelayFull(_)
@@ -692,6 +693,7 @@ impl Online {
                         Ok(ServerMsg::Candidates { lane, candidates }) => {
                             self.plane.candidates(lane, candidates, Instant::now());
                         }
+                        Ok(ServerMsg::LaneAnswered { .. }) => {}
                         Ok(ServerMsg::LaneClosed(id)) => self.plane.close(id),
                         Ok(ServerMsg::Relayed(id)) => self.plane.relayed(id, Instant::now()),
                         Ok(ServerMsg::RelayFull(id)) => self.plane.relay_full(id),

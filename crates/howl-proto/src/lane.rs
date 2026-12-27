@@ -131,6 +131,10 @@ pub enum Role {
     /// This user shares; the watcher decodes these codecs.
     Sharer {
         decodes: Codecs,
+        /// The one of the watcher's `Watch`, which this end answers with an
+        /// `AnswerLane`.
+        #[wire(since = 11)]
+        hello: Option<LaneHello>,
     },
     Watcher,
 }

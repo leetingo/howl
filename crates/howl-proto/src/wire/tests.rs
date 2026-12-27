@@ -7,10 +7,10 @@ use crate::{
     Availability, Ban, BanTarget, BlobRefusal, BlobReply, BlobReq, Candidate, ChannelId,
     ChannelInfo, ChannelRead, Chat, ChatFile, ClientMsg, CloseReason, Codec, Codecs, Color,
     Command, Denied, Excerpt, ExtAct, ExtEvent, ExtensionInfo, Game, Hash, InviteInfo, Invoke,
-    LaneId, LaneSetup, MemberInfo, Mention, Open, Picture, Posted, Presence, Quote, Reach, Recall,
-    RecalledBy, Role, SayId, Scopes, ServerInfo, ServerMsg, ShareEnd, ShareId, ShareInfo,
-    ShareKind, ShareRefusal, Spot, Sticker, Token, User, UserId, VoiceId, VoiceQuality, VoiceSetup,
-    VoiceState, Wants,
+    LaneHello, LaneId, LaneSetup, MemberInfo, Mention, Open, Picture, Posted, Presence, Quote,
+    Reach, Recall, RecalledBy, Role, SayId, Scopes, ServerInfo, ServerMsg, ShareEnd, ShareId,
+    ShareInfo, ShareKind, ShareRefusal, Spot, Sticker, Token, User, UserId, VoiceId, VoiceQuality,
+    VoiceSetup, VoiceState, Wants,
 };
 
 /// A value of each root type the links carry.
@@ -174,6 +174,7 @@ fn samples() -> Vec<(String, Sample, u16)> {
     use ServerMsg as S;
     let codecs: Codecs = [Codec::H264, Codec::Av1].into_iter().collect();
     let v6: IpAddr = "2001:db8:1:2::".parse().unwrap();
+    let hello = |n| LaneHello([n; 48]);
     let lane = LaneSetup {
         id: LaneId(9),
         s2w: [1; 32],
@@ -259,6 +260,7 @@ fn samples() -> Vec<(String, Sample, u16)> {
         Client(C::Watch {
             share: ShareId(5),
             decodes: codecs,
+            hello: None,
         }),
         Client(C::Unwatch),
         Client(C::SetAvatar(Some(hash(2)))),
@@ -408,7 +410,10 @@ fn samples() -> Vec<(String, Sample, u16)> {
         Server(S::Lane {
             lane: lane.clone(),
             peer: id(5),
-            role: Role::Sharer { decodes: codecs },
+            role: Role::Sharer {
+                decodes: codecs,
+                hello: None,
+            },
             candidates: vec![
                 Candidate {
                     at: candidates()[0],
@@ -425,7 +430,7 @@ fn samples() -> Vec<(String, Sample, u16)> {
             ],
         }),
         Server(S::Lane {
-            lane,
+            lane: lane.clone(),
             peer: id(6),
             role: Role::Watcher,
             candidates: vec![],
@@ -1017,6 +1022,32 @@ fn samples() -> Vec<(String, Sample, u16)> {
             playing: pictured(Some(1), None),
         }),
     ]);
+    // Revision 11: the handshake of a lane's two ends.
+    let from_11 = out.len();
+    out.extend([
+        Client(C::Watch {
+            share: ShareId(5),
+            decodes: codecs,
+            hello: Some(hello(1)),
+        }),
+        Server(S::Lane {
+            lane,
+            peer: id(5),
+            role: Role::Sharer {
+                decodes: codecs,
+                hello: Some(hello(1)),
+            },
+            candidates: vec![],
+        }),
+        Client(C::AnswerLane {
+            lane: LaneId(9),
+            hello: hello(2),
+        }),
+        Server(S::LaneAnswered {
+            lane: LaneId(9),
+            hello: hello(2),
+        }),
+    ]);
     let mut named = Vec::new();
     for (i, sample) in out.into_iter().enumerate() {
         let n = named
@@ -1031,7 +1062,8 @@ fn samples() -> Vec<(String, Sample, u16)> {
             _ if i < from_8 => 7,
             _ if i < from_9 => 8,
             _ if i < from_10 => 9,
-            _ => 10,
+            _ if i < from_11 => 10,
+            _ => 11,
         };
         named.push((format!("{}.{n}", sample.root()), sample, first));
     }

@@ -613,6 +613,7 @@ impl Budgets {
             ClientMsg::Ping
             | ClientMsg::Relay(_)
             | ClientMsg::Unrelay(_)
+            | ClientMsg::AnswerLane { .. }
             | ClientMsg::Read { .. }
             // No `Act::Msg` holds these.
             | ClientMsg::Candidates(_)
@@ -1669,6 +1670,7 @@ mod tests {
         ClientMsg::Watch {
             share: ShareId(n.into()),
             decodes: Default::default(),
+            hello: None,
         }
     }
 

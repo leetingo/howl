@@ -480,8 +480,16 @@ impl Sim {
         let [s, w] = &mut self.hosts;
         let decodes = [Codec::H264].into_iter().collect();
         let (to_s, to_w) = (w.candidates(server), s.candidates(server));
-        s.plane
-            .open(&self.setup, WATCHER, Role::Sharer { decodes }, to_s, now);
+        s.plane.open(
+            &self.setup,
+            WATCHER,
+            Role::Sharer {
+                decodes,
+                hello: None,
+            },
+            to_s,
+            now,
+        );
         w.plane.open(&self.setup, SHARER, Role::Watcher, to_w, now);
         for h in &mut self.hosts {
             h.plane.msgs.clear();

@@ -10,7 +10,7 @@ use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCa
 use crate::blob::{ChatFile, Hash, MAX_FILE, Picture, Sticker};
 use crate::key::{PublicKey, hex};
 use crate::lane::{
-    Candidate, Codecs, DEFAULT_RELAY_BITRATE, LaneId, LaneSetup, RELAY_BITRATES, Role,
+    Candidate, Codecs, DEFAULT_RELAY_BITRATE, LaneHello, LaneId, LaneSetup, RELAY_BITRATES, Role,
 };
 use crate::link::MAX_MESSAGE;
 use crate::rev::gate;
@@ -1334,9 +1334,14 @@ pub enum ClientMsg {
     /// Watches the share in this user's channel, in place of any other
     /// share. `decodes` holds H.264, and one of the codecs the sharer
     /// encodes.
+    ///
+    /// `hello` starts the handshake that gives the two ends of the lane
+    /// keys the server lacks. The server hands it to the sharer in `Role`.
     Watch {
         share: ShareId,
         decodes: Codecs,
+        #[wire(since = 11)]
+        hello: Option<LaneHello>,
     },
     Unwatch,
     /// Changes this user's avatar, as `Open::Session` gives it; one that
@@ -1516,6 +1521,16 @@ pub enum ClientMsg {
     /// Admins only; the news is `Stickers`.
     #[wire(since = 8)]
     RemoveSticker(Hash),
+    /// From the sharer of `lane`: its answer to the `hello` of the
+    /// watcher's `Watch`, which the server passes to that watcher as
+    /// `LaneAnswered`. One for a lane that is not this user's share, or
+    /// older than `E2E_REV`, does nothing: the lane may have closed
+    /// meanwhile.
+    #[wire(since = 11)]
+    AnswerLane {
+        lane: LaneId,
+        hello: LaneHello,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Wire)]
@@ -1649,7 +1664,7 @@ pub enum ServerMsg {
     },
     /// To both ends: the server's UDP port relays the lane, at most
     /// `ServerInfo::relay_bitrate`. It passes on a datagram only from the address
-    /// where it last got one that opens with that end's key, from the IP
+    /// where it last got one that opens with that end's path key, from the IP
     /// of that end's link, and only to the other end's such address.
     Relayed(LaneId),
     /// To the watcher: the server relays as many lanes as it may.
@@ -1787,6 +1802,12 @@ pub enum ServerMsg {
     Redeemed {
         token: Token,
         open: bool,
+    },
+    /// To the watcher of `lane`: its sharer's `AnswerLane`.
+    #[wire(since = 11)]
+    LaneAnswered {
+        lane: LaneId,
+        hello: LaneHello,
     },
 }
 

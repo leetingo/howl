@@ -192,6 +192,7 @@ pub(super) fn top_layer(p: &Plane) -> Option<&Run> {
 fn sharer() -> Role {
     Role::Sharer {
         decodes: [Codec::H264].into_iter().collect(),
+        hello: None,
     }
 }
 
@@ -816,6 +817,7 @@ async fn a_watch_asked_again_after_its_lane_ended_gets_a_new_lane() {
     let again = ClientMsg::Watch {
         share: PEER_SHARE,
         decodes,
+        hello: None,
     };
     assert_eq!(w.msgs, [ClientMsg::Unwatch, again]);
     open_at(&mut w, 2, PEER, Role::Watcher, Vec::new(), t + 12_500 * MS);

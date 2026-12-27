@@ -1421,6 +1421,7 @@ impl Model {
             // Kept by the link, whose lanes they are.
             ServerMsg::Lane { .. }
             | ServerMsg::Candidates { .. }
+            | ServerMsg::LaneAnswered { .. }
             | ServerMsg::LaneClosed(_)
             | ServerMsg::Relayed(_)
             | ServerMsg::RelayFull(_) => {}

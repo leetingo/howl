@@ -859,6 +859,7 @@ impl Plane {
             self.msgs.push(ClientMsg::Watch {
                 share: target.share,
                 decodes: self.video.decodes(),
+                hello: None,
             });
         }
     }
@@ -926,7 +927,7 @@ impl Plane {
         }
         let (seal, open) = setup.ends(&role);
         let end = match role {
-            Role::Sharer { decodes } => End::Sharer(Box::new(ToWatcher {
+            Role::Sharer { decodes, .. } => End::Sharer(Box::new(ToWatcher {
                 send: Sending::new(decodes, None, now),
                 choice: Choice::new(),
                 told: None,
