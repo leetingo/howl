@@ -98,8 +98,53 @@ pub fn datagram_seq(datagram: &[u8]) -> Option<u64> {
     Some(u64::from_be_bytes(*header.last_chunk()?))
 }
 
+/// Seals and opens datagrams with one key. Each sequence number may be
+/// sealed once: it is the nonce.
+pub(crate) struct Cipher(ChaCha20Poly1305);
+
+impl Cipher {
+    pub(crate) fn new(key: &[u8; 32]) -> Self {
+        Self(ChaCha20Poly1305::new(&(*key).into()))
+    }
+
+    /// Replaces the contents of `datagram`.
+    pub(crate) fn seal(&self, id: u32, seq: u64, plain: &[u8], datagram: &mut Vec<u8>) {
+        assert!(
+            plain.len() <= MAX_PLAIN,
+            "a caller bounds voice by MAX_VOICE and video by MAX_FRAGMENT"
+        );
+        datagram.clear();
+        datagram.extend_from_slice(&id.to_be_bytes());
+        datagram.extend_from_slice(&seq.to_be_bytes());
+        datagram.extend_from_slice(plain);
+        let (header, body) = datagram.split_at_mut(HEADER);
+        let tag = self
+            .0
+            .encrypt_inout_detached(&nonce(seq), header, body.into())
+            .expect("a datagram is far below the cipher's limit");
+        datagram.extend_from_slice(&tag);
+    }
+
+    /// Decrypts within `datagram`, whose size and number `seq` a `Window`
+    /// checked; `plain_of` then reads it. False for one this key did not
+    /// seal, which stays as it came.
+    pub(crate) fn open(&self, seq: u64, datagram: &mut [u8]) -> bool {
+        let (header, rest) = datagram.split_at_mut(HEADER);
+        let (body, tag) = rest.split_at_mut(rest.len() - TAG);
+        let tag = (&*tag).try_into().expect("a tag's length");
+        self.0
+            .decrypt_inout_detached(&nonce(seq), header, body.into(), tag)
+            .is_ok()
+    }
+}
+
+/// The plaintext of a datagram that `Cipher::open` decrypted.
+pub(crate) fn plain_of(datagram: &[u8]) -> &[u8] {
+    &datagram[HEADER..datagram.len() - TAG]
+}
+
 pub struct Sealer {
-    cipher: ChaCha20Poly1305,
+    cipher: Cipher,
     /// The datagram's first four bytes: a voice session or a lane.
     id: u32,
     next: u64,
@@ -112,7 +157,7 @@ impl Sealer {
 
     pub(crate) fn with_id(id: u32, key: &[u8; 32]) -> Self {
         Self {
-            cipher: ChaCha20Poly1305::new(&(*key).into()),
+            cipher: Cipher::new(key),
             id,
             next: 0,
         }
@@ -126,43 +171,22 @@ impl Sealer {
 
     /// Replaces the contents of `datagram`, so a relay can reuse one buffer.
     pub fn seal_into(&mut self, plain: &[u8], datagram: &mut Vec<u8>) {
-        assert!(
-            plain.len() <= MAX_PLAIN,
-            "a caller bounds voice by MAX_VOICE and video by MAX_FRAGMENT"
-        );
         let seq = self.next;
         self.next += 1;
-        self.seal_at(seq, plain, datagram);
-    }
-
-    /// Each `seq` must be used once: it is the nonce.
-    fn seal_at(&self, seq: u64, plain: &[u8], datagram: &mut Vec<u8>) {
-        datagram.clear();
-        datagram.extend_from_slice(&self.id.to_be_bytes());
-        datagram.extend_from_slice(&seq.to_be_bytes());
-        datagram.extend_from_slice(plain);
-        let (header, body) = datagram.split_at_mut(HEADER);
-        let tag = self
-            .cipher
-            .encrypt_inout_detached(&nonce(seq), header, body.into())
-            .expect("a datagram is far below the cipher's limit");
-        datagram.extend_from_slice(&tag);
+        self.cipher.seal(self.id, seq, plain, datagram);
     }
 }
 
 pub struct Opener {
-    cipher: ChaCha20Poly1305,
-    /// One past the newest sequence number seen; 0 before the first.
-    top: u64,
-    seen: [u64; (WINDOW / 64) as usize],
+    cipher: Cipher,
+    window: Window,
 }
 
 impl Opener {
     pub fn new(key: &[u8; 32]) -> Self {
         Self {
-            cipher: ChaCha20Poly1305::new(&(*key).into()),
-            top: 0,
-            seen: [0; _],
+            cipher: Cipher::new(key),
+            window: Window::new(),
         }
     }
 
@@ -179,23 +203,37 @@ impl Opener {
     /// Like `open`, but decrypts within `datagram`, so a relay allocates
     /// nothing.
     pub fn open_in_place<'a>(&mut self, datagram: &'a mut [u8]) -> Option<(&'a [u8], bool)> {
+        let seq = self.window.unseen(datagram)?;
+        if !self.cipher.open(seq, datagram) {
+            return None;
+        }
+        Some((plain_of(datagram), self.window.mark(seq)))
+    }
+}
+
+/// Which sequence numbers came, so that none is taken twice.
+pub(crate) struct Window {
+    /// One past the newest sequence number seen; 0 before the first.
+    top: u64,
+    seen: [u64; (WINDOW / 64) as usize],
+}
+
+impl Window {
+    pub(crate) fn new() -> Self {
+        Self {
+            top: 0,
+            seen: [0; _],
+        }
+    }
+
+    /// The sequence number of `datagram`, if it has a datagram's size and
+    /// its number did not come before. Not authentic until it opens.
+    pub(crate) fn unseen(&self, datagram: &[u8]) -> Option<u64> {
         if !(HEADER + TAG..=MAX_DATAGRAM).contains(&datagram.len()) {
             return None;
         }
-        let (header, rest) = datagram.split_at_mut(HEADER);
-        let seq = u64::from_be_bytes(*header.last_chunk()?);
         // `top` is one past the newest, so the largest number has no room.
-        if seq == u64::MAX || self.is_seen(seq) {
-            return None;
-        }
-        let (body, tag) = rest.split_at_mut(rest.len() - TAG);
-        let tag = (&*tag).try_into().ok()?;
-        self.cipher
-            .decrypt_inout_detached(&nonce(seq), header, body.into(), tag)
-            .ok()?;
-        let newest = seq >= self.top;
-        self.mark(seq);
-        Some((body, newest))
+        datagram_seq(datagram).filter(|&seq| seq != u64::MAX && !self.is_seen(seq))
     }
 
     /// The window is the `WINDOW` numbers below `top`; anything older counts
@@ -211,8 +249,11 @@ impl Opener {
         self.seen[word] & bit != 0
     }
 
-    fn mark(&mut self, seq: u64) {
-        if seq >= self.top {
+    /// Notes the number of a datagram that opened, and says whether it is
+    /// the newest so far.
+    pub(crate) fn mark(&mut self, seq: u64) -> bool {
+        let newest = seq >= self.top;
+        if newest {
             if seq - self.top >= WINDOW {
                 self.seen = [0; _];
             } else {
@@ -225,6 +266,7 @@ impl Opener {
         }
         let (word, bit) = self.slot(seq);
         self.seen[word] |= bit;
+        newest
     }
 
     fn slot(&self, seq: u64) -> (usize, u64) {
@@ -323,7 +365,7 @@ mod tests {
         let (mut sealer, mut opener) = pair();
         let first = sealer.seal(b"");
         let mut last = Vec::new();
-        sealer.seal_at(u64::MAX, b"", &mut last);
+        sealer.cipher.seal(sealer.id, u64::MAX, b"", &mut last);
         assert_eq!(opener.open(&last), None);
         assert!(opener.open(&first).is_some());
         assert_eq!(
