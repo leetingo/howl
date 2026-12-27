@@ -82,6 +82,7 @@ First pick N: `WIRE_REV` if it is not released yet, else `WIRE_REV + 1`, which t
 5. **Change a type or a meaning**: add a new field with `since = N`, and give the old one `until = N`.
 6. **Never** reorder fields, insert a variant before the last, or change the type of a released field. The lock test fails and names the type.
 7. **Lane packets** follow `LaneSetup.rev`, the older of the two ends' session revisions. **Voice packets** follow each receiver's session revision.
+   From `E2E_REV` on, the server has the keys of the packets that `Layer` names as path packets, and of no others. A packet that the relay must read is a path packet, and holds nothing of the share.
 8. **One message**: keep each "fits one message" test. The `Welcome` passes the users it cannot hold in `Online` messages.
 9. **A limit** on what a peer may send (e.g. `MAX_STICKERS`, `PAGE`) rises only with a new revision: a released peer keeps its own number, and ends the link on each message beyond it.
    Send an older session what the old limit allows, and then change `the_limits_released_peers_enforce_hold`.
