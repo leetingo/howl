@@ -17,7 +17,11 @@ use crate::source::{
 const RETIRED: &[(&str, &[&str], &str)] = &[
     ("闭听", &[], "关闭声音 / 已关闭声音 / 打开声音"),
     ("开麦", &[], "取消闭麦"),
-    ("静音", &["只对我静音"], "闭麦 / 已闭麦 / 取消闭麦"),
+    (
+        "静音",
+        &["只对我静音", "共享静音"],
+        "闭麦 / 已闭麦 / 取消闭麦",
+    ),
 ];
 const COLOR_FUNCS: &[&str] = &["rgba", "rgb", "hsla", "hsl"];
 const UNITS: &[&str] = &["px", "pt", "points"];
@@ -389,6 +393,22 @@ fn no_retired_words_in_ui_strings() {
         "Fix: use the current word.",
         found,
     );
+}
+
+#[test]
+fn the_words_of_a_table_macro_are_read() {
+    let table = r#"words! { MUTE: "闭听", "Mute"; }
+        formatters! { said(who: &str => "Ann") => "{who} 开麦", "{who}"; }"#;
+    let read = UiVisitor::run(&syn::parse_file(table).unwrap().items).strings;
+    let read: Vec<_> = read.iter().map(|(at, s, _)| (*at, s.as_str())).collect();
+    let words = [
+        (1, "闭听"),
+        (1, "Mute"),
+        (2, "Ann"),
+        (2, "{who} 开麦"),
+        (2, "{who}"),
+    ];
+    assert_eq!(read, words);
 }
 
 #[test]

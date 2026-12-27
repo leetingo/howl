@@ -1,6 +1,5 @@
-//! A share's sound from the window: 静音 and 共享音量 over a watched
-//! share, and
-//! 共享声音 in the popover of the call bar's share key.
+//! A share's sound from the window: 共享静音 and 共享音量 over a watched
+//! share, and 共享声音 in the popover of the call bar's share key.
 
 use crate::support::drive::{named, nodes, place, point_at_picture, start, until};
 use crate::support::video::{FakeVideo, config};
@@ -14,7 +13,7 @@ fn count(app: &nsh_testing::Headless, id: &str) -> usize {
 }
 
 fn muted(app: &nsh_testing::Headless) -> bool {
-    named(app, "取消静音").is_some()
+    named(app, "取消共享静音").is_some()
 }
 
 /// The level a screen reader reads off the slider.
@@ -26,7 +25,7 @@ fn level(app: &nsh_testing::Headless) -> String {
         .expect("the level")
 }
 
-/// The bar over the picture has 静音 and the level beside it; the core
+/// The bar over the picture has 共享静音 and the level beside it; the core
 /// keeps both for the next watch, and moving the level of a muted share
 /// lets it be heard. 共享声音 shows before a share and during it; off, a share
 /// starts with no capture of its sound, and a press turns the capture on

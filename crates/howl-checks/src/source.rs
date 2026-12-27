@@ -7,12 +7,12 @@ use std::sync::OnceLock;
 
 use cargo_metadata::camino::Utf8Path;
 use cargo_metadata::{DependencyKind, MetadataCommand};
-use proc_macro2::Span;
+use proc_macro2::{Span, TokenStream, TokenTree};
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, Block, Expr, File, Ident, Item, ItemUse, Lit, LitBool, Macro, Meta, MetaList,
-    Path as SynPath, Token, UnOp, UseTree, Visibility,
+    Attribute, Block, Expr, File, Ident, Item, ItemUse, Lit, LitBool, LitStr, Macro, Meta,
+    MetaList, Path as SynPath, Token, UnOp, UseTree, Visibility,
 };
 use walkdir::WalkDir;
 
@@ -336,6 +336,8 @@ pub fn path_segments(path: &SynPath) -> Vec<String> {
     path.segments.iter().map(|s| unraw(&s.ident)).collect()
 }
 
+/// Visits what is in `mac` as Rust, or, where a macro's own grammar is no
+/// Rust, each string in it: a table of words must not pass unread.
 pub fn visit_macro_args<V: for<'a> Visit<'a>>(mac: &Macro, v: &mut V) {
     if mac.path.is_ident("stringify") {
         return;
@@ -346,6 +348,22 @@ pub fn visit_macro_args<V: for<'a> Visit<'a>>(mac: &Macro, v: &mut V) {
         v.visit_file(&file);
     } else if let Ok(stmts) = mac.parse_body_with(Block::parse_within) {
         stmts.iter().for_each(|s| v.visit_stmt(s));
+    } else {
+        visit_strings(mac.tokens.clone(), v);
+    }
+}
+
+fn visit_strings<V: for<'a> Visit<'a>>(tokens: TokenStream, v: &mut V) {
+    for token in tokens {
+        match token {
+            TokenTree::Group(g) => visit_strings(g.stream(), v),
+            TokenTree::Literal(l) => {
+                if let Ok(s) = syn::parse2::<LitStr>(TokenTree::from(l).into()) {
+                    v.visit_lit_str(&s);
+                }
+            }
+            TokenTree::Ident(_) | TokenTree::Punct(_) => {}
+        }
     }
 }
 

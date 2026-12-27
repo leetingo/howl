@@ -6036,7 +6036,7 @@ fn first_launch_can_skip_without_changing_the_invite_or_the_microphone() {
         points_to(&app, "id:name-row");
         app.submit("id:name").unwrap();
         points_to(&app, "id:mute-row");
-        app.tap("role:button[保持开麦]");
+        app.tap("role:button[不闭麦]");
         points_to(&app, "id:join");
         app.tap("id:guide-skip");
         app.wait_gone("id:guide-cursor");

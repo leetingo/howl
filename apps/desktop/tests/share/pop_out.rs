@@ -45,7 +45,7 @@ fn fill(app: &Headless, id: &str) -> Rgba {
 /// 在新窗口中打开 moves the share to a window of its own, and its tile
 /// on the stage shrinks to a bar whose 收回 brings it back. 总在最前
 /// puts the window on top at once and shows pressed with a filled pin,
-/// and a second press takes it back. 静音 and 统计信息's key work there
+/// and a second press takes it back. 共享静音 and 统计信息's key work there
 /// too. Closing the window puts the share back on the stage; the watch,
 /// its lane and its decoder go on throughout. 停止观看 in the window ends
 /// the watch, and closing the main window closes the share's window with
@@ -101,7 +101,7 @@ fn a_watched_share_moves_to_its_own_window_and_back() {
     point_at_picture(&mut app);
     app.press("id:share-mute").unwrap();
     until(&mut app, "the share muted", |a| {
-        named(a, "取消静音").is_some()
+        named(a, "取消共享静音").is_some()
     });
     assert_eq!(pressed(&app, "总在最前"), Some(Checked::False));
     let filled = |a: &Headless| fills.of(a, "id:on-top");
