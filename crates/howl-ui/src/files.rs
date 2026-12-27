@@ -87,6 +87,11 @@ pub(crate) fn picked(files: Vec<PickedFile>, most: usize) -> Vec<Chosen> {
     first(most, chosen)
 }
 
+/// The files the system's dialog gave by their paths, at most `most`.
+pub(crate) fn chosen(paths: Vec<PathBuf>, most: usize) -> Vec<Chosen> {
+    first(most, paths.into_iter().map(|p| Ok(at(p))))
+}
+
 /// The files dropped on the chat.
 pub fn dropped(drop: &FileDropEvent) -> Vec<Chosen> {
     let given =
@@ -128,13 +133,18 @@ fn file(name: String, len: u64, bytes: Option<Vec<u8>>) -> Chosen {
     }
 }
 
-/// The file a `file:` URL names, by its path: the core reads it only as
-/// far as it must, and says why if it cannot.
+/// The file a `file:` URL names.
 fn read(uri: &str) -> Chosen {
     let url = url::Url::parse(uri).map_err(|_| FileProblem::Unreadable)?;
     let path = url.to_file_path().map_err(|()| FileProblem::Unreadable)?;
+    Ok(at(path))
+}
+
+/// The file at `path`, with its name: the core reads it only as far as it
+/// must, and says why if it cannot.
+fn at(path: PathBuf) -> (String, Source) {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-    Ok((name.unwrap_or_default(), Source::Path(path)))
+    (name.unwrap_or_default(), Source::Path(path))
 }
 
 /// The line under a file's name: its size, or what it waits for.

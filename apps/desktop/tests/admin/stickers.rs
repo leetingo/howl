@@ -3,9 +3,8 @@
 
 use crate::support::drive::Driver;
 use crate::support::drive::{start, until};
-use crate::support::pictures::{picked, png};
+use crate::support::pictures::{chooses, open_dialogs, png};
 use crate::support::{Pipe, members_only_server};
-use nsh_core::picker::Pick;
 use nsh_testing::Headless;
 
 fn holds(app: &Headless, words: &str) -> bool {
@@ -23,7 +22,6 @@ fn page(dir: &std::path::Path) -> (Driver, Pipe) {
         key,
         Some(admin),
     ));
-    app.answer_picks_myself();
     app.wait_id("id:server");
     until(&mut app, "the settings in the menu", |a| {
         a.screen().count("id:invite").unwrap() == 1
@@ -37,15 +35,13 @@ fn page(dir: &std::path::Path) -> (Driver, Pipe) {
     (app, pipe)
 }
 
-/// Picks three images and a file that is none.
-fn add(app: &mut Driver) {
+/// Chooses three images and a file that is none, from `dir`.
+fn add(app: &mut Driver, dir: &std::path::Path) {
+    let images = [(300, 200), (200, 300), (90, 90)].map(|(w, h)| png(w, h));
+    let files: Vec<_> = images.into_iter().chain([b"no image".to_vec()]).collect();
+    chooses(app, dir, &files);
     app.press("id:add-stickers").unwrap();
-    until(app, "the picker of files", |a| a.pending_pick().is_some());
-    assert!(matches!(app.pending_pick(), Some(Pick::Files(f)) if f.multiple()));
-    let images = [(300, 200), (200, 300), (90, 90)];
-    let chosen = images.map(|(w, h)| picked(png(w, h))).into_iter();
-    app.answer_pick(chosen.chain([picked(b"no image".to_vec())]).collect())
-        .unwrap();
+    assert!(matches!(&open_dialogs(app)[..], [d] if d.multiple));
 }
 
 /// Drives `flows::STICKER_SET`.
@@ -54,7 +50,7 @@ fn an_admin_fills_the_server_s_set() {
     crate::support::drives(&[howl_ui::flows::STICKER_SET]);
     let dirs = tempfile::tempdir().unwrap();
     let (mut app, _pipe) = page(dirs.path());
-    add(&mut app);
+    add(&mut app, dirs.path());
     // The three join, and the one that is no image says why it did not.
     until(&mut app, "three of the four", |a| {
         holds(a, "3 / 200")
@@ -77,7 +73,7 @@ fn the_count_lasts_until_the_server_took_them() {
     let dirs = tempfile::tempdir().unwrap();
     let (mut app, pipe) = page(dirs.path());
     pipe.hold();
-    add(&mut app);
+    add(&mut app, dirs.path());
     until(&mut app, "three on their way, and why one is not", |a| {
         holds(a, "正在添加表情，剩余 3 个") && holds(a, "无法读取这张图片")
     });

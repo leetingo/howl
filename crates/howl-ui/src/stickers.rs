@@ -18,7 +18,7 @@ use crate::language::Word;
 use crate::{files, images, strings, theme};
 
 /// One pick adds at most this many to a set. Their bytes are all in memory
-/// at once, as the system's picker gives them.
+/// at once, as a phone's picker gives them.
 pub(crate) const AT_ONCE: usize = 30;
 
 /// The picker's tabs, in order.
