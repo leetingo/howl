@@ -303,7 +303,8 @@ async fn run(dial: Dial, queues: Queues, video: Arc<dyn Video>, tell: impl Fn(Fr
                 version,
                 rev,
             })));
-            let mut plane = Plane::new(relay, video);
+            let key = ServerKey(dial.server);
+            let mut plane = Plane::new(dial.me.clone(), key, relay, video);
             plane.set_relay(relay_bitrate, relay_ceiling);
             let online = Online {
                 link,
@@ -693,7 +694,9 @@ impl Online {
                         Ok(ServerMsg::Candidates { lane, candidates }) => {
                             self.plane.candidates(lane, candidates, Instant::now());
                         }
-                        Ok(ServerMsg::LaneAnswered { .. }) => {}
+                        Ok(ServerMsg::LaneAnswered { lane, hello }) => {
+                            self.plane.answered(lane, &hello);
+                        }
                         Ok(ServerMsg::LaneClosed(id)) => self.plane.close(id),
                         Ok(ServerMsg::Relayed(id)) => self.plane.relayed(id, Instant::now()),
                         Ok(ServerMsg::RelayFull(id)) => self.plane.relay_full(id),

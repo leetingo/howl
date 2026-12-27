@@ -10,7 +10,7 @@ use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use crate::rev::gate;
-use crate::voice::{MAX_PLAIN, Opener, Sealer, two_keys};
+use crate::voice::{MAX_PLAIN, Opener, two_keys};
 use crate::wire::{Reader, Schema, Wire, WireError, Writer};
 
 /// The most a relayed lane carries, in bits per second of datagrams, both
@@ -165,15 +165,6 @@ impl LaneSetup {
     /// watcher's.
     pub fn path_openers(&self) -> [Opener; 2] {
         [&self.s2w, &self.w2s].map(Opener::new)
-    }
-
-    /// What the end in `role` seals with and opens with.
-    pub fn ends(&self, role: &Role) -> (Sealer, Opener) {
-        let (out, from) = match role {
-            Role::Sharer { .. } => (&self.s2w, &self.w2s),
-            Role::Watcher => (&self.w2s, &self.s2w),
-        };
-        (Sealer::with_id(self.id.0, out), Opener::new(from))
     }
 }
 

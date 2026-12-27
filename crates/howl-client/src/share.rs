@@ -25,6 +25,14 @@
 //! share stops going to a watcher only if neither path carries the
 //! smallest layer.
 //!
+//! The two ends of a lane make the keys of the share themselves
+//! (`LaneKeys`), from the messages of a `Watch` and its answer; the server
+//! holds only those of the packets that find and keep the path. Each end
+//! punches at once, while the answer is on its way. The sharer sends
+//! nothing of the share before the watcher's first packet of that layer
+//! shows that it has the keys: what came earlier would count as lost. A
+//! watch whose answer is false ends.
+//!
 //! On a path, the sharer paces each lane at its own estimate of what the
 //! path carries, from the watcher's reports; each layer's encoder runs at
 //! the lowest estimate of the lanes that get it, but not below the
@@ -62,9 +70,10 @@ use std::time::Duration;
 use std::ops::{Deref, DerefMut};
 
 use howl_proto::{
-    Candidate, ClientMsg, Codec, Codecs, DEFAULT_RELAY_BITRATE, LaneId, LaneSetup, MAX_LAYERS,
-    MAX_WATCHERS, NO_PICTURE_REV, Offer, Opener, Packet, RELAY_BURST, Reach, Role, Sealer, ShareId,
-    ShareRefusal, Sound, Via, Want, choose, fragments, lane_id, lane_seq, renumber,
+    Candidate, ClientMsg, Codec, Codecs, DEFAULT_RELAY_BITRATE, E2E_REV, Keypair, LaneAsk,
+    LaneEnds, LaneHello, LaneId, LaneKeys, LaneSetup, MAX_LAYERS, MAX_WATCHERS, NO_PICTURE_REV,
+    Offer, Packet, RELAY_BURST, Reach, Role, ServerKey, ShareId, ShareRefusal, Sound, Via, Want,
+    choose, fragments, lane_id, lane_seq, renumber,
 };
 use howl_video::LEAST_BITRATE;
 use tokio::net::UdpSocket;
@@ -335,6 +344,10 @@ pub struct Plane {
     /// picture of the share is made.
     pub wake: Arc<Notify>,
     wire: Wire,
+    /// This user's key, and the server's: a lane's two ends make its
+    /// content keys with them.
+    me: Keypair,
+    key: ServerKey,
     /// The server's UDP port, which relays a lane the sharer asks it to.
     server: SocketAddr,
     video: Arc<dyn Video>,
@@ -354,8 +367,9 @@ pub struct Plane {
     watch_request: u64,
     /// The `Watch` the server has not answered yet. The server answers
     /// with a lane, a refusal, or nothing when it holds that lane already,
-    /// so only one may be on its way: then each answer is that one's.
-    asked: Option<Target>,
+    /// so only one may be on its way: then each answer is that one's. With
+    /// it, this end of the handshake its message began.
+    asked: Option<(Target, LaneAsk)>,
     /// The watcher lane the server holds for this user, and its share,
     /// whether or not the plane still keeps it.
     held: Option<(LaneId, Target)>,
@@ -488,8 +502,7 @@ struct Lane {
     peer: UserId,
     /// `LaneSetup::rev`.
     rev: u16,
-    seal: Sealer,
-    open: Opener,
+    keys: LaneKeys,
     /// Where the other end may be, as the server passed it on.
     candidates: Vec<Candidate>,
     /// Where it sends: the sharer takes it from an answer, the watcher
@@ -636,8 +649,9 @@ struct Renumber {
 }
 
 impl Plane {
-    /// The plane of a link to a server whose UDP port is at `server`.
-    pub fn new(server: SocketAddr, video: Arc<dyn Video>) -> Self {
+    /// The plane of `me`'s link to the server of `key`, whose UDP port is
+    /// at `server`.
+    pub fn new(me: Keypair, key: ServerKey, server: SocketAddr, video: Arc<dyn Video>) -> Self {
         Self {
             encoder: None,
             events: Vec::new(),
@@ -648,6 +662,8 @@ impl Plane {
                 plain: Vec::new(),
                 out: Vec::new(),
             },
+            me,
+            key,
             server,
             worker: Worker::spawn(video.clone()),
             video,
@@ -809,7 +825,7 @@ impl Plane {
         for lane in self.lanes.values_mut() {
             if let (End::Watcher(_), Some(path)) = (&lane.end, lane.at()) {
                 let want = self.wants.on(lane.rev);
-                self.wire.send(&mut lane.seal, Packet::Want(want), path);
+                self.wire.send(&mut lane.keys, Packet::Want(want), path);
             }
         }
     }
@@ -855,12 +871,24 @@ impl Plane {
         if let Some(target) = self.watch
             && self.held.map(|(_, held)| held) != Some(target)
         {
-            self.asked = Some(target);
+            let (ask, hello) = LaneAsk::new(&self.ends(target.sharer, target.share));
+            self.asked = Some((target, ask));
             self.msgs.push(ClientMsg::Watch {
                 share: target.share,
                 decodes: self.video.decodes(),
-                hello: None,
+                hello: Some(hello),
             });
+        }
+    }
+
+    /// The two ends of a lane that carries `share` between this user and
+    /// `peer`.
+    fn ends(&self, peer: UserId, share: ShareId) -> LaneEnds<'_> {
+        LaneEnds {
+            me: &self.me,
+            peer,
+            server: self.key,
+            share,
         }
     }
 
@@ -873,10 +901,9 @@ impl Plane {
         else {
             return;
         };
-        let Some(asked) = self.asked.filter(|t| t.share == share) else {
+        let Some((asked, _)) = self.asked.take_if(|(t, _)| t.share == share) else {
             return;
         };
-        self.asked = None;
         if self.watch == Some(asked) {
             let kept = self.held.filter(|(id, _)| self.lanes.contains_key(id));
             self.watch = kept.map(|(_, held)| held);
@@ -889,7 +916,7 @@ impl Plane {
     /// Whether to take a lane the server opens. A server may err or lie,
     /// so a lane must be one this client asked for, and keys once given
     /// are never given again: a lane rebuilt would seal anew from its
-    /// first nonce with the same key.
+    /// first nonce with the same path key.
     fn wants(&self, id: LaneId, peer: UserId, role: &Role) -> bool {
         let watching = |l: &Lane| matches!(l.end, End::Watcher(_));
         let fits = match role {
@@ -897,7 +924,8 @@ impl Plane {
             // The answer to the `Watch` on its way; the server closed any
             // lane it replaces before.
             Role::Watcher => {
-                self.asked.is_some_and(|t| t.sharer == peer) && !self.lanes.values().any(watching)
+                (self.asked.as_ref()).is_some_and(|(t, _)| t.sharer == peer)
+                    && !self.lanes.values().any(watching)
             }
         };
         fits && !self.lanes.contains_key(&id) && self.lanes.len() < MAX_LANES
@@ -914,38 +942,52 @@ impl Plane {
         if !self.wants(setup.id, peer, &role) {
             return;
         }
-        if role == Role::Watcher
-            && let Some(asked) = self.asked.take()
-        {
-            self.held = Some((setup.id, asked));
-            // The server's lane is the user's watch until a newer request
-            // replaces it, unless the user stopped watching meanwhile.
-            if self.watch.is_none() {
-                self.ask();
-                return;
+        let (keys, end) = match role {
+            Role::Sharer { decodes, hello } => {
+                let Some(share) = self.stills.share() else {
+                    return;
+                };
+                // This end stays silent on a lane whose handshake fails, so
+                // the watcher finds no path, and its watch ends.
+                let keys = LaneKeys::sharer(setup, &self.ends(peer, share), hello.as_ref());
+                let Some((keys, answer)) = keys else {
+                    return;
+                };
+                let lane = setup.id;
+                self.msgs
+                    .extend(answer.map(|hello| ClientMsg::AnswerLane { lane, hello }));
+                let end = End::Sharer(Box::new(ToWatcher {
+                    send: Sending::new(decodes, None, now),
+                    choice: Choice::new(),
+                    told: None,
+                    route: Route::new(now),
+                }));
+                (keys, end)
             }
-        }
-        let (seal, open) = setup.ends(&role);
-        let end = match role {
-            Role::Sharer { decodes, .. } => End::Sharer(Box::new(ToWatcher {
-                send: Sending::new(decodes, None, now),
-                choice: Choice::new(),
-                told: None,
-                route: Route::new(now),
-            })),
             Role::Watcher => {
+                let Some((asked, ask)) = self.asked.take() else {
+                    return;
+                };
+                self.held = Some((setup.id, asked));
+                // The server's lane is the user's watch until a newer
+                // request replaces it, unless the user stopped watching
+                // meanwhile.
+                if self.watch.is_none() {
+                    self.ask();
+                    return;
+                }
                 let mut watch = Watch::new(self.video.as_ref(), peer, &self.wake, now);
                 if !self.wants.picture {
                     watch.hide();
                 }
-                End::Watcher(Box::new(watch))
+                let end = End::Watcher(Box::new(watch));
+                (LaneKeys::watcher(setup, ask), end)
             }
         };
         let lane = Lane {
             peer,
             rev: setup.rev,
-            seal,
-            open,
+            keys,
             candidates,
             path: None,
             newest_path: None,
@@ -963,6 +1005,21 @@ impl Plane {
         self.refresh();
         if role == Role::Watcher {
             self.ask();
+        }
+    }
+
+    /// The sharer of the watched lane `id` answered this end's `Watch`: from
+    /// now on this end opens the share, and says so along the path, if one
+    /// opened meanwhile. A false answer ends the watch, as the server's
+    /// keys are never enough for the share.
+    pub fn answered(&mut self, id: LaneId, hello: &LaneHello) {
+        let Some(lane) = self.lanes.get_mut(&id).filter(|l| l.keys.asked()) else {
+            return;
+        };
+        if lane.keys.answered(hello) {
+            self.tell_want();
+        } else {
+            self.end_watch(id, ShareProblem::Unreachable);
         }
     }
 
@@ -1227,7 +1284,7 @@ impl Plane {
         let End::Sharer(s) = &lane.end else {
             return None;
         };
-        if s.dropped || lane.path.is_none() {
+        if s.dropped || lane.carries().is_none() {
             return None;
         }
         Some(if lane.through_relay() {
@@ -1327,7 +1384,8 @@ impl Plane {
         let Some(lane) = self.lanes.get_mut(&id) else {
             return;
         };
-        let (End::Sharer(s), Some(path)) = (&mut lane.end, lane.path.map(|p| p.at)) else {
+        let at = lane.carries();
+        let (End::Sharer(s), Some(path)) = (&mut lane.end, at) else {
             return;
         };
         if layers.is_empty() {
@@ -1342,7 +1400,7 @@ impl Plane {
             .map(|r| r.as_millis().min(u128::from(u16::MAX - 1)) as u16);
         let offer = Offer::new(told.1, rtt, &told.0);
         s.told = Some(told);
-        self.wire.send(&mut lane.seal, Packet::Offer(offer), path);
+        self.wire.send(&mut lane.keys, Packet::Offer(offer), path);
     }
 
     /// The budget of layer `n`: the lowest estimate of the lanes that get
@@ -1403,10 +1461,11 @@ impl Plane {
             Ok(Item::Sound(frame, data)) => {
                 let sound = Packet::Sound(Sound { frame, data: &data });
                 for lane in self.lanes.values_mut() {
-                    if let (End::Sharer(s), Some(path)) = (&mut lane.end, lane.path.map(|p| p.at))
+                    let at = lane.carries();
+                    if let (End::Sharer(s), Some(path)) = (&mut lane.end, at)
                         && !s.dropped
                     {
-                        s.spent(self.wire.send(&mut lane.seal, sound, path), now);
+                        s.spent(self.wire.send(&mut lane.keys, sound, path), now);
                     }
                 }
             }
@@ -1527,8 +1586,11 @@ impl Plane {
         // Lanes that number the frame alike share its fragments.
         let mut numbered: Vec<(u32, Vec<Arc<[u8]>>)> = Vec::new();
         let (mut moved, mut dropped) = (Vec::new(), false);
+        let (mut went, mut early) = (false, false);
         for (&id, lane) in &mut self.lanes {
-            let (End::Sharer(s), Some(path)) = (&mut lane.end, lane.path.map(|p| p.at)) else {
+            let at = lane.carries();
+            early |= at.is_none() && lane.path.is_some();
+            let (End::Sharer(s), Some(path)) = (&mut lane.end, at) else {
                 continue;
             };
             let was = s.choice.on;
@@ -1539,6 +1601,7 @@ impl Plane {
             else {
                 continue;
             };
+            went = true;
             if s.choice.on != was {
                 moved.push(id);
             }
@@ -1557,7 +1620,17 @@ impl Plane {
                 }
             };
             dropped |= !s.frame(&numbered[at].1, frame.keyframe, now);
-            s.pace(now, &mut lane.seal, path, &mut self.wire.out);
+            s.pace(now, &mut lane.keys, path, &mut self.wire.out);
+        }
+        // A lane whose watcher cannot open the share yet would wait out the
+        // whole gap for a keyframe that went to no one, and cost no lane
+        // anything.
+        if frame.keyframe
+            && early
+            && !went
+            && let Some(l) = (self.encoder.as_mut()).and_then(|e| e.layers.get_mut(n))
+        {
+            l.keys.next = now;
         }
         // A dropped frame shows the watcher no gap until a later frame
         // comes, and none may, as when the picture stands still. A
@@ -1589,11 +1662,14 @@ impl Plane {
         let Some(lane) = self.lanes.get_mut(&id) else {
             return;
         };
-        let Some(packet) = (lane.open.open_in_place(datagram)).and_then(|(p, _)| Packet::parse(p))
-        else {
+        let ready = lane.keys.ready();
+        let Some(packet) = lane.keys.open(datagram) else {
             return;
         };
-        let (mut found, mut ended, mut retarget) = (false, None, false);
+        // The watcher's first content shows that it can open the share: the
+        // lane carries it from now, as from a path just found.
+        let mut found = lane.keys.ready() != ready;
+        let (mut ended, mut retarget) = (None, false);
         let mut key = None;
         let takes = matches!(packet, Packet::Answer(via) if lane.takes(via, now));
         match (packet, &mut lane.end) {
@@ -1605,7 +1681,7 @@ impl Plane {
                         if lane.newest_path.is_none_or(|n| seq > n) {
                             if lane.path.is_none() {
                                 let want = self.wants.on(lane.rev);
-                                self.wire.send(&mut lane.seal, Packet::Want(want), from);
+                                self.wire.send(&mut lane.keys, Packet::Want(want), from);
                             }
                             lane.newest_path = Some(seq);
                             lane.found(Path { at: from, via }, now);
@@ -1616,10 +1692,16 @@ impl Plane {
                                 Via::Direct(_) => Relay::Direct,
                             };
                         }
-                        self.wire.send(&mut lane.seal, Packet::Answer(via), from);
+                        self.wire.send(&mut lane.keys, Packet::Answer(via), from);
                     }
                     Packet::Punch(via) => {
-                        self.wire.send(&mut lane.seal, Packet::Answer(via), from);
+                        self.wire.send(&mut lane.keys, Packet::Answer(via), from);
+                        // With the answer that gives the sharer its path, so
+                        // that the share waits for no round trip more.
+                        if lane.path.is_none() && lane.rev >= E2E_REV {
+                            let want = self.wants.on(lane.rev);
+                            self.wire.send(&mut lane.keys, Packet::Want(want), from);
+                        }
                     }
                     Packet::Upgrade if lane.path.is_some() => lane.probe(now),
                     Packet::Fragment(f) => {
@@ -1631,7 +1713,7 @@ impl Plane {
                             && let Some(path) = lane.at()
                         {
                             let want = self.wants.on(lane.rev);
-                            self.wire.ask_key(&mut lane.seal, want, path);
+                            self.wire.ask_key(&mut lane.keys, want, path);
                         }
                     }
                     Packet::TooSlow => ended = Some(ShareProblem::TooSlow),
@@ -1659,7 +1741,7 @@ impl Plane {
             (Packet::Punch(_) | Packet::Keyframe | Packet::Nack(_), End::Sharer(s))
                 if s.dropped =>
             {
-                self.wire.send(&mut lane.seal, Packet::TooSlow, from);
+                self.wire.send(&mut lane.keys, Packet::TooSlow, from);
             }
             (Packet::Answer(via), End::Sharer(sending)) => match lane.path {
                 Some(path) if !takes => {
@@ -1693,7 +1775,7 @@ impl Plane {
                     }
                     lane.found(Path { at: from, via }, now);
                     found = true;
-                    self.wire.send(&mut lane.seal, Packet::Path(via), from);
+                    self.wire.send(&mut lane.keys, Packet::Path(via), from);
                     // A lane that tries the relay punches no straight path
                     // until it weighed the two.
                     if via == Via::Relay && was.is_some() {
@@ -1710,15 +1792,15 @@ impl Plane {
                 // lane tries.
                 Some(path) if via <= path.via && !(via == Via::Relay && s.route.asked()) => {
                     self.wire
-                        .send(&mut lane.seal, Packet::Path(path.via), path.at);
+                        .send(&mut lane.keys, Packet::Path(path.via), path.at);
                 }
                 // The source may be no candidate, such as when the
                 // watcher's own address is stale or its NAT maps a port
                 // for each destination: an answer to this punch proves the
                 // way back too.
                 _ => {
-                    self.wire.send(&mut lane.seal, Packet::Answer(via), from);
-                    self.wire.send(&mut lane.seal, Packet::Punch(via), from);
+                    self.wire.send(&mut lane.keys, Packet::Answer(via), from);
+                    self.wire.send(&mut lane.keys, Packet::Punch(via), from);
                 }
             },
             // An ask that comes within a round trip of the layer's last
@@ -1784,11 +1866,11 @@ impl Plane {
             return;
         };
         match &mut lane.end {
-            End::Sharer(sending) => sending.pace(now, &mut lane.seal, path, &mut self.wire.out),
+            End::Sharer(sending) => sending.pace(now, &mut lane.keys, path, &mut self.wire.out),
             End::Watcher(watch) => {
                 let plains = watch.arrivals.reports(now).into_iter();
                 for plain in plains.chain(watch.arrivals.nack(now)) {
-                    self.wire.seal_to(&mut lane.seal, &plain, path);
+                    self.wire.seal_to(&mut lane.keys, &plain, path);
                 }
             }
         }
@@ -2029,14 +2111,14 @@ impl Plane {
             }
             if lane.probe_until.is_some() && now >= lane.punch_at {
                 for (to, via) in lane.targets(self.server) {
-                    self.wire.send(&mut lane.seal, Packet::Punch(via), to);
+                    self.wire.send(&mut lane.keys, Packet::Punch(via), to);
                 }
                 lane.punch_at = now + PUNCH_INTERVAL;
             }
             if let (Some(at), Some(path)) = (lane.upgrade_at, lane.path)
                 && now >= at
             {
-                self.wire.send(&mut lane.seal, Packet::Upgrade, path.at);
+                self.wire.send(&mut lane.keys, Packet::Upgrade, path.at);
                 lane.upgrade_at = Some(now + UPGRADE_EVERY);
             }
             if let Some(Path { at, via }) = lane.path
@@ -2046,12 +2128,12 @@ impl Plane {
                     End::Sharer(_) => Packet::Path(via),
                     End::Watcher(_) => Packet::Punch(via),
                 };
-                self.wire.send(&mut lane.seal, keepalive, at);
+                self.wire.send(&mut lane.keys, keepalive, at);
                 match &mut lane.end {
                     End::Sharer(_) => offers.push(id),
                     End::Watcher(_) => {
                         let want = self.wants.on(lane.rev);
-                        self.wire.send(&mut lane.seal, Packet::Want(want), at);
+                        self.wire.send(&mut lane.keys, Packet::Want(want), at);
                     }
                 }
                 lane.keep_at = now + KEEPALIVE;
@@ -2074,7 +2156,7 @@ impl Plane {
                         && ask
                     {
                         let want = self.wants.on(lane.rev);
-                        self.wire.ask_key(&mut lane.seal, want, path);
+                        self.wire.ask_key(&mut lane.keys, want, path);
                     }
                 }
                 End::Sharer(sending) if path.is_some() && !sending.dropped => {
@@ -2111,7 +2193,7 @@ impl Plane {
                         sending.drop_queue();
                         slow = true;
                         if let Some(path) = path {
-                            self.wire.send(&mut lane.seal, Packet::TooSlow, path);
+                            self.wire.send(&mut lane.keys, Packet::TooSlow, path);
                         }
                         if !lane.through_relay() {
                             lane.relay.leave(id, &mut self.msgs);
@@ -2142,11 +2224,11 @@ impl Plane {
 }
 
 impl Wire {
-    /// The datagram's size.
-    fn send(&mut self, seal: &mut Sealer, packet: Packet, to: SocketAddr) -> usize {
+    /// The size of the datagram: 0 when none goes, as `seal_to` says.
+    fn send(&mut self, keys: &mut LaneKeys, packet: Packet, to: SocketAddr) -> usize {
         packet.write(&mut self.plain);
         let plain = std::mem::take(&mut self.plain);
-        let len = self.seal_to(seal, &plain, to);
+        let len = self.seal_to(keys, &plain, to);
         self.plain = plain;
         len
     }
@@ -2154,14 +2236,18 @@ impl Wire {
     /// A watcher asks for a keyframe. The `Want` goes with it, as the one
     /// that turned the picture on may be lost, and a sharer that sends no
     /// picture makes no keyframe.
-    fn ask_key(&mut self, seal: &mut Sealer, want: Want, to: SocketAddr) {
-        self.send(seal, Packet::Want(want), to);
-        self.send(seal, Packet::Keyframe, to);
+    fn ask_key(&mut self, keys: &mut LaneKeys, want: Want, to: SocketAddr) {
+        self.send(keys, Packet::Want(want), to);
+        self.send(keys, Packet::Keyframe, to);
     }
 
-    fn seal_to(&mut self, seal: &mut Sealer, plain: &[u8], to: SocketAddr) -> usize {
+    /// Nothing goes while the lane's keys cannot seal it: a watcher asks
+    /// again once the sharer answered.
+    fn seal_to(&mut self, keys: &mut LaneKeys, plain: &[u8], to: SocketAddr) -> usize {
         let mut datagram = Vec::new();
-        seal.seal_into(plain, &mut datagram);
+        if !keys.seal(plain, &mut datagram) {
+            return 0;
+        }
         let len = datagram.len();
         self.out.push((to, datagram));
         len
@@ -2228,6 +2314,12 @@ impl Lane {
 
     fn at(&self) -> Option<SocketAddr> {
         self.path.map(|p| p.at)
+    }
+
+    /// Where a sharer's lane sends the share: along its path, once the
+    /// watcher can open it.
+    fn carries(&self) -> Option<SocketAddr> {
+        self.at().filter(|_| self.keys.ready())
     }
 
     /// The best path the other end's candidates offer.

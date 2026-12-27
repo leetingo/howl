@@ -3,21 +3,43 @@
 use std::ops::{Deref, DerefMut};
 use std::sync::Mutex;
 
-use howl_proto::{Codec, MAX_FRAGMENT, ShareKind};
+use howl_proto::{Codec, MAX_FRAGMENT, ShareKind, WIRE_REV};
 use tokio::time::timeout;
 
 use super::*;
 use crate::video::Failed;
 
-const PEER: UserId = UserId([2; 32]);
-const OTHER: UserId = UserId([3; 32]);
+/// Users 2 and 3 of `keypair`.
+pub(super) const PEER: UserId = UserId([
+    206, 141, 58, 209, 204, 182, 51, 236, 123, 112, 193, 120, 20, 165, 199, 110, 205, 2, 150, 133,
+    5, 13, 52, 71, 69, 186, 5, 135, 14, 88, 125, 89,
+]);
+const OTHER: UserId = UserId([
+    93, 254, 221, 59, 107, 212, 127, 111, 162, 142, 225, 93, 150, 157, 91, 176, 234, 83, 119, 77,
+    72, 139, 218, 249, 223, 28, 110, 1, 36, 179, 239, 34,
+]);
 const PEER_SHARE: ShareId = ShareId(2);
 const OTHER_SHARE: ShareId = ShareId(3);
 /// This user's own.
 const MY_SHARE: ShareId = ShareId(1);
+const KEY: ServerKey = ServerKey([9; 32]);
 const WINDOW: ShareSource = ShareSource::Window(7);
 const MS: Duration = Duration::from_millis(1);
 const S: Duration = Duration::from_secs(1);
+
+/// The key of the tests' user `n`. This device's is user 1.
+pub(super) fn keypair(n: u8) -> Keypair {
+    Keypair::from_private([n; 32])
+}
+
+pub(super) fn user(n: u8) -> UserId {
+    UserId(*keypair(n).public())
+}
+
+/// The plane of user `n`.
+pub(super) fn plane_of(n: u8, server: SocketAddr, video: Arc<dyn Video>) -> Plane {
+    Plane::new(keypair(n), KEY, server, video)
+}
 
 /// Decodes every frame, and encodes none. A frame that says "bad" fails
 /// as `decode` takes it, one that says "late" after, on a thread of its
@@ -61,6 +83,8 @@ impl Video for Accepting {
 pub(super) struct Bound {
     plane: Plane,
     pub socket: UdpSocket,
+    /// The handshake message of the plane's newest `Watch`.
+    hello: Option<LaneHello>,
 }
 
 impl Deref for Bound {
@@ -77,6 +101,103 @@ impl DerefMut for Bound {
 }
 
 impl Bound {
+    async fn new(video: Arc<dyn Video>) -> Self {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        // A socket takes no `try_send` before the reactor first finds it
+        // writable, as the link's loop does at once.
+        socket.writable().await.unwrap();
+        Self {
+            plane: plane_of(1, SERVER, video),
+            socket,
+            hello: None,
+        }
+    }
+
+    /// The messages to the server since the last call.
+    fn take_msgs(&mut self) -> Vec<ClientMsg> {
+        let msgs = std::mem::take(&mut self.plane.msgs);
+        for msg in &msgs {
+            if let ClientMsg::Watch { hello, .. } = msg {
+                self.hello = *hello;
+            }
+        }
+        msgs
+    }
+
+    /// Opens a lane and plays its other end through the handshake; that
+    /// end's keys, unless the plane takes no such lane.
+    fn open(
+        &mut self,
+        setup: &LaneSetup,
+        peer: UserId,
+        role: Role,
+        candidates: Vec<SocketAddr>,
+        now: Instant,
+    ) -> Option<LaneKeys> {
+        let (mut keys, answer) = self.open_unanswered(setup, peer, role, candidates, now)?;
+        if let Some(answer) = answer {
+            self.plane.answered(setup.id, &answer);
+            self.flush();
+            // The other end sends the share to one who can open it.
+            let mut shown = Vec::new();
+            let lane = self.plane.lanes.get_mut(&setup.id)?;
+            let want = written(Packet::Want(Want::Auto));
+            assert!(lane.keys.seal(&want, &mut shown));
+            assert!(keys.open(&mut shown).is_some());
+        }
+        Some(keys)
+    }
+
+    /// As `open`, with the answer the plane waits for on a watcher's lane.
+    fn open_unanswered(
+        &mut self,
+        setup: &LaneSetup,
+        peer: UserId,
+        role: Role,
+        candidates: Vec<SocketAddr>,
+        now: Instant,
+    ) -> Option<(LaneKeys, Option<LaneHello>)> {
+        let theirs = (1..=u8::MAX).map(keypair);
+        let theirs = theirs.into_iter().find(|k| *k.public() == peer.0);
+        let theirs = theirs.expect("a user of `keypair`");
+        let ends = |share| LaneEnds {
+            me: &theirs,
+            peer: user(1),
+            server: KEY,
+            share,
+        };
+        let msgs = self.take_msgs();
+        self.plane.msgs = msgs;
+        let candidates = candidates.into_iter().map(lan).collect();
+        let Role::Sharer { decodes, .. } = role else {
+            self.plane.open(setup, peer, role, candidates, now);
+            self.flush();
+            let hello = self.hello?;
+            return LaneKeys::sharer(setup, &ends(target(peer).share), Some(&hello));
+        };
+        let (ask, hello) = LaneAsk::new(&ends(MY_SHARE));
+        let role = Role::Sharer {
+            decodes,
+            hello: Some(hello),
+        };
+        self.plane.open(setup, peer, role, candidates, now);
+        let mut keys = LaneKeys::watcher(setup, ask);
+        if keys.asked() {
+            let Some(ClientMsg::AnswerLane { hello, .. }) =
+                (self.plane.msgs).pop_if(|m| matches!(m, ClientMsg::AnswerLane { .. }))
+            else {
+                return None;
+            };
+            assert!(keys.answered(&hello));
+            // The plane sends the share to one who can open it.
+            let mut shown = Vec::new();
+            assert!(keys.seal(&written(Packet::Want(Want::Auto)), &mut shown));
+            self.plane.datagram(&mut shown, SERVER, now);
+        }
+        self.flush();
+        Some((keys, None))
+    }
+
     fn flush(&mut self) {
         for (to, datagram) in self.plane.sent() {
             self.socket.try_send_to(&datagram, to).unwrap();
@@ -85,19 +206,6 @@ impl Bound {
 
     pub fn command(&mut self, cmd: ToPlane) {
         self.plane.command(cmd);
-        self.flush();
-    }
-
-    pub fn open(
-        &mut self,
-        setup: &LaneSetup,
-        peer: UserId,
-        role: Role,
-        candidates: Vec<SocketAddr>,
-        now: Instant,
-    ) {
-        let candidates = candidates.into_iter().map(lan).collect();
-        self.plane.open(setup, peer, role, candidates, now);
         self.flush();
     }
 
@@ -145,18 +253,16 @@ const LAN: Via = Via::Direct(howl_proto::Reach::Lan);
 pub(super) const SERVER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 7);
 
 async fn plane() -> Bound {
-    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    // A socket takes no `try_send` before the reactor first finds it
-    // writable, as the link's loop does at once.
-    socket.writable().await.unwrap();
-    let plane = Plane::new(SERVER, Arc::new(Accepting));
-    Bound { plane, socket }
+    Bound::new(Arc::new(Accepting)).await
 }
 
-/// The share `sharer` runs, named by the sharer's number as
-/// `PEER_SHARE` and `OTHER_SHARE` are.
+/// The share `sharer` runs.
 fn target(sharer: UserId) -> Target {
-    let share = ShareId(sharer.0[0].into());
+    let share = match sharer {
+        PEER => PEER_SHARE,
+        OTHER => OTHER_SHARE,
+        _ => unreachable!("only these two are watched"),
+    };
     Target { share, sharer }
 }
 
@@ -196,24 +302,31 @@ fn sharer() -> Role {
     }
 }
 
-/// The other end of a lane, at two addresses: it holds the keys of the
-/// role opposite the plane's.
+/// The other end of a lane, at two addresses.
 struct Peer {
     sockets: [UdpSocket; 2],
-    seal: Sealer,
-    open: Opener,
+    keys: LaneKeys,
+}
+
+async fn sockets() -> [UdpSocket; 2] {
+    let bind = || UdpSocket::bind("127.0.0.1:0");
+    [bind().await.unwrap(), bind().await.unwrap()]
+}
+
+fn addrs(sockets: &[UdpSocket; 2]) -> Vec<SocketAddr> {
+    let addrs = sockets.iter().map(|s| s.local_addr().unwrap());
+    addrs.collect()
 }
 
 impl Peer {
-    async fn new(setup: &LaneSetup, role: &Role) -> Self {
-        let (seal, open) = setup.ends(role);
-        let bind = || UdpSocket::bind("127.0.0.1:0");
-        let sockets = [bind().await.unwrap(), bind().await.unwrap()];
-        Self {
-            sockets,
-            seal,
-            open,
-        }
+    /// With the keys that `Bound::open` gave.
+    async fn new(keys: Option<LaneKeys>) -> Self {
+        Self::at(sockets().await, keys)
+    }
+
+    fn at(sockets: [UdpSocket; 2], keys: Option<LaneKeys>) -> Self {
+        let keys = keys.expect("the plane takes the lane");
+        Self { sockets, keys }
     }
 
     fn addr(&self, n: usize) -> SocketAddr {
@@ -228,9 +341,8 @@ impl Peer {
 
     /// `packet` as the next datagram, to send in another order.
     fn seal(&mut self, packet: Packet<'_>) -> Vec<u8> {
-        let (mut plain, mut sealed) = (Vec::new(), Vec::new());
-        packet.write(&mut plain);
-        self.seal.seal_into(&plain, &mut sealed);
+        let mut sealed = Vec::new();
+        assert!(self.keys.seal(&written(packet), &mut sealed));
         sealed
     }
 
@@ -244,8 +356,7 @@ impl Peer {
         let mut buf = vec![0; 2048];
         let got = timeout(100 * MS, self.sockets[n].recv(&mut buf));
         let n = got.await.ok()?.ok()?;
-        let (plain, _) = self.open.open_in_place(&mut buf[..n])?;
-        Some(plain.to_vec())
+        self.keys.open(&mut buf[..n]).map(written)
     }
 
     /// Every packet at address `n` until none comes, but a watcher's
@@ -285,7 +396,7 @@ async fn take(plane: &mut Bound, now: Instant) -> Option<SoundPacket> {
     plane.datagram(&mut buf[..n], from, now)
 }
 
-fn open(plane: &mut Bound, id: u32, peer: UserId, role: Role) -> LaneSetup {
+fn open(plane: &mut Bound, id: u32, peer: UserId, role: Role) -> Option<LaneKeys> {
     open_at(plane, id, peer, role, Vec::new(), Instant::now())
 }
 
@@ -296,10 +407,9 @@ fn open_at(
     role: Role,
     candidates: Vec<SocketAddr>,
     now: Instant,
-) -> LaneSetup {
-    let setup = LaneSetup::generate(LaneId(id), howl_proto::WIRE_REV);
-    plane.open(&setup, peer, role, candidates, now);
-    setup
+) -> Option<LaneKeys> {
+    let setup = LaneSetup::generate(LaneId(id), WIRE_REV);
+    plane.open(&setup, peer, role, candidates, now)
 }
 
 /// This user watches `PEER` on a lane whose path the peer chose, at its
@@ -307,8 +417,8 @@ fn open_at(
 async fn watching(t: Instant) -> (Bound, Peer) {
     let mut p = plane().await;
     watch(&mut p, Some(PEER));
-    let setup = open_at(&mut p, 1, PEER, Role::Watcher, Vec::new(), t);
-    let mut peer = Peer::new(&setup, &sharer()).await;
+    let keys = open_at(&mut p, 1, PEER, Role::Watcher, Vec::new(), t);
+    let mut peer = Peer::new(keys).await;
     peer.send(0, &p, Packet::Path(LAN)).await;
     take(&mut p, t).await;
     assert_eq!(p.lanes[&LaneId(1)].at(), Some(peer.addr(0)));
@@ -320,11 +430,9 @@ async fn watching(t: Instant) -> (Bound, Peer) {
 async fn sharing(t: Instant) -> (Bound, Peer) {
     let mut p = plane().await;
     share(&mut p, Some(WINDOW));
-    let setup = LaneSetup::generate(LaneId(1), howl_proto::WIRE_REV);
-    let peer = Peer::new(&setup, &Role::Watcher).await;
-    let candidates = vec![peer.addr(0), peer.addr(1)];
-    p.open(&setup, PEER, sharer(), candidates, t);
-    (p, peer)
+    let sockets = sockets().await;
+    let keys = open_at(&mut p, 1, PEER, sharer(), addrs(&sockets), t);
+    (p, Peer::at(sockets, keys))
 }
 
 /// One encoding goes to every watcher: the encoder gets the lowest
@@ -386,7 +494,7 @@ async fn a_lane_comes_only_for_what_this_client_asked() {
 
     share(&mut p, Some(WINDOW));
     for id in 10..10 + MAX_WATCHERS as u32 + 2 {
-        open(&mut p, id, UserId([id as u8; 32]), sharer());
+        open(&mut p, id, user(id as u8), sharer());
     }
     assert_eq!(
         p.lanes.len(),
@@ -419,8 +527,8 @@ async fn a_lane_comes_only_for_what_this_client_asked() {
 async fn a_lane_id_open_already_is_never_rebuilt() {
     let mut p = plane().await;
     share(&mut p, Some(WINDOW));
-    let setup = open(&mut p, 1, PEER, sharer());
-    let mut peer = Peer::new(&setup, &Role::Watcher).await;
+    let keys = open(&mut p, 1, PEER, sharer());
+    let mut peer = Peer::new(keys).await;
     peer.send(0, &p, Packet::Punch(LAN)).await;
     take(&mut p, Instant::now()).await;
     assert!(!peer.drain(0).await.is_empty(), "an answer");
@@ -500,10 +608,9 @@ async fn a_sharer_tries_the_source_of_a_punch_from_no_candidate() {
     let t = Instant::now();
     let mut p = plane().await;
     share(&mut p, Some(WINDOW));
-    let setup = LaneSetup::generate(LaneId(1), howl_proto::WIRE_REV);
-    let mut peer = Peer::new(&setup, &Role::Watcher).await;
     let stale = vec!["127.0.0.1:9".parse().unwrap()];
-    p.open(&setup, PEER, sharer(), stale, t);
+    let keys = open_at(&mut p, 1, PEER, sharer(), stale, t);
+    let mut peer = Peer::new(keys).await;
     peer.send(0, &p, Packet::Punch(LAN)).await;
     take(&mut p, t).await;
     let tried = [written(Packet::Answer(LAN)), written(Packet::Punch(LAN))];
@@ -522,8 +629,8 @@ async fn a_watcher_follows_only_the_sharers_path() {
     let t = Instant::now();
     let mut p = plane().await;
     watch(&mut p, Some(PEER));
-    let setup = open_at(&mut p, 1, PEER, Role::Watcher, Vec::new(), t);
-    let mut peer = Peer::new(&setup, &sharer()).await;
+    let keys = open_at(&mut p, 1, PEER, Role::Watcher, Vec::new(), t);
+    let mut peer = Peer::new(keys).await;
     for packet in [Packet::Punch(LAN), Packet::Answer(LAN)] {
         peer.send(0, &p, packet).await;
         take(&mut p, t).await;
@@ -547,8 +654,8 @@ async fn a_watcher_takes_the_newest_path_by_its_number_alone() {
     let t = Instant::now();
     let mut p = plane().await;
     watch(&mut p, Some(PEER));
-    let setup = open_at(&mut p, 1, PEER, Role::Watcher, Vec::new(), t);
-    let mut peer = Peer::new(&setup, &sharer()).await;
+    let keys = open_at(&mut p, 1, PEER, Role::Watcher, Vec::new(), t);
+    let mut peer = Peer::new(keys).await;
     let path = peer.seal(Packet::Path(LAN));
     let piece = fragments(0, Codec::H264, true, &[1; 10])
         .unwrap()
@@ -588,7 +695,7 @@ async fn a_lane_punches_for_1_5_s_and_then_asks_for_the_relay() {
     open_at(&mut p, 1, PEER, Role::Watcher, nowhere.clone(), t);
     open_at(&mut p, 2, OTHER, sharer(), nowhere, t);
     p.events.clear();
-    p.msgs.clear();
+    p.take_msgs();
     p.tick(t + 1480 * MS);
     assert_eq!(p.deadline(), Some(t + 1500 * MS), "still punching");
     p.tick(t + 1500 * MS);
@@ -628,12 +735,12 @@ async fn a_relayed_lane_punches_the_server_and_holds_its_rate_under_the_bound() 
     let nowhere = vec!["127.0.0.1:9".parse().unwrap()];
     let mut p = plane().await;
     share(&mut p, Some(WINDOW));
-    let setup = open_at(&mut p, 1, PEER, sharer(), nowhere, t);
+    let keys = open_at(&mut p, 1, PEER, sharer(), nowhere, t);
     p.tick(t + 1500 * MS);
     p.relayed(LaneId(1), t + 1600 * MS);
     assert_eq!(p.lanes[&LaneId(1)].relay, Relay::Relayed);
     // The relay, which passes on what the watcher sends, stands in for it.
-    let mut relay = Peer::new(&setup, &Role::Watcher).await;
+    let mut relay = Peer::new(keys).await;
     p.server = relay.addr(0);
     p.tick(t + 1600 * MS);
     assert_eq!(relay.drain(0).await, [written(Packet::Punch(Via::Relay))]);
@@ -810,16 +917,14 @@ async fn a_watch_asked_again_after_its_lane_ended_gets_a_new_lane() {
     w.tick(t + 12_500 * MS);
     assert!(w.events.contains(&ended(PEER, ShareProblem::Unreachable)));
     assert!(w.lanes.is_empty());
-    w.msgs.clear();
+    w.take_msgs();
     let watch = Some(target(PEER));
     w.command(ToPlane::Watch { watch, request: 1 });
-    let decodes = [Codec::H264].into_iter().collect();
-    let again = ClientMsg::Watch {
-        share: PEER_SHARE,
-        decodes,
-        hello: None,
+    let [ClientMsg::Unwatch, ClientMsg::Watch { share, hello, .. }] = w.msgs[..] else {
+        panic!("{:?}", w.msgs)
     };
-    assert_eq!(w.msgs, [ClientMsg::Unwatch, again]);
+    assert_eq!(share, PEER_SHARE);
+    assert!(hello.is_some(), "a handshake of its own");
     open_at(&mut w, 2, PEER, Role::Watcher, Vec::new(), t + 12_500 * MS);
     assert!(w.lanes.contains_key(&LaneId(2)), "the new lane");
 }
@@ -832,8 +937,8 @@ async fn the_encoder_stops_when_no_watcher_is_reached() {
     let nowhere = vec!["127.0.0.1:9".parse().unwrap()];
     let mut p = plane().await;
     share(&mut p, Some(WINDOW));
-    let setup = open_at(&mut p, 1, PEER, sharer(), nowhere, t);
-    let mut peer = Peer::new(&setup, &Role::Watcher).await;
+    let keys = open_at(&mut p, 1, PEER, sharer(), nowhere, t);
+    let mut peer = Peer::new(keys).await;
     assert!(p.encoder.is_some());
     p.tick(t + 1500 * MS);
     let linger = p.deadline().expect("it lingers");
@@ -864,7 +969,7 @@ async fn the_core_hears_who_sees_the_share() {
         });
         told.next_back()
     };
-    assert_eq!(last(&mut p), Some(vec![PEER, OTHER]));
+    assert_eq!(last(&mut p), Some(vec![OTHER, PEER]), "by their ids");
     p.close(LaneId(2));
     assert_eq!(last(&mut p), Some(vec![PEER]));
     p.tick(t + 1500 * MS);
@@ -882,7 +987,7 @@ async fn a_paused_share_stops_the_encoder_and_keeps_its_watchers() {
     let (mut p, mut watcher) = sharing(t).await;
     watcher.send(0, &p, Packet::Answer(LAN)).await;
     take(&mut p, t).await;
-    p.msgs.clear();
+    p.take_msgs();
     let camera = ShareSource::Camera(crate::view::Lens::Front);
     let pause = |p: &mut Bound, paused| {
         let share = Some((MY_SHARE, camera.clone()));
@@ -896,7 +1001,7 @@ async fn a_paused_share_stops_the_encoder_and_keeps_its_watchers() {
     pause(&mut p, true);
     assert!(p.encoder.is_none());
     assert!(p.lanes.contains_key(&LaneId(1)));
-    let told = |p: &mut Bound| match std::mem::take(&mut p.msgs)[..] {
+    let told = |p: &mut Bound| match p.take_msgs()[..] {
         [
             ClientMsg::Share {
                 id, kind, paused, ..
@@ -922,8 +1027,8 @@ async fn frames_go_only_to_watchers() {
     watcher.send(0, &p, Packet::Answer(LAN)).await;
     take(&mut p, t).await;
     watch(&mut p, Some(OTHER));
-    let setup = open_at(&mut p, 2, OTHER, Role::Watcher, Vec::new(), t);
-    let mut sharer = Peer::new(&setup, &sharer()).await;
+    let keys = open_at(&mut p, 2, OTHER, Role::Watcher, Vec::new(), t);
+    let mut sharer = Peer::new(keys).await;
     sharer.send(0, &p, Packet::Path(LAN)).await;
     take(&mut p, t).await;
     watcher.drain(0).await;
@@ -1253,10 +1358,10 @@ async fn a_watcher_lane_is_ready_once_the_sharers_path_comes() {
     let t = Instant::now();
     let mut p = plane().await;
     watch(&mut p, Some(PEER));
-    let setup = open_at(&mut p, 1, PEER, Role::Watcher, Vec::new(), t);
+    let keys = open_at(&mut p, 1, PEER, Role::Watcher, Vec::new(), t);
     assert_eq!(p.events, [PlaneEvent::Watching(Some((PEER, false)))]);
     p.events.clear();
-    let mut peer = Peer::new(&setup, &sharer()).await;
+    let mut peer = Peer::new(keys).await;
     let told = |p: &mut Bound| {
         let events = p.events.drain(..);
         let told = events.filter(|e| matches!(e, PlaneEvent::Watching(_)));
@@ -1303,7 +1408,7 @@ async fn the_send_stats_name_a_watcher_whose_lane_still_looks_for_a_path() {
 /// What the plane put to the server about watching: the share of each
 /// `Watch`, `None` for an `Unwatch`.
 fn asked(p: &mut Bound) -> Vec<Option<ShareId>> {
-    let msgs = std::mem::take(&mut p.msgs);
+    let msgs = p.take_msgs();
     (msgs.into_iter())
         .filter_map(|m| match m {
             ClientMsg::Watch { share, .. } => Some(Some(share)),
@@ -1438,12 +1543,9 @@ impl Video for Previews {
 
 /// A plane whose device previews into what it returns.
 async fn previewing() -> (Bound, Arc<Mutex<Vec<Vec<u8>>>>) {
-    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    socket.writable().await.unwrap();
     let video = Previews::default();
     let shown = video.0.clone();
-    let plane = Plane::new(SERVER, Arc::new(video));
-    (Bound { plane, socket }, shown)
+    (Bound::new(Arc::new(video)).await, shown)
 }
 
 fn frame(keyframe: bool, data: &[u8]) -> Captured {
@@ -1579,10 +1681,7 @@ async fn layered(t: Instant, shape: Shape) -> (Bound, [Peer; 2]) {
 
 /// As `layered`, on `video`.
 async fn layered_on(video: Arc<dyn Video>, t: Instant, shape: Shape) -> (Bound, [Peer; 2]) {
-    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    socket.writable().await.unwrap();
-    let plane = Plane::new(SERVER, video);
-    let mut p = Bound { plane, socket };
+    let mut p = Bound::new(video).await;
     p.command(ToPlane::Share {
         share: Some((MY_SHARE, WINDOW)),
         shape,
@@ -1591,9 +1690,8 @@ async fn layered_on(video: Arc<dyn Video>, t: Instant, shape: Shape) -> (Bound, 
     });
     let mut peers = Vec::new();
     for (id, user) in [(1, PEER), (2, OTHER)] {
-        let setup = LaneSetup::generate(LaneId(id), howl_proto::WIRE_REV);
-        let mut peer = Peer::new(&setup, &Role::Watcher).await;
-        p.open(&setup, user, sharer(), vec![peer.addr(0)], t);
+        let keys = open_at(&mut p, id, user, sharer(), Vec::new(), t);
+        let mut peer = Peer::new(keys).await;
         peer.send(0, &p, Packet::Answer(LAN)).await;
         take(&mut p, t).await;
         peer.drain_all(0).await;
@@ -1788,8 +1886,8 @@ async fn a_watch_with_no_picture_shown_wants_only_the_sound() {
         let mut p = plane().await;
         watch(&mut p, Some(PEER));
         let setup = LaneSetup::generate(LaneId(1), rev);
-        p.open(&setup, PEER, Role::Watcher, Vec::new(), t);
-        let mut peer = Peer::new(&setup, &sharer()).await;
+        let keys = p.open(&setup, PEER, Role::Watcher, Vec::new(), t);
+        let mut peer = Peer::new(keys).await;
         peer.send(0, &p, Packet::Path(LAN)).await;
         take(&mut p, t).await;
         p.command(ToPlane::Layer(Some(1)));
@@ -2251,11 +2349,7 @@ async fn a_share_whose_lower_layers_do_not_start_fits_its_top_layer_to_the_relay
     let t = Instant::now();
     let video = Starts::default();
     let starts = video.0.clone();
-    let mut p = Bound {
-        plane: Plane::new(SERVER, Arc::new(video)),
-        socket: UdpSocket::bind("127.0.0.1:0").await.unwrap(),
-    };
-    p.socket.writable().await.unwrap();
+    let mut p = Bound::new(Arc::new(video)).await;
     p.plane
         .set_relay(bitrate, *howl_proto::RELAY_BITRATES.end());
     let nowhere = vec!["127.0.0.1:9".parse().unwrap()];
@@ -2280,11 +2374,7 @@ async fn a_share_whose_lower_layers_do_not_start_fits_its_top_layer_to_the_relay
 async fn shared_to_a_small_relay(t: Instant) -> (Bound, Arc<Mutex<Vec<Layout>>>) {
     let video = Starts::default();
     let starts = video.0.clone();
-    let mut p = Bound {
-        plane: Plane::new(SERVER, Arc::new(video)),
-        socket: UdpSocket::bind("127.0.0.1:0").await.unwrap(),
-    };
-    p.socket.writable().await.unwrap();
+    let mut p = Bound::new(Arc::new(video)).await;
     p.plane
         .set_relay(2_500_000, *howl_proto::RELAY_BITRATES.end());
     p.command(ToPlane::Share {
@@ -2409,11 +2499,8 @@ impl Video for Filmed {
 const MINUTE: Duration = Duration::from_secs(60);
 
 async fn filmed() -> (Bound, Filmed) {
-    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    socket.writable().await.unwrap();
     let video = Filmed::default();
-    let plane = Plane::new(SERVER, Arc::new(video.clone()));
-    (Bound { plane, socket }, video)
+    (Bound::new(Arc::new(video.clone())).await, video)
 }
 
 /// This user shares `source` in three layers.
@@ -2453,7 +2540,7 @@ async fn shown(p: &mut Bound, now: Instant) -> Vec<ShareId> {
 }
 
 fn stills(p: &mut Bound) -> Vec<ShareId> {
-    (p.msgs.drain(..))
+    (p.take_msgs().into_iter())
         .filter_map(|m| match m {
             ClientMsg::Still {
                 share,
@@ -2679,7 +2766,7 @@ async fn a_picture_made_as_the_share_ends_or_changes_is_dropped() {
 async fn a_new_source_takes_the_picture_of_the_one_before_back() {
     let (mut p, _) = filmed().await;
     let taken_back = |p: &mut Bound| {
-        (p.msgs.drain(..))
+        (p.take_msgs().into_iter())
             .filter(|m| matches!(m, ClientMsg::Still { jpeg: None, .. }))
             .count()
     };
@@ -2696,7 +2783,7 @@ async fn a_new_source_takes_the_picture_of_the_one_before_back() {
         p.msgs[..],
         [ClientMsg::Share { .. }, ClientMsg::Still { jpeg: None, .. }]
     ));
-    p.msgs.clear();
+    p.take_msgs();
     film(&mut p, Some(WINDOW), true);
     assert_eq!(taken_back(&mut p), 0, "the server has none");
 }
@@ -2708,9 +2795,8 @@ async fn a_share_one_only_hears_still_shows_pictures_to_the_rest() {
     let (mut p, _) = filmed().await;
     film(&mut p, Some(WINDOW), false);
     let t = Instant::now();
-    let setup = LaneSetup::generate(LaneId(1), howl_proto::WIRE_REV);
-    let mut peer = Peer::new(&setup, &Role::Watcher).await;
-    p.open(&setup, PEER, sharer(), vec![peer.addr(0)], t);
+    let keys = open_at(&mut p, 1, PEER, sharer(), Vec::new(), t);
+    let mut peer = Peer::new(keys).await;
     peer.send(0, &p, Packet::Answer(LAN)).await;
     take(&mut p, t).await;
     for layer in 0..3 {
@@ -2754,4 +2840,267 @@ async fn a_previewed_share_no_one_watches_asks_for_a_keyframe() {
     p.tick(t + 500 * MS);
     assert_eq!(shown(&mut p, t + 500 * MS).await, [MY_SHARE]);
     assert!(p.encoder.is_some(), "the preview goes on");
+}
+
+/// The keys the server has for `setup`'s lane, which are all of an older
+/// lane's.
+fn server_keys(setup: &LaneSetup) -> (LaneKeys, LaneKeys) {
+    let old = LaneSetup {
+        rev: E2E_REV - 1,
+        ..setup.clone()
+    };
+    let [me, peer] = [1, 2].map(keypair);
+    let ends = LaneEnds {
+        me: &me,
+        peer: PEER,
+        server: KEY,
+        share: MY_SHARE,
+    };
+    let (sharer, _) = LaneKeys::sharer(&old, &ends, None).unwrap();
+    let ends = LaneEnds {
+        me: &peer,
+        peer: user(1),
+        ..ends
+    };
+    let watcher = LaneKeys::watcher(&old, LaneAsk::new(&ends).0);
+    (sharer, watcher)
+}
+
+fn sealed(keys: &mut LaneKeys, packet: Packet) -> Vec<u8> {
+    let mut datagram = Vec::new();
+    assert!(keys.seal(&written(packet), &mut datagram));
+    datagram
+}
+
+/// The server holds the path keys. A share's packet that it seals with
+/// them, as if it came from the other end, changes nothing at either end.
+#[tokio::test]
+async fn a_packet_of_the_share_sealed_with_the_path_key_is_dropped() {
+    let t = Instant::now();
+    let setup = LaneSetup::generate(LaneId(1), WIRE_REV);
+    let (mut forger, _) = server_keys(&setup);
+    let mut p = plane().await;
+    watch(&mut p, Some(PEER));
+    let keys = p.open(&setup, PEER, Role::Watcher, Vec::new(), t);
+    let mut peer = Peer::new(keys).await;
+    // Past the numbers the true end uses here, so that none is a repeat.
+    for _ in 0..50 {
+        sealed(&mut forger, Packet::Punch(LAN));
+    }
+    let mut path = sealed(&mut forger, Packet::Path(LAN));
+    p.datagram(&mut path, peer.addr(0), t);
+    assert!(p.lanes[&LaneId(1)].path.is_some(), "the server's to say");
+    p.events.clear();
+    let piece = fragments(0, Codec::H264, true, b"false").unwrap().next();
+    let sound = Sound {
+        frame: 0,
+        data: b"opus",
+    };
+    for packet in [
+        Packet::Fragment(piece.unwrap()),
+        Packet::Sound(sound),
+        Packet::Offer(Offer::new(Some(0), None, &[(640, 480)])),
+        Packet::TooSlow,
+    ] {
+        let mut forged = sealed(&mut forger, packet);
+        assert_eq!(p.datagram(&mut forged, peer.addr(0), t), None);
+        let lane = p.lanes.get_mut(&LaneId(1)).expect("the watch goes on");
+        let End::Watcher(watch) = &mut lane.end else {
+            panic!("a watcher's lane")
+        };
+        assert_eq!((watch.meter.take(S).bitrate, watch.offer), (0, None));
+        assert_eq!(p.events, []);
+    }
+    for _ in 0..60 {
+        peer.seal(Packet::Punch(LAN));
+    }
+    let mut true_end = peer.seal(Packet::TooSlow);
+    p.datagram(&mut true_end, peer.addr(0), t);
+    assert_eq!(p.events[0], ended(PEER, ShareProblem::TooSlow));
+
+    let setup = LaneSetup::generate(LaneId(1), WIRE_REV);
+    let (_, mut forger) = server_keys(&setup);
+    let mut p = plane().await;
+    share(&mut p, Some(WINDOW));
+    p.open(&setup, PEER, sharer(), Vec::new(), t);
+    let want = |p: &Bound| match &p.lanes[&LaneId(1)].end {
+        End::Sharer(s) => s.choice.want,
+        End::Watcher(_) => panic!("a sharer's lane"),
+    };
+    for _ in 0..50 {
+        sealed(&mut forger, Packet::Punch(LAN));
+    }
+    let mut forged = sealed(&mut forger, Packet::Want(Want::Nothing));
+    p.datagram(&mut forged, SERVER, t);
+    assert_eq!(want(&p), Want::Auto, "not the watcher's word");
+}
+
+/// A sharer sends nothing of its share, only what finds the path, until
+/// the watcher showed that it can open it. The first handshake message
+/// shows nothing: the server may send one again that it saw before.
+#[tokio::test]
+async fn the_share_goes_only_to_a_watcher_that_showed_its_keys() {
+    let t = Instant::now();
+    let mut p = plane().await;
+    share(&mut p, Some(WINDOW));
+    let setup = LaneSetup::generate(LaneId(1), WIRE_REV);
+    let watcher = keypair(2);
+    let ends = LaneEnds {
+        me: &watcher,
+        peer: user(1),
+        server: KEY,
+        share: MY_SHARE,
+    };
+    let (ask, hello) = LaneAsk::new(&ends);
+    let decodes = [Codec::H264].into_iter().collect();
+    let hello = Some(hello);
+    let role = Role::Sharer { decodes, hello };
+    p.plane.open(&setup, PEER, role, Vec::new(), t);
+    let Some(ClientMsg::AnswerLane { lane, hello }) = p.take_msgs().pop() else {
+        panic!("no answer")
+    };
+    assert_eq!(lane, LaneId(1));
+    let mut peer = Peer::new(Some(LaneKeys::watcher(&setup, ask))).await;
+    peer.send(0, &p, Packet::Answer(LAN)).await;
+    take(&mut p, t).await;
+    assert_eq!(p.lanes[&LaneId(1)].at(), Some(peer.addr(0)), "a path");
+    assert!(peer.keys.answered(&hello));
+    let show = |p: &mut Bound, at| {
+        p.captured(frame(true, &[7; 10]), at);
+        p.captured(Ok(Item::Sound(9, b"opus".to_vec())), at);
+        p.tick(at);
+    };
+    show(&mut p, t);
+    assert_eq!(peer.drain_all(0).await, [written(Packet::Path(LAN))]);
+
+    peer.send(0, &p, Packet::Want(Want::Auto)).await;
+    take(&mut p, t).await;
+    show(&mut p, t + 20 * MS);
+    let got = peer.drain_all(0).await;
+    let kinds = |p: &[u8]| match Packet::parse(p) {
+        Some(Packet::Fragment(_)) => 1,
+        Some(Packet::Sound(_)) => 2,
+        _ => 0,
+    };
+    let mut kinds: Vec<_> = got.iter().map(|p| kinds(p)).filter(|k| *k > 0).collect();
+    kinds.sort_unstable();
+    assert_eq!(kinds, [1, 2], "the picture and the sound");
+}
+
+/// A watcher without its first message, or with one that is not from it,
+/// gets no lane: no answer, no punch and no share.
+#[tokio::test]
+async fn a_sharer_opens_no_lane_on_a_false_handshake() {
+    let t = Instant::now();
+    let mut p = plane().await;
+    share(&mut p, Some(WINDOW));
+    p.take_msgs();
+    let other = keypair(3);
+    let ends = LaneEnds {
+        me: &other,
+        peer: user(1),
+        server: KEY,
+        share: MY_SHARE,
+    };
+    let decodes = [Codec::H264].into_iter().collect();
+    for hello in [None, Some(LaneAsk::new(&ends).1)] {
+        let setup = LaneSetup::generate(LaneId(1), WIRE_REV);
+        let at = vec![lan("127.0.0.1:9".parse().unwrap())];
+        let role = Role::Sharer { decodes, hello };
+        p.plane.open(&setup, PEER, role, at, t);
+        p.plane.tick(t + 20 * MS);
+        assert!(p.lanes.is_empty() && p.msgs.is_empty());
+        assert_eq!(p.plane.sent().count(), 0);
+    }
+}
+
+/// The watch whose answer is false ends as failed, with or without a path,
+/// and shows nothing before: the server's keys do not stand in.
+#[tokio::test]
+async fn a_watch_with_a_false_answer_ends_as_failed() {
+    let t = Instant::now();
+    for path in [false, true] {
+        let mut p = plane().await;
+        watch(&mut p, Some(PEER));
+        let setup = LaneSetup::generate(LaneId(1), WIRE_REV);
+        let opened = p.open_unanswered(&setup, PEER, Role::Watcher, Vec::new(), t);
+        let (keys, _true_answer) = opened.unwrap();
+        let mut peer = Peer::new(Some(keys)).await;
+        if path {
+            peer.send(0, &p, Packet::Path(LAN)).await;
+            take(&mut p, t).await;
+            assert!(p.lanes[&LaneId(1)].path.is_some());
+            let sent = peer.drain_all(0).await;
+            assert_eq!(sent, [written(Packet::Answer(LAN))], "no content yet");
+        }
+        let other = keypair(3);
+        let ends = LaneEnds {
+            me: &other,
+            peer: user(1),
+            server: KEY,
+            share: PEER_SHARE,
+        };
+        p.events.clear();
+        p.plane.answered(LaneId(1), &LaneAsk::new(&ends).1);
+        assert_eq!(p.events[0], ended(PEER, ShareProblem::Unreachable));
+        assert!(p.lanes.is_empty());
+    }
+}
+
+/// The first answer counts. One more, or one for a lane this user does not
+/// watch, changes nothing.
+#[tokio::test]
+async fn an_answer_no_lane_waits_for_changes_nothing() {
+    let t = Instant::now();
+    let (mut p, mut peer) = watching(t).await;
+    let me = keypair(2);
+    let ends = LaneEnds {
+        me: &me,
+        peer: user(1),
+        server: KEY,
+        share: PEER_SHARE,
+    };
+    let again = LaneAsk::new(&ends).1;
+    for lane in [1, 2] {
+        p.plane.answered(LaneId(lane), &again);
+    }
+    assert!(p.lanes.contains_key(&LaneId(1)));
+    let sound = Sound {
+        frame: 0,
+        data: b"opus",
+    };
+    peer.send(0, &p, Packet::Sound(sound)).await;
+    take(&mut p, t).await;
+    let (mut s, _watcher) = sharing(t).await;
+    s.plane.answered(LaneId(1), &again);
+    assert!(s.lanes.contains_key(&LaneId(1)));
+}
+
+/// The watcher shows its keys as soon as it can: with its first answer to
+/// a punch, and else as the sharer's answer comes on a lane with a path.
+#[tokio::test]
+async fn a_watcher_shows_its_keys_at_once() {
+    let t = Instant::now();
+    let mut p = plane().await;
+    watch(&mut p, Some(PEER));
+    let keys = open_at(&mut p, 1, PEER, Role::Watcher, Vec::new(), t);
+    let mut peer = Peer::new(keys).await;
+    peer.send(0, &p, Packet::Punch(LAN)).await;
+    take(&mut p, t).await;
+    let want = written(Packet::Want(Want::Auto));
+    let first = [written(Packet::Answer(LAN)), want.clone()];
+    assert_eq!(peer.drain_all(0).await, first);
+
+    let mut p = plane().await;
+    watch(&mut p, Some(PEER));
+    let setup = LaneSetup::generate(LaneId(1), WIRE_REV);
+    let opened = p.open_unanswered(&setup, PEER, Role::Watcher, Vec::new(), t);
+    let (keys, answer) = opened.unwrap();
+    let mut peer = Peer::new(Some(keys)).await;
+    peer.send(0, &p, Packet::Path(LAN)).await;
+    take(&mut p, t).await;
+    assert_eq!(peer.drain_all(0).await, [written(Packet::Answer(LAN))]);
+    p.plane.answered(LaneId(1), &answer.unwrap());
+    p.flush();
+    assert_eq!(peer.drain_all(0).await, [want]);
 }

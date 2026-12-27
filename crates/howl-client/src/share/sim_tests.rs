@@ -8,17 +8,16 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::sync::Mutex;
 
+use howl_proto::Opener;
 use howl_server::testing::LaneRelay;
 
-use super::plane_tests::{lan, top_layer};
+use super::plane_tests::{PEER as WATCHER, lan, plane_of, top_layer, user};
 use super::receive::FRAME_DEADLINE;
 use super::*;
 
 const MS: Duration = Duration::from_millis(1);
 const FRAME: Duration = Duration::from_micros(16_667);
 const LANE: LaneId = LaneId(1);
-const SHARER: UserId = UserId([1; 32]);
-const WATCHER: UserId = UserId([2; 32]);
 const RELAY_TARGET: u32 = DEFAULT_RELAY_BITRATE / 10 * 9;
 
 /// What one host's uplink does to each datagram.
@@ -215,7 +214,7 @@ fn ask(plane: &mut Plane, n: usize) {
         plane.command(ToPlane::Watch {
             watch: Some(Target {
                 share: ShareId(1),
-                sharer: SHARER,
+                sharer: user(1),
             }),
             request: 1,
         });
@@ -330,6 +329,15 @@ impl Dice {
     }
 }
 
+/// Someone with all the server knows who hears each datagram.
+struct Tap {
+    /// Of what the sharer sends, then of what the watcher sends.
+    openers: [Opener; 2],
+    /// The packets that opened, and how many datagrams did not.
+    opened: Vec<Vec<u8>>,
+    shut: usize,
+}
+
 struct Sim {
     now: Instant,
     hosts: [Host; 2],
@@ -340,9 +348,15 @@ struct Sim {
     /// The relay opens no path to a watcher that has a straight one.
     relay_shut: bool,
     setup: LaneSetup,
+    /// How long after the lane opens at both ends the sharer's answer
+    /// reaches the watcher through the server.
+    signal: Duration,
+    /// When the watcher hears the answer on its way.
+    answer: Option<(Instant, LaneHello)>,
     flight: BinaryHeap<Reverse<Datagram>>,
     /// How many datagrams went.
     sent: u64,
+    tap: Option<Tap>,
     dice: Dice,
     decoded: Arc<Mutex<Vec<u32>>>,
     next_frame: Instant,
@@ -421,7 +435,7 @@ impl Sim {
                 .v6
                 .map(|ip| (SocketAddr::new(ip.parse().unwrap(), 5000), Vec::new()));
             Host {
-                plane: Plane::new(server, video.clone()),
+                plane: plane_of(n, server, video.clone()),
                 local,
                 net: spec.net,
                 nat: spec.nat.map(|(ip, m, f)| Nat::new(ip, m, f)),
@@ -442,8 +456,11 @@ impl Sim {
             relay_room: 1,
             relay_shut: false,
             setup: LaneSetup::generate(LANE, howl_proto::WIRE_REV),
+            signal: Duration::ZERO,
+            answer: None,
             flight: BinaryHeap::new(),
             sent: 0,
+            tap: None,
             dice: Dice(0x2545_f491_4f6c_dd1d),
             decoded,
             next_frame: now,
@@ -478,21 +495,29 @@ impl Sim {
     fn open_lane(&mut self) {
         let (server, now) = (self.server, self.now);
         let [s, w] = &mut self.hosts;
+        let hello = w.plane.msgs.iter().find_map(|m| match m {
+            ClientMsg::Watch { hello, .. } => *hello,
+            _ => None,
+        });
         let decodes = [Codec::H264].into_iter().collect();
+        let role = Role::Sharer { decodes, hello };
         let (to_s, to_w) = (w.candidates(server), s.candidates(server));
-        s.plane.open(
-            &self.setup,
-            WATCHER,
-            Role::Sharer {
-                decodes,
-                hello: None,
-            },
-            to_s,
-            now,
-        );
-        w.plane.open(&self.setup, SHARER, Role::Watcher, to_w, now);
+        s.plane.open(&self.setup, WATCHER, role, to_s, now);
+        w.plane.open(&self.setup, user(1), Role::Watcher, to_w, now);
+        let hello = s.plane.msgs.iter().find_map(|m| match m {
+            ClientMsg::AnswerLane { hello, .. } => Some(*hello),
+            _ => None,
+        });
+        self.answer = hello.map(|hello| (now + self.signal, hello));
         for h in &mut self.hosts {
             h.plane.msgs.clear();
+        }
+        self.hear_answer();
+    }
+
+    fn hear_answer(&mut self) {
+        if let Some((_, hello)) = self.answer.take_if(|(at, _)| *at <= self.now) {
+            self.hosts[1].plane.answered(LANE, &hello);
         }
     }
 
@@ -504,7 +529,7 @@ impl Sim {
             decoded: self.decoded.clone(),
             layers,
         });
-        self.hosts[n].plane = Plane::new(self.server, video);
+        self.hosts[n].plane = plane_of(n as u8 + 1, self.server, video);
         ask(&mut self.hosts[n].plane, n);
         self.hosts[1 - n].plane.close(LANE);
         self.setup = LaneSetup::generate(LANE, howl_proto::WIRE_REV);
@@ -562,6 +587,12 @@ impl Sim {
 
     /// Host `n` sends `bytes` to `to` through its uplink and NAT.
     fn send(&mut self, n: usize, to: SocketAddr, bytes: Vec<u8>) {
+        if let Some(tap) = &mut self.tap {
+            match tap.openers[n].open(&bytes) {
+                Some((plain, _)) => tap.opened.push(plain),
+                None => tap.shut += 1,
+            }
+        }
         if self.cut && to != self.server || self.v6_down && to.is_ipv6() {
             return;
         }
@@ -734,11 +765,22 @@ impl Sim {
                 decoded: self.decoded.clone(),
                 layers: h.plane.video.layers(),
             });
-            h.plane = Plane::new(self.server, video);
+            h.plane = plane_of(n as u8 + 1, self.server, video);
             ask(&mut h.plane, n);
         }
         self.setup = LaneSetup::generate(LANE, rev);
         self.open_lane();
+    }
+
+    /// The first picture's wait from the lane's start, on a lane of `rev`
+    /// whose sharer's answer takes `signal`, and whose encoder gives its
+    /// first frame after `encoder`.
+    fn first_picture(mut self, rev: u16, signal: Duration, encoder: Duration) -> Duration {
+        self.signal = signal;
+        self.rev(rev);
+        self.next_frame = self.now + encoder;
+        self.run(signal.as_secs_f64() + 3.0);
+        self.shown.first().expect("a picture").0 - self.start
     }
 
     /// The watcher keeps the share to go back in, as in an app.
@@ -786,6 +828,7 @@ impl Sim {
                 self.wakes(0),
                 self.wakes(1),
                 self.flight.peek().map(|d| d.0.at),
+                self.answer.map(|(at, _)| at),
                 Some(end),
             ];
             self.now = due.into_iter().flatten().min().unwrap().max(self.now);
@@ -795,6 +838,7 @@ impl Sim {
                 let Reverse(d) = self.flight.pop().unwrap();
                 self.deliver(d);
             }
+            self.hear_answer();
             if self.next_frame <= self.now {
                 self.frame();
                 self.next_frame += FRAME;
@@ -1173,7 +1217,7 @@ fn a_watcher_hears_when_the_relay_is_full() {
     sim.relay_room = 0;
     sim.run(2.0);
     let ended = PlaneEvent::WatchEnded {
-        sharer: SHARER,
+        sharer: user(1),
         problem: ShareProblem::RelayFull,
     };
     assert!(sim.hosts[1].plane.events.contains(&ended));
@@ -2352,6 +2396,68 @@ fn rate_table() {
                     g.ended,
                 );
             }
+        }
+    }
+}
+
+/// With all that the server knows of a lane, none of the share on the wire
+/// opens, straight or through the relay: only the packets that find and
+/// keep the path. On a lane with an older end the server's keys open all,
+/// and the share shows as before.
+#[test]
+fn the_servers_keys_open_only_the_path_packets() {
+    for (rev, nat) in [
+        (E2E_REV, false),
+        (E2E_REV, true),
+        (E2E_REV - 1, false),
+        (E2E_REV - 1, true),
+    ] {
+        let mut sim = Sim::new(FAST, nat);
+        sim.rev(rev);
+        sim.next_sound = Some(sim.now);
+        sim.tap = Some(Tap {
+            openers: sim.setup.path_openers(),
+            opened: Vec::new(),
+            shut: 0,
+        });
+        sim.run(4.0);
+        assert!(sim.shown.len() > 60, "{rev} {nat}: the picture shows");
+        assert_eq!(sim.via(0), if nat { RELAY } else { LAN });
+        let tap = sim.tap.unwrap();
+        let of_path = |plain: &Vec<u8>| {
+            matches!(
+                Packet::parse(plain),
+                Some(Packet::Punch(_) | Packet::Answer(_) | Packet::Path(_) | Packet::Upgrade)
+            )
+        };
+        let content = tap.opened.iter().filter(|p| !of_path(p)).count();
+        assert!(tap.opened.len() > content, "{rev} {nat}: the path's");
+        if rev >= E2E_REV {
+            assert_eq!(content, 0, "{nat}");
+            assert!(tap.shut > 500, "{nat}: {}", tap.shut);
+        } else {
+            assert!(content > 500, "{nat}: {content}");
+            assert_eq!(tap.shut, 0, "{nat}");
+        }
+    }
+}
+
+/// The first picture comes later than on an older lane by no more than the
+/// sharer's answer takes, however fast the encoder starts: 200 ms is a
+/// far server between two hosts on one network, and a lane whose answer
+/// takes seconds stays open for it.
+#[test]
+fn the_first_picture_waits_for_no_more_than_the_answer() {
+    for encoder in [0, 60, 150, 300] {
+        let first = |rev, signal| {
+            let up = Uplink { delay: MS, ..FAST };
+            Sim::new(up, false).first_picture(rev, signal, encoder * MS)
+        };
+        let old = first(E2E_REV - 1, Duration::ZERO);
+        for signal in [0, 20, 50, 100, 200, 10_000] {
+            let new = first(E2E_REV, signal * MS);
+            let limit = old + signal * MS + FRAME;
+            assert!(new <= limit, "{encoder} {signal}: {new:?}, {old:?}");
         }
     }
 }

@@ -145,17 +145,12 @@ pub(crate) fn plain_of(datagram: &[u8]) -> &[u8] {
 
 pub struct Sealer {
     cipher: Cipher,
-    /// The datagram's first four bytes: a voice session or a lane.
-    id: u32,
+    id: VoiceId,
     next: u64,
 }
 
 impl Sealer {
     pub fn new(id: VoiceId, key: &[u8; 32]) -> Self {
-        Self::with_id(id.0, key)
-    }
-
-    pub(crate) fn with_id(id: u32, key: &[u8; 32]) -> Self {
         Self {
             cipher: Cipher::new(key),
             id,
@@ -173,7 +168,7 @@ impl Sealer {
     pub fn seal_into(&mut self, plain: &[u8], datagram: &mut Vec<u8>) {
         let seq = self.next;
         self.next += 1;
-        self.cipher.seal(self.id, seq, plain, datagram);
+        self.cipher.seal(self.id.0, seq, plain, datagram);
     }
 }
 
@@ -365,7 +360,7 @@ mod tests {
         let (mut sealer, mut opener) = pair();
         let first = sealer.seal(b"");
         let mut last = Vec::new();
-        sealer.cipher.seal(sealer.id, u64::MAX, b"", &mut last);
+        sealer.cipher.seal(sealer.id.0, u64::MAX, b"", &mut last);
         assert_eq!(opener.open(&last), None);
         assert!(opener.open(&first).is_some());
         assert_eq!(

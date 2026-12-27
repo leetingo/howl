@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use howl_proto::{Codecs, Feedback, Nack, RELAY_BURST, Sealer, TICK, lane_seq};
+use howl_proto::{Codecs, Feedback, LaneKeys, Nack, RELAY_BURST, TICK, lane_seq};
 use tokio::time::Instant;
 
 use super::PATH_TIMEOUT;
@@ -231,11 +231,12 @@ impl Sending {
         silent.into_iter().chain(paced).min()
     }
 
-    /// Sends what is due at `now` to `to`, sealed with `seal`.
+    /// Sends what is due at `now` to `to`, sealed with `keys`. The plane
+    /// queues nothing before they are ready.
     pub fn pace(
         &mut self,
         now: Instant,
-        seal: &mut Sealer,
+        keys: &mut LaneKeys,
         to: SocketAddr,
         out: &mut Vec<(SocketAddr, Vec<u8>)>,
     ) {
@@ -253,7 +254,9 @@ impl Sending {
                     self.queued -= plain.len();
                     self.key_left = self.key_left.saturating_sub(plain.len());
                     let mut datagram = Vec::new();
-                    seal.seal_into(&plain, &mut datagram);
+                    if !keys.seal(&plain, &mut datagram) {
+                        continue;
+                    }
                     let seq = lane_seq(&datagram).expect("a sealed datagram has a number");
                     if let Some(keyframe) = starts {
                         self.newest = Some(seq);
