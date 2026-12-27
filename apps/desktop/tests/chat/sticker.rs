@@ -212,8 +212,11 @@ fn the_picker_closes_before_the_chosen_files_joined() {
     let (_peer, mut app) = joined(dirs.path());
     // Enough to be on their way until the picker closed.
     let large = |sizes: std::ops::Range<u32>| -> Vec<_> { sizes.map(|w| png(w, 1500)).collect() };
-    let [first, second] = ["first", "second"].map(|d| dirs.path().join(d));
-    [&first, &second].map(|d| std::fs::create_dir(d).unwrap());
+    let [first, second] = ["first", "second"].map(|name| {
+        let dir = dirs.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    });
     chooses(&mut app, &first, &large(1500..1506));
     open_picker(&mut app, "我的");
     app.wait_id("id:add-stickers");
