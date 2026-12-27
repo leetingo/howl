@@ -1113,6 +1113,10 @@ fn identity_file(state: State) -> impl IntoElement {
         move || live.export_identity(state, &first.get_untracked(), &second.get_untracked());
     let import = move || live.import_identity(&first.get_untracked(), crate::volume::ask);
     cleanup(move || live.leave_transfer());
+    // A form that opened while the page was away, as an import that failed
+    // opens it again, takes no focus as the page comes back.
+    let left_open = stored(untracked(|| exporting() || importing()));
+    let takes_focus = move || !left_open.replace(false);
     let forms = group()
         .child(form_row(
             text(strings::IDENTITY_FILE).font(theme::FONT_BODY),
@@ -1138,7 +1142,12 @@ fn identity_file(state: State) -> impl IntoElement {
         .child(when(exporting, move || {
             view()
                 .child(separator())
-                .child(passphrase_row(strings::PASSPHRASE, first, true, None))
+                .child(passphrase_row(
+                    strings::PASSPHRASE,
+                    first,
+                    takes_focus(),
+                    None,
+                ))
                 .child(separator())
                 .child(passphrase_row(
                     strings::PASSPHRASE_AGAIN,
@@ -1161,7 +1170,7 @@ fn identity_file(state: State) -> impl IntoElement {
                 .child(passphrase_row(
                     strings::PASSPHRASE,
                     first,
-                    true,
+                    takes_focus(),
                     Some(Box::new(import)),
                 ))
                 .child(form_keys(live, strings::IMPORT, import))
@@ -1186,19 +1195,19 @@ fn identity_file(state: State) -> impl IntoElement {
     kept_in_view(forms, move || live.transfer.get())
 }
 
-/// A field whose text shows as dots, its Enter running `submit`. The `first`
-/// of a form takes the focus as it opens.
+/// A field whose text shows as dots, its Enter running `submit`. It takes the
+/// `focus` as it shows.
 fn passphrase_row(
     label: Word,
     typed: Signal<String>,
-    first: bool,
+    focus: bool,
     submit: Option<Box<dyn Fn()>>,
 ) -> impl IntoElement {
     form_row(
         text(label).font(theme::FONT_BODY),
         theme::field()
             .masked(true)
-            .auto_focus(first)
+            .auto_focus(focus)
             .value(move || typed.get())
             .on_change(move |v: &str| typed.set(v.to_owned()))
             .on_submit(move |_: &str| {

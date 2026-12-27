@@ -147,6 +147,52 @@ fn an_identity_file_exports_and_another_replaces_this_users_key() {
     assert_eq!(app.count(&field), 0, "the form is closed");
 }
 
+/// The passphrase field takes the focus as its form opens, and not as the page
+/// comes back with a form that opened while it was away.
+#[test]
+fn a_form_takes_the_focus_only_as_it_opens() {
+    let dirs = tempfile::tempdir().unwrap();
+    let (addr, key) = server();
+    let mut app = start(config(
+        dirs.path().join("me"),
+        addr,
+        key,
+        Some(invite(addr)),
+    ));
+    app.answer_picks_myself();
+    open_chat(&mut app);
+    until(&mut app, "online", sends);
+    app.press("id:settings").unwrap();
+    app.press("role:tab[个人资料]").unwrap();
+    let field = format!("label:{}", strings::PASSPHRASE.get());
+    let typed = |app: &mut Headless| {
+        app.press_keys(&["a"]).unwrap();
+        app.screen().input_text(&field).unwrap() == Some("a")
+    };
+
+    press(&mut app, strings::IMPORT_IDENTITY.get());
+    app.press("role:tab[语音]").unwrap();
+    let data = ImageData::new(vec![0]);
+    let file = PickedFile::new("a.howlid", "application/octet-stream", data);
+    app.answer_pick(vec![file]).unwrap();
+    app.press("role:tab[个人资料]").unwrap();
+    app.wait_id(&field);
+    assert!(!typed(&mut app), "the page came back with the form open");
+
+    for form in [strings::EXPORT_IDENTITY, strings::IMPORT_IDENTITY] {
+        press(&mut app, strings::CANCEL.get());
+        app.wait_for_gone(&field, WAIT).unwrap();
+        press(&mut app, form.get());
+        if app.pending_pick().is_some() {
+            let data = ImageData::new(vec![0]);
+            let file = PickedFile::new("a.howlid", "application/octet-stream", data);
+            app.answer_pick(vec![file]).unwrap();
+        }
+        app.wait_id(&field);
+        assert!(typed(&mut app), "{} opened its form", form.get());
+    }
+}
+
 /// In the least and the usual size of the window, what a press opens at the
 /// foot of 个人资料 comes into view whole, the first field ready to type in.
 #[test]
