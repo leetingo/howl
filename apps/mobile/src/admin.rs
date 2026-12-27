@@ -51,7 +51,7 @@ impl Choice {
     }
 }
 
-/// The server menu of `server`, in order; empty while it is not online.
+/// The server menu of `server`, in order; empty without one.
 pub fn choices(server: Option<&Server>) -> Vec<Choice> {
     let menu = scene::server_menu(server);
     [

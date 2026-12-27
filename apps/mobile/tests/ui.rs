@@ -4870,15 +4870,19 @@ fn system_ui(app: &Headless) -> (u8, bool) {
 }
 
 /// A member who is no admin: their server menu has no settings, and no
-/// one's sheet offers an admin's action. The menu checks each choice again
-/// as it acts, so a choice made after the server went away does nothing.
+/// one's sheet offers an admin's action. The menu of a server that went
+/// away offers only to disconnect it and to remove it. It checks each
+/// choice again as it acts, so one made before the server went away opens
+/// nothing.
 #[test]
-fn a_member_has_no_settings_and_an_away_server_offers_only_removal() {
+fn a_member_has_no_settings_and_an_away_server_offers_only_to_leave_it() {
     both_os(|os, dir| {
         let (link, key) = server("杭州");
         let pipe = Pipe::to(&link);
         let _xu = Peer::join(&dir.join("xu"), &link, "老许", 0, false);
-        let mut app = enter(os, &dir.join("me"), &pipe.link);
+        let mut app = start(os, &dir.join("me"));
+        let menus = Menus::keep(&mut app);
+        welcome(&mut app, &pipe.link);
         until(&mut app, "老许", |a| named(a, "老许").is_some());
         app.tap("role:button[老许]");
         until(&mut app, "老许's sheet", |a| {
@@ -4914,11 +4918,37 @@ fn a_member_has_no_settings_and_an_away_server_offers_only_removal() {
             "{os:?}: no settings for a member"
         );
 
+        // What a choice of the menu opens.
+        let opened = |a: &Headless| {
+            a.count("label:林舟（你），在线") + a.count("id:invite-row") + a.count("id:server-name")
+        };
+        server_menu(&mut app, "成员");
+        until(&mut app, "the members", |a| opened(a) == 1);
+        app.back().unwrap();
+        until(&mut app, "the members closed", |a| opened(a) == 0);
+        let offered = |a: &Headless| -> Vec<String> {
+            let items = menus.of(a, "id:server-menu").into_iter();
+            items.filter(|i| !i.disabled).map(|i| i.label).collect()
+        };
+        assert_eq!(
+            offered(&app),
+            ["邀请链接…", "成员", "断开连接", "移除服务器"],
+            "{os:?}"
+        );
+
         pipe.cut(true);
         // Away, the server gives no invite, so the key goes.
         until(&mut app, "the server away, no invite key", |a| {
             nodes(a).iter().any(|n| n.name.contains("正在重连")) && a.count("id:home-invite") == 0
         });
+        assert_eq!(offered(&app), ["断开连接", "移除服务器"], "{os:?}");
+        app.set_clipboard(None);
+        for stale in ["invites", "members", "settings", "admin-invite"] {
+            choose(&mut app, "id:server-menu", stale);
+            app.tick(200);
+            assert_eq!(opened(&app), 0, "{os:?}: {stale} of an away server");
+        }
+        assert_eq!(app.screen().clipboard(), None, "{os:?}");
     });
 }
 
@@ -7421,9 +7451,9 @@ fn colors_follow_their_tokens() {
     }
 }
 
-/// What a screen reader hears: each person once with their state and
-/// （你） on this user, the server rows with their channel, and a sheet's
-/// title once.
+/// What a screen reader hears: each person of the tree once with their
+/// state and （你） on this user, the server's mark once with this user's
+/// channel, and a sheet's title once.
 #[test]
 fn screen_readers_hear_each_thing_once() {
     both_os(|os, dir| {
@@ -7434,6 +7464,16 @@ fn screen_readers_hear_each_thing_once() {
         until(&mut app, "this user and the speaker", |a| {
             named(a, "林舟（你）").is_some() && named(a, "阿岚，正在说话").is_some()
         });
+        // What says `of` alone, or `of` and more on it.
+        let heard = |a: &Headless, of: &str| -> Vec<String> {
+            let names = nodes(a).into_iter().map(|n| n.name);
+            let on_it = |n: &String| n == of || n.starts_with(&format!("{of}，"));
+            names.filter(on_it).collect()
+        };
+        for person in ["林舟（你）", "阿岚，正在说话", "老许"] {
+            let of = person.split('，').next().unwrap();
+            assert_eq!(heard(&app, of), [person], "{os:?}");
+        }
         assert!(
             !nodes(&app)
                 .iter()
@@ -7441,15 +7481,14 @@ fn screen_readers_hear_each_thing_once() {
             "{os:?}: the signal is part of its control's label"
         );
         to_servers(&mut app);
-        until(&mut app, "the server row with its channel", |a| {
-            server_row(a, "杭州").as_deref() == Some("杭州，你在大厅")
+        let mark = "杭州，你在大厅";
+        until(&mut app, "the server's mark with its channel", |a| {
+            heard(a, mark) == [mark]
         });
         pick_server(&mut app, "杭州");
         app.tap("role:button[老许]");
-        until(&mut app, "the volume's title", |a| {
-            nodes(a)
-                .iter()
-                .any(|n| n.role == Some(AccessibilityRole::Header) && n.name == "老许")
+        until(&mut app, "the volume's title, once", |a| {
+            a.count("role:header[老许]") == 1
         });
         app.back().unwrap();
         app.wait_gone("role:header[老许]");
@@ -9221,54 +9260,66 @@ fn volume_sheet_tracks_renames_and_overlays_have_close_action() {
     });
 }
 
-/// Leaving or losing server A while A and B are both online clears only A's
-/// chat and leaves B's chat intact and open.
+/// Losing server A, and then leaving it, while B is online closes nothing
+/// of B's: its chat stays open and goes on. A's chat goes with A.
 #[test]
-fn leaving_one_server_keeps_another_online_servers_chat() {
+fn losing_or_leaving_one_server_keeps_another_online_servers_chat() {
     let Some(_one) = own_app() else { return };
     let (hangzhou, _) = server("杭州");
     let (weekend, _) = server("周末车队");
+    let pipe = Pipe::to(&hangzhou);
     let dirs = tempfile::tempdir().unwrap();
     let peer_a = Peer::join(&dirs.path().join("a"), &hangzhou, "阿岚", 0, false);
     let peer_b = Peer::join(&dirs.path().join("b"), &weekend, "小周", 0, false);
-    let mut app = enter(Os::Android, &dirs.path().join("me"), &hangzhou);
+    let mut app = enter(Os::Android, &dirs.path().join("me"), &pipe.link);
+    peer_a.say("杭州在聊");
+    open_chat(&mut app);
+    said(&mut app, "杭州在聊");
+    to_channels(&mut app);
     add_server(&mut app, &weekend);
     until(&mut app, "online on 周末车队", |a| {
         online_on(a, "周末车队")
     });
-    peer_a.say("杭州在聊");
     peer_b.say("车队在聊");
-
     open_chat(&mut app);
-    until(&mut app, "周末车队 chat has message", |a| {
-        a.screen().shows("车队在聊")
-    });
-    app.back().unwrap();
-    app.wait_gone("id:message");
+    said(&mut app, "车队在聊");
 
-    // Switch to 杭州, open its chat, then leave 杭州.
+    // 杭州 is lost while the chat of 周末车队 is open.
+    pipe.cut(true);
+    until(&mut app, "杭州 lost", |_| !peer_a.sees_name("林舟"));
+    // Past the grace, for which the app hides a drop.
+    let lost = std::time::Instant::now();
+    while lost.elapsed() < Duration::from_millis(1500) {
+        app.tick(10);
+        assert!(
+            app.count("id:page-chat") == 1 && app.screen().shows("车队在聊"),
+            "周末车队's chat closed {:?} after the loss",
+            lost.elapsed()
+        );
+    }
+    peer_b.say("还在吗");
+    said(&mut app, "还在吗");
+    assert!(!app.screen().shows("杭州在聊"));
+    to_channels(&mut app);
+    until(&mut app, "杭州 marked", |a| {
+        server_row(a, "杭州").as_deref() == Some("杭州，正在重连")
+    });
+
+    pipe.resume();
     pick_server(&mut app, "杭州");
-    until(&mut app, "showing 杭州", |a| online_on(a, "杭州"));
-    open_chat(&mut app);
-    until(&mut app, "杭州 chat has message", |a| {
-        a.screen().shows("杭州在聊")
-    });
-    app.back().unwrap();
-    app.wait_gone("id:page-chat");
+    until(&mut app, "杭州 back", |a| online_on(a, "杭州"));
     disconnect(&mut app, "杭州");
-    until(&mut app, "杭州 left", |a| {
-        server_row(a, "杭州").as_deref() == Some("杭州，已离开")
-    });
+    // Its card offers 加入, and no channel to open its chat from.
+    until(&mut app, "杭州, left", |a| named(a, "加入").is_some());
+    assert!(!has(&app, AccessibilityRole::Button, "大厅"));
 
-    // 周末车队's chat is untouched by leaving 杭州.
     pick_server(&mut app, "周末车队");
     until(&mut app, "back on 周末车队", |a| {
         online_on(a, "周末车队")
     });
     open_chat(&mut app);
-    until(&mut app, "周末车队 chat preserved", |a| {
-        a.screen().shows("车队在聊")
-    });
+    said(&mut app, "还在吗");
+    said(&mut app, "车队在聊");
 }
 
 /// The root shows `server` online: its mark on the rail is selected, and
