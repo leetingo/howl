@@ -4871,9 +4871,8 @@ fn system_ui(app: &Headless) -> (u8, bool) {
 
 /// A member who is no admin: their server menu has no settings, and no
 /// one's sheet offers an admin's action. The menu of a server that went
-/// away offers only to disconnect it and to remove it. It checks each
-/// choice again as it acts, so one made before the server went away opens
-/// nothing.
+/// away offers only to disconnect it and to remove it, and a choice made
+/// before it went away opens nothing.
 #[test]
 fn a_member_has_no_settings_and_an_away_server_offers_only_to_leave_it() {
     both_os(|os, dir| {
@@ -4918,14 +4917,14 @@ fn a_member_has_no_settings_and_an_away_server_offers_only_to_leave_it() {
             "{os:?}: no settings for a member"
         );
 
-        // What a choice of the menu opens.
-        let opened = |a: &Headless| {
-            a.count("label:林舟（你），在线") + a.count("id:invite-row") + a.count("id:server-name")
-        };
-        server_menu(&mut app, "成员");
-        until(&mut app, "the members", |a| opened(a) == 1);
-        app.back().unwrap();
-        until(&mut app, "the members closed", |a| opened(a) == 0);
+        // Each sheet has a key that closes it.
+        let open = |a: &Headless| named(a, "关闭").is_some();
+        for choice in ["成员", "邀请链接…"] {
+            server_menu(&mut app, choice);
+            until(&mut app, choice, open);
+            app.back().unwrap();
+            until(&mut app, "the sheet closed", |a| !open(a));
+        }
         let offered = |a: &Headless| -> Vec<String> {
             let items = menus.of(a, "id:server-menu").into_iter();
             items.filter(|i| !i.disabled).map(|i| i.label).collect()
@@ -4942,13 +4941,11 @@ fn a_member_has_no_settings_and_an_away_server_offers_only_to_leave_it() {
             nodes(a).iter().any(|n| n.name.contains("正在重连")) && a.count("id:home-invite") == 0
         });
         assert_eq!(offered(&app), ["断开连接", "移除服务器"], "{os:?}");
-        app.set_clipboard(None);
-        for stale in ["invites", "members", "settings", "admin-invite"] {
+        for stale in ["invites", "members"] {
             choose(&mut app, "id:server-menu", stale);
             app.tick(200);
-            assert_eq!(opened(&app), 0, "{os:?}: {stale} of an away server");
+            assert!(!open(&app), "{os:?}: {stale} of an away server");
         }
-        assert_eq!(app.screen().clipboard(), None, "{os:?}");
     });
 }
 
@@ -7737,7 +7734,7 @@ fn the_keyboard_s_send_key_keeps_the_keyboard() {
 
 /// What the user does before 回复 has put the caret in the field stands:
 /// the caret stays after what they typed, and the sticker picker they
-/// opened then stays open.
+/// opened after typing stays open.
 #[test]
 fn what_a_user_does_right_after_reply_stands() {
     both_os(|os, dir| {

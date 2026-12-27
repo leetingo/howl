@@ -322,9 +322,13 @@ mod tests {
 
     /// The emulator has only software encoders, so without the switch it is
     /// a device that has none now, and with it one that has them again. A
-    /// device with an encoder of its own cannot show this.
+    /// device with an encoder of its own cannot show this, nor can one
+    /// before Android 9, which never has one.
     #[test]
     fn an_encoder_away_at_the_first_ask_is_found_later() {
+        if api28().is_none() {
+            return;
+        }
         // Not the one of `encodes`, whose answer the other tests need.
         let kept = Found::new();
         let was = soft_allowed();

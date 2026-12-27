@@ -282,8 +282,10 @@ impl Core {
             let _ = found.send(device);
         };
         let probe = std::thread::Builder::new().name("howl-probe".into());
-        // Without a thread, the next ask may get one.
-        let _ = probe.spawn(ask);
+        // Without a thread it lacks all, until the next ask.
+        if probe.spawn(ask).is_err() {
+            let _ = self.found.send(Device::default());
+        }
     }
 
     pub fn play(&self, cue: Cue) {

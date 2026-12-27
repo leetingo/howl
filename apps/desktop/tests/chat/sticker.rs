@@ -210,8 +210,11 @@ fn the_picker_stays_while_files_are_chosen() {
 fn the_picker_closes_before_the_chosen_files_joined() {
     let dirs = tempfile::tempdir().unwrap();
     let (_peer, mut app) = joined(dirs.path());
-    let large: Vec<_> = (0..6).map(|n| png(1500 + n, 1500)).collect();
-    chooses(&mut app, dirs.path(), &large);
+    // Enough to be on their way until the picker closed.
+    let large = |sizes: std::ops::Range<u32>| -> Vec<_> { sizes.map(|w| png(w, 1500)).collect() };
+    let [first, second] = ["first", "second"].map(|d| dirs.path().join(d));
+    [&first, &second].map(|d| std::fs::create_dir(d).unwrap());
+    chooses(&mut app, &first, &large(1500..1506));
     open_picker(&mut app, "我的");
     app.wait_id("id:add-stickers");
     press_now(&app, "add-stickers");
@@ -221,6 +224,7 @@ fn the_picker_closes_before_the_chosen_files_joined() {
         count(a, "sticker-picker") == 0
     });
 
+    chooses(&mut app, &second, &large(1506..1518));
     open_picker(&mut app, "我的");
     app.press("id:add-stickers").unwrap();
     assert_eq!(open_dialogs(&app).len(), 2, "the key acts again");
@@ -231,8 +235,8 @@ fn the_picker_closes_before_the_chosen_files_joined() {
     });
     open_picker(&mut app, "我的");
     assert_eq!(count(&app, "stickers-left"), 1, "nor when it closed");
-    until(&mut app, "all six, each once", |a| {
-        count(a, "sticker-cell") == 6 && count(a, "stickers-left") == 0
+    until(&mut app, "those of both dialogs", |a| {
+        count(a, "sticker-cell") == 18 && count(a, "stickers-left") == 0
     });
 }
 

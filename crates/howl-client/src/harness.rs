@@ -671,6 +671,14 @@ pub struct Pipe {
 }
 
 impl Pipe {
+    /// An address no server answers at, for as long as this lives. It keeps
+    /// its port: one that a test let go of may go to another test's server.
+    pub fn dead() -> Pipe {
+        let pipe = Pipe::to(SocketAddr::from(([127, 0, 0, 1], 0)));
+        pipe.cut(true);
+        pipe
+    }
+
     pub fn to(server: SocketAddr) -> Pipe {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();

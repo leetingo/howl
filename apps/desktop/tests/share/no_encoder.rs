@@ -6,8 +6,8 @@
 use std::time::Duration;
 
 use crate::support::drive::{named, nodes, start, until};
-use crate::support::stoppable_server;
 use crate::support::video::{FakeVideo, config};
+use crate::support::{open_server, server, stoppable_server};
 use nsh_core::Checked;
 use nsh_core::platform::Lifecycle;
 
@@ -68,5 +68,27 @@ fn an_encoder_busy_at_the_start_is_found_when_the_user_comes_back() {
     until(&mut app, "共享屏幕", |a| {
         named(a, "共享屏幕").is_some_and(|b| !b.disabled)
             && named(a, "此设备不支持屏幕共享").is_none()
+    });
+}
+
+/// The user frees the encoder and enters the voice of another server, with
+/// the app in front all the time.
+#[test]
+fn an_encoder_busy_at_the_start_is_found_in_the_next_call() {
+    let (first, first_key) = server();
+    let (second, _) = open_server();
+    let dirs = tempfile::tempdir().unwrap();
+    let video = FakeVideo::without_encoder();
+    let mut app = start(config(dirs.path(), first, first_key, &video));
+    until(&mut app, "the reason, in the first call", |a| {
+        named(a, "此设备不支持屏幕共享").is_some() && named(a, "离开语音").is_some()
+    });
+    video.encoder_is_free();
+    app.press("id:add").unwrap();
+    app.wait_id("id:address");
+    app.type_text("id:address", &second.to_string()).unwrap();
+    app.press("role:button[加入]").unwrap();
+    until(&mut app, "共享屏幕", |a| {
+        named(a, "共享屏幕").is_some_and(|b| !b.disabled)
     });
 }

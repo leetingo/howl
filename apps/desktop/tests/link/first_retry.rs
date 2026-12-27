@@ -4,7 +4,7 @@
 //! is a retry too, and while it dials, no button offers another.
 
 use crate::support::drive::{in_alert, named, nodes, packed, palette, start, until};
-use crate::support::stoppable_server;
+use crate::support::{Pipe, server};
 use nsh_testing::Headless;
 
 /// What the rail's tile of `label` says of that server's link: the node
@@ -18,8 +18,10 @@ fn rail(app: &Headless, label: &str) -> Option<String> {
 
 #[test]
 fn a_first_connection_that_fails_offers_to_retry() {
-    let (addr, key, stop) = stoppable_server();
-    drop(stop);
+    let (behind, key) = server();
+    let pipe = Pipe::to(behind);
+    pipe.cut(true);
+    let addr = pipe.addr;
     // Never reached, the server goes by its host.
     let host = addr.ip().to_string();
     let retrying = format!("正在重连，{host}");
@@ -57,11 +59,8 @@ fn a_first_connection_that_fails_offers_to_retry() {
 
     // Something at the address now takes the connection and never
     // answers: a try now dials, and it is still a retry.
-    let silent = std::net::TcpListener::bind(addr).unwrap();
-    std::thread::spawn(move || {
-        let held: Vec<_> = silent.incoming().collect();
-        drop(held);
-    });
+    pipe.hold();
+    pipe.resume();
     app.press("role:button[立即重试]").unwrap();
     until(&mut app, "the dial", |a| {
         named(a, "立即重试").is_none() && named(a, &retrying).is_some()

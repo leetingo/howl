@@ -179,9 +179,8 @@ fn the_guide_goes_on_with_an_address_that_failed() {
     let dirs = tempfile::tempdir().unwrap();
     let mut app = start(crate::support::first_launch(dirs.path().join("me")));
     app.wait_id("id:guide-cursor");
-    let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = dead.local_addr().unwrap().to_string();
-    drop(dead);
+    let dead = crate::support::Pipe::dead();
+    let address = dead.addr.to_string();
     app.type_text("id:name", "林舟").unwrap();
     app.press("id:guide-next").unwrap();
     app.type_text("id:address", &address).unwrap();

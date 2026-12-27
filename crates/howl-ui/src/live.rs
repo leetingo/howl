@@ -659,11 +659,14 @@ pub fn start(
             core(|c| c.network_changed());
         }
     });
-    // Where this user can use a share: in voice, with the app in front.
-    let shares_here =
-        computed(move || lifecycle() == Lifecycle::Active && !live.voiced().is_empty());
+    // The servers where this user can use a share: those that keep them in
+    // voice, while the app is in front.
+    let shares_in = computed(move || match lifecycle() {
+        Lifecycle::Active => live.voiced(),
+        _ => Vec::new(),
+    });
     effect(move || {
-        if shares_here.get() && untracked(|| live.lacks_shares()) {
+        if !shares_in.get().is_empty() && untracked(|| live.lacks_shares()) {
             core(|c| c.learn_device());
         }
     });
