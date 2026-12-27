@@ -68,10 +68,9 @@ fn leaving_voice_stays_online_and_joining_comes_back_through_the_channel() {
     assert_eq!(t.settings().talking_to, Some(A));
 }
 
-/// Out of voice, a channel opened moves the user and keeps them out; a
-/// share or a watch asked for then does nothing.
+/// Out of voice, a channel opened moves the user and keeps them out.
 #[test]
-fn out_of_voice_a_join_moves_without_voice_and_nothing_shares() {
+fn out_of_voice_a_join_moves_without_voice() {
     let mut t = T::new();
     t.online(A, vec![]);
     t.act(Action::LeaveVoice(A));
@@ -81,12 +80,46 @@ fn out_of_voice_a_join_moves_without_voice_and_nothing_shares() {
     });
     assert_eq!(sends(&out), [&ClientMsg::Move(SIDE)]);
     assert!(!in_voice(&mut t, A));
-    t.act(Action::Share {
+}
+
+/// Out of voice, a share or a watch in the user's own channel does
+/// nothing, and none starts by itself once the user is back in voice.
+/// Asked for then, each goes out.
+#[test]
+fn out_of_voice_nothing_is_shared_or_watched() {
+    let other = user(2, 1);
+    let to_share = Action::Share {
         server: A,
         channel: LOBBY,
-        source: ShareSource::Screen(0),
-    });
-    assert_eq!(t.room(A).share, None);
+        source: TEST,
+    };
+    let to_watch = Action::Watch {
+        server: A,
+        share: Some(lobby_share(other.id).id),
+    };
+    for (ask, goes) in [
+        (to_share, share(Some(TEST), 1)),
+        (to_watch, watch(Some(other.id), 1)),
+    ] {
+        let mut t = T::new();
+        let link = t.online(A, vec![other.clone()]);
+        t.msg(A, link, started(other.id));
+        t.act(Action::LeaveVoice(A));
+        t.msg(A, link, echoed(false, true));
+
+        assert_eq!(t.act(ask.clone()), []);
+        let room = t.room(A);
+        assert_eq!((room.share, room.watch), (None, None), "{ask:?}");
+        let mut back = t.act(Action::JoinVoice {
+            server: A,
+            channel: LOBBY,
+        });
+        back.extend(t.msg(A, link, echoed(false, false)));
+        assert!(!back.contains(&goes), "{back:?}");
+
+        let out = t.act(ask);
+        assert!(out.contains(&goes), "{out:?}");
+    }
 }
 
 /// The welcome of a session the server opened out of voice, as a dial

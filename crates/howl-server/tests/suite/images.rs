@@ -11,7 +11,7 @@ use howl_proto::sample::Say;
 use howl_proto::{
     BLOBS_IN_FLIGHT, BlobRefusal, BlobReply, BlobReq, ChannelId, ChatFile, ClientMsg, CloseReason,
     Denied, Hash, IDLE_TIMEOUT, Keypair, Link, LinkError, MAX_FILE, MAX_PICTURE, Open, PART,
-    PING_INTERVAL, PUT_REFILL, Picture, PublicKey, SayId, ServerInfo, ServerMsg, Token,
+    PING_INTERVAL, PUT_BURST, PUT_REFILL, Picture, PublicKey, SayId, ServerInfo, ServerMsg, Token,
 };
 use howl_server::MIN_BLOB_KBPS;
 use howl_server::testing::spawn;
@@ -378,31 +378,38 @@ async fn a_file_that_does_not_fit_is_not_said() {
     }
 }
 
-/// A full budget takes a whole file and 20 MiB more at once; the next
-/// `MAX_PICTURE` waits for it to refill one `PUT_REFILL`.
+/// A full budget takes two whole files and 20 MiB more at once; the next
+/// put waits for it to refill one `PUT_REFILL`.
 #[tokio::test(start_paused = true)]
-async fn a_whole_file_goes_at_once_and_the_puts_past_the_budget_wait() {
+async fn two_whole_files_go_at_once_and_a_put_past_the_budget_waits() {
     held(async {
         let (server, mut invites) = start().await;
         let ann = Keypair::generate();
-        let mut a = log_in(server, &ann, None, invites.pop()).await;
+        let _a = log_in(server, &ann, None, invites.pop()).await;
         let mut up = blob_link(server.0, &server.1, &ann).await;
-        let whole = |seed: u8, size| vec![seed; size];
-        assert_eq!(put(&mut up, &whole(1, MAX_FILE)).await, BlobReply::Stored);
-        for seed in 2..22 {
-            let more = whole(seed, MAX_PICTURE);
-            assert_eq!(put(&mut up, &more).await, BlobReply::Stored);
+        let pictures = PUT_BURST - 2 * (MAX_FILE / MAX_PICTURE);
+        let sizes = [MAX_FILE; 2].into_iter();
+        for (seed, size) in (1..).zip(sizes.chain(vec![MAX_PICTURE; pictures])) {
+            let bytes = vec![seed; size];
+            assert_eq!(put(&mut up, &bytes).await, BlobReply::Stored);
         }
-        let past = whole(22, MAX_PICTURE);
-        let mut late = tokio::spawn(async move { put(&mut up, &past).await });
-        advance(PUT_REFILL - Duration::from_millis(10)).await;
-        // The session stays online meanwhile, as a client's does.
-        a.send(ClientMsg::Ping).await;
-        a.until(&ServerMsg::Pong).await;
-        assert!(!late.is_finished(), "a put past the budget went at once");
-        advance(Duration::from_millis(20)).await;
-        let stored = timeout(Duration::from_secs(5), &mut late).await;
-        assert_eq!(stored.unwrap().unwrap(), BlobReply::Stored);
+        // Only `advance` moves this clock, so all of those went at once.
+        let spent = Instant::now();
+        let late = tokio::spawn(async move {
+            let reply = put(&mut up, b"past").await;
+            (reply, Instant::now())
+        });
+        // Each step waits for the server to answer another link, so a put
+        // that does not wait is stored long before the last of them.
+        let mut down = blob_link(server.0, &server.1, &ann).await;
+        for _ in 0..=100 {
+            advance(PUT_REFILL / 100).await;
+            assert_eq!(get(&mut down, Hash([0; 32])).await, None);
+        }
+        let (reply, at) = late.await.unwrap();
+        assert_eq!(reply, BlobReply::Stored);
+        let waited = at - spent;
+        assert!(waited >= PUT_REFILL, "it waited only {waited:?}");
     })
     .await;
 }
@@ -727,7 +734,7 @@ async fn puts_beyond_those_in_flight_wait_but_hold_up_no_get() {
 /// must all come within `PUT_TIMEOUT`, 70 s for each MiB they begin; a
 /// link that stalls longer ends.
 #[tokio::test(start_paused = true)]
-async fn a_put_whose_bytes_stall_for_a_minute_ends_its_link() {
+async fn a_put_whose_bytes_stall_past_its_timeout_ends_its_link() {
     held(async {
         let (server, mut invites) = start().await;
         let ann = Keypair::generate();

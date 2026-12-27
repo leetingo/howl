@@ -257,12 +257,19 @@ mod tests {
         assert_eq!(usage(0x45, 0), Some(0x53), "Num Lock");
     }
 
+    /// Every key that some record gives is seen, and no other key is.
     #[test]
     fn every_key_a_record_gives_is_seen() {
-        assert!(sees(Key(0x39)), "Caps Lock");
-        assert!(sees(Key(PAUSE)));
-        assert!(sees(Key(0xE6)), "Right Alt");
-        assert!(!sees(Key(0x74)), "Execute, on no PC keyboard");
+        let given: HashSet<u16> = [0, E0, E1]
+            .into_iter()
+            .flat_map(|flags| (0..=0xFF).filter_map(move |make| usage(make, flags)))
+            .collect();
+        for key in [0x39, 0xE6, PAUSE] {
+            assert!(given.contains(&key), "{key:#04x}");
+        }
+        for key in 0..=0xFF {
+            assert_eq!(sees(Key(key)), given.contains(&key), "{key:#04x}");
+        }
     }
 
     #[test]
