@@ -1,8 +1,8 @@
 //! Share lanes: one sharer to one watcher, straight between the two or
 //! through the server's relay. A lane's datagrams have the voice format,
-//! `[LaneId u32][seq u64][ciphertext]`, with a key for each direction that
-//! the server gives both ends over their Noise links. The first plaintext
-//! byte is the packet type.
+//! `[LaneId u32][seq u64][ciphertext]`. The first plaintext byte is the
+//! packet type, which says which of the lane's two keys seals the packet
+//! (`Layer`): the server's, or one only the two ends hold (`LaneKeys`).
 
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
@@ -119,6 +119,12 @@ impl Via {
     }
 }
 
+/// One message of the handshake two ends of a lane make their own keys
+/// with (`LaneKeys`): an ephemeral key and a tag. The server passes it on
+/// and learns nothing from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Wire)]
+pub struct LaneHello(pub(crate) [u8; 48]);
+
 /// This user's end of a lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Wire)]
 pub enum Role {
@@ -129,7 +135,9 @@ pub enum Role {
     Watcher,
 }
 
-/// One lane's keys and revision, from the server to both ends.
+/// One lane's path keys and revision, from the server to both ends. The
+/// path keys seal what the relay opens to learn where an end is, and on a
+/// lane before `E2E_REV` all else too.
 #[derive(Clone, PartialEq, Eq, Wire)]
 pub struct LaneSetup {
     pub id: LaneId,
@@ -147,6 +155,12 @@ impl LaneSetup {
     pub fn generate(id: LaneId, rev: u16) -> Self {
         let [s2w, w2s] = two_keys();
         Self { id, s2w, w2s, rev }
+    }
+
+    /// What opens the packets the sharer seals with its path key, then the
+    /// watcher's.
+    pub fn path_openers(&self) -> [Opener; 2] {
+        [&self.s2w, &self.w2s].map(Opener::new)
     }
 
     /// What the end in `role` seals with and opens with.
@@ -287,6 +301,26 @@ pub const MAX_FRAGMENTS: u16 = 4096;
 const SOUND_HEADER: usize = 1 + 4;
 /// The most bytes of Opus one `Sound` packet carries.
 pub const MAX_SOUND: usize = MAX_PLAIN - SOUND_HEADER;
+
+/// Which key of a lane seals a packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Layer {
+    /// The server's, so that the relay can read where an end is.
+    Path,
+    /// The two ends' own.
+    Content,
+}
+
+impl Layer {
+    /// The layer of the packet whose plaintext starts with `kind`. A type
+    /// not named here is content: the server must not read it by mistake.
+    pub(crate) fn of(kind: u8) -> Self {
+        match kind {
+            PUNCH | ANSWER | PATH | UPGRADE => Layer::Path,
+            _ => Layer::Content,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Packet<'a> {
@@ -646,7 +680,7 @@ pub fn fragments(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::voice::MAX_DATAGRAM;
+    use crate::voice::{Cipher, MAX_DATAGRAM};
 
     fn written(packet: Packet<'_>) -> Vec<u8> {
         let mut out = vec![9; 3];
@@ -678,10 +712,9 @@ mod tests {
     #[test]
     fn every_fragment_fits_one_datagram() {
         let data = vec![1; 2 * MAX_FRAGMENT];
-        let setup = LaneSetup::generate(LaneId(1), crate::WIRE_REV);
-        let (mut seal, _) = setup.ends(&Role::Watcher);
+        let (cipher, mut datagram) = (Cipher::new(&[1; 32]), Vec::new());
         for f in fragments(0, Codec::H264, false, &data).unwrap() {
-            let datagram = seal.seal(&written(Packet::Fragment(f)));
+            cipher.seal(1, 0, &written(Packet::Fragment(f)), &mut datagram);
             assert_eq!(datagram.len(), MAX_DATAGRAM);
         }
     }
@@ -892,25 +925,9 @@ mod tests {
         });
         let plain = written(sound);
         assert_eq!(Packet::parse(&plain), Some(sound));
-        let (mut seal, _) = LaneSetup::generate(LaneId(1), crate::WIRE_REV).ends(&Role::Watcher);
-        assert_eq!(seal.seal(&plain).len(), MAX_DATAGRAM);
-    }
-
-    #[test]
-    fn each_end_opens_only_what_the_other_end_sealed() {
-        let setup = LaneSetup::generate(LaneId(9), crate::WIRE_REV);
-        let sharer = Role::Sharer {
-            decodes: Codecs::default(),
-        };
-        let (mut s_seal, mut s_open) = setup.ends(&sharer);
-        let (mut w_seal, mut w_open) = setup.ends(&Role::Watcher);
-        let to_watcher = s_seal.seal(b"frame");
-        assert_eq!(lane_id(&to_watcher), Some(LaneId(9)));
-        assert_eq!(s_open.open(&to_watcher), None, "its own datagram");
-        assert_eq!(w_open.open(&to_watcher).unwrap().0, b"frame");
-        let to_sharer = w_seal.seal(b"key");
-        assert_eq!(w_open.open(&to_sharer), None, "its own datagram");
-        assert_eq!(s_open.open(&to_sharer).unwrap().0, b"key");
+        let mut datagram = Vec::new();
+        Cipher::new(&[1; 32]).seal(1, 0, &plain, &mut datagram);
+        assert_eq!(datagram.len(), MAX_DATAGRAM);
     }
 
     #[test]

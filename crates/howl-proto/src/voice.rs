@@ -127,7 +127,7 @@ impl Cipher {
 
     /// Decrypts within `datagram`, whose size and number `seq` a `Window`
     /// checked; `plain_of` then reads it. False for one this key did not
-    /// seal, which stays as it came.
+    /// seal, which stays as it came, so another key may try it.
     pub(crate) fn open(&self, seq: u64, datagram: &mut [u8]) -> bool {
         let (header, rest) = datagram.split_at_mut(HEADER);
         let (body, tag) = rest.split_at_mut(rest.len() - TAG);
