@@ -30,7 +30,7 @@ fn stop_button(app: &Headless) -> bool {
 /// which a press goes back to.
 /// Drives `flows::SHARE` and `flows::WATCH`.
 #[test]
-fn the_voice_panel_stops_a_share_and_names_a_watch_on_another_server() {
+fn the_call_bar_stops_a_share_and_names_a_watch_on_another_server() {
     crate::support::drives(&[howl_ui::flows::SHARE, howl_ui::flows::WATCH]);
     let (hz, hz_key) = server();
     let (sh, sh_key) = named_server("上海");

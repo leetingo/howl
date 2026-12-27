@@ -1,6 +1,6 @@
 //! A bot, which the server marks: 机器人 after its name in the tree's
 //! group of bots, after the people, and on its messages, which keep it
-//! after it goes; its coming and going shows no notice.
+//! and open its card after it goes; its coming and going shows no notice.
 
 use howl_client::Scopes;
 use howl_client::harness::Extension;
@@ -78,9 +78,15 @@ fn a_bot_shows_its_mark_in_its_group_and_on_its_messages() {
     assert_eq!(tags, [Some(&"机器人"); 2], "{texts:?}");
 
     drop(dice);
-    // Its avatar on its message keeps opening its card.
     until(&mut app, "Dice and its group gone", |a| group(a) == 0);
     assert!(named(&app, "Dice 离开了频道").is_none(), "no notice");
     let said = message_row(&app, "掷出 4").unwrap();
     assert!(said.starts_with("Dice 机器人 "), "the mark stays: {said}");
+    app.press("id:bot-author").unwrap();
+    until(&mut app, "its card, from its avatar on the message", |a| {
+        a.screen()
+            .count("id:bot-card >> role:header[Dice，机器人，离线，]")
+            .unwrap()
+            == 1
+    });
 }

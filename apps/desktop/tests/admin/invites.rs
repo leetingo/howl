@@ -61,7 +61,7 @@ fn rows(app: &nsh_testing::Headless) -> Vec<String> {
 
 /// Drives `flows::INVITE_LINKS`.
 #[test]
-fn invite_links_are_chosen_listed_and_revoked() {
+fn invite_links_are_copied_listed_and_revoked() {
     crate::support::drives(&[howl_ui::flows::INVITE_LINKS]);
     let (addr, key, admin_token, members) = members_only_server_with(1);
     let dirs = tempfile::tempdir().unwrap();

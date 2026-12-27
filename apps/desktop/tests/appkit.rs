@@ -910,8 +910,30 @@ mod macos {
         .await;
         let at = on_main(move || screen_frame(id)).await.expect(id);
         hover(at).await;
-        timer(Duration::from_millis(1200)).await;
-        shot(state).await;
+        for _ in 0..100 {
+            if on_main(move || tooltip_at(at)).await {
+                return shot(state).await;
+            }
+            timer(Duration::from_millis(100)).await;
+        }
+        panic!("no tooltip on {id}");
+    }
+
+    /// Whether a tooltip shows at `at`, by its panel over the main window:
+    /// macOS gives a tooltip's words to no reader. The panel lets the
+    /// pointer through, and NSH keeps it for a moment, empty, once the
+    /// tooltip closed.
+    fn tooltip_at(at: NSRect) -> bool {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        let middle = at.origin.x + at.size.width / 2.0;
+        panes(mtm).iter().skip(1).any(|w| {
+            let over = w.frame();
+            let near = (over.origin.x..over.origin.x + over.size.width).contains(&middle)
+                && over.origin.y < at.origin.y + at.size.height
+                && over.origin.y + over.size.height > at.origin.y;
+            let filled = w.contentView().is_some_and(|v| !v.subviews().is_empty());
+            near && filled && w.ignoresMouseEvents()
+        })
     }
 
     /// Moves the real pointer off the dock, while saving shots.
@@ -1329,11 +1351,16 @@ mod macos {
     /// `ms` differs from the one before by 6 or more, so the last ping's
     /// round trip, a few ms over its delay, never passes for the next.
     async fn ping_at(ms: u64, lose: u64) {
+        let wanted = ms as u32..ms as u32 + 6;
+        let before = latency(&on_main(tree).await);
+        assert!(
+            !before.is_some_and(|ms| wanted.contains(&ms)),
+            "{before:?} before {ms} is no new ping"
+        );
         bend(|p| {
             p.delay(Duration::from_millis(ms));
             p.lose_one_in(lose);
         });
-        let wanted = ms as u32..ms as u32 + 6;
         for _ in 0..300 {
             let t = on_main(tree).await;
             if latency(&t).is_some_and(|ms| wanted.contains(&ms)) {
@@ -1353,7 +1380,7 @@ mod macos {
             (28, 0),
             (34, 40),
             (26, 0),
-            (31, 0),
+            (32, 0),
             (45, 25),
             (38, 0),
             (29, 0),
@@ -1739,10 +1766,7 @@ mod macos {
                 assert!(on_main(|| click("dock-avatar")).await, "a click on 状态");
             })
             .await;
-            let at = on_main(|| screen_frame("Kai")).await.expect("Kai's row");
-            hover(at).await;
-            timer(Duration::from_millis(1200)).await;
-            shot("status-tooltip").await;
+            rest_on("Kai", "status-tooltip").await;
         }
 
         // 离开语音 keeps the link: the bar goes, this user shows under
