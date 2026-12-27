@@ -922,14 +922,46 @@ mod tests {
             assert_eq!(Manifest::parse_and_verify(&json, &pubkey, false), refused);
         }
 
-        // Tampering any field fails signature verification.
-        let mut tampered = parsed.clone();
-        tampered.assets.get_mut("macos-arm64").unwrap().size += 1;
-        let bad_json = serde_json::to_vec(&tampered).unwrap();
-        assert_eq!(
-            Manifest::parse_and_verify(&bad_json, &pubkey, false),
-            refused
-        );
+        // Each change alone, to a value that is valid, so that only the
+        // signature can refuse it. The patterns name every field, so a new
+        // one stops the build here: give it a change below.
+        let Manifest {
+            version: _,
+            notes_url: _,
+            assets: _,
+            signature: _,
+        } = &parsed;
+        let Asset {
+            name: _,
+            url: _,
+            size: _,
+            sha256: _,
+        } = &parsed.assets["macos-arm64"];
+        fn mac(m: &mut Manifest) -> &mut Asset {
+            m.assets.get_mut("macos-arm64").unwrap()
+        }
+        type Change = fn(&mut Manifest);
+        let changes: [(&str, Change); 7] = [
+            ("version", |m| m.version = "9.9.9".into()),
+            ("notes_url", |m| m.notes_url.push('x')),
+            ("name", |m| mac(m).name.insert(0, 'x')),
+            ("url", |m| mac(m).url.push('x')),
+            ("size", |m| mac(m).size += 1),
+            ("sha256", |m| mac(m).sha256 = "ab".repeat(32)),
+            ("target", |m| {
+                let asset = m.assets.remove("macos-arm64").unwrap();
+                m.assets.insert("macos-other".into(), asset);
+            }),
+        ];
+        for (field, change) in changes {
+            let mut tampered = parsed.clone();
+            change(&mut tampered);
+            assert_ne!(tampered, parsed, "{field}");
+            assert!(tampered.signing_bytes(false).is_ok(), "{field} is valid");
+            let json = serde_json::to_vec(&tampered).unwrap();
+            let read = Manifest::parse_and_verify(&json, &pubkey, false);
+            assert_eq!(read, refused, "{field}");
+        }
     }
 
     #[test]

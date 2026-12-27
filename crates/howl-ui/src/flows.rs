@@ -87,7 +87,7 @@ define_flows! {
     /// only.
     POP_OUT = "pop_out",
     /// While watching, 共享音量 sets how loud the share plays, and 只对我静音,
-    /// or 静音 on the desktop's bar, silences it.
+    /// or 关闭共享声音 on the desktop's bar, silences it.
     SHARE_VOLUME = "share_volume",
     /// 共享声音, in the share key's popover on the desktop and its menu on
     /// the phone, turns the sound of this user's share off and on, before or

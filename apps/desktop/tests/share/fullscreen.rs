@@ -397,7 +397,7 @@ fn a_talk_ends_with_the_press_that_began_it() {
     // it heard the press and its end.
     app.press_key("m").unwrap();
     until(&mut app, "the share muted", |a| {
-        named(a, "取消静音").is_some()
+        named(a, "打开共享声音").is_some()
     });
     assert_eq!(fake.told(|t| t.talk), Some(Some(false)));
 
