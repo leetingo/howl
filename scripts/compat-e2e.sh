@@ -18,8 +18,8 @@
 # other's: login, Welcome, chat and the invite flow cross both versions.
 #
 # When <old-ref> speaks a revision below the floor of <new-ref>, each run
-# instead passes when the client of the side that is too old prints a
-# status naming the refusal (ClientTooOld or ServerTooOld).
+# instead has one client, of the other ref than its server, and passes when
+# that client prints the refusal (ClientTooOld or ServerTooOld).
 #
 # Each ref is checked out with `git worktree` into a temp directory and built
 # (debug) with CARGO_TARGET_DIR=$COMPAT_E2E_DIR/target-<sha>, kept for later

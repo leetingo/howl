@@ -48,8 +48,8 @@
 #    of every target refuses another). Run scripts/compat-e2e.sh against
 #    each release in the window.
 # 2. On the merge commit, in a clean checkout: scripts/package.sh. Only a
-#    run of every target signs latest.json, so after a target fails, run
-#    it whole again: it keeps what cargo built.
+#    run of every target that latest.json lists signs it, so after a target
+#    fails, run it whole again: it keeps what cargo built.
 # 3. Before a server update: howl-server backup --db <db> <new file>, and
 #    keep the server's key file (--key) with the copy, which lacks it.
 # 4. Tag v<version>, create the GitHub release with Chinese notes, and

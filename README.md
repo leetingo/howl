@@ -63,7 +63,7 @@ The server prints a single-use admin invite on first start. Open it in Howl to b
 | --- | --- |
 | `--open on` | Anyone with the server address can join. New servers require an invite by default. |
 | `--admin-invite` | Use this option if all admins lose access. The server replaces the previous startup invite. |
-| `--channel <NAME>` | The server starts with this channel. Repeat the option for more channels. The default is `Lobby`. |
+| `--channel <NAME>` | A new server starts with this channel. Repeat the option for more channels. The default is `Lobby`. An existing database keeps its own channels. |
 | `--blob-quota <MiB>` | The server limits storage for images and files. The default is 4096 MiB. |
 | `--relay-mbps <Mbps>` | The server limits total media relay bandwidth. The default is 50 Mbit/s. |
 

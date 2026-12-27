@@ -569,7 +569,7 @@ class Formats(unittest.TestCase):
                     config["chat_id"] = 1
                 plugin = Plugin(config)
                 plugin.send(HELLO, voice(ANN, True))
-                # The robot's rate spaces the tries 3 s apart.
+                # The robot's rate spaces the tries up to 3 s apart.
                 first, again = hook.next(), hook.next(within=5)
                 self.assertEqual(first, again)
                 hook.none(within=0.5)

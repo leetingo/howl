@@ -89,8 +89,8 @@ const PLATFORM: &[&str] = &[
 ];
 
 /// Places that may lower `unsafe_code`: a manifest that denies it where
-/// the workspace forbids it, a file, or the module file that
-/// `#[allow(unsafe_code)] mod NAME;` in a file loads.
+/// the workspace forbids it, a file, or the module file that `mod NAME;` in
+/// a file loads, with an `#[allow(unsafe_code)]` there or on a module above.
 const UNSAFE: &[&str] = &[
     "apps/desktop/Cargo.toml",
     "apps/desktop/src/mac.rs mod awake",
