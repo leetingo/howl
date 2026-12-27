@@ -466,6 +466,15 @@ fn choose_failed_menu(app: &mut Headless, choice: &str) {
     choose(app, "id:failed", choice);
 }
 
+/// Waits until the app put the caret at `at` of the field in view, with the
+/// focus, as 回复 and a bot card's command do a frame after they show.
+/// `settle` does not wait for a frame that a busy machine draws late, and a
+/// key typed while the caret is on its way to the field ends up after it.
+fn caret_put(app: &mut Headless, at: u32) {
+    let caret = nsh_core::Command::SetSelection { start: at, end: at };
+    until(app, "the caret in the field", |a| a.screen().sent(&caret));
+}
+
 fn input_role(app: &Headless, selector: &str) -> Option<AccessibilityRole> {
     let label = match selector {
         "id:name" => "名字",
@@ -3026,8 +3035,7 @@ fn reply(os: Os) {
     assert_eq!(place(&app, "id:message"), field, "{os:?}: the field stays");
     let bar = place(&app, "id:reply-bar");
     assert!(bar.1 + bar.3 <= field.1, "{os:?}: over the field");
-    // The reply puts the caret first.
-    app.settle();
+    caret_put(&mut app, 0);
     app.type_text("id:message", "@").unwrap();
     app.wait_id("id:mentions");
     let list = place(&app, "id:mentions");
@@ -3221,6 +3229,7 @@ fn stickers(os: Os) -> [&'static str; 3] {
     let asked = said(&mut app, "人齐了吗？");
     choose_held(&mut app, &asked, "reply");
     app.wait_id("id:reply-bar");
+    caret_put(&mut app, 0);
     app.type_text("id:message", "先说一句").unwrap();
     let field = place(&app, "id:message");
     app.tap("id:stickers");
@@ -3514,11 +3523,12 @@ fn bot_card(os: Os) {
         field(a) == "/roll " && a.count(DICE_CARD) == 0
     });
     // The field has the focus with the caret at its end: keys go after
-    // the command. The first command the bot hears is this one, so the
-    // card sent nothing.
+    // the command.
+    caret_put(&mut app, 6);
     app.press_keys(&["2", "d", "6"]).unwrap();
     until(&mut app, "the arguments typed", |a| field(a) == "/roll 2d6");
     app.submit("id:message").unwrap();
+    // The first command the bot hears is this one, so the card sent nothing.
     assert_eq!(
         dice.command(),
         Some(("roll".to_owned(), "/roll 2d6".to_owned())),
@@ -7682,6 +7692,48 @@ fn the_keyboard_s_send_key_keeps_the_keyboard() {
         });
         app.press_keys(&["2"]).unwrap();
         assert_eq!(field(&app).as_deref(), Some("2"), "{os:?}");
+    });
+}
+
+/// What the user does before 回复 has put the caret in the field stands:
+/// the caret stays after what they typed, and the sticker picker they
+/// opened then stays open.
+#[test]
+fn what_a_user_does_right_after_reply_stands() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let lan = Peer::join(&dir.join("lan"), &link, "阿岚", 0, false);
+        lan.say("人齐了吗？");
+        let mut config = engine(os, &dir.join("me"), Device::default());
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::now());
+        let mut app = Headless::start(config).unwrap();
+        welcome(&mut app, &link);
+        open_chat(&mut app);
+        let asked = said(&mut app, "人齐了吗？");
+
+        // The caret comes a frame after the choice, and no frame comes
+        // while the clock stands.
+        app.pause_clock().unwrap();
+        choose_held(&mut app, &asked, "reply");
+        app.type_text("id:message", "@").unwrap();
+        app.resume_clock().unwrap();
+        app.tick(100);
+        app.wait_id("id:reply-bar");
+        app.wait_id("id:mentions");
+        app.type_text("id:message", "岚").unwrap();
+        assert_eq!(
+            app.screen().input_text("id:message").unwrap(),
+            Some("@岚"),
+            "{os:?}"
+        );
+
+        app.pause_clock().unwrap();
+        choose_held(&mut app, &asked, "reply");
+        app.type_text("id:message", "！").unwrap();
+        app.tap("id:stickers");
+        app.resume_clock().unwrap();
+        app.tick(100);
+        assert_eq!(app.count("id:sticker-picker"), 1, "{os:?}");
     });
 }
 
