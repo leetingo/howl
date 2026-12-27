@@ -60,7 +60,7 @@ fn a_denied_microphone_shows_in_the_call_and_opens_the_system_settings() {
 }
 
 #[test]
-fn settings_open_from_the_own_row_and_each_tab_applies() {
+fn settings_open_from_the_gear_and_apply_at_once() {
     let (addr, key) = server();
     let dirs = tempfile::tempdir().unwrap();
     let dir = dirs.path().join("me");
@@ -86,7 +86,7 @@ fn settings_open_from_the_own_row_and_each_tab_applies() {
     fake.push(AudioEvent::Failed(AudioError::NoDevice(
         AudioDirection::Input,
     )));
-    until(&mut app, "audio failure in the user panel", |a| {
+    until(&mut app, "audio failure in the call bar", |a| {
         let nodes = crate::support::drive::nodes(a);
         nodes
             .iter()
@@ -107,7 +107,7 @@ fn settings_open_from_the_own_row_and_each_tab_applies() {
         input: mic_builtin.clone(),
         output: spk_builtin.clone(),
     });
-    until(&mut app, "audio failure cleared in the user panel", |a| {
+    until(&mut app, "audio failure cleared in the call bar", |a| {
         named(a, "未找到输入设备").is_none() && named(a, "闭麦").is_some()
     });
 

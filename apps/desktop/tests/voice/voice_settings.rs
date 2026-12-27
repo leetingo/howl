@@ -11,7 +11,7 @@ use nsh_core::Checked;
 use nsh_core::prelude::{px, size};
 
 #[test]
-fn voice_settings_adapt_to_android_and_ios_and_persist_across_restart() {
+fn voice_settings_list_devices_as_they_come_and_persist_across_restart() {
     let (addr, key) = server();
     let dirs = tempfile::tempdir().unwrap();
     let dir = dirs.path().join("me");
