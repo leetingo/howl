@@ -618,9 +618,9 @@ async fn a_lane_punches_for_1_5_s_and_then_asks_for_the_relay() {
     assert_eq!(p.msgs.len(), 1, "asked once");
 }
 
-/// Once the server relays a lane, both ends punch it in place of the
-/// candidates; the path that opens through it carries the lane, and the
-/// sharer's estimate stays under the relay's bound.
+/// Once the server relays a lane, both ends punch the server too; the path
+/// that opens through it carries the lane, and the sharer's estimate stays
+/// under the relay's bound.
 #[tokio::test]
 async fn a_relayed_lane_punches_the_server_and_holds_its_rate_under_the_bound() {
     let t = Instant::now();
@@ -1000,7 +1000,7 @@ async fn a_keyframe_request_from_the_watched_sharer_is_ignored() {
     assert!(p.encoder.is_none(), "no watcher of this share");
 }
 
-/// A frame still not whole 200 ms after its first fragment is lost, and
+/// A frame still not whole 200 ms after its newest fragment is lost, and
 /// the watcher asks for a keyframe.
 #[tokio::test]
 async fn a_frame_not_whole_in_time_makes_the_watcher_ask() {

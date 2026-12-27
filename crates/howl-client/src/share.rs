@@ -162,9 +162,9 @@ const KEY_RETRY: Duration = Duration::from_millis(250);
 /// what it may keep sooner: a seek in what it keeps decodes at most about
 /// this much, and a still picture costs none.
 const KEY_EVERY: Duration = Duration::from_secs(10);
-/// How much longer that watcher waits before it asks: a 0.1 sharer makes
-/// one unasked at `KEY_EVERY`, and an ask that crossed it would make a
-/// second.
+/// How much longer that watcher waits before it asks: a sharer before
+/// 0.1.4 makes one unasked at `KEY_EVERY`, and an ask that crossed it
+/// would make a second.
 const KEY_LATE: Duration = Duration::from_secs(2);
 /// The most a watch that keeps nothing to go back in holds of what it has
 /// yet to play.
@@ -179,7 +179,7 @@ const BUSY: Duration = Duration::from_millis(4);
 const RESEEK: Duration = Duration::from_secs(1);
 /// The share's sound numbers its packets in 20 ms of time.
 const SOUND_FRAME: Duration = Duration::from_millis(20);
-/// A keyframe costs some nine ordinary frames, so a share makes at most one
+/// A keyframe costs some nine ordinary frames, so a layer makes at most one
 /// per this long, however many watchers ask; later requests wait for it.
 const KEY_GAP: Duration = Duration::from_millis(500);
 /// How long the encoder runs on after the last watcher leaves: a watcher
@@ -2167,7 +2167,7 @@ impl Wire {
     }
 }
 
-/// When a share may make its next keyframe, whether a watcher wants one,
+/// When a layer may make its next keyframe, whether a watcher wants one,
 /// and whether the encoder has yet to give the one asked for.
 #[derive(Clone, Copy)]
 struct KeyPace {
@@ -3272,7 +3272,7 @@ mod tests {
         };
         let mut w = Watch::new(&video, UserId([2; 32]), &Arc::default(), t);
         let mut heard = Vec::new();
-        // A sharer that makes no keyframe unasked, from a minute on.
+        // A sharer that makes no keyframe unasked.
         for n in 0..70 * 10 {
             let at = t + ms(n * 100);
             w.rewind.hear(n as u32, vec![n as u8], at);

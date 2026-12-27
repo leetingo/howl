@@ -743,10 +743,9 @@ impl Messages {
         if waiting.is_none()
             && let Some(kept) = self.chats.numbered(said.seq)
         {
-            // A cache from before server colors holds a stand-in color,
-            // and one from before the bot mark holds none. The sender's
-            // own line holds the command and the quote it asked for, which
-            // the server may have dropped: the server's word stands.
+            // The sender's own line holds the command and the quote it
+            // asked for, which the server may have dropped: the server's
+            // word stands.
             let same = (kept.color, kept.bot) == (said.color, said.bot)
                 && (&kept.command, &kept.reply) == (&said.command, &said.reply)
                 && kept.recalled == said.recalled;

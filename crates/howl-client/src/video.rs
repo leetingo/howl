@@ -59,8 +59,8 @@ pub type Picked = Box<dyn FnOnce(Result<Option<Pick>, ShareProblem>) + Send>;
 /// and right interleaved, in chunks of any whole number of frames.
 pub type Heard = Box<dyn FnMut(&[f32]) + Send>;
 
-/// What this device may share besides a window: a phone's own screen or
-/// its camera. A desktop picks its screens and windows in the picker.
+/// What this device may share: a phone's own screen, or a desktop's
+/// screens and windows (`screen`), and its cameras.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CanShare {
     pub screen: bool,
@@ -81,7 +81,7 @@ pub type Stopped = Box<dyn FnOnce(ShareProblem) + Send>;
 /// What a watch's decoder calls when it needs a keyframe, from any
 /// thread: for each frame that fails, as `decode` takes it or later in
 /// the decoder, and on Android for each new surface of the screen, which
-/// shows nothing until a keyframe.
+/// may show nothing until a keyframe.
 pub type Failed = Box<dyn Fn() + Send + Sync>;
 
 /// The client's video device. A link's task calls `encodes`, `decodes`,

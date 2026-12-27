@@ -358,9 +358,9 @@ fn only_the_end_of_the_newest_share_ends_the_goal() {
     assert_eq!(t.room(A).share_problem, Some(ShareProblem::NoWindow));
 }
 
-/// Only a share in this user's channel is watched, one that ended as the
-/// user asked included; the watch ends with its share, and the room says
-/// whose stopped, by the name from when the watch began, for 3 s.
+/// Only a share in this user's channel is watched; the watch ends with its
+/// share, and the room says whose stopped, by the name from when the watch
+/// began, for 3 s.
 #[test]
 fn a_watch_goes_out_while_its_sharer_shares_here() {
     let mut t = T::new();

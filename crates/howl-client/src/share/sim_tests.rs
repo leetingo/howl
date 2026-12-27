@@ -353,8 +353,8 @@ struct Sim {
     /// start at or after their deadline, as an OS's coarse timer does.
     timer: Option<Duration>,
     start: Instant,
-    /// The size in bytes of each keyframe, else six frames' worth at the
-    /// bitrate. Each other frame is one frame's worth.
+    /// The size in bytes of the top layer's keyframes. Any other keyframe
+    /// is six frames' worth at the bitrate, each other frame one frame's.
     keyframe: Option<usize>,
     /// The picture stands still, so the encoder makes only the keyframes
     /// asked for.
@@ -1947,7 +1947,7 @@ struct Run {
     windows: bool,
     /// The watcher asks for a keyframe this often.
     asks: Option<Duration>,
-    /// The size of each keyframe, else six frames' worth.
+    /// As `Sim::keyframe`.
     keyframe: Option<usize>,
     /// The watcher keeps the share to go back in, as in an app.
     rewinds: bool,

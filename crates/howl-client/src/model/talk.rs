@@ -97,7 +97,7 @@ impl Keys {
     }
 
     /// A report of a capture ended since changes nothing, and neither
-    /// does a press of a hotkey the listener no longer has.
+    /// does a press of a mute or deafen hotkey the listener no longer has.
     pub fn report(&mut self, report: Report) -> Heard {
         let told = |h| self.told_keys.is_some_and(|b| b.get(h).is_some());
         match report {

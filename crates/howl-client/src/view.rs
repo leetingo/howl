@@ -20,8 +20,8 @@ pub use howl_proto::{
 };
 use unicode_normalization::UnicodeNormalization;
 
-/// A request from the front end. Each one but `NetworkChanged` states a
-/// goal, not a toggle, so sending it twice changes nothing more. A chat
+/// A request from the front end. A setting or a switch states a goal,
+/// not a toggle, so sending it twice changes nothing more. A chat
 /// message goes by `Client::say`, which answers whether the core kept it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -163,8 +163,7 @@ pub enum Action {
     },
     /// Fetches a file of this server's chat, which the core does not fetch
     /// by itself, and answers with `Update::Fetched`, whatever channel the
-    /// user is in by then. It stays on this device while the user stays in
-    /// the room.
+    /// user is in by then.
     FetchFile {
         server: ServerKey,
         file: Hash,
@@ -229,7 +228,7 @@ pub enum Action {
     SetThreshold(Threshold),
     /// A page shows the microphone's meter, or no longer does. While one
     /// does, the device stays open out of a call, the muted microphone is
-    /// rated too, and `Update::Meter` comes 25 times a second.
+    /// rated too, and `Update::Meter` comes up to 25 times a second.
     Meter(bool),
     /// Starts or ends 试音. It starts only while a meter runs and
     /// `Audio::mic_test` is not `Blocked`. At `MicTest::Ask`, the front end
@@ -316,8 +315,8 @@ pub enum Action {
     /// room holds this user now, or where a move of theirs goes
     /// (`Room::going`), so a pick that comes after a move or after leaving
     /// the call shares nowhere. One share at a time: a share on
-    /// one server ends the share on any other. A server that holds too
-    /// many shares refuses, which ends the goal.
+    /// one server ends the share on any other. A channel that has
+    /// `MAX_SHARES` takes no other, which ends the goal.
     Share {
         server: ServerKey,
         channel: ChannelId,
@@ -655,7 +654,7 @@ impl LinkMark {
     }
 }
 
-/// The newest `LinkMark`s a server keeps: more than an hour of pings.
+/// The newest `LinkMark`s a server keeps: an hour of pings.
 pub const LINK_HISTORY: usize = 360;
 
 /// The share this user watches on a server, over the last second.
@@ -1744,7 +1743,8 @@ pub enum FileState {
     /// On its way, or waiting for the server to come online.
     Loading,
     /// On this device, under its hash: a name of the core's, not the
-    /// file's own. The file stays while any block names it as ready.
+    /// file's own. The cache may let the file go: `Action::FetchFile`
+    /// gets it again.
     Ready(PathBuf),
     /// Neither the server nor this device has it any longer.
     Gone,
@@ -1761,7 +1761,8 @@ pub struct Img {
 pub enum ImgState {
     /// On its way, or waiting for the server to come online.
     Loading,
-    /// The file stays while any block names the image.
+    /// The file stays while any block names the image, but that of a full
+    /// picture may go once another is opened.
     Ready(PathBuf),
     /// Neither the server nor this device has it any longer.
     Gone,

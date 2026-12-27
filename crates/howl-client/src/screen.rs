@@ -112,7 +112,7 @@ fn index(shows: Shows) -> usize {
 }
 
 /// What a line of a screen starts with after `video`: nothing for the
-/// watch, so its lines read as before.
+/// watch.
 fn name(shows: Shows) -> &'static str {
     match shows {
         Shows::Watch => "",

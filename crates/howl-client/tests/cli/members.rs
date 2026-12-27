@@ -1,6 +1,6 @@
 //! End-to-end test running a local Howl server and real `howl-client` CLI
 //! processes: admin invite, refused join without invite, member invite,
-//! join with invite, used-invite refusal, non-admin denial, and admin
+//! join with invite, non-admin denial, and admin
 //! actions (server rename, member list, grant/revoke admin, remove).
 
 use crate::common::cli::{Cli, serve};

@@ -286,7 +286,7 @@ fn a_panic_over_a_device_is_a_failure_and_the_next_choice_tries_again() {
 }
 
 /// Drives `Voice::collect`, `Voice::deliver`, and `Voice::set_gain`
-/// end-to-end through `Voice` and fake device callbacks (item 14).
+/// end-to-end through `Voice` and fake device callbacks.
 #[test]
 fn voice_collect_deliver_and_set_gain_work_through_device_callbacks() {
     let (mut voice, rig) = FakeRig::build(
@@ -348,7 +348,7 @@ fn voice_collect_deliver_and_set_gain_work_through_device_callbacks() {
 }
 
 /// Local and remote speaking rings time out on the wall clock after HOLD
-/// (250 ms), killing a 250 ms -> 2500 ms mutation (items 5 and 15).
+/// (250 ms).
 #[test]
 fn local_and_remote_speaking_expire_after_hold_on_wall_clock() {
     let (mut voice, rig) = FakeRig::build(
@@ -405,7 +405,7 @@ fn local_and_remote_speaking_expire_after_hold_on_wall_clock() {
 
 /// A failed device stops playback with what it queued; the model clears
 /// every ring at the same time, so a quick recovery shows the next packet's
-/// speaker again (item 8).
+/// speaker again.
 #[test]
 fn a_device_that_fails_and_returns_plays_nothing_old_and_shows_new_speech() {
     let (mut voice, rig) = running();
@@ -543,7 +543,7 @@ fn rings_go_off_when_the_callbacks_stop_while_packets_still_come() {
 }
 
 /// Mute and unmute between two speaking polls resets Voice's MIC state so
-/// subsequent speech reports `(MIC, true)` again (item 6).
+/// subsequent speech reports `(MIC, true)` again.
 #[test]
 fn mute_and_unmute_between_polls_reports_local_speaking_again() {
     let (mut voice, rig) = FakeRig::build(
@@ -588,7 +588,7 @@ fn mute_and_unmute_between_polls_reports_local_speaking_again() {
 
 /// A new unit on another microphone crosses the capture boundary before
 /// its first period, so nothing from the old one goes out; a Switched that
-/// confirms the same microphone keeps continuity (item 3).
+/// confirms the same microphone keeps continuity.
 #[test]
 fn a_new_microphone_sends_nothing_of_the_old_while_the_same_one_keeps_continuity() {
     let (mut voice, rig) = running();
@@ -751,7 +751,7 @@ fn reset_capture_drops_held_gate_frames_across_an_audience_change() {
 }
 
 /// `choose` opens off the client loop (never blocking the caller), `close_device`
-/// drops the Duplex, and an open failure is retried on the next `choose` (items 7, 8, 9).
+/// drops the Duplex, and an open failure is retried on the next `choose`.
 #[test]
 fn voice_opens_off_loop_closes_on_leave_and_retries_after_open_failure() {
     let attempts = Arc::new(AtomicUsize::new(0));
@@ -815,7 +815,7 @@ fn voice_opens_off_loop_closes_on_leave_and_retries_after_open_failure() {
         [AudioEvent::Failed(DeviceError::NoDevice(Direction::Input))]
     );
 
-    // The same choice again retries the open (item 9).
+    // The same choice again retries the open.
     voice.choose(&choice(None, None));
     let _ = gate_tx.send(());
     let evs = wait_events(&mut voice, 1);
@@ -900,7 +900,7 @@ fn the_voice_is_idle_until_a_choice_and_after_the_tail() {
 }
 
 /// A leave while the system lists devices wins over the join before it:
-/// the worker reads what the client wants after each step (item 5).
+/// the worker reads what the client wants after each step.
 #[test]
 fn a_leave_during_a_listing_opens_nothing() {
     use std::sync::atomic::AtomicBool;
@@ -976,7 +976,7 @@ fn an_open_device_is_not_listed_again() {
 }
 
 /// A refresh asked for together with a close is served once the device
-/// is closed, and a failed listing says why (item 10).
+/// is closed, and a failed listing says why.
 #[test]
 fn a_refresh_with_a_close_lists_and_a_failed_listing_says_why() {
     let fail = Arc::new(AtomicUsize::new(0));
@@ -1021,7 +1021,7 @@ fn a_refresh_with_a_close_lists_and_a_failed_listing_says_why() {
     );
 }
 
-/// A drop returns while the system hangs in an enumeration (item 7).
+/// A drop returns while the system hangs in an enumeration.
 #[test]
 fn a_drop_returns_while_a_listing_hangs() {
     let (listing, listed) = mpsc::channel::<()>();
@@ -1045,7 +1045,7 @@ fn a_drop_returns_while_a_listing_hangs() {
 }
 
 /// `forget` removes the speaker from the speaking table so it is never
-/// reported false later and a reused speaker reports true again (item 16).
+/// reported false later and a reused speaker reports true again.
 #[test]
 fn forget_removes_speaker_from_speaking_table() {
     let (mut voice, rig) = FakeRig::build(
@@ -1082,7 +1082,7 @@ fn forget_removes_speaker_from_speaking_table() {
 }
 
 /// CLI per-run `--input`/`--output` overrides apply on the very first open
-/// (no open-then-switch) (item 19).
+/// (no open-then-switch).
 #[test]
 fn cli_overrides_apply_on_first_open() {
     let (mut voice, rig) = FakeRig::build(
@@ -1107,7 +1107,7 @@ fn cli_overrides_apply_on_first_open() {
 }
 
 /// `/input NAME` with a run override switches straight to NAME: the saved
-/// device never opens in between (item 11).
+/// device never opens in between.
 #[cfg(feature = "cli")]
 #[test]
 fn a_cli_choice_replaces_the_override_in_one_step() {

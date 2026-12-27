@@ -574,8 +574,8 @@ fn a_message_sending_as_the_app_stops_shows_once_as_sent_after_a_restart() {
     assert_eq!(t.said(A), [s("mine", Delivery::Sent)]);
 }
 
-/// A cache from before server colors holds a stand-in color; the
-/// server's history replays the author's real one over it, for good.
+/// The server's history replays the author's color over the one a kept
+/// line holds, for good.
 #[test]
 fn replayed_history_repaints_a_kept_message_in_the_servers_color() {
     let dir = tempfile::tempdir().unwrap();

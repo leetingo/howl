@@ -660,7 +660,7 @@ mod tests {
         .await;
     }
 
-    /// On wire revision 3, a slow `Purpose::File` download uses its own link
+    /// A slow `Purpose::File` download uses its own link
     /// so a `Purpose::Thumb` download completes without waiting for it.
     #[tokio::test]
     async fn file_download_does_not_block_concurrent_image_download() {

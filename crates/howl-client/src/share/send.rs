@@ -17,8 +17,7 @@ use super::receive::FRAME_DEADLINE;
 /// The pacer sends this much faster than the estimate, so a keyframe of
 /// some nine frames goes in about four frame times, not all at once.
 const PACE: f64 = 2.5;
-/// How far behind the clock an idle pacer starts when work comes, so the
-/// layers of one frame, which come together, go at once.
+/// How far behind the clock an idle pacer starts when work comes.
 const SLACK: Duration = Duration::from_millis(2);
 /// How long a sent fragment is kept to send again. The newest frame's
 /// are kept until the next frame's go: a still picture shows that frame
