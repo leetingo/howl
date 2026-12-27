@@ -3015,7 +3015,8 @@ async fn a_sharer_opens_no_lane_on_a_false_handshake() {
 }
 
 /// The watch whose answer is false ends as failed, with or without a path,
-/// and shows nothing before: the server's keys do not stand in.
+/// and shows nothing before: the server's keys do not stand in. Nor does it
+/// count as open, or the core would ask for the share again and again.
 #[tokio::test]
 async fn a_watch_with_a_false_answer_ends_as_failed() {
     let t = Instant::now();
@@ -3033,6 +3034,7 @@ async fn a_watch_with_a_false_answer_ends_as_failed() {
             let sent = peer.drain_all(0).await;
             assert_eq!(sent, [written(Packet::Answer(LAN))], "no content yet");
         }
+        assert_eq!(p.events, [PlaneEvent::Watching(Some((PEER, false)))]);
         let other = keypair(3);
         let ends = LaneEnds {
             me: &other,
@@ -3100,7 +3102,9 @@ async fn a_watcher_shows_its_keys_at_once() {
     peer.send(0, &p, Packet::Path(LAN)).await;
     take(&mut p, t).await;
     assert_eq!(peer.drain_all(0).await, [written(Packet::Answer(LAN))]);
+    p.events.clear();
     p.plane.answered(LaneId(1), &answer.unwrap());
+    assert_eq!(p.events, [PlaneEvent::Watching(Some((PEER, true)))]);
     p.flush();
     assert_eq!(peer.drain_all(0).await, [want]);
 }

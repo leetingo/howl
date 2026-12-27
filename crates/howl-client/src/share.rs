@@ -295,7 +295,7 @@ pub enum PlaneEvent {
     /// The share that `request` started ended on this device.
     ShareEnded { problem: ShareProblem, request: u64 },
     /// The sharer whose lane this user watches now, if any, and whether a
-    /// path carries its pictures.
+    /// path carries its pictures and this end can open them.
     Watching(Option<(UserId, bool)>),
     /// The lane to this sharer closed on this end: no path reached it, the
     /// relay is full, or the path is too slow for the share.
@@ -1018,6 +1018,7 @@ impl Plane {
         };
         if lane.keys.answered(hello) {
             self.tell_want();
+            self.tell_watching();
         } else {
             self.end_watch(id, ShareProblem::Unreachable);
         }
@@ -1112,7 +1113,7 @@ impl Plane {
     fn tell_watching(&mut self) {
         let watching = (self.lanes.values())
             .find(|l| matches!(l.end, End::Watcher(_)))
-            .map(|l| (l.peer, l.path.is_some()));
+            .map(|l| (l.peer, l.path.is_some() && !l.keys.asked()));
         if watching != self.watching {
             self.watching = watching;
             self.events.push(PlaneEvent::Watching(watching));
@@ -1589,7 +1590,7 @@ impl Plane {
         let (mut went, mut early) = (false, false);
         for (&id, lane) in &mut self.lanes {
             let at = lane.carries();
-            early |= at.is_none() && lane.path.is_some();
+            early |= at.is_none() && lane.path.is_some() && matches!(lane.end, End::Sharer(_));
             let (End::Sharer(s), Some(path)) = (&mut lane.end, at) else {
                 continue;
             };
