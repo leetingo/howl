@@ -49,7 +49,11 @@ pub fn has_encoder(codec: Codec) -> bool {
 /// `debug.howl.soft_encoder` to 1, such as the emulator in a test.
 pub fn encodes(codec: Codec) -> bool {
     static FOUND: Found = Found::new();
-    FOUND.get(codec, |c| ready(c, 1280, 720, 30, 2_000_000).is_ok())
+    found(&FOUND, codec)
+}
+
+fn found(kept: &Found, codec: Codec) -> bool {
+    kept.get(codec, |c| ready(c, 1280, 720, 30, 2_000_000).is_ok())
 }
 
 /// An encoder of `kind` set up for a share, at a constant bitrate where it
@@ -317,16 +321,23 @@ mod tests {
     }
 
     /// The emulator has only software encoders, so without the switch it is
-    /// a device that has none now, and with it one that has them again.
+    /// a device that has none now, and with it one that has them again. A
+    /// device with an encoder of its own cannot show this.
     #[test]
-    #[ignore = "runs from the shell of an emulator, whose setting it changes"]
     fn an_encoder_away_at_the_first_ask_is_found_later() {
+        // Not the one of `encodes`, whose answer the other tests need.
+        let kept = Found::new();
+        let was = soft_allowed();
         allow_soft(false);
-        assert!(!encodes(Codec::H264));
+        let first = found(&kept, Codec::H264);
         allow_soft(true);
-        let found = encodes(Codec::H264);
+        let second = found(&kept, Codec::H264);
         allow_soft(false);
-        assert!(found);
-        assert!(encodes(Codec::H264), "kept once found");
+        let third = found(&kept, Codec::H264);
+        allow_soft(was);
+        assert!(second && third, "found, then kept");
+        if first {
+            eprintln!("this device has an encoder of its own");
+        }
     }
 }

@@ -198,8 +198,9 @@ mod tests {
         }
     }
 
+    // Android sends one layer.
+    #[cfg(not(target_os = "android"))]
     #[test]
-    #[cfg_attr(target_os = "android", ignore = "Android sends one layer")]
     fn each_layer_is_smaller_than_the_one_above_it() {
         let three = layout(&[Some((1920, 1080)), P720, P360]);
         let h264 = Codec::H264;
@@ -256,8 +257,9 @@ mod tests {
         }
     }
 
+    // Android sends one layer.
+    #[cfg(not(target_os = "android"))]
     #[test]
-    #[cfg_attr(target_os = "android", ignore = "Android sends one layer")]
     fn a_lower_layer_that_does_not_start_is_left_out_with_those_below() {
         let (tx, rx) = channel();
         let chosen = Layout {
