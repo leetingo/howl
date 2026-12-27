@@ -138,7 +138,7 @@ pub trait Media: Send + 'static {
     /// pre-roll, or encoder and denoiser history.
     fn reset_capture(&mut self) {}
     /// Closes the audio duplex device when no call is online or has just
-    /// dropped.
+    /// dropped, and no meter reads the microphone.
     fn close_device(&mut self) {}
     /// Refreshes available device lists without opening a duplex device.
     fn refresh_devices(&mut self) {}

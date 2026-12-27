@@ -120,8 +120,8 @@ async fn a_ban_refuses_the_identity_until_an_unban() {
     running.stop().await.unwrap();
 }
 
-/// The admin links over IPv6 loopback and the others over IPv4, so a ban
-/// of an address stops only theirs, and stops it before any login.
+/// The admin links over IPv6 loopback and Bob over IPv4, so a ban of his
+/// address stops only links from there, and stops them before any login.
 #[tokio::test(start_paused = true)]
 async fn an_ip_ban_refuses_every_new_link_from_the_address() {
     held(async {

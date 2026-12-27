@@ -58,7 +58,7 @@ pub struct Writes {
 
 /// The links' handle on the same queue, for reads: a page comes after every
 /// line queued before it, and a part after the `Put` of its blob. The part
-/// reads that wait are two for each `Get` the blob links' permits let in,
+/// reads that wait are one for each `Get` the blob links' permits let in,
 /// and the pages as many as each link's budget does.
 #[derive(Clone)]
 pub struct Disk {
@@ -92,7 +92,7 @@ pub struct Put {
     /// Hears once the blob is on the disk, and closes unheard when the
     /// disk refuses it.
     pub done: oneshot::Sender<()>,
-    /// One of the links' `BLOBS_IN_FLIGHT` puts, held until the bytes are
+    /// One of the links' permits for puts, held until the bytes are
     /// on the disk or refused: the puts that wait are as many as those let
     /// in.
     pub _held: OwnedSemaphorePermit,
@@ -3402,8 +3402,8 @@ mod tests {
         }
     }
 
-    /// One batch holds a message, a reply to it, one more that names its
-    /// file, and its recall: the reply quotes a recalled message, and the
+    /// One batch holds a message, a reply to it that names the same file,
+    /// and its recall: the reply quotes a recalled message, and the
     /// file is still named. The next number to give is past the recall's.
     #[test]
     fn a_recall_counts_for_what_is_queued_with_it() {

@@ -143,11 +143,10 @@ mod macos {
 
     /// 上海's key.
     static SHANGHAI: Mutex<Option<howl_client::ServerKey>> = Mutex::new(None);
-    /// What the settings flow's media says next of its devices.
+    /// What the media says next of its devices.
     static DEVICES: Mutex<Vec<AudioEvent>> = Mutex::new(Vec::new());
 
-    /// A Mac with a USB microphone, while `usb` holds; the calls are
-    /// silent.
+    /// Reports the events in `DEVICES`; the calls are silent.
     struct Listed;
 
     impl Media for Listed {
@@ -238,8 +237,8 @@ mod macos {
         titled(mtm, "Howl")
     }
 
-    /// The main window, then the popovers over it: each shows in a panel
-    /// of its own, a child window of the main window.
+    /// The main window, then its visible child windows: each popover shows
+    /// in a panel of its own, one of them, as dialogs and tooltips do.
     fn panes(mtm: MainThreadMarker) -> Vec<Retained<NSWindow>> {
         let Some(w) = window(mtm) else {
             return Vec::new();
@@ -522,9 +521,9 @@ mod macos {
 
     /// Moves the real pointer onto `at`, `across` of its width from its
     /// left, at its middle's height. The main thread runs meanwhile, as
-    /// under a real mouse: while it waits, the window server sends the
+    /// under a real mouse: were it held, the window server would send the
     /// moves to the window under a popover the app has not yet let take
-    /// the pointer, and the popover's view never sees the pointer rest.
+    /// the pointer, and the popover's view would never see the pointer rest.
     async fn hover_at(at: NSRect, across: f64) {
         let high = on_main(|| {
             let mtm = MainThreadMarker::new().expect("main thread");
@@ -577,13 +576,13 @@ mod macos {
         run_on_main_thread(f).await.expect("ran on the main thread")
     }
 
-    /// Reads the tree until `done` holds, for up to ten seconds.
+    /// Reads the tree until `done` holds, up to 100 times, 100 ms apart.
     async fn until(what: &str, done: impl Fn(&[Element]) -> bool) -> Vec<Element> {
         until_in(tree, what, done).await
     }
 
-    /// Reads the tree `read` gives until `done` holds, for up to ten
-    /// seconds.
+    /// Reads the tree `read` gives until `done` holds, up to 100 times,
+    /// 100 ms apart.
     async fn until_in(
         read: fn() -> Vec<Element>,
         what: &str,
@@ -776,8 +775,8 @@ mod macos {
         );
         until("the watch ended", |t| !has(t, "AXButton", "停止观看")).await;
 
-        // This user shares a window from 直播's 共享; 直播 then opens
-        // 我的直播.
+        // This user shares a window from 共享屏幕's 共享; the key then
+        // opens 我的直播.
         // A click on 共享屏幕's middle, its symbol, opens its popover.
         assert!(on_main(|| click("share")).await, "a click on 共享屏幕");
         until("the start popover", |t| has(t, "AXButton", "共享")).await;
@@ -1057,8 +1056,8 @@ mod macos {
         rep.TIFFRepresentation().map(|data| data.to_vec())
     }
 
-    /// The settings window, each page in turn, opened from this user's
-    /// row.
+    /// The settings window, each page in turn, opened from the dock's
+    /// gear.
     #[component]
     fn Settings() -> impl IntoElement {
         spawn(async {

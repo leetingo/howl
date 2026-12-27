@@ -241,7 +241,7 @@ mod tests {
     use super::*;
 
     const SETTLE: Duration = Duration::from_millis(100);
-    /// A wait for a change, as a desktop with audio makes.
+    /// A wait for a change, as Windows with audio makes.
     const CHANGE: Wait = Wait {
         at: None,
         change: Some(SETTLE),

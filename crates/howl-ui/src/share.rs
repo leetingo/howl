@@ -130,7 +130,7 @@ pub fn starts(can: CanShare) -> bool {
     can.screen || can.cameras > 0
 }
 
-/// The button over all `servers` and the `call` the panel shows, on a
+/// The button over all `servers` and the `call` its bar shows, on a
 /// device that `starts` a share (`None` until that is known): 停止共享
 /// from the moment the user shares anywhere, before the server answers,
 /// as one share at a time is all the core keeps; else 共享屏幕 while the
@@ -257,10 +257,9 @@ pub fn page_call(page: Option<ServerKey>, call: Option<&Server>) -> Option<&Serv
 /// phone that `can` share: what may start a share in `call`, or while
 /// this user shares anywhere, what changes or stops it. Any choice opens
 /// the button's menu, with the share's options; none disables the
-/// button, which shows on a phone that can share at all, so the bar never
-/// moves. A camera share switches lenses where it is, even while the
-/// channel is full, as it stays one share; only a phone with two cameras
-/// has another lens.
+/// button, which always shows, so the bar never moves. A camera share
+/// switches lenses where it is, even while the channel is full, as it
+/// stays one share; only a phone with two cameras has another lens.
 pub fn phone_choices(
     servers: &[Server],
     page: Option<ServerKey>,
@@ -760,9 +759,9 @@ pub fn pending(servers: &[Server], server: ServerKey, share: ShareId, decodes: b
     }
 }
 
-/// The watch on a server other than the one in `view`, which the voice
-/// panel or the call bar names, so a press goes back to it. `None` finds
-/// a watch anywhere.
+/// The watch on a server other than the one in `view`, which the desktop's
+/// call bar names, so a press goes back to it. `None` finds a watch
+/// anywhere.
 pub fn watch_away(servers: &[Server], view: Option<ServerKey>) -> Option<(ServerKey, Watch)> {
     (servers.iter())
         .filter(|s| Some(s.key) != view)
@@ -888,7 +887,7 @@ mod tests {
         }
     }
 
-    /// The chat names the shares in this user's channel that this user
+    /// The stage names the shares in this user's channel that this user
     /// does not watch: not its own, not one in another channel, not the
     /// watched one.
     #[test]
@@ -1471,7 +1470,7 @@ mod tests {
     }
 
     /// A phone offers what it can share, its screen first; one that can
-    /// share nothing shows no button. A camera share switches lenses or
+    /// share nothing offers nothing. A camera share switches lenses or
     /// stops, from any call and while its channel is full, and only
     /// stops on a phone with one camera; a screen share only stops.
     #[test]

@@ -218,7 +218,7 @@ fn admin_copies_invite_manages_members_and_updates_server_settings() {
     );
 
     // Join a second server, copy an admin invite so Cy joins as second admin,
-    // then demote self -> server settings dialog closes automatically.
+    // then demote self -> the server settings keep only the member list.
     let (addr2, key2, token2) = members_only_server();
     let link2 = Invite {
         addr: addr2.to_string(),

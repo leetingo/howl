@@ -453,10 +453,10 @@ fn a_watcher_gets_whole_frames_straight_from_the_sharer_in_a_codec_both_have() {
     });
 }
 
-/// The sharer sees their own share as it goes out, through the server
-/// and before anyone watches: the preview runs the encoder, decodes its
-/// frames from a keyframe on, and goes on beside a watcher. Without it
-/// and with no watcher, the encoder stops.
+/// The sharer sees their own share as it goes out, before anyone watches:
+/// the preview runs the encoder, decodes its frames from a keyframe on,
+/// and goes on beside a watcher. Without it and with no watcher, the
+/// encoder stops.
 #[test]
 fn a_sharer_previews_their_share_with_or_without_watchers() {
     let ann_video = FakeVideo::new(&[Codec::H264, Codec::H265], &[Codec::H264]);

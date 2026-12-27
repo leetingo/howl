@@ -27,7 +27,7 @@ fn an_avatar_chosen_in_the_profile_shows_as_this_users_face() {
     };
     assert!(!request.multiple(), "one avatar");
     app.answer_pick(vec![picked(png(400, 300))]).unwrap();
-    // 个人资料's own face, this user's row and panel.
+    // 个人资料's own face, this user's row and dock.
     until(&mut app, "this user's face shows the picture", |a| {
         faces(a) >= 2
     });

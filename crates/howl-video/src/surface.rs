@@ -112,7 +112,7 @@ pub(crate) fn current(shows: Shows) -> (u64, Option<Window>) {
 }
 
 /// Gives a decoder's `out` an error as each new surface of the screen of
-/// `shows` comes, while the decoder lives: a new surface shows nothing
+/// `shows` comes, while the decoder lives: a new surface may show nothing
 /// until a keyframe.
 pub(crate) fn listen(shows: Shows, out: &Arc<Out>) {
     let mut slot = slot(shows);

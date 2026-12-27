@@ -22,8 +22,8 @@ macro_rules! key {
 }
 pub(crate) use key;
 
-/// '420v': NV12 in video range, what capture gives and the codecs take
-/// without a conversion.
+/// '420v': NV12 in video range, what a Mac's capture is asked for and the
+/// codecs take without a conversion.
 pub(crate) const NV12: u32 = u32::from_be_bytes(*b"420v");
 /// '32BGRA': what a still is read from.
 pub(crate) const BGRA: u32 = u32::from_be_bytes(*b"BGRA");

@@ -134,8 +134,8 @@ fn a_bot_coming_or_going_shows_no_notice() {
     assert_eq!(t.room(A).notice.unwrap().kind, NoticeKind::Entered);
 }
 
-/// A line kept before the server marked bots gets the mark once the
-/// server sends the message again.
+/// A line kept without the bot mark gets it once the server sends the
+/// message again with it.
 #[test]
 fn a_kept_line_takes_the_bot_mark_the_server_sends_again() {
     let mut t = T::new();

@@ -475,8 +475,8 @@ async fn send_closed<S: AsyncRead + AsyncWrite + Unpin>(
 
 /// Sends `msg` as the link's revision reads it, which may leave it out;
 /// false once the link failed or the write timed out. Every message of a
-/// session goes through here, so no path sends an older client what it
-/// would drop its link on.
+/// session but its `Closed` goes through here, so no path sends an older
+/// client what it would drop its link on.
 async fn send<S: AsyncRead + AsyncWrite + Unpin>(link: &mut Link<S>, msg: &ServerMsg) -> bool {
     let Some(msg) = msg.readable_at(link.rev()) else {
         return true;

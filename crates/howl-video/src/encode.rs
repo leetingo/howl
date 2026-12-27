@@ -52,8 +52,8 @@ fn codec_type(codec: Codec) -> Option<CMVideoCodecType> {
 /// Whether this device has a hardware encoder of `codec`, from the
 /// system's list where it tells. The first session a process starts keeps
 /// VideoToolbox's encoder service up, 7-12 MiB, and 5-7 MiB in the
-/// process, until the process ends. So only a share starts one, or this
-/// where the list cannot tell.
+/// process, until the process ends. So this starts one only where the
+/// list cannot tell.
 pub fn has_encoder(codec: Codec) -> bool {
     let Some(kind) = codec_type(codec) else {
         return false;
@@ -787,8 +787,6 @@ mod tests {
         assert_eq!(of(&[soft, unmarked]), None);
     }
 
-    /// A probe that found no encoder, as of hardware busy for a moment,
-    /// runs again; one that found one is kept.
     #[test]
     fn a_property_the_encoder_refuses_fails_the_session() {
         let probe = Arc::new(Output::new(Codec::H264, |_| {}));

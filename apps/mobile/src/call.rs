@@ -415,8 +415,8 @@ fn chosen(state: State, id: &str) -> Option<Choice> {
     (shares.chain(fps).chain(bitrates).chain([Choice::Sound])).find(|c| c.id() == id)
 }
 
-/// 共享屏幕 on a phone that can share: the system's menu of `menu`. It
-/// shows the live color while this user shares.
+/// 共享屏幕: the system's menu of `menu`, disabled while it has no choice.
+/// It shows the live color while this user shares.
 fn share(state: State) -> impl IntoElement {
     let l = &PHONE;
     let choices = move || state.live.phone_choices();
@@ -751,7 +751,7 @@ fn leave(state: State) -> impl IntoElement {
     })
 }
 
-/// One of 直播's choices, which shares where it was pressed. Android asks
+/// One of 共享屏幕's choices, which shares where it was pressed. Android asks
 /// for the camera here first; iOS's video asks the system itself.
 pub fn choose(state: State, choice: PhoneShare) {
     let asked = state.live.phone_asked();

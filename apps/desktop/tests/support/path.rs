@@ -18,7 +18,8 @@ use tokio::time::Instant;
 #[derive(Default)]
 struct Bends {
     delay_ms: AtomicU64,
-    /// One in this many datagrams to the app is lost; none at 0.
+    /// One in this many datagrams to the app is lost, not counting probe
+    /// answers; none at 0.
     lose_one_in: AtomicU64,
     /// The server's voice datagrams to the app so far, and of them the
     /// lost, the cut ones included. Probe answers pass uncounted: the
@@ -84,7 +85,8 @@ impl Path {
         (self.bends.delay_ms).store(delay.as_millis() as u64, Ordering::SeqCst);
     }
 
-    /// One in `n` datagrams to the app is lost from now on; none at 0.
+    /// One in `n` datagrams to the app is lost from now on, not counting
+    /// probe answers; none at 0.
     pub fn lose_one_in(&self, n: u64) {
         self.bends.lose_one_in.store(n, Ordering::SeqCst);
     }

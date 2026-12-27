@@ -66,7 +66,7 @@ pub(super) fn platform_lister() -> Lister {
 }
 
 struct WorkerState {
-    /// `Some(choice)` while a call is online or on its way back; `None` while closed.
+    /// The last choice, until a close; `None` while closed.
     want: Option<Choice>,
     /// Per-run CLI choices that win over `want`.
     overrides: Overrides,

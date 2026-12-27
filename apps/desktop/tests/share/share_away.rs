@@ -1,5 +1,5 @@
 //! A share and a watch on a server out of view: the call bar's
-//! 我的直播 stops the share, and the panel names the watch, which a press
+//! 我的直播 stops the share, and the strip names the watch, which a press
 //! goes back to.
 
 use crate::support::drive::{named, nodes, start, until};

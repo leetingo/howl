@@ -14,7 +14,8 @@ nsh-base = "0.11.0"
 nsh-platform-macos = { version = "0.11.0", default-features = false }
 # The observer that reads how the app was launched.
 block2 = "0.6.2"
-# The SF Symbols view: the AppKit parts nsh-platform-macos leaves off.
+# The SF Symbols view: `NSImageView`, which nsh-platform-macos leaves off,
+# and what it needs.
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibilityProtocols", "NSCell", "NSControl", "NSImage", "NSImageView", "NSResponder", "NSView", "NSColor", "NSFontDescriptor"] }
 # The time since the session's last input.
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEventSource", "CGEventTypes"] }

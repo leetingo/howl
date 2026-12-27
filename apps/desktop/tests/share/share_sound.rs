@@ -90,7 +90,7 @@ fn the_share_volume_and_the_share_sound_reach_the_core() {
     peer.client.act(Action::StopShare(key));
     until(&mut app, "the watch ended", |a| count(a, "share-view") == 0);
 
-    // 直播 opens its popover, whose 共享声音 is on at first.
+    // 共享屏幕 opens its popover, whose 共享声音 is on at first.
     let sound = |a: &nsh_testing::Headless| named(a, "共享声音").and_then(|n| n.checked);
     let key = place(&app, "id:share");
     app.press("id:share").unwrap();

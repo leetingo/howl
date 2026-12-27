@@ -703,7 +703,7 @@ mod tests {
     }
 
     /// A phone's camera share pauses in the background: its watchers keep
-    /// their lanes, and the channel, and whoever enters it, hear the pause.
+    /// their lanes, and everyone, and whoever logs in, hears the pause.
     #[test]
     fn a_pause_is_news_to_the_channel_and_keeps_the_watchers() {
         let mut s = Shares::new(RELAY_MBPS);

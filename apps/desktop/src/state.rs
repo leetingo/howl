@@ -92,7 +92,8 @@ pub struct State {
     /// The app's picker of what to share, open for where 共享屏幕 was
     /// pressed.
     pub picking: Signal<Option<(Asked, ShareChoices)>>,
-    /// 我的直播 is open, against the call bar's 共享屏幕.
+    /// The options of a share, or during one 我的直播, are open against the
+    /// call bar's 共享屏幕.
     pub my_live: Signal<Option<At>>,
     /// 统计信息 is on: a plate over each big picture.
     pub stats: Signal<bool>,
@@ -358,7 +359,7 @@ impl State {
 
     /// 共享屏幕 on `call`: the system's picker, or where the system has
     /// none, the app's own, whose pick shares where the user pressed. Why
-    /// it could not open shows beside the button for a while.
+    /// it could not open shows over the call bar for a while.
     pub fn pick_source(&self, call: &Server) {
         let live = self.live;
         live.pick_problem.set(None);
@@ -581,7 +582,7 @@ fn keep<T: Clone + 'static>(open: Signal<Option<T>>, stays: impl FnOnce(&T) -> b
 
 /// Keeps the window this renders in, in `slot`, while it is open, and
 /// gives it the key focus as it opens. The main and settings windows open
-/// only as the user asks, often from the menu bar or the tray, where
+/// as the user asks, often from the menu bar or the tray, where
 /// macOS 14 and Windows would leave the keyboard in the app before.
 pub fn hold_window(slot: Stored<Option<WindowRef>>) -> WindowRef {
     let window = current_window();

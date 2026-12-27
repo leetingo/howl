@@ -3,7 +3,8 @@
 //! `Get` reads the blob a `PART` at a time from the database's thread; a
 //! `Put` writes its bytes to a file of its own as they come, and goes
 //! through the hub, which keeps the index and the disk in one order. So a
-//! link holds a part or two of a blob, never the whole of it.
+//! link holds a part or two of a blob, and the whole only of a `Put` that
+//! may be a picture.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -25,7 +26,7 @@ use crate::store::{Disk, Get, Put};
 
 /// The whole of a `Put`'s bytes must arrive within this for each
 /// `MAX_PICTURE` they hold or begin, as it holds one of the server's
-/// `BLOBS_IN_FLIGHT` puts while they do. At 128 kbit/s, 16 000 bytes a
+/// permits for puts while they do. At 128 kbit/s, 16 000 bytes a
 /// second, a MiB takes 65.5 s, so a `MAX_FILE` of 100 MiB takes 6554 s
 /// of its 7000.
 pub(crate) const PUT_TIMEOUT: Duration = Duration::from_secs(70);

@@ -619,7 +619,7 @@ fn preview_tile(
         )
 }
 
-/// The people as cards in two columns, this user first.
+/// The people as cards in two columns.
 fn members(state: State) -> impl IntoElement {
     let l = &PHONE;
     let members = computed(move || people(state));

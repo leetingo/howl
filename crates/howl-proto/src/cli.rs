@@ -1,4 +1,5 @@
-//! The command-line rules that howl-server and the howl-client tool share.
+//! The command-line rules that howl-server, howl-bot and the howl-client
+//! tool share.
 
 use std::ffi::OsString;
 use std::fmt::Display;

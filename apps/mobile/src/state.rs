@@ -952,9 +952,8 @@ pub fn start() -> Result<State, NoCore> {
     let mut state = State::with_dir(config.dir.clone());
     state.corner = crate::corner::start(&config.dir);
     state.updater.start_silent_check(config.check_updates);
-    // Opens no device until a server is online (at launch for saved servers,
-    // or on join). iOS prompts on first recording; Android asks in
-    // `ask_for_mic`.
+    // Opens no device until a call or the level meter needs one. iOS
+    // prompts on first recording; Android asks in `ask_for_mic`.
     let media = config
         .media
         .unwrap_or_else(|| Box::new(Voice::new().expect("audio media initializes")));

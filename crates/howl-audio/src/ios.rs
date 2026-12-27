@@ -34,9 +34,8 @@ use crate::{Choice, Device, DeviceError, DeviceName, Direction, SAMPLE_RATE};
 const MIN_INPUT: usize = 16_384;
 
 /// How often the follower looks at the route, the lists and the
-/// interruption, and retries after a failure. AVAudioSession reports route
-/// changes and resets only to an Objective-C observer, so the follower
-/// polls.
+/// interruption, and retries after a failure. Only interruptions have an
+/// observer, and it only sets a flag, so the follower polls.
 const POLL: Duration = Duration::from_secs(1);
 /// A unit with no period for this long is built again.
 const STALL: Duration = Duration::from_secs(1);

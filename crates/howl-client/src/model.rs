@@ -131,7 +131,8 @@ pub enum Out {
     /// The audio path the user chose. Emitted only while a call is online
     /// or on its way back, or while a meter reads the microphone.
     Devices(Choice),
-    /// No call is online or has just dropped; close the audio duplex device.
+    /// No call is online or has just dropped, and no meter reads the
+    /// microphone; close the audio duplex device.
     CloseDevice,
     /// Refresh available device lists via `devices(direction)` without opening a Duplex.
     RefreshAudio,
@@ -1923,7 +1924,7 @@ impl Model {
         c.outbox.image(setting, image);
     }
 
-    /// Lets the files go that no block names, once over the quota.
+    /// Lets the files go that are not `pinned`, once over the quota.
     fn evict(&mut self) {
         if !self.images.over() {
             return;
@@ -1932,8 +1933,10 @@ impl Model {
         self.images.evict(&pinned, &mut self.fx);
     }
 
-    /// The images a block names, or may name at once, and this user's own,
-    /// which no server may have yet.
+    /// The images a block names, or may name at once, but of the full
+    /// pictures only the one opened last on each server and those of
+    /// messages not sent; the files asked for and not here yet; and this
+    /// user's own, which no server may have yet.
     fn pinned(&self) -> HashSet<Hash> {
         let mut pins: HashSet<Hash> = self.prefs.avatar.into_iter().collect();
         pins.extend(self.images.pending_hashes());

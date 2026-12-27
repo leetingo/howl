@@ -71,8 +71,8 @@ impl VoiceControl {
 }
 
 /// Real platform voice media: owns `Port`, wall-clock speaking state, and an off-loop device worker that opens the platform's
-/// `Duplex` while a call is online or has just dropped, and closes it
-/// `TAIL` after, or once the last cue asked has played.
+/// `Duplex` once `choose` runs, and closes it `TAIL` after `close_device`,
+/// or once the last cue asked has played.
 pub struct Voice {
     port: Port,
     mute: Mute,

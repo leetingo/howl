@@ -424,10 +424,10 @@ fn server_title(state: State, s: ReadSignal<Server>) -> impl IntoElement {
         }))
 }
 
-/// One channel row (`ROW_CHANNEL` high): the speaker, else the channel's icon, and
-/// the name, which say whether anyone is in its voice and whether its
-/// chat shows, on the selected fill; in the accent while this user's
-/// voice is there. A neutral dot while the channel has a message not
+/// One channel row (`ROW_CHANNEL` high): the channel's icon, else the
+/// speaker, and the name, which say whether anyone is in its voice and
+/// whether its chat shows, on the selected fill; in the accent while this
+/// user's voice is there. A neutral dot while the channel has a message not
 /// read. The people in its voice hang under it. A press joins its voice,
 /// out of voice too; on a server out of the call, the call moves there
 /// too.
@@ -638,10 +638,11 @@ fn group(
 /// 机器人 after a bot's, then the 直播 tag and the mic or sound mark. While
 /// they play, the game has a line of its own under all of these, its icon
 /// first, and the row the height of two. A press or a right click opens
-/// their popover against the row, or a bot's card; this user's own row
-/// opens nothing. On a server that knows a status, the avatar shows its
-/// dot, and the hover the status, its text and the game whole. A drag takes
-/// them to another channel, as `drag` allows.
+/// their popover, or a bot's card; an admin's right click on a person, the
+/// menu. A press on this user's own row opens nothing. On a server that
+/// knows a status, the avatar shows its dot, and the hover the status, its
+/// text and the game whole. A drag takes them to another channel, as `drag`
+/// allows.
 fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
     let at = element_ref();
     // As in `channel`: each read of the room copies it.

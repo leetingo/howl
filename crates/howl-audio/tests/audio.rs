@@ -1060,7 +1060,7 @@ struct Link {
     /// ms of it, the rest spread to `tail`.
     knee: f64,
     tail: f64,
-    /// Chance per frame of losing a run of up to seven frames.
+    /// Chance per frame of losing a run of up to six frames.
     loss: f64,
     /// (from, until) in seconds for each stretch where the link spikes
     /// every 1 to 5 s.
@@ -1086,8 +1086,8 @@ const SPIKE: [f64; 11] = [
     20.1, 23.3, 27.8, 34.6, 41.2, 48.7, 57.8, 66.3, 79.2, 92.0, 130.2,
 ];
 /// How many frames in a row a spike holds back, in the measured shares:
-/// a third are single, a tenth run to five, and one stretch in fifty is
-/// long enough to outlast concealment.
+/// a third are single, a tenth run to five, and one stretch in fifty, here
+/// one in 21, is long enough to outlast concealment.
 const SPIKE_RUN: [usize; 21] = [
     1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4, 5, 5, 9,
 ];
@@ -1143,7 +1143,7 @@ fn arrivals(link: &Link, rng: &mut Rng) -> Vec<(f64, u32)> {
             continue;
         }
         if rng.unit() < link.loss {
-            // Losses come in runs of up to seven, most of them short.
+            // Losses come in runs of up to six, most of them short.
             lost = (rng.unit() * rng.unit() * 6.0) as usize;
             continue;
         }
@@ -1365,7 +1365,7 @@ fn the_delay_follows_a_measured_link() {
 
 /// A link far worse than any measured: 30 ms of jitter, 5 % loss, and two
 /// stalls, one of them longer than the delay the buffer will hold. A fixed
-/// delay could not survive this either: 100 ppm moves the two clocks 36 ms
+/// delay could not survive this either: 100 ppm moves the two clocks 60 ms
 /// apart over the run.
 #[test]
 fn the_delay_stays_bounded_on_a_bad_link() {

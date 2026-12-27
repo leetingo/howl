@@ -1,4 +1,4 @@
-//! Helpers for more than one test binary; each uses its own share.
+//! Helpers for the tests in `suite`.
 #![allow(dead_code)]
 
 use std::io;

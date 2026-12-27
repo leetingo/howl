@@ -1,4 +1,4 @@
-//! What the Mac's and Windows' encoders of a share keep to: a keyframe
+//! What Apple's and Windows' encoders of a share keep to: a keyframe
 //! asked for that survives a lost frame, and how many failures in a row
 //! end the share.
 

@@ -78,7 +78,7 @@ pub const SMALL_BLOBS_IN_FLIGHT: usize = 16;
 pub const PUT_BURST: usize = 2 * (MAX_FILE / MAX_PICTURE) + 20;
 pub const PUT_REFILL: Duration = Duration::from_secs(1);
 /// A server sends one user's blobs from a budget that holds `GET_BURST`
-/// bytes and refills `GET_BYTES` in each `GET_WINDOW` (about 34 Mbit/s),
+/// bytes and refills `GET_BYTES` in each `GET_WINDOW` (about 36 Mbit/s),
 /// so a client in a loop cannot take all of its uplink. A full budget sends
 /// two whole `MAX_FILE`s and 56 MiB of pictures at once. One beyond waits
 /// until the budget has refilled its size.

@@ -36,7 +36,7 @@ fn ask_list(state: State) {
 }
 
 /// The rows, once the server listed them; `None` until then and on a
-/// server that has no extensions.
+/// server older than extensions.
 fn rows(state: State) -> Option<Vec<ExtensionRow>> {
     let key = shown_key(state)?;
     state.live.extension_page(key).map(|p| p.rows)

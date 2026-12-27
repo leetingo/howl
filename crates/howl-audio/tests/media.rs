@@ -1,6 +1,7 @@
 //! Media back to back with no device: within one callback, each sender's
-//! packets reach the receiver's Port before the receiver's callback. Every
-//! `process` call runs under a counting allocator and must not touch the heap.
+//! packets reach the receiver's Port before the receiver's callback. All but
+//! `fifth_lost_frame` and `cost` run `process` under a counting allocator: it
+//! must not touch the heap.
 
 mod common;
 use common::{Counting, Rng, counting, counts, distortion, encode, level, sine, voice};
@@ -487,7 +488,7 @@ fn the_audio_thread_frees_nothing_while_collect_is_late() {
     }
 }
 
-/// A Port with speaker 0 heard, and a queue of 254 quiet packets that adds
+/// A Port with speaker 0 heard, and a queue of 254 messages that adds
 /// speaker 1 first and speaker 2 halfway: the callback that takes each new
 /// track hands back the list it replaces. Halfway, so what the Port does
 /// before speaker 2's list is back is in sight long before the queue ends.
@@ -642,8 +643,8 @@ fn speech_after_unmute_starts_whole_in_any_callback_size() {
             // The first frame after unmute is sent once it is captured, and
             // plays one frame later.
             assert!(back <= to / FRAME + 2, "{what}: first heard at {back}");
-            // The encoder starts the word from the silence it was fed while
-            // muted, so the first frame fades in.
+            // The encoder starts anew after the mute, so the first frame
+            // fades in.
             let word = &levels[back + 1..back + 51];
             assert!(
                 word.iter().all(|r| (0.8..1.25).contains(r)),
@@ -1238,7 +1239,7 @@ fn a_loss_sounds_the_same_with_muted_speakers() {
 }
 
 /// A callback too short to pay for the networks conceals without them, so
-/// the voice fades as it did before there were any.
+/// the voice fades.
 #[test]
 fn a_loss_in_short_callbacks_runs_no_network() {
     let sides =

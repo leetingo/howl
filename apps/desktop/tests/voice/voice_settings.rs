@@ -1,4 +1,4 @@
-//! Voice settings across platform shapes (Android empty lists, iOS route)
+//! Voice settings with no device listed, then with some,
 //! and persistence of device choice, noise suppression and echo
 //! cancellation across restarts.
 

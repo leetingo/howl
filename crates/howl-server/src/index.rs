@@ -193,8 +193,7 @@ mod tests {
         assert!(!index.touch(h(1), 3), "gone");
     }
 
-    /// A chat file of `MAX_FILE` is about a tenth of the default quota: a
-    /// new one drops just enough of the oldest to fit.
+    /// A new blob drops just enough of the oldest to fit.
     #[test]
     fn a_blob_of_a_tenth_of_the_quota_drops_just_enough() {
         let h = |n: u8| Hash([n; 32]);

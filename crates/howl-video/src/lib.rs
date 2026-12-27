@@ -20,10 +20,9 @@
 // It panics when the line cannot be written.
 #![cfg_attr(not(test), deny(clippy::print_stderr))]
 
-// Each platform uses its own part: only the Apple codecs convert, and only
-// the Mac's encoder both ways; Android and Windows take Annex B as it
-// comes, find the parameter sets, and add them to a keyframe that lacks
-// them.
+// Each platform uses its own part: only the Apple codecs convert; Android
+// and Windows take Annex B as it comes, find the parameter sets, and add
+// them to a keyframe that lacks them.
 #[cfg_attr(not(test), allow(dead_code))]
 mod annexb;
 #[cfg(any(target_vendor = "apple", target_os = "windows", test))]

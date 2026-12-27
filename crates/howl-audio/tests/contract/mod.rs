@@ -2,8 +2,8 @@
 //! file instantiates it with `duplex_contract!` and `devices_contract!`,
 //! and with `choice_contract!` when the backend picks devices by uid.
 //!
-//! A panicking callback must also leave the speaker silent. Only the
-//! backend sees its output buffer, so its own unit tests check that.
+//! A panicking callback must also leave the speaker silent. Only the crate
+//! sees the output buffer, so a unit test in `callback.rs` checks that.
 // A backend instantiates only the parts it has.
 #![allow(dead_code, unused_macros)]
 

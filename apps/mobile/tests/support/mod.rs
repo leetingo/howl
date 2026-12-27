@@ -288,7 +288,6 @@ fn serve_granting(
     (link_to(s.addr, s.key, invite(key)), key, s.stop)
 }
 
-/// Media that sends a packet every 20 ms frame, as a person who keeps
 /// What a test makes the phone's system say, each choice the app opened
 /// the microphone and speaker with, and the cues it played.
 #[derive(Clone, Default)]

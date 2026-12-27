@@ -1,7 +1,6 @@
 //! The extension link: what the server tells an extension, and what the
 //! extension asks of it. Its own pair of enums, as the blob link has, so
-//! the client's messages never change with the extension API, and each
-//! event maps to one scope.
+//! the client's messages never change with the extension API.
 
 use crate::msg::{
     ChannelId, Chat, CloseReason, Denied, Mention, SayId, Scopes, ServerInfo, User, UserId,
@@ -11,19 +10,18 @@ use crate::wire::{self, Wire};
 
 /// From the server to an extension. Each event but the baseline ones
 /// (`Welcome`, `Online`, `Joined`, `Left`, `Moved`, `Renamed`, `Server`,
-/// `Pong`) comes only with a scope of its grant. `Joined`, `Left`,
-/// `Moved` and `Voice` follow the presence lines of the chat. From
-/// revision 5, a user whose link ends without a `Bye`, as it drops, goes
-/// silent, or the server closes it as too slow or for a bad message,
-/// stays online to extensions for the server's grace of 30 s, in
+/// `Denied`, `Granted`, `Pong`, `Closed`) comes only with a scope of its
+/// grant. `Joined`, `Left`, `Moved` and `Voice` follow the presence lines of
+/// the chat. From revision 5, a user whose link ends without a `Bye`, as it
+/// drops, goes silent, or the server closes it as too slow or for a bad
+/// message, stays online to extensions for the server's grace of 30 s, in
 /// `Welcome` too, and makes no `Left` and `Joined` when they log in again
-/// within it; `Left` comes once it passes. A `Bye`, or the server's
-/// refusal, as a kick, a removal, a ban or a disabled extension, makes
-/// `Left` at once. An extension's link has no `Bye`, so its end always
-/// waits for the grace. A server before revision 5 has no grace. From
-/// revision 5 each holds when it happened (`at`, in milliseconds since
-/// the Unix epoch by the server's clock), and `Left` and `Moved` the
-/// channel the user left.
+/// within it; `Left` comes once it passes. A `Bye`, or the server's refusal,
+/// as a kick, a removal, a ban or a disabled extension, makes `Left` at once.
+/// An extension's link has no `Bye`, so its end always waits for the grace. A
+/// server before revision 5 has no grace. From revision 5 each holds when it
+/// happened (`at`, in milliseconds since the Unix epoch by the server's
+/// clock), and `Left` and `Moved` the channel the user left.
 #[derive(Clone, Debug, PartialEq, Eq, Wire)]
 #[expect(
     clippy::large_enum_variant,

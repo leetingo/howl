@@ -1,4 +1,5 @@
-//! Rule 2: no cyclic module dependencies inside a crate.
+//! Rule 2: no cyclic module dependencies inside a crate. A module may use
+//! the modules above it and the crate root.
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -312,9 +312,9 @@ fn a_panic_in_the_picture_callback_fails_that_frame() {
     );
 }
 
-/// Writes the streams tests/stream.rs decodes on each platform that
-/// decodes: 10 frames of stamped 640x360 test pictures, a keyframe first,
-/// each frame after its length in 4 bytes little-endian. Run with
+/// Writes the streams tests/stream.rs decodes: 10 frames of stamped
+/// 640x360 test pictures, a keyframe first, each frame after its length in
+/// 4 bytes little-endian. Run with
 /// `cargo test -p howl-video --test codec -- --ignored records_the_streams`.
 #[test]
 #[ignore = "rewrites tests/h264.frames and tests/h265.frames"]

@@ -143,9 +143,9 @@ impl Drop for Call {
 /// so a focus change wakes it without waiting for the next look.
 static FOCUS: Mutex<Option<(Arc<Control>, Focus)>> = Mutex::new(None);
 
-/// JNI bridge to `app.howl.audio.CallService` and `app.howl.audio.CallAudio`
-/// in `android/howl-audio.jar`, which the app packs, initialized once from
-/// `ndk_context` when running inside the Android APK.
+/// JNI bridge to `CallService`, `CallAudio` and `CallRoute` of
+/// `app.howl.audio` in `android/howl-audio.jar`, which the app packs,
+/// initialized once from `ndk_context` when running inside the Android APK.
 struct AndroidBridge {
     vm: JavaVM,
     context: GlobalRef,
@@ -662,9 +662,10 @@ fn mic_allowed() -> Option<bool> {
 struct Builder(NonNull<ffi::AAudioStreamBuilder>);
 
 impl Builder {
-    /// 48 kHz f32 in `channels`, shared, low latency, for voice
-    /// communication, with its own audio session. A microphone has a
-    /// `preset`, a speaker none. Errors reach `failed` with `generation`.
+    /// 48 kHz f32 in `channels`, shared, low latency, with its own audio
+    /// session. A microphone has a `preset`; a speaker has none and plays
+    /// voice communication. Android before 9 (API 28) takes none of these
+    /// three. Errors reach `failed` with `generation`.
     fn new(
         preset: Option<ffi::aaudio_input_preset_t>,
         channels: Channels,
@@ -823,7 +824,8 @@ impl Drop for Stream {
     }
 }
 
-/// A speaker stream, and a microphone stream unless the user denies it.
+/// A speaker stream, and a microphone stream unless the user denies it or
+/// it failed to open.
 /// The speaker's callback drains the microphone into a backlog and hands
 /// the callback as many microphone samples as the speaker asks for.
 struct Streams {
@@ -1089,7 +1091,8 @@ impl Slot {
 /// What the speaker's callback owns, all allocated before the streams
 /// start.
 struct Period {
-    /// None while the user denies the microphone.
+    /// None while the user denies the microphone, or where it failed to
+    /// open.
     mic: Option<NonNull<ffi::AAudioStream>>,
     feed: Feed,
     /// The speaker's.

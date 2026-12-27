@@ -42,8 +42,8 @@ fn fill(app: &Headless, id: &str) -> Rgba {
     rgba(style.and_then(|s| s.background_color).unwrap_or_default())
 }
 
-/// 在新窗口中打开 moves the share to a window of its own, and the stage
-/// over the chat shrinks to a bar whose 收回 brings it back. 总在最前
+/// 在新窗口中打开 moves the share to a window of its own, and its tile
+/// on the stage shrinks to a bar whose 收回 brings it back. 总在最前
 /// puts the window on top at once and shows pressed with a filled pin,
 /// and a second press takes it back. 静音 and 统计信息's key work there
 /// too. Closing the window puts the share back on the stage; the watch,

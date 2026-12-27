@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs the howl-video tests on the one device or emulator adb sees, one at
-# a time: the decoders share the process's one screen surface.
+# a time: each screen's surface is one for the process.
 # Extra arguments go to the test binaries, such as a test name.
 # Usage: ANDROID_NDK_HOME=... crates/howl-video/android-test.sh [TEST_ARGS...]
 set -eu

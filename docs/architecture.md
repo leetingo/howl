@@ -102,7 +102,7 @@ Make no schema between a release's entry in `RELEASES` and its tag: its section 
 1. **Crate graph** (`deps.rs`): each crate depends only on the Howl crates its layer allows, and nothing depends on an app.
    Platform and UI crate families stay in the crates that `deps.rs` names.
    Only a dev-dependency turns on a feature that holds what tests use (`TEST_FEATURES`), so no product build has it.
-2. **No module cycles** (`cycles.rs`): the modules of each library or binary form an acyclic graph.
+2. **No module cycles** (`cycles.rs`): the modules of each library or binary form an acyclic graph, apart from a module's uses of the modules above it and of the crate root.
 3. **Platform code** (`platform.rs`): a target-OS `cfg`, an OS module, or a platform crate path appears only in a file listed in `PLATFORM`.
    Elsewhere, a top-level `cfg` may only pick a module file or an import.
 4. **Unsafe code** (`platform.rs`): the workspace forbids unsafe code.

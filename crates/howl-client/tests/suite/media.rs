@@ -1,6 +1,5 @@
 //! The client's loop carries the voice, so it polls the media every 10 ms
-//! however long an image takes to make. The test is alone in its binary,
-//! so no other test loads the machine while it measures.
+//! however long an image takes to make.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};

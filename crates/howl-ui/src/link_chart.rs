@@ -140,8 +140,9 @@ impl Bounds {
 }
 
 /// About how wide `text` draws in `font`: a CJK character takes the
-/// font's size, any other 0.62 of it. Canvas text has no measure here.
-/// It is an estimate, not a bound: %, m, w and most capitals draw wider.
+/// font's size, any other 0.62 of it. The tests build the chart without
+/// the runtime that nsh's `measure_text` needs. It is an estimate, not a
+/// bound: %, m, w and most capitals draw wider.
 fn text_width(text: &str, font: Font) -> f32 {
     (text.chars())
         .map(|c| if c > '\u{2E80}' { 1.0 } else { 0.62 })

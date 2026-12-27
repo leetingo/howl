@@ -3710,9 +3710,6 @@ mod tests {
         assert_eq!(current(vs.input), "跟随系统");
     }
 
-    /// Where the output carries the microphone too, the one row is
-    /// 音频设备 and no microphone is offered apart; elsewhere each side has
-    /// its row.
     #[test]
     fn a_missing_device_is_named_as_its_row() {
         let missing = |direction| AudioError::NoDevice(direction);
@@ -3732,6 +3729,9 @@ mod tests {
         }
     }
 
+    /// Where the output carries the microphone too, the one row is
+    /// 音频设备 and no microphone is offered apart; elsewhere each side has
+    /// its row.
     #[test]
     fn a_route_that_carries_the_mic_shows_one_audio_device_row() {
         let listed = |output_carries_mic| Audio {
@@ -4115,7 +4115,7 @@ mod tests {
         assert_eq!(remove.answered(Answer::Cancel), None);
     }
 
-    /// An admin moves anyone else online to another channel; no one else
+    /// An admin moves anyone else in voice to another channel; no one else
     /// sees the menu, and it is empty while the server is not online.
     #[test]
     fn an_admin_moves_others_online_to_another_channel() {

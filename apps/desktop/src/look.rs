@@ -32,7 +32,7 @@ pub fn floating(v: View) -> View {
     }
 }
 
-/// A popover's or the dock's corner radius.
+/// A popover's or a toast's corner radius.
 pub fn radius_float() -> f32 {
     if fluent() {
         theme::RADIUS_FLUENT

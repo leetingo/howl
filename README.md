@@ -13,7 +13,7 @@
 
 ## Features
 
-- **Encrypted by default**: Noise-encrypted client-server links with pinned server public keys (`howl://host:port/<key>` invite links) and per-lane end-to-end sealed media packets.
+- **Encrypted by default**: Noise-encrypted client-server links with pinned server public keys (`howl://host:port/<key>` invite links), and sealed voice and share packets. The server makes the media keys, so whoever runs it can read them.
 - **Low-latency voice**: 48 kHz Opus voice over UDP with acoustic echo cancellation (VPIO on macOS/iOS; a built-in WebRTC AEC3 canceller on Windows 10 and 11; AAudio `VOICE_COMMUNICATION` on Android 9 and later when the device reports an `AcousticEchoCanceler`, else the built-in canceller), built-in RNNoise denoising, automatic gain control (WebRTC AGC2 where the platform has none), voice activity gating, push-to-talk, global mute and deafen shortcuts, and a mic test that plays your voice back as a call sends it.
 - **Screen & camera sharing**: Hardware-accelerated H.264 / H.265 / AV1 multi-layer encoding with adaptive bitrate control, IPv6 / LAN / IPv4 direct hole-punching (including physical interface scoping behind proxy/VPN TUNs), automatic server relay fallback (4 Mbit/s default), and DVR rewind of up to 60 seconds (less at high bitrates).
 - **Persistent chat & files**: SQLite-backed channel history, inline image previews, and chunked/streamed file attachments up to 100 MiB.
@@ -63,7 +63,7 @@ The server prints a single-use admin invite on first start. Open it in Howl to b
 | --- | --- |
 | `--open on` | Anyone with the server address can join. New servers require an invite by default. |
 | `--admin-invite` | Use this option if all admins lose access. The server replaces the previous startup invite. |
-| `--channel <NAME>` | The server starts with this channel. Repeat the option for more channels. The default is `Lobby`. |
+| `--channel <NAME>` | A new server starts with this channel. Repeat the option for more channels. The default is `Lobby`. An existing database keeps its own channels. |
 | `--blob-quota <MiB>` | The server limits storage for images and files. The default is 4096 MiB. |
 | `--relay-mbps <Mbps>` | The server limits total media relay bandwidth. The default is 50 Mbit/s. |
 

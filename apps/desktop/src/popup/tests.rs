@@ -413,8 +413,8 @@ fn a_popup_that_fades_out_takes_no_key_and_no_press() {
     assert!(shows(&app, "said mee"));
 }
 
-/// The labels of a menu, one of them wider than the least width and
-/// narrower than the most.
+/// A label that makes a menu wider than the least width and narrower than
+/// the most.
 const MIDDLING: &str = "A name of a middling length";
 
 /// Whether each voice quality shows whole in its button, and a menu as wide

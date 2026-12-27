@@ -437,8 +437,8 @@ impl Shares {
                     (s.paused, s.full) = (paused, full);
                 }
             }
-            // The server ends this user's share only on their stop or a
-            // move, and the `Moved` after it settles what was sent.
+            // This user's share needs nothing here: they ended it
+            // themselves, or the `Moved` after it settles what was sent.
             ServerMsg::ShareEnded { id, end } => {
                 stopped = (end == ShareEnd::Stopped).then_some(id);
                 room.shares.list.retain(|s| s.id != id);

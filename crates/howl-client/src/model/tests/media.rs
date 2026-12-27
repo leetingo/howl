@@ -511,8 +511,7 @@ fn the_threshold_persists_and_a_meter_shows_the_level_out_of_a_call() {
     );
 }
 
-/// After a failed open, choosing the same device again opens it again
-/// (item 9).
+/// After a failed open, choosing the same device again opens it again.
 #[test]
 fn a_choice_after_a_failed_open_tries_again() {
     use crate::view::{AudioDevice, AudioDirection, AudioError, AudioEvent};
@@ -637,7 +636,7 @@ fn a_denied_microphone_shows_until_allowed_or_the_device_closes() {
 }
 
 /// With the device closed, a failed listing shows why, and the next
-/// listing that works clears it (item 10).
+/// listing that works clears it.
 #[test]
 fn a_failed_listing_shows_until_a_listing_works() {
     use crate::view::{AudioDirection, AudioError, AudioEvent};

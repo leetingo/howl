@@ -158,7 +158,7 @@ words! {
     /// The signal before the first round trip.
     MEASURING: "延迟测量中", "Measuring latency";
     /// Online, but the server's UDP port does not answer: the signal's
-    /// word, in voice or out of it, and the network panel's line.
+    /// word, in voice or out of it, and the network panel's grade.
     NO_VOICE: "语音不通", "No voice";
     /// It holds for either way: the probe tells only that no answer came.
     VOICE_BLOCKED: "无法与服务器传输语音数据", "No voice data to or from the server";
@@ -544,7 +544,7 @@ words! {
     /// viewer's: it is the top layer as it goes out, and a viewer on a
     /// slow path gets a lower one.
     PREVIEW_NOTE: "预览显示最高画质，观看者收到的画质可能更低", "The preview shows the top quality. Viewers may get less.";
-    /// The key over a big picture that opens its menu: 观看画质 and 统计信息.
+    /// The ⋯ key over a big picture or on a row, which opens its menu.
     MORE: "更多", "More";
     /// How loud a watched share's sound plays, for this user only.
     SHARE_VOLUME: "共享音量", "Share volume";
@@ -745,7 +745,6 @@ words! {
         "Press a modifier key or a mouse button. Esc cancels.";
     /// Asks the system for the access the line names.
     ALLOW: "允许", "Allow";
-    /// The phone's button in a call.
     HOLD_TO_TALK: "按住说话", "Hold to talk";
     NEED_TALK_KEY: "请设置说话按键", "Set a talk key";
     KEYS_UNSUPPORTED: "此系统不支持全局按键", "This system does not support global keys";
@@ -759,13 +758,13 @@ words! {
         "Another app turned on secure input. This key does not work now.";
     KEYS_HIDDEN_CAPTURE: "其他应用开启了安全输入，只能识别修饰键和鼠标键",
         "Another app turned on secure input. Only modifier keys and mouse buttons work.";
-    /// Under this user's name: the settings say why.
+    /// On the call's line for what failed: the settings say why.
     KEY_UNAVAILABLE: "说话按键不可用", "Talk key not available";
     MOUSE_MIDDLE: "鼠标中键", "Middle mouse button";
 
     /// Follows this user's own name wherever it shows.
     YOU: "（你）", " (you)";
-    /// The tag after this user's name in the channel tree.
+    /// The tag after this user's name.
     YOU_TAG: "你", "You";
 
     // The app's one page while no core runs.
@@ -1046,7 +1045,7 @@ formatters! {
     /// The signal's round trip.
     latency(ms: u32 => 42) => "延迟 {ms} ms", "Latency {ms} ms";
     speaking(name: &str => "Ann") => "{name} 正在说话", "{name} is speaking";
-    /// What the call bar's title does when pressed.
+    /// What a press on the phone's floating window does.
     open_room(place: &str => "Lobby") => "打开语音房间：{place}", "Open voice room: {place}";
     unread_n(n: &str => "3") => "{n} 条未读", "{n} unread";
     volume_of(name: &str => "Ann") => "{name}的音量", "Volume of {name}";
@@ -1148,7 +1147,8 @@ pub fn address_example() -> String {
     format!("192.168.1.10:{DEFAULT_PORT}")
 }
 
-/// The phone's call bar title: the channel, then the server.
+/// Where the call is, for the phone's floating window and the desktop's
+/// tray: the channel, then the server.
 pub fn bar_place(channel: &str, server: &str) -> String {
     if channel.is_empty() {
         server.to_owned()

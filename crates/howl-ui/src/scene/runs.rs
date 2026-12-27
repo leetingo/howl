@@ -60,8 +60,8 @@ pub fn text_runs(m: &Message, bots: &[ExtensionInfo]) -> Vec<TextRun> {
 }
 
 /// Cuts `text` into plain runs and links. A link starts with `http://` or
-/// `https://`, not right after a letter or digit, and runs as far as
-/// `extent` lets it, less the punctuation that ends a sentence.
+/// `https://`, not right after an ASCII letter or digit, and runs as far
+/// as `extent` lets it, less the punctuation that ends a sentence.
 fn plain_runs(text: &str, runs: &mut Vec<TextRun>) {
     let mut plain = 0;
     let mut from = 0;

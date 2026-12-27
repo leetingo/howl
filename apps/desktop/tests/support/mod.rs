@@ -44,8 +44,7 @@ fn pool() -> &'static Mutex<HashMap<SocketAddr, VecDeque<Token>>> {
     INVITES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Pops one pre-minted member invite for a server started via
-/// `server`, `stoppable_server`, or `server_on`.
+/// Pops one pre-minted member invite for the server at `addr`.
 pub fn invite(addr: SocketAddr) -> Token {
     pool()
         .lock()

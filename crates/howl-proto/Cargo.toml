@@ -6,7 +6,7 @@ publish.workspace = true
 license.workspace = true
 
 [features]
-# The command-line rules of howl-server and the howl-client tool.
+# The command-line rules of howl-server, howl-bot and the howl-client tool.
 cli = ["dep:lexopt"]
 # HTTPS client for checking and downloading signed releases.
 update-http = ["dep:ureq"]

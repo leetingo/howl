@@ -295,10 +295,10 @@ fn cards(state: State, notes: Memo<Vec<Member>>) -> impl IntoElement {
 /// 你 after this user's, 机器人 after a bot's, the game they play at the top
 /// left with its wide picture where the card has room, and the mic or sound
 /// mark at the top right. A speaker's card has the accent edge and name. A
-/// press opens their popover; a right click their menu. This user's own
-/// opens nothing, but while they share it holds the preview, which a press
-/// puts big on the stage. A drag onto a channel in the column moves them
-/// there.
+/// press or a right click opens their popover; an admin's right click, the
+/// menu. A press on this user's own opens nothing, but while they share it
+/// holds the preview, which a press puts big on the stage. A drag onto a
+/// channel in the column moves them there.
 fn card(
     state: State,
     m: ReadSignal<Member>,

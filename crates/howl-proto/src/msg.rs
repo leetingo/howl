@@ -35,13 +35,10 @@ pub const MAX_ONLINE: usize = 256;
 /// whole online list, with the longest names, notes and games, fits four
 /// `Online`s. A test checks it does.
 pub const WELCOME_PARTS: usize = 5;
-/// The most channels an admin may create or the flags may name. A
-/// database from before channels had ids keeps every channel its chat
-/// names, so a server may hold more, up to `MAX_KEPT_CHANNELS`.
+/// The most channels an admin may create or the flags may name.
 pub const MAX_CHANNELS: usize = 64;
-/// The most channels a server holds: its migration refuses a database
-/// that would keep more, and a client refuses a longer list. A list this
-/// long fits in the `Welcome`; a test checks it does.
+/// The longest channel list a client takes; it refuses a longer one. A
+/// list this long fits in the `Welcome`; a test checks it does.
 pub const MAX_KEPT_CHANNELS: usize = 256;
 /// The most characters one chat message holds.
 pub const MAX_CHAT_CHARS: usize = 2_000;
@@ -131,9 +128,9 @@ pub const INVITE_DAYS: RangeInclusive<u8> = 1..=30;
 /// watch's cleanup does not spend the user's budget.
 pub const WATCH_BURST: usize = 15;
 pub const WATCH_REFILL: Duration = Duration::from_secs(1);
-/// The budget of one link's stills. A client sends one as its share starts
-/// and at most one a minute after. One beyond the budget is dropped, not
-/// kept waiting: the next one replaces it.
+/// The budget of one link's stills. A client sends at most one a minute of
+/// what its share shows; another source may give one at once. One beyond
+/// the budget is dropped, not kept waiting: the next one replaces it.
 pub const STILL_BURST: usize = 10;
 pub const STILL_REFILL: Duration = Duration::from_secs(5);
 /// Each viewer costs the sharer its own copy of the stream on its uplink,
@@ -363,8 +360,8 @@ pub enum Availability {
     #[default]
     Online,
     Away,
-    /// Do not disturb: their devices show no message notifications and
-    /// play no message cues. Voice works as ever.
+    /// Do not disturb: their devices show no message notifications. Voice
+    /// works as ever.
     Busy,
 }
 
@@ -460,7 +457,8 @@ pub struct ServerInfo {
     /// The name an admin gave the server; `None` until one does.
     pub name: Option<String>,
     pub icon: Option<Hash>,
-    /// In the order shown. A new session is in the first.
+    /// In the order shown. A session that names no channel starts in the
+    /// first.
     pub channels: Vec<ChannelInfo>,
     /// Each relayed lane's bound, in `relay_bitrates`.
     pub relay_bitrate: u32,
@@ -823,8 +821,8 @@ impl Mention {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Wire)]
 pub struct ChannelRead {
     pub channel: ChannelId,
-    /// The seq of the channel's newest message that the session's wire
-    /// revision reads; 0 while it has none.
+    /// The seq of the channel's newest message, not recalled, that the
+    /// session's wire revision reads; 0 while it has none.
     pub last: u64,
     /// The seq of the newest message the user has read there, as a `Read`
     /// or a message of theirs there told; 0 for none.
@@ -1237,8 +1235,8 @@ pub enum ClientMsg {
     /// one while it waited. A user out of voice stays out of it: a
     /// `SetState` brings them back.
     Move(ChannelId),
-    /// Reports this user's own voice state. A new session is in voice;
-    /// one with `off` leaves it and stays online.
+    /// Reports this user's own voice state. One with `off` leaves voice
+    /// and stays online.
     SetState(VoiceState),
     /// A chat message to `channel`, or to this user's channel for `None`;
     /// `valid_say` must hold. For a channel the server lacks it answers
@@ -1251,15 +1249,15 @@ pub enum ClientMsg {
     /// and says nothing: a blob may go between its `Stored` and the `Say`.
     /// When the server's write queue is full, it answers `SayBusy` without
     /// unpinning or forgetting blobs.
-    /// `valid_mentions` must hold; the server keeps the mentions of
-    /// members. A `Say` whose `say_id` is that of a message of this user
-    /// among the channel's last `HISTORY` gets that message back as a
+    /// `valid_mentions` must hold; the server keeps the mentions of members
+    /// and extensions. A `Say` whose `say_id` is that of a message of this
+    /// user among the channel's last `HISTORY` gets that message back as a
     /// `Chat` to this user alone, in place of a new one: a client sends a
-    /// message again when its link dropped before the echo. One whose
-    /// message still waits for the database makes no new one: its `Chat`
-    /// comes to everyone once the database keeps it. One whose message was
-    /// recalled makes no new one either: the author gets it back recalled,
-    /// or `NotSaid` before revision 8.
+    /// message again when its link dropped before the echo. One whose message
+    /// still waits for the database makes no new one: its `Chat` comes to
+    /// everyone once the database keeps it. One whose message was recalled
+    /// makes no new one either: the author gets it back recalled, or `NotSaid`
+    /// before revision 8.
     Say {
         say_id: SayId,
         text: String,
@@ -1611,7 +1609,7 @@ pub enum ServerMsg {
     /// offline; so the link stays.
     Denied(Denied),
     /// To everyone, the sharer included: a share began. It ends when its
-    /// sharer stops it, shares another kind, or leaves its channel or the
+    /// sharer stops it, shares another, or leaves voice, its channel or the
     /// server. A sharer whose link dropped starts it again with the same
     /// id.
     ShareStarted(ShareInfo),
@@ -2162,8 +2160,8 @@ pub enum ShareKind {
 /// How a share ended, which tells its watchers whether to wait for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Wire)]
 pub enum ShareEnd {
-    /// For good: its sharer stopped it, shared another, moved, said
-    /// `ClientMsg::Bye`, or was kicked, removed or banned.
+    /// For good: its sharer stopped it, shared another, moved, left voice,
+    /// said `ClientMsg::Bye`, or was kicked, removed or banned.
     Stopped,
     /// With its sharer's link, which closed without a `Bye`, failed, timed
     /// out or was replaced by a new login. The sharer may be back soon and
@@ -2207,9 +2205,10 @@ pub enum ShareRefusal {
     TooManyShares,
     /// The share has `MAX_WATCHERS` watchers.
     TooManyWatchers(ShareId),
-    /// No such share runs in this user's channel, or it is this user's.
+    /// No such share runs in this user's channel, it is this user's, or
+    /// this user is out of voice.
     NotSharing(ShareId),
-    /// The watcher decodes no H.264, which every sharer can send.
+    /// The watcher decodes no H.264, or none of the codecs the sharer encodes.
     CannotDecode(ShareId),
 }
 
@@ -2218,10 +2217,10 @@ pub enum Denied {
     NotAdmin,
     /// The request would leave the server without an admin.
     LastAdmin,
-    /// The user named is not a member.
+    /// The user named is not a member, or no extension has the id named.
     NotMember,
     /// The admins' admin invites still open fill `MAX_ADMIN_INVITES` but
-    /// the operator's place.
+    /// the operator's place, or `MAX_EXTENSIONS` extension links are open.
     TooManyInvites,
     /// The server has no such blob, or it does not fit its purpose.
     NoImage,
@@ -2263,13 +2262,14 @@ pub enum CloseReason {
     Replaced,
     BadName,
     /// `MAX_ONLINE` users are online, or the user would be member
-    /// `MAX_MEMBERS + 1`.
+    /// `MAX_MEMBERS + 1`, or the extension number `MAX_EXTENSIONS + 1`.
     Full,
     /// The link fell too far behind the messages for it.
     TooSlow,
     /// The client sent a message out of place or out of bounds.
     BadMessage,
-    /// The user is not a member, and brought no invite.
+    /// The user is not a member, and brought no invite. Also for an
+    /// extension's key in a session, and a member's on an extension's link.
     NotMember,
     /// The invite the user brought is used up, expired, or unknown.
     BadInvite,
@@ -3156,9 +3156,8 @@ mod tests {
     }
 
     /// The worst case: every user online with the longest name, and
-    /// `MAX_KEPT_CHANNELS` channels of the longest name, as a database from
-    /// before channels had ids may keep. The Welcome splits, each message
-    /// fits, and every user arrives in order.
+    /// `MAX_KEPT_CHANNELS` channels of the longest name. The Welcome splits,
+    /// each message fits, and every user arrives in order.
     #[test]
     fn a_full_online_list_and_channel_list_split_into_messages_that_fit() {
         let longest = "\u{1F600}".repeat(MAX_NAME_CHARS);
@@ -3362,7 +3361,7 @@ mod tests {
     }
 
     /// A revision-2 session never hears of extensions: the messages would
-    /// not encode for it, and it would drop its link.
+    /// not encode for it.
     #[test]
     fn an_older_session_reads_no_extension_messages() {
         let link = ServerMsg::ExtensionLink {
