@@ -4069,7 +4069,8 @@ mod tests {
     }
 
     #[test]
-    fn only_a_removal_asks_first() {
+    fn only_a_removal_and_a_ban_ask_first() {
+        use PersonAction::{GrantAdmin, Kick, RevokeAdmin, Silence, Unsilence};
         let remove = PersonAction::Remove.confirm("Bob", None, false).unwrap();
         assert_eq!(remove.title, "移出 Bob？");
         // The link they joined with may still be open.
@@ -4083,9 +4084,12 @@ mod tests {
             .confirm("老许", Some("#0303"), false)
             .unwrap();
         assert_eq!(twin.title, "移出 老许 #0303？");
-        assert_eq!(PersonAction::GrantAdmin.confirm("Bob", None, false), None);
-        assert_eq!(PersonAction::RevokeAdmin.confirm("Bob", None, false), None);
         assert_eq!(remove.also, None);
+        let ban = PersonAction::Ban { ip: false };
+        assert!(ban.confirm("Bob", None, false).is_some());
+        for action in [GrantAdmin, RevokeAdmin, Silence, Unsilence, Kick] {
+            assert_eq!(action.confirm("Bob", None, false), None, "{action:?}");
+        }
     }
 
     /// On an open server, the removed can come back by the address.
