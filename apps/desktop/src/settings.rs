@@ -670,7 +670,13 @@ fn under_row(line: impl IntoElement) -> View {
 /// is.
 fn key_row(state: State, hotkey: Hotkey) -> View {
     let problem = move || state.talk_settings().row(hotkey)?.problem;
-    let bound = move || Some(state.talk_settings().row(hotkey)?.value.clone());
+    // While the row waits for a key its value is a hint, which that other app
+    // changes too.
+    let bound = move || {
+        let shown = state.talk_settings();
+        let row = shown.row(hotkey)?;
+        Some((!row.capturing).then(|| row.value.clone()))
+    };
     let row = view()
         .child(form_row(
             text(scene::key_label(hotkey)).font(theme::FONT_BODY),
