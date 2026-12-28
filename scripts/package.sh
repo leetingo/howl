@@ -39,11 +39,18 @@
 # LICENSE and THIRD-PARTY-NOTICES.txt, which scripts/notices.py writes from
 # the sources of the crates that the package's binary links.
 #
+# Version number, from what main gained since the last tag:
+#   - at least one new feature: raise the middle number and set the last to
+#     0, e.g. 0.1.17 to 0.2.0.
+#   - fixes only, also with refactors, tests or docs: raise the last number,
+#     e.g. 0.1.17 to 0.1.18.
+# A published tag keeps its number, also one from before this rule.
+#
 # Release checklist:
-# 1. Version PR: raise `version` in [workspace.package] of Cargo.toml and
-#    commit the Cargo.lock that the next build writes. Set the same
-#    version and build in apps/mobile/nsh.json (package.sh refuses a
-#    mismatch), and add the release to RELEASES in
+# 1. Version PR: raise `version` by the rule above in [workspace.package] of
+#    Cargo.toml and commit the Cargo.lock that the next build writes. Set
+#    the same version and build in apps/mobile/nsh.json (package.sh refuses
+#    a mismatch), and add the release to RELEASES in
 #    crates/howl-proto/src/rev.rs, with WIRE_REV as its revision (a run
 #    of every target refuses another). Run scripts/compat-e2e.sh against
 #    each release in the window.
